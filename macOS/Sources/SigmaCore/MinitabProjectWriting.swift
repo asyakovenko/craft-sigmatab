@@ -141,19 +141,19 @@ public enum MinitabProjectWriting {
                     worksheetID: source, worksheetName: sheet?.name ?? run.worksheet, archivedSource: observations
                 ))
             }
-            if let (sample, bins) = tTestHistogram {
+            if let (sample, bins) = tTestHistogram, let plots = run.tTestPlots {
                 let snapshot = Column(id: "C1", name: sample.label, kind: .numeric, values: sample.values.map(Cell.number))
                 graphDocuments.append(try MinitabHistogramWriting.frequency(
                     bins: bins, title: TTestPlots.Kind.histogram.title + " · " + sample.label, xAxis: sample.label,
                     base: base, index: index + graphDocuments.count, worksheetID: source,
-                    worksheetName: run.worksheet, archivedSource: snapshot
+                    worksheetName: run.worksheet, archivedSource: snapshot, annotations: MinitabTTestGraphAnnotations(plots)
                 ))
             }
             if let plots = run.tTestPlots {
                 for (plotKind, archiveKind) in [(TTestPlots.Kind.individual, MinitabGraphWriting.Kind.individual), (.boxplot, .boxplot)]
                     where plots.kinds.contains(plotKind) {
                     graphDocuments.append(try MinitabCategoryPlotWriting.document(
-                        kind: archiveKind, samples: plots.samples, base: base, index: index + graphDocuments.count,
+                        kind: archiveKind, plots: plots, base: base, index: index + graphDocuments.count,
                         worksheetID: source, worksheetName: run.worksheet
                     ))
                 }

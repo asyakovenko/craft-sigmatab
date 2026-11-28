@@ -143,6 +143,18 @@ final class NativeWorkflowTests: XCTestCase {
     }
 
     func testTTestGraphSubcommandsOnPublishedWorksheets() throws {
+        func representations(in figure: [String: Any]) throws -> [[String: Any]] {
+            let list = try XCTUnwrap((figure["DataRepList"] as? [[String: Any]])?.first)
+            let entries = try XCTUnwrap(list["DataReps"] as? [[String: Any]])
+            let values = try entries.map { entry in
+                let value = try XCTUnwrap(entry["Value"] as? [String: Any])
+                XCTAssertEqual(entry["Key"] as? Int, value["DataRepType"] as? Int)
+                return value
+            }
+            XCTAssertEqual(Set(values.compactMap { $0["DataRepID"] as? Int }).count, values.count)
+            return values
+        }
+
         let heart = try read("RestingHeartRate.MWX")
         let paired = try SessionCommands.execute("""
             PAIR C1 C2;
@@ -180,10 +192,25 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(figures.count, 3)
         let points = try XCTUnwrap(mpx.runs.first?.minitabGraphs?.flatMap { $0.individualValuePlots ?? [] }.first)
         XCTAssertEqual(points.panels.first?.groups.first?.values, differences)
-        let payload = try XCTUnwrap(figures.values.compactMap {
-            try JSONSerialization.jsonObject(with: $0) as? [String: Any]
-        }.first { ($0["Figure"] as? [String: Any])?["ClassId"] as? Int == 239 })
-        let figure = try XCTUnwrap(payload["Figure"] as? [String: Any])
+        let archivedFigures = try figures.values.map { bytes in
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            return try XCTUnwrap(payload["Figure"] as? [String: Any])
+        }
+        for archivedFigure in archivedFigures {
+            let reps = try representations(in: archivedFigure)
+            let interval = try XCTUnwrap(reps.first { $0["DataRepType"] as? Int == 29 })
+            XCTAssertEqual(interval["SampleSize"] as? Int, 20)
+            XCTAssertEqual(interval["Alt"] as? Int, 0)
+            XCTAssertEqual(interval["ConfidenceLevel"] as? Double, 0.95)
+            XCTAssertEqual(try XCTUnwrap(interval["Middle"] as? Double), 2.2, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(interval["Lower"] as? Double), 0.6770122524, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(interval["Upper"] as? Double), 3.7229877476, accuracy: 1e-9)
+            XCTAssertEqual((interval["DataRepState"] as? [String: Any])?["ClassId"] as? Int, 145)
+            let null = try XCTUnwrap(reps.first { $0["DataRepType"] as? Int == 31 })
+            XCTAssertEqual(null["NullValue"] as? Double, 0)
+            XCTAssertEqual((null["DataRepState"] as? [String: Any])?["ClassId"] as? Int, 158)
+        }
+        let figure = try XCTUnwrap(archivedFigures.first { $0["ClassId"] as? Int == 239 })
         let model = try XCTUnwrap((figure["GraphModels"] as? [[String: Any]])?.first)
         let x = try XCTUnwrap(model["XCol"] as? [String: Any])
         let sheet = try XCTUnwrap(x["Graphsheet"] as? [String: Any])
@@ -225,13 +252,45 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertNotNil(notSupported.issue)
 
         let energy = try read("FamilyEnergyCost.MWX")
-        let one = try SessionCommands.execute("ONET C2;\nTEST 200;\nALTERNATIVE 1;\nGHISTOGRAM.",
+        let one = try SessionCommands.execute("ONET C2;\nTEST -50;\nALTERNATIVE 1;\nGHISTOGRAM.",
                                                workbook: energy, sheetID: energy.sheets[0].id)
         XCTAssertNil(one.issue)
         let sample = try XCTUnwrap(one.reports.first?.tTestPlots?.samples.first)
         XCTAssertEqual(sample.values.count, 25)
         XCTAssertNotNil(sample.lower)
         XCTAssertNil(sample.upper)
+        let onePlots = try XCTUnwrap(one.reports.first?.tTestPlots)
+        let annotations = try XCTUnwrap(MinitabTTestGraphAnnotations(onePlots))
+        let bins = try XCTUnwrap(sample.bins)
+        let oneHistogram = try MinitabHistogramWriting.frequency(
+            bins: bins, title: "ONET", xAxis: "Energy Cost", base: "/commands/0", index: 0,
+            worksheetID: "", worksheetName: "FamilyEnergyCost", archivedSource: nil, annotations: annotations
+        )
+        let oneFigure = try XCTUnwrap(oneHistogram.figure["Figure"] as? [String: Any])
+        let oneReps = try representations(in: oneFigure)
+        let lowerInterval = try XCTUnwrap(oneReps.first { $0["DataRepType"] as? Int == 29 })
+        XCTAssertEqual(lowerInterval["Alt"] as? Int, 1)
+        XCTAssertEqual(lowerInterval["Lower"] as? Double, sample.lower)
+        XCTAssertEqual(lowerInterval["Upper"] as? Double, WorkbookReading.minitabMissingNumber)
+        let panel = try XCTUnwrap((oneFigure["Panels"] as? [[String: Any]])?.first)
+        let frame = try XCTUnwrap(panel["Frame"] as? [String: Any])
+        let scale = try XCTUnwrap(frame["XScale"] as? [String: Any])
+        XCTAssertEqual(scale["DataMin"] as? Double, -50)
+        XCTAssertEqual(scale["DataMax"] as? Double, bins.last?.upper)
+
+        let upperOnly = try SessionCommands.execute("ONET C2;\nTEST 200;\nALTERNATIVE -1;\nGBOXPLOT.",
+                                                   workbook: energy, sheetID: energy.sheets[0].id)
+        XCTAssertNil(upperOnly.issue)
+        let upperPlots = try XCTUnwrap(upperOnly.reports.first?.tTestPlots)
+        let upperBoxplot = try MinitabCategoryPlotWriting.document(
+            kind: .boxplot, plots: upperPlots, base: "/commands/0", index: 0,
+            worksheetID: "", worksheetName: "FamilyEnergyCost"
+        )
+        let upperFigure = try XCTUnwrap(upperBoxplot.figure["Figure"] as? [String: Any])
+        let upperInterval = try XCTUnwrap(try representations(in: upperFigure).first { $0["DataRepType"] as? Int == 29 })
+        XCTAssertEqual(upperInterval["Alt"] as? Int, -1)
+        XCTAssertEqual(upperInterval["Lower"] as? Double, WorkbookReading.minitabMissingNumber)
+        XCTAssertEqual(upperInterval["Upper"] as? Double, upperPlots.samples[0].upper)
         let summary = try SessionCommands.execute("ONET 25 330.56 154.2;\nGBOXPLOT.",
                                                   workbook: energy, sheetID: energy.sheets[0].id)
         XCTAssertNil(summary.issue)

@@ -1,9 +1,9 @@
 import Foundation
 
 enum MinitabCategoryPlotWriting {
-    static func document(kind: MinitabGraphWriting.Kind, samples: [TTestPlots.Sample], base: String, index: Int,
-                         worksheetID: String,
+    static func document(kind: MinitabGraphWriting.Kind, plots: TTestPlots, base: String, index: Int, worksheetID: String,
                          worksheetName: String) throws -> MinitabGraphWriting.Documents {
+        let samples = plots.samples
         let boxplot = kind == .boxplot
         let nodeClass = boxplot ? 201 : 246
         let export = MinitabGraphWriting(base: base, index: index)
@@ -79,9 +79,13 @@ enum MinitabCategoryPlotWriting {
             "SubCategories": leaves, "NumNonEmptySubCat": samples.count, "NumLeafNodesAtAndBelow": samples.count,
             "XValueMin": 0.25 * leafWidth, "XValueMax": (Double(samples.count) - 0.25) * leafWidth
         ]) { _, value in value }
+        let annotations = MinitabTTestGraphAnnotations(plots)
+        let xRange = 0.5...(Double(samples.count) + 0.5)
+        let dataRange = minimum...maximum
+        let yRange = annotations?.extent(in: dataRange) ?? dataRange
         let frame = MinitabGraphWriting.element(0).merging([
-            "XScale": MinitabGraphWriting.scale(axis: 1, minimum: 0.5, maximum: Double(samples.count) + 0.5),
-            "YScale": MinitabGraphWriting.scale(axis: 2, minimum: minimum, maximum: maximum), "ZScale": NSNull(),
+            "XScale": MinitabGraphWriting.scale(axis: 1, minimum: xRange.lowerBound, maximum: xRange.upperBound),
+            "YScale": MinitabGraphWriting.scale(axis: 2, minimum: yRange.lowerBound, maximum: yRange.upperBound), "ZScale": NSNull(),
             "XReference": [], "YReference": [], "XPtile": [], "YPtile": [], "Class_Version": [1, 2, 1, 1]
         ]) { _, value in value }
         let panel = MinitabGraphWriting.element(160).merging([
@@ -98,9 +102,11 @@ enum MinitabCategoryPlotWriting {
         let individual = representation(type: 36, id: 0, tag: "Individual Symbols",
             state: ["ClassId": 144, "UserEntered": false, "Class_Version": [1, 2, 2]],
             version: [4, 1, 3, 1, 1])
+        let representations = (boxplot ? boxRepresentations : [individual]) +
+            (annotations?.representations(startingAt: boxplot ? 5 : 1, x: xRange, y: yRange) ?? [])
         let dataRepList = MinitabGraphWriting.element(boxplot ? 105 : 128).merging([
             "GraphType": boxplot ? 17 : 18, "PanelIndices": [0],
-            "DataReps": boxplot ? boxRepresentations : [individual], "Class_Version": [1, 1, 1]
+            "DataReps": representations, "Class_Version": [1, 1, 1]
         ]) { _, value in value }
         let categoryScale = MinitabGraphWriting.scaleState(axis: 1, type: 7).merging([
             "ClassId": 52, "StateType": 4, "Class_Version": [1, 2, 3]

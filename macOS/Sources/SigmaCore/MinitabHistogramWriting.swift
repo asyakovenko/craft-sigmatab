@@ -2,7 +2,8 @@ import Foundation
 
 enum MinitabHistogramWriting {
     static func frequency(bins: [HistogramBin], title: String, xAxis: String, base: String, index: Int,
-                          worksheetID: String, worksheetName: String, archivedSource: Column?) throws -> MinitabGraphWriting.Documents {
+                          worksheetID: String, worksheetName: String, archivedSource: Column?,
+                          annotations: MinitabTTestGraphAnnotations? = nil) throws -> MinitabGraphWriting.Documents {
         guard let first = bins.first, let last = bins.last, bins.count <= 2_048,
               (last.upper - first.lower).isFinite, bins.allSatisfy({
                   $0.lower.isFinite && $0.upper.isFinite && $0.lower < $0.upper && $0.count >= 0
@@ -50,8 +51,10 @@ enum MinitabHistogramWriting {
         let scaleY = MinitabGraphWriting.scaleState(axis: 2, type: 2)
         let labelX = try MinitabGraphWriting.axisLabel(xAxis, axis: 1)
         let labelY = try MinitabGraphWriting.axisLabel("Frequency", axis: 2)
+        let dataRange = first.lower...last.upper
+        let xRange = annotations?.extent(in: dataRange) ?? dataRange
         let frame = MinitabGraphWriting.element(0).merging([
-            "XScale": MinitabGraphWriting.scale(axis: 1, minimum: first.lower, maximum: last.upper),
+            "XScale": MinitabGraphWriting.scale(axis: 1, minimum: xRange.lowerBound, maximum: xRange.upperBound),
             "YScale": MinitabGraphWriting.scale(axis: 2, minimum: 0, maximum: yMax), "ZScale": NSNull(),
             "XReference": [], "YReference": [], "XPtile": [], "YPtile": [], "Class_Version": [1, 2, 1, 1]
         ]) { _, value in value }
@@ -61,6 +64,8 @@ enum MinitabHistogramWriting {
             "DataRepState": ["ClassId": 44, "UserEntered": false, "Class_Version": [1, 1, 1, 2]],
             "Class_Version": [1, 1, 1, 3, 1, 1]
         ]) { _, value in value }
+        let representations = [["Key": 4, "Value": bars]] +
+            (annotations?.representations(startingAt: 1, x: xRange, y: 0...yMax) ?? [])
         var figure = MinitabGraphWriting.element(239, type: 2)
         figure.merge([
             "GraphModels": [model], "ScaleStates": [scaleX, scaleY], "AxisLabelStates": [labelX, labelY],
@@ -68,7 +73,7 @@ enum MinitabHistogramWriting {
                                             "GraphModels": [0], "Frame": frame, "FrameType": 1,
                                             "ShowDataRegion": true, "Class_Version": [1, 1]]) { _, right in right }],
             "DataRepList": [MinitabGraphWriting.element(105).merging(["GraphType": 3, "PanelIndices": [0],
-                                                "DataReps": [["Key": 4, "Value": bars]], "Class_Version": [1, 1, 1]]) { _, right in right }],
+                                                "DataReps": representations, "Class_Version": [1, 1, 1]]) { _, right in right }],
             "Legends": [], "OutputElements": [], "GraphicsGroups": [],
             "XScaleShared": false, "YScaleShared": false, "ScalesShared": true, "ShowPanelLabels": false,
             "FigureStateType": 2, "FigureState": ["ClassId": 143, "UnitDist": -1, "ModelDist": 0,
