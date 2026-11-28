@@ -65,7 +65,7 @@ public enum SessionCommands {
 
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE"
-        case oneProportion = "PONE", twoProportions = "PTWO"
+        case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -944,6 +944,9 @@ public enum SessionCommands {
         if [.oneT, .pairT, .twoT, .separateT].contains(verb) {
             return try tTest(command, verb: verb, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .oneVariance {
+            return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .oneProportion {
             return try oneProportion(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1005,7 +1008,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneProportion, .twoProportions,
+        case .oneT, .pairT, .twoT, .separateT, .oneProportion, .twoProportions, .oneVariance,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1152,6 +1155,56 @@ public enum SessionCommands {
                          ["H₀ все эффекты воздействий равны нулю", "H₁ хотя бы один эффект отличается от нуля"],
                          revision: revision, friedman: result)], ids.last)
         }
+    }
+
+    private static func oneVariance(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                    cancellation: () throws -> Void) throws -> AnalysisRun {
+        var options = OneVariance.Options()
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let key = String(clause.verb.prefix(4))
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для ONEV.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            func scalar() throws -> Double {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                return value
+            }
+            switch clause.verb {
+            case "CONF", "CONFIDENCE": options.confidence = try scalar() / 100
+            case "ALTE", "ALTERNATIVE":
+                let direction = try scalar()
+                guard [-1, 0, 1].contains(direction) else { throw error }
+                options.alternative = direction == 0 ? .twoSided : (direction < 0 ? .less : .greater)
+            case "STES", "STEST", "VTES", "VTEST":
+                guard options.hypothesis == nil else { throw error }
+                options.hypothesis = try .init(value: scalar(), usesStandardDeviation: key == "STES")
+            case "STDE", "STDEV":
+                guard args.isEmpty else { throw error }
+                options.usesStandardDeviation = true
+            default: throw error
+            }
+        }
+        guard let first = arguments.first else {
+            throw SigmaError.invalid("Для ONEV укажите числовые столбцы или объём и дисперсию выборки.")
+        }
+        let samples: [OneVariance.Sample]
+        let ids: [String]
+        if try scalarArgument(first, sheet: sheet) != nil {
+            guard arguments.count == 2, let value = try scalarArgument(arguments[1], sheet: sheet), value >= 0 else {
+                throw SigmaError.invalid("Укажите объём выборки и неотрицательное значение разброса.")
+            }
+            let count = try seriesInteger(first, sheet: sheet)
+            let variance = options.usesStandardDeviation ? value * value : value
+            samples = [.init(label: "Выборка", count: count, variance: variance)]
+            ids = []
+        } else {
+            let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
+            samples = try columns.map { try OneVariance.Sample($0) }
+            ids = columns.map(\.id)
+        }
+        return try OneVariance.report(samples, options: options, sheet: sheet, columns: ids,
+                                      command: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
     private static func oneProportion(_ command: Command, arguments: [Token], sheet: inout Worksheet,

@@ -58,6 +58,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case independent = "Двухвыборочный t-тест"
     case oneProportion = "Оценка и проверка одной доли"
     case twoProportions = "Сравнение двух долей"
+    case oneVariance = "Оценка и проверка одной дисперсии"
     case mannWhitney = "Критерий Манна–Уитни"
     case kruskalWallis = "Критерий Краскела–Уоллиса"
     case friedman = "Критерий Фридмана"
@@ -288,6 +289,17 @@ enum PairwiseDestination: String, CaseIterable {
 }
 
 struct AnalysisInspector: View {
+    private struct VarianceInputs {
+        var summarized = false
+        var columns = Set<String>()
+        var count = ""
+        var estimate = ""
+        var hypothesis = ""
+        var standardDeviation = true
+        var confidence = "95"
+        var alternative = Alternative.twoSided
+    }
+
     private struct OneProportionInputs {
         var summarized = false
         var columns = Set<String>()
@@ -334,6 +346,7 @@ struct AnalysisInspector: View {
     @State private var secondID: String?
     @State private var oneProportion = OneProportionInputs()
     @State private var proportions = ProportionInputs()
+    @State private var oneVariance = VarianceInputs()
     @State private var histogramMultiple = false
     @State private var histogramColumns = Set<String>()
     @State private var histogramGroups: [String?] = [nil, nil, nil]
@@ -856,7 +869,9 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
-        if method == .oneProportion {
+        if method == .oneVariance {
+            oneVarianceFields
+        } else if method == .oneProportion {
             oneProportionFields
         } else if method == .twoProportions {
             proportionFields
@@ -2313,8 +2328,35 @@ struct AnalysisInspector: View {
     private var allowsNoInputColumn: Bool {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
-            || method == .oneProportion || method == .twoProportions
+            || method == .oneProportion || method == .twoProportions || method == .oneVariance
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private var oneVarianceFields: some View {
+        Group {
+            Picker("Входные данные", selection: $oneVariance.summarized) {
+                Text("Столбцы").tag(false)
+                Text("Объём и оценка разброса").tag(true)
+            }
+            Picker("Показатель", selection: $oneVariance.standardDeviation) {
+                Text("Стандартное отклонение").tag(true)
+                Text("Дисперсия").tag(false)
+            }
+            if oneVariance.summarized {
+                field("Объём выборки", text: $oneVariance.count, hint: "50")
+                field(oneVariance.standardDeviation ? "Выборочное стандартное отклонение" : "Выборочная дисперсия",
+                      text: $oneVariance.estimate, hint: "0,9")
+            } else {
+                selectVariables("Выборки", in: $oneVariance.columns)
+            }
+            field("Значение при H₀", text: $oneVariance.hypothesis, hint: "Необязательно")
+            field("Уровень доверия, %", text: $oneVariance.confidence, hint: "95")
+            Picker("Альтернатива", selection: $oneVariance.alternative) {
+                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                Text("Меньше (<)").tag(Alternative.less)
+                Text("Больше (>)").tag(Alternative.greater)
+            }
+        }
     }
 
     private var oneProportionFields: some View {
@@ -3071,6 +3113,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .oneVariance { runOneVariance(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
@@ -3554,6 +3597,31 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func runOneVariance() {
+        do {
+            let arguments: String
+            if oneVariance.summarized {
+                let count = try integer(oneVariance.count, name: "Объём выборки")
+                let value = try number(oneVariance.estimate, name: "Выборочный разброс")
+                arguments = "\(count) \(value)"
+            } else {
+                let columns = numeric.filter { oneVariance.columns.contains($0.id) }
+                guard !columns.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один числовой столбец.") }
+                arguments = columns.map(\.id).joined(separator: " ")
+            }
+            let confidence = try number(oneVariance.confidence, name: "Уровень доверия")
+            let direction = oneVariance.alternative == .twoSided ? 0 : (oneVariance.alternative == .less ? -1 : 1)
+            var lines = ["ONEV \(arguments)", "CONFIDENCE \(confidence)", "ALTERNATIVE \(direction)"]
+            if oneVariance.standardDeviation { lines.append("STDEV") }
+            if let hypothesis = try optionalNumber(oneVariance.hypothesis, name: "Значение при H₀") {
+                lines.append("\(oneVariance.standardDeviation ? "STEST" : "VTEST") \(hypothesis)")
+            }
+            runAnalysisCommand(lines)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func runOneProportion() {
         do {
             let arguments: String
@@ -3580,7 +3648,7 @@ struct AnalysisInspector: View {
             if let hypothesis = try optionalNumber(oneProportion.hypothesis, name: "Доля при H₀") {
                 lines.append("TEST \(hypothesis)")
             }
-            runProportionCommand(lines)
+            runAnalysisCommand(lines)
         } catch {
             self.error = error.localizedDescription
         }
@@ -3608,11 +3676,11 @@ struct AnalysisInspector: View {
             var lines = ["PTWO \(arguments)", "CONFIDENCE \(confidence)", "TEST \(difference)", "ALTERNATIVE \(direction)"]
             if proportions.layout == .stacked { lines.append("STACKED") }
             if proportions.pooled { lines.append("POOLED") }
-            runProportionCommand(lines)
+            runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }
 
-    private func runProportionCommand(_ lines: [String]) {
+    private func runAnalysisCommand(_ lines: [String]) {
         let command = lines.joined(separator: ";\n") + "."
         let source = sheet
         startAnalyses {
@@ -4497,7 +4565,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneProportion, .twoProportions, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneProportion, .twoProportions, .oneVariance, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

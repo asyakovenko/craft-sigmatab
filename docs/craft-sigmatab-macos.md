@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 419 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/python-tests.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 422 теста Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/python-tests.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -716,6 +716,20 @@ ONET C3;
 Нативный сценарий SessionChecks выполнил восемь команд, создал семь столбцов и пять отчётов, затем остановился на строке 10. Столбец C15 из следующей строки отсутствует. После повторного открытия сохранились восемь записей истории, 136 средних Уолша с 272 индексами, попарные разности и наклоны. Численная сверка p и обоих типов интервалов совпала с ранее полученными эталонами. Пройдены 71 тест Swift и 13 тестов Python. [Пакет команд](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/example.mtb>) · [Контрольный проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/SessionChecks.sigmatab>) · [Сверка проекта](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/saved-session-check.log>) · [Проверка сборки REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/native-release.evidence.json>)
 
 После повторного открытия выбор `WINTERVAL 95 C1` в истории перенёс команду в редактор. Повторный запуск построил интервал от 9,2 до 12,6 с достигнутым доверием 94,75%. [Повтор из истории](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/session-history-reused.png>)
+
+### Оценка и проверка одной дисперсии
+
+Форма «Оценка и проверка одной дисперсии» в панели «Анализ» и команда `ONEV` принимают один или несколько числовых столбцов либо объём выборки и оценку разброса. По столбцам рассчитываются Бонетт и χ², по сводным данным — χ². Пропуски исключаются. `STDEV` переводит сводный ввод и доверительные границы в единицы стандартного отклонения. Подкоманда `STEST` задаёт стандартное отклонение при H₀, `VTEST` — дисперсию. `ALTERNATIVE -1` и `ALTERNATIVE 1` дают верхнюю и нижнюю односторонние границы соответственно. При расчёте только интервала значение H₀ можно оставить пустым. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/) · [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-variance/methods-and-formulas/methods-and-formulas/)
+
+```text
+ONEV 'Length';
+  STDEV;
+  STEST 1.
+```
+
+На исходном `BeamLength.MWX` по 50 измерениям получили стандартное отклонение 0,870943. Для Бонетта 95%-й интервал составил 0,704440–1,120734 при p = 0,274562. Для χ² интервал составил 0,727529–1,085311 при p = 0,215412. Независимая сверка также охватила обе односторонние альтернативы. При повторном открытии `.sigmatab` и MPX в Craft SigmaTab проверены пять отчётов и история. Исходный MWX сохранился побайтно. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-variance/before-you-start/example/) · [Данные MWX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/BeamLength.MWX) · [Расчёт SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/reference.json) · [Журнал проверки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/archive-check.log) · [Экспорт MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/BeamLength-ONEV.mpx)
+
+В справке Minitab для выборок из пяти наблюдений и меньше указаны разные значения центра `m` для интервала и теста Бонетта. Интервал использует выборочное среднее, в разделе теста указан ноль. Craft SigmaTab при проверке гипотезы инвертирует тот же интервал и использует выборочное среднее. В контрольном примере прибавление 10 000 ко всем четырём наблюдениям сохранило интервал и p-value. [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-variance/methods-and-formulas/methods-and-formulas/) · [Проверка сдвига](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/archive-check.log:7)
 
 ### Оценка и проверка одной доли
 

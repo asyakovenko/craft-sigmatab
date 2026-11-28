@@ -1,14 +1,18 @@
 import Foundation
 
 enum ChiSquare {
-    static func quantile(_ p: Double, df: Double) throws -> Double {
+    static func quantile(_ p: Double, df: Double, upperTail: Bool = false) throws -> Double {
         guard p > 0, p < 1, df > 0, df.isFinite else { throw Statistics.rangeError }
         let shape = df / 2
         var lower = 0.0, upper = shape + 10 * sqrt(shape) + 20
-        while try gammaTails(upper, shape: shape).lower < p { upper *= 2 }
+        func belowQuantile(_ value: Double) throws -> Bool {
+            let tails = try gammaTails(value, shape: shape)
+            return upperTail ? tails.upper > p : tails.lower < p
+        }
+        while try belowQuantile(upper) { upper *= 2 }
         for _ in 0..<65 {
             let mid = lower + (upper - lower) / 2
-            if try gammaTails(mid, shape: shape).lower < p { lower = mid }
+            if try belowQuantile(mid) { lower = mid }
             else { upper = mid }
         }
         return lower + upper
