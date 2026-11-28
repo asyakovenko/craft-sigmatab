@@ -117,7 +117,7 @@ public enum MinitabProjectWriting {
             }
             let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
             var record = run
-            var histogramDocuments: [MinitabHistogramWriting.Documents] = []
+            var graphDocuments: [MinitabGraphWriting.Documents] = []
             if !run.histogram.isEmpty {
                 let input = run.inputs.first ?? "Значение"
                 let sheet = sheets.first { identifiers[$0.id] == source }
@@ -136,30 +136,36 @@ public enum MinitabProjectWriting {
                 } else {
                     observations = nil
                 }
-                histogramDocuments.append(try MinitabHistogramWriting.frequency(
+                graphDocuments.append(try MinitabHistogramWriting.frequency(
                     bins: run.histogram, title: title, xAxis: input, base: base, index: index,
                     worksheetID: source, worksheetName: sheet?.name ?? run.worksheet, archivedSource: observations
                 ))
             }
             if let (sample, bins) = tTestHistogram {
                 let snapshot = Column(id: "C1", name: sample.label, kind: .numeric, values: sample.values.map(Cell.number))
-                histogramDocuments.append(try MinitabHistogramWriting.frequency(
+                graphDocuments.append(try MinitabHistogramWriting.frequency(
                     bins: bins, title: TTestPlots.Kind.histogram.title + " · " + sample.label, xAxis: sample.label,
-                    base: base, index: index + histogramDocuments.count, worksheetID: source,
+                    base: base, index: index + graphDocuments.count, worksheetID: source,
                     worksheetName: run.worksheet, archivedSource: snapshot
                 ))
             }
-            for (offset, native) in histogramDocuments.enumerated() {
+            if let plots = run.tTestPlots, plots.kinds.contains(.boxplot) {
+                graphDocuments.append(try MinitabBoxplotWriting.document(
+                    samples: plots.samples, base: base, index: index + graphDocuments.count,
+                    worksheetID: source, worksheetName: run.worksheet
+                ))
+            }
+            for (offset, native) in graphDocuments.enumerated() {
                 documents.append((native.graphPath + ".json", native.graph))
                 documents.append((native.figurePath + ".json", native.figure))
-                graphNodes.append(histogramNode(path: native.graphPath, index: index + offset))
+                graphNodes.append(linkedGraphNode(path: native.graphPath, index: index + offset, kind: native.kind))
             }
             var seenDependencies = Set<String>()
             let dependencies = (record.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
                 .filter { seenDependencies.insert($0).inserted }
             commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
-            documents.append((command + ".json", ["Cmnds": histogramDocuments.flatMap(\.commandLinks)]))
+            documents.append((command + ".json", ["Cmnds": graphDocuments.flatMap(\.commandLinks)]))
             let output = try outputGroup(tables, graphNodes: graphNodes)
             if graphNodes.isEmpty {
                 documents.append((group + ".json", output))
@@ -262,14 +268,16 @@ public enum MinitabProjectWriting {
                 "TitleOutput": NSNull(), "ExtraInformation": [:], "Outputs": outputs + graphNodes]
     }
 
-    private static func histogramNode(path: String, index: Int) -> [String: Any] {
+    private static func linkedGraphNode(path: String, index: Int, kind: MinitabGraphWriting.Kind) -> [String: Any] {
         var payload = commonOutput(classID: 157, version: [1, 2, 1, 3])
         payload.merge(["IgnoreBriefZero": true, "Titles": [], "Footnotes": [], "StatGuideId": 0, "GraphId": -1,
                        "IsBuiltIn": true, "IsStandAloneGraph": false, "Title": "", "GraphDocLinkID": index]) { _, value in value }
         var link = node(payload)
         link["GraphDoc"] = path
-        link["EditingAttributes"] = ["igraph": true, "type": "histogram", "version": uuid(),
-                                     "can_export": true, "width": "default", "height": "default"]
+        if kind == .histogram {
+            link["EditingAttributes"] = ["igraph": true, "type": "histogram", "version": uuid(),
+                                         "can_export": true, "width": "default", "height": "default"]
+        }
         return link
     }
 

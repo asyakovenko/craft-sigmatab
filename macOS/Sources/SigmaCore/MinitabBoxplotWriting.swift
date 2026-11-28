@@ -1,0 +1,141 @@
+import Foundation
+
+enum MinitabBoxplotWriting {
+    static func document(samples: [TTestPlots.Sample], base: String, index: Int, worksheetID: String,
+                         worksheetName: String) throws -> MinitabGraphWriting.Documents {
+        let export = MinitabGraphWriting(base: base, index: index)
+        let values = samples.flatMap(\.values)
+        guard let minimum = values.min(), let maximum = values.max() else { throw WorkbookReading.archiveError }
+        let categoryAxis = "Выборка"
+        let valueAxis = samples.count == 1 ? samples[0].label : "Значение"
+        let labels = samples.map(\.label)
+        let sameLabels = Set(labels).count != labels.count
+        let keys = labels.enumerated().flatMap { index, label in
+            Array(repeating: Cell.text(sameLabels ? "\(label) (\(index + 1))" : label),
+                  count: samples[index].values.count)
+        }
+        let columns = [Column(id: "C1", name: "Значение", kind: .numeric, values: values.map(Cell.number)),
+                       Column(id: "C2", name: categoryAxis, kind: .text, values: keys)]
+        let response = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/0", index: 1)
+        let grouping = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/1", index: 2)
+        let xAxis = MinitabGraphWriting.emptyAxis.merging([
+            "Graphsheet": try MinitabGraphWriting.graphsheet(columns, rows: values.count), "WorksheetVar": grouping
+        ]) { _, value in value }
+        let yAxis = MinitabGraphWriting.emptyAxis.merging([
+            "Graphsheet": export.graphsheetLink, "WorksheetVar": response
+        ]) { _, value in value }
+        let model = MinitabGraphWriting.element(204).merging([
+            "ShowData": true, "GroupIndex": -1, "PanelColGroupNumber": -1, "XDataMin": 0, "XDataMax": 10,
+            "YDataMin": minimum, "YDataMax": maximum, "XCol": xAxis, "YCol": yAxis,
+            "ZCol": MinitabGraphWriting.emptyAxis, "NewModifiedYColExists": true, "NewModifiedYCol": response,
+            "Rows": rowSelection(0..<values.count, all: true), "Class_Version": [1, 1, 4, 3, 1]
+        ]) { _, value in value }
+
+        let missing = WorkbookReading.minitabMissingNumber
+        let panelModel = ["ClassId": 0, "PanelIndex": 0, "ModelIndex": 0]
+        let leafWidth = 10.0 / Double(samples.count)
+        var rowStart = 0
+        var leaves: [[String: Any]] = []
+        for (sampleIndex, sample) in samples.enumerated() {
+            guard let box = sample.box, let low = sample.values.min(), let high = sample.values.max() else {
+                throw WorkbookReading.archiveError
+            }
+            let rowEnd = rowStart + sample.values.count
+            let rows = rowStart..<rowEnd
+            let outliers = rows.filter { values[$0] < box.low || values[$0] > box.high }
+            guard outliers.map({ values[$0] }).sorted() == box.outliers.sorted() else {
+                throw WorkbookReading.archiveError
+            }
+            rowStart = rowEnd
+            let leaf = node(id: sampleIndex + 1, path: export.figureLink, label: sample.label,
+                            leaf: true, panelModel: panelModel)
+            let selection = rowSelection(rows)
+            let state: [String: Any] = [
+                "OriginalGroupNum": sampleIndex, "NumLeafNodesAtAndBelow": 1,
+                "XValueMin": (Double(sampleIndex) + 0.25) * leafWidth,
+                "XValueMax": (Double(sampleIndex) + 0.75) * leafWidth,
+                "NonMissingSampleSizeAtNode": sample.values.count, "TotalSampleSizeAtNode": sample.values.count,
+                "DataMin": low, "DataMax": high,
+                "Mean": sample.mean, "Median": box.median, "FirstQuartile": box.lowerQuartile,
+                "ThirdQuartile": box.upperQuartile,
+                "BoxYMin": [missing, box.lowerQuartile, low], "BoxYMax": [-missing, box.upperQuartile, high],
+                "AdjValueMin": [box.low, box.low, low], "AdjValueMax": [box.high, box.high, high],
+                "WhiskerYMin": [low, box.low, missing], "WhiskerYMax": [high, box.high, -missing],
+                "TreeRows": selection, "IndividualRows": selection, "OutlierRows": rowSelection(outliers)
+            ]
+            leaves.append(["Key": 2, "Value": leaf.merging(state) { _, value in value }])
+        }
+        let tree = node(id: samples.count + 1, path: export.figureLink, label: valueAxis,
+                        leaf: false, panelModel: panelModel).merging([
+            "SubCategories": leaves, "NumNonEmptySubCat": samples.count, "NumLeafNodesAtAndBelow": samples.count,
+            "XValueMin": 0.25 * leafWidth, "XValueMax": (Double(samples.count) - 0.25) * leafWidth
+        ]) { _, value in value }
+        let frame = MinitabGraphWriting.element(0).merging([
+            "XScale": MinitabGraphWriting.scale(axis: 1, minimum: 0.5, maximum: Double(samples.count) + 0.5),
+            "YScale": MinitabGraphWriting.scale(axis: 2, minimum: minimum, maximum: maximum), "ZScale": NSNull(),
+            "XReference": [], "YReference": [], "XPtile": [], "YPtile": [], "Class_Version": [1, 2, 1, 1]
+        ]) { _, value in value }
+        let panel = MinitabGraphWriting.element(160).merging([
+            "PanelLabel": ["PanelLabel": "", "Show": false], "GraphModels": [0], "Frame": frame,
+            "FrameType": 1, "ShowDataRegion": true, "Class_Version": [1, 1]
+        ]) { _, value in value }
+        let boxState: [String: Any] = ["ClassId": 146, "Hinge": MinitabGraphWriting.setting(0),
+                                       "UserEntered": false, "Class_Version": [1, 1, 1, 2]]
+        let outlierState: [String: Any] = ["ClassId": 159, "UserEntered": false, "Class_Version": [1, 2, 2]]
+        let dataReps = [
+            representation(type: 7, id: 1, tag: "Interquartile Range Box", state: boxState, version: [1, 1, 1, 3, 1, 1]),
+            representation(type: 35, id: 4, tag: "Outlier Symbols", state: outlierState, version: [1, 4, 1, 3, 1, 1])
+        ]
+        let dataRepList = MinitabGraphWriting.element(105).merging([
+            "GraphType": 17, "PanelIndices": [0], "DataReps": dataReps, "Class_Version": [1, 1, 1]
+        ]) { _, value in value }
+        let categoryScale = MinitabGraphWriting.scaleState(axis: 1, type: 7).merging([
+            "ClassId": 52, "StateType": 4, "Class_Version": [1, 2, 3]
+        ]) { _, value in value }
+        let figure = MinitabGraphWriting.element(203, type: 2).merging([
+            "GraphModels": [model], "Panels": [panel], "DataRepList": [dataRepList],
+            "ScaleStates": [categoryScale, MinitabGraphWriting.scaleState(axis: 2, type: 2)],
+            "AxisLabelStates": [try MinitabGraphWriting.axisLabel(categoryAxis, axis: 1),
+                                try MinitabGraphWriting.axisLabel(valueAxis, axis: 2)],
+            "OverallTreeType": 2, "OverallCategoryTree": tree, "PanelCategoryTrees": [["Key": 2, "Value": tree]],
+            "Legends": [], "OutputElements": [], "GraphicsGroups": [MinitabGraphWriting.graphicsGroup([response, grouping])],
+            "FigMaxSampleSize": samples.map { $0.values.count }.max() ?? 0,
+            "ScalesShared": true, "ShowPanelLabels": false, "FigureStateType": 36,
+            "FigureState": ["ClassId": 205, "UnitDist": -1, "ModelDist": 0, "NoDTitle": true,
+                            "Class_Version": [1, 1, 7, 1, 7]], "Class_Version": [1, 2, 3, 8, 1]
+        ]) { _, value in value }
+        return export.documents(figure: figure, title: TTestPlots.Kind.boxplot.title, worksheetID: worksheetID,
+                                worksheetName: worksheetName, kind: .boxplot, statement: "BOXPLOT C1 * C2;",
+                                variables: [response, grouping])
+    }
+
+    private static func node(id: Int, path: String, label: String, leaf: Bool,
+                             panelModel: [String: Int]) -> [String: Any] {
+        ["ClassId": 201, "Leaf": leaf, "LeafNodeID": id, "NodeID": id, "CategoryFigure": path, "TickLabel": label,
+         "PanelModels": [panelModel], "SubCategories": [], "Class_Version": [1, 2, 3]]
+    }
+
+    private static func representation(type: Int, id: Int, tag: String, state: [String: Any],
+                                       version: [Int]) -> [String: Any] {
+        let value = MinitabGraphWriting.element(0).merging([
+            "DataRepType": type, "DataRepID": id, "Show": true, "Active": true, "Tag": tag,
+            "ModelAttrIndex": 0, "OverlayMode": 0, "RequiresRawData": false,
+            "DataRepState": state, "Class_Version": version
+        ]) { _, value in value }
+        return ["Key": type, "Value": value]
+    }
+
+    private static func rowSelection(_ rows: some Collection<Int>, all: Bool = false) -> [String: Any] {
+        var masks: [Int: UInt64] = [:]
+        if !all {
+            for row in rows { masks[row / 64, default: 0] |= UInt64(1) << (row % 64) }
+        }
+        let blocks = masks.keys.sorted().flatMap { word -> [UInt8] in
+            let start = UInt64(word * 64 + 1).littleEndian
+            let mask = masks[word]!.littleEndian
+            return withUnsafeBytes(of: start) { Array($0) } + withUnsafeBytes(of: mask) { Array($0) }
+        }
+        return ["ClassId": 433, "UseAllRows": all || rows.isEmpty, "RowCt": rows.count, "Rows": [],
+                "BlockSize": masks.count, "Blocks": blocks, "Class_Version": [2]]
+    }
+}

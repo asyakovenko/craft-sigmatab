@@ -174,9 +174,13 @@ final class NativeWorkflowTests: XCTestCase {
         let histogram = try XCTUnwrap(mpx.runs.first?.minitabGraphs?.first?.histograms?.first)
         XCTAssertEqual(histogram.panels.first?.bins, plots.samples.first?.bins)
         XCTAssertEqual(histogram.xAxis, plots.samples.first?.label)
+        let boxplot = try XCTUnwrap(mpx.runs.first?.minitabGraphs?.flatMap { $0.boxplots ?? [] }.first)
+        XCTAssertEqual(boxplot.panels.first?.groups.first?.summary, plots.samples.first?.box)
         let figures = native.members.filter { $0.key.hasSuffix("/figure.json") }
-        XCTAssertEqual(figures.count, 1)
-        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(figures.values.first)) as? [String: Any])
+        XCTAssertEqual(figures.count, 2)
+        let payload = try XCTUnwrap(figures.values.compactMap {
+            try JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }.first { ($0["Figure"] as? [String: Any])?["ClassId"] as? Int == 239 })
         let figure = try XCTUnwrap(payload["Figure"] as? [String: Any])
         let model = try XCTUnwrap((figure["GraphModels"] as? [[String: Any]])?.first)
         let x = try XCTUnwrap(model["XCol"] as? [String: Any])
@@ -204,6 +208,13 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(groups.samples.first?.mean), 80.3, accuracy: 1e-10)
         XCTAssertEqual(try XCTUnwrap(groups.samples.last?.mean), 59.3, accuracy: 1e-10)
         XCTAssertNil(groups.reference)
+        try MinitabProjectWriting.encode(SigmaProject(workbook: independent.workbook, runs: independent.reports)).write(to: file)
+        let independentBoxplot = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?
+            .minitabGraphs?.flatMap { $0.boxplots ?? [] }.first)
+        let archivedGroups = try XCTUnwrap(independentBoxplot.panels.first?.groups)
+        XCTAssertEqual(archivedGroups.map(\.label), groups.samples.map(\.label))
+        XCTAssertEqual(archivedGroups.map(\.count), groups.samples.map { $0.values.count })
+        XCTAssertEqual(archivedGroups.map { $0.summary?.median }, groups.samples.map { $0.box?.median })
         let notSupported = try SessionCommands.execute("TWOT C1 C2;\nGHISTOGRAM.", workbook: hospital, sheetID: hospital.sheets[0].id)
         XCTAssertNotNil(notSupported.issue)
 
@@ -219,6 +230,26 @@ final class NativeWorkflowTests: XCTestCase {
                                                   workbook: energy, sheetID: energy.sheets[0].id)
         XCTAssertNil(summary.issue)
         XCTAssertNil(summary.reports.first?.tTestPlots)
+    }
+
+    func testTTestBoxplotPreservesOutliersAcrossRowSelectionBlocks() throws {
+        var values = Array(repeating: 10.0, count: 70)
+        values[63] = 100
+        values[64] = -80
+        values[69] = 100
+        let column = Column(id: "C1", name: "Sample", kind: .numeric, values: values.map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "Boxplot", rowCount: values.count, columns: [column])
+        let workbook = Workbook(name: "Boxplot", sheets: [sheet])
+        let run = try SessionCommands.execute("ONET C1;\nGBOXPLOT.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(run.issue)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: run.workbook, runs: run.reports)).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let box = try XCTUnwrap(reopened.runs.first?.minitabGraphs?.first?.boxplots?.first?.panels.first?.groups.first?.summary)
+        XCTAssertEqual(box.outliers, [100, -80, 100])
+        XCTAssertEqual(box.median, 10)
+        XCTAssertEqual(reopened.workbook.sheets.first?.columns.first?.numbers, values.map(Optional.some))
     }
 
     @MainActor

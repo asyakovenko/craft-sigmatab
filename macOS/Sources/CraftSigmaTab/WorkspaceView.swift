@@ -715,9 +715,15 @@ private struct ResultView: View {
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first
                     let visibleGraphs = graphs.indices.filter { index in
+                        let graph = graphs[index]
+                        if let plots = run.tTestPlots, plots.kinds.contains(.boxplot),
+                           graph.title == TTestPlots.Kind.boxplot.title, graph.boxplots?.count == 1,
+                           graph.boxplots?.first?.panels.first?.groups.map(\.label) == plots.samples.map(\.label) {
+                            return false
+                        }
                         guard let sample, let bins = sample.bins,
-                              graphs[index].title == TTestPlots.Kind.histogram.title + " · " + sample.label,
-                              let histograms = graphs[index].histograms,
+                              graph.title == TTestPlots.Kind.histogram.title + " · " + sample.label,
+                              let histograms = graph.histograms,
                               histograms.count == 1, let histogram = histograms.first else { return true }
                         // The t-test view already shows the same histogram with its statistical annotations.
                         return histogram.xAxis != sample.label || histogram.panels.count != 1
