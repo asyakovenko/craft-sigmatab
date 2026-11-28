@@ -6,7 +6,7 @@ enum MinitabHistogramWriting {
         let graph: [String: Any]
         let figurePath: String
         let figure: [String: Any]
-        let command: [String: Any]
+        let commandLinks: [String]
     }
 
     static func frequency(bins: [HistogramBin], title: String, xAxis: String, base: String, index: Int,
@@ -139,7 +139,7 @@ enum MinitabHistogramWriting {
             "SaveAsVersion": 20200604.0, "OSVersion_DEP": 0, "CodePage_DEP": 0
         ]
         return Documents(graphPath: graphPath, graph: graph, figurePath: figurePath,
-                         figure: ["Figure": figure], command: ["Cmnds": archivedSource == nil ? [] : [commandLink]])
+                         figure: ["Figure": figure], commandLinks: archivedSource == nil ? [] : [commandLink])
     }
 
     private static func element(_ classID: Int, type: Int = 0) -> [String: Any] {

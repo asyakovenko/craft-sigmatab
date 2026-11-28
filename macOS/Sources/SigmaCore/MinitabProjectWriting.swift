@@ -95,6 +95,9 @@ public enum MinitabProjectWriting {
                 guard map.isValid else { throw WorkbookReading.archiveError }
                 return heatmapNode(map, title: graph.title)
             }
+            let tTestHistogram = run.tTestPlots?.samples.first.flatMap { sample in
+                sample.bins.map { (sample: sample, bins: $0) }
+            }
             guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty else { continue }
             for table in tables {
                 try table.validate()
@@ -114,7 +117,7 @@ public enum MinitabProjectWriting {
             }
             let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
             var record = run
-            var commandDocument: [String: Any] = ["Cmnds": []]
+            var histogramDocuments: [MinitabHistogramWriting.Documents] = []
             if !run.histogram.isEmpty {
                 let input = run.inputs.first ?? "Значение"
                 let sheet = sheets.first { identifiers[$0.id] == source }
@@ -133,21 +136,30 @@ public enum MinitabProjectWriting {
                 } else {
                     observations = nil
                 }
-                let native = try MinitabHistogramWriting.frequency(
+                histogramDocuments.append(try MinitabHistogramWriting.frequency(
                     bins: run.histogram, title: title, xAxis: input, base: base, index: index,
                     worksheetID: source, worksheetName: sheet?.name ?? run.worksheet, archivedSource: observations
-                )
+                ))
+            }
+            if let (sample, bins) = tTestHistogram {
+                let snapshot = Column(id: "C1", name: sample.label, kind: .numeric, values: sample.values.map(Cell.number))
+                histogramDocuments.append(try MinitabHistogramWriting.frequency(
+                    bins: bins, title: TTestPlots.Kind.histogram.title + " · " + sample.label, xAxis: sample.label,
+                    base: base, index: index + histogramDocuments.count, worksheetID: source,
+                    worksheetName: run.worksheet, archivedSource: snapshot
+                ))
+            }
+            for (offset, native) in histogramDocuments.enumerated() {
                 documents.append((native.graphPath + ".json", native.graph))
                 documents.append((native.figurePath + ".json", native.figure))
-                graphNodes.append(histogramNode(path: native.graphPath, index: index))
-                commandDocument = native.command
+                graphNodes.append(histogramNode(path: native.graphPath, index: index + offset))
             }
             var seenDependencies = Set<String>()
             let dependencies = (record.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
                 .filter { seenDependencies.insert($0).inserted }
             commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
-            documents.append((command + ".json", commandDocument))
+            documents.append((command + ".json", ["Cmnds": histogramDocuments.flatMap(\.commandLinks)]))
             let output = try outputGroup(tables, graphNodes: graphNodes)
             if graphNodes.isEmpty {
                 documents.append((group + ".json", output))

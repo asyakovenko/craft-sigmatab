@@ -713,7 +713,17 @@ private struct ResultView: View {
                     GeneralizedBatchResultView(report: batch, store: outdated ? nil : storePrediction)
                 }
                 if let graphs = run.minitabGraphs {
-                    ForEach(graphs.indices, id: \.self) { index in
+                    let sample = run.tTestPlots?.samples.first
+                    let visibleGraphs = graphs.indices.filter { index in
+                        guard let sample, let bins = sample.bins,
+                              graphs[index].title == TTestPlots.Kind.histogram.title + " · " + sample.label,
+                              let histograms = graphs[index].histograms,
+                              histograms.count == 1, let histogram = histograms.first else { return true }
+                        // The t-test view already shows the same histogram with its statistical annotations.
+                        return histogram.xAxis != sample.label || histogram.panels.count != 1
+                            || histogram.panels.first?.bins != bins
+                    }
+                    ForEach(visibleGraphs, id: \.self) { index in
                         MinitabImportedGraphView(graph: graphs[index], showTitle: graphs[index].title != run.title)
                     }
                 }
