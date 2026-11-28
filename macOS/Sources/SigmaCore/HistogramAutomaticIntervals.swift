@@ -37,14 +37,42 @@ enum HistogramAutomaticIntervals {
         }
         var count = axis.count
         var first = mirrored ? -(axis.first + Double(count - 1) * axis.width) : axis.first
-        let lowerObservation = minimum / scale
-        let upperObservation = maximum / scale
-        while count > 1, lowerObservation >= first + 0.5 * axis.width {
+        // The scale routine restores observation units before testing the extreme midpoints.
+        let magnitude = max(abs(minimum), abs(maximum))
+        let nearer = min(abs(minimum), abs(maximum))
+        let origin = nearer <= magnitude / 1e30 ? magnitude : nearer
+        let normalization = origin > 1e-30 ? Int(floor(log10(origin))) : 0
+        let normalizedScale = pow(10.0, Double(exponent - normalization))
+        let restore = pow(10.0, Double(normalization))
+        let normalizedFirst = axis.first * normalizedScale
+        let normalizedWidth = axis.width * normalizedScale
+        let normalizedLast = normalizedFirst + Double(count - 1) * normalizedWidth
+        let width = simplifiedTick(normalizedWidth * restore)
+        var lowerCenter = simplifiedTick((mirrored ? -normalizedLast : normalizedFirst) * restore)
+        var upperCenter = simplifiedTick((mirrored ? -normalizedFirst : normalizedLast) * restore)
+        while count > 1, minimum >= lowerCenter + 0.5 * width {
+            lowerCenter += width
             first += axis.width
             count -= 1
         }
-        while count > 1, upperObservation < first + (Double(count) - 1.5) * axis.width { count -= 1 }
+        while count > 1, maximum < upperCenter - 0.5 * width {
+            upperCenter -= width
+            count -= 1
+        }
         return boundaries(count: count, first: first, width: axis.width, exponent: exponent, covering: range)
+    }
+
+    static func matchesBoundary(_ value: Double, _ boundary: Double) -> Bool {
+        abs(value - boundary) <= max(abs(value), abs(boundary)) * 1e-12 + 1e-30
+    }
+
+    private static func simplifiedTick(_ tick: Double) -> Double {
+        let length = String(tick).count
+        guard length >= 15 else { return tick }
+        for adjacent in [tick.nextUp, tick.nextDown] where String(adjacent).count + 10 < length {
+            return adjacent
+        }
+        return tick
     }
 
     private static func measurementPrecision(_ values: [Double], magnitude: Double) -> (exponent: Int, scale: Double)? {
@@ -74,7 +102,9 @@ enum HistogramAutomaticIntervals {
             let units = Double(start + index * step) * 5
             return exponent >= 2 ? units * decimal : units / decimal
         }
-        guard boundaries.allSatisfy(\.isFinite), boundaries[0] <= range.lowerBound, boundaries[count] >= range.upperBound,
+        guard boundaries.allSatisfy(\.isFinite),
+              boundaries[0] <= range.lowerBound || matchesBoundary(boundaries[0], range.lowerBound),
+              boundaries[count] >= range.upperBound || matchesBoundary(boundaries[count], range.upperBound),
               zip(boundaries, boundaries.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
         return boundaries
     }

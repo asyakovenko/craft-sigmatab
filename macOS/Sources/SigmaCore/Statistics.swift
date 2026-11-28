@@ -254,13 +254,17 @@ public enum Statistics {
               (high - low).isFinite, zip(cutpoints, cutpoints.dropFirst()).allSatisfy({ $0 < $1 }) else {
             throw SigmaError.invalid("Укажите от 2 до 1001 конечной границы интервалов в возрастающем порядке.")
         }
-        guard !values.isEmpty, values.allSatisfy({ low <= $0 && $0 <= high }) else {
+        let matchesBoundary = HistogramAutomaticIntervals.matchesBoundary
+        guard !values.isEmpty, values.allSatisfy({
+            ($0 >= low || matchesBoundary($0, low)) && ($0 <= high || matchesBoundary($0, high))
+        }) else {
             throw SigmaError.invalid("Границы интервалов должны охватывать все числовые наблюдения.")
         }
-        return histogramBins(values, edges: cutpoints)
+        return histogramBins(values, edges: cutpoints, matchingBoundary: matchesBoundary)
     }
 
-    private static func histogramBins(_ values: [Double], edges: [Double]) -> [HistogramBin] {
+    private static func histogramBins(_ values: [Double], edges: [Double],
+                                      matchingBoundary: ((Double, Double) -> Bool)? = nil) -> [HistogramBin] {
         var counts = Array(repeating: 0, count: edges.count - 1)
         for value in values {
             var left = 0
@@ -269,6 +273,10 @@ public enum Statistics {
             while right - left > 1 {
                 let middle = left + (right - left) / 2
                 if value < edges[middle] { right = middle } else { left = middle }
+            }
+            let next = left + 1
+            if next < counts.count, matchingBoundary?(value, edges[next]) == true {
+                left = next
             }
             counts[left] += 1
         }

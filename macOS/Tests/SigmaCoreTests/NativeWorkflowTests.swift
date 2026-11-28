@@ -5,12 +5,17 @@ import ZIPFoundation
 final class NativeWorkflowTests: XCTestCase {
     func testAutomaticHistogramUsesMeasurementPrecisionAndSampleSize() throws {
         // Observed with the automatic midpoint routine in Minitab 22.6.
+        let nearEdge = [0.163, 0.173.nextUp, 0.166, 0.168, 0.173.nextUp, 0.166,
+                        0.170, 0.173.nextUp, 0.172, 0.169, 0.165, 0.164]
+        let beyondEdge = nearEdge.map { $0 > 0.173 ? 0.1730000000000001 : $0 }
         let cases: [([Double], [Double], [Int])] = [
             ([-2, -1, 2], [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5], [1, 1, 0, 0, 1]),
             ([0.12, 0.13, 0.15], [0.115, 0.125, 0.135, 0.145, 0.155], [1, 1, 0, 1]),
             ([100, 300, 450], [50, 150, 250, 350, 450, 550], [1, 0, 1, 0, 1]),
             ([2.5, 2.5, 2.5, 2.5], [2.45, 2.55], [4]),
             ([0], [-0.5, 0.5], [1]),
+            (nearEdge, [0.163, 0.165, 0.167, 0.169, 0.171, 0.173], [2, 3, 1, 2, 4]),
+            (beyondEdge, [0.163, 0.165, 0.167, 0.169, 0.171, 0.173, 0.175], [2, 3, 1, 2, 1, 3]),
             (Array(repeating: [0.0, 0.5, 0.9], count: 4).flatMap { $0 },
              [-0.05, 0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95],
              [4, 0, 0, 0, 0, 4, 0, 0, 0, 4]),
