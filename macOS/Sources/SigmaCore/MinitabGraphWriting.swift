@@ -2,7 +2,7 @@ import Foundation
 
 struct MinitabGraphWriting {
     enum Kind: String {
-        case histogram, boxplot
+        case histogram, boxplot, individual
     }
 
     struct Documents {
@@ -35,7 +35,14 @@ struct MinitabGraphWriting {
             "AnnotationSet": ["ClassId": 0, "ElementCt": 0, "GraphElements": []], "Class_Version": [1, 7, 1]
         ]) { _, value in value }
         let histogram = kind == .histogram
-        let options = histogram ? ["YFREQUENCY"] : ["IQRBOX", "OUTLIER"]
+        let verb: String
+        let options: [String]
+        let keyType: Int
+        switch kind {
+        case .histogram: (verb, options, keyType) = ("HIST", ["YFREQUENCY"], 3)
+        case .boxplot: (verb, options, keyType) = ("BOXPLOT", ["IQRBOX", "OUTLIER"], 17)
+        case .individual: (verb, options, keyType) = ("INDPLOT", ["INDIVIDUAL"], 18)
+        }
         let subcommands: [[String: Any]] = options.enumerated().map { offset, name in
             ["ClassId": 10, "CmndName": name,
              "CompleteCmnd": name + (offset == options.count - 1 ? ".\n" : ";\n"),
@@ -45,7 +52,7 @@ struct MinitabGraphWriting {
         let commandKey: [String: Any] = [
             "ClassId": histogram ? 238 : 202, "CommandType": 0,
             "Frequencies": ["ClassId": 57, "FreqencyCols": [], "VarFreqs": [], "Class_Version": [1, 1]],
-            "MiniCmnd": ["ClassId": 5, "CmndName": histogram ? "HIST" : "BOXPLOT",
+            "MiniCmnd": ["ClassId": 5, "CmndName": verb,
                          "CompleteCmnd": statement + "\n", "ArgPatternName": "", "SubCmnds": subcommands,
                          "MatrixPlot": false, "NumMatrRows": 0, "NumMatrCols": 0,
                          "GraphicsGroups": [Self.graphicsGroup(variables)],
@@ -56,7 +63,7 @@ struct MinitabGraphWriting {
         ]
         let links: [[String: Any]] = attached ? [
             ["KeyType_DEP": 0, "Key": 0, "Value": graphsheetLink],
-            ["KeyType_DEP": histogram ? 3 : 17, "Key": commandKey, "Value": graphsheetLink]
+            ["KeyType_DEP": keyType, "Key": commandKey, "Value": graphsheetLink]
         ] : []
         let commandLinks = attached ? [graphPath + "/CmndsToGraphsheets/1/Key"] : []
         let graph: [String: Any] = [

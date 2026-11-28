@@ -177,7 +177,9 @@ final class NativeWorkflowTests: XCTestCase {
         let boxplot = try XCTUnwrap(mpx.runs.first?.minitabGraphs?.flatMap { $0.boxplots ?? [] }.first)
         XCTAssertEqual(boxplot.panels.first?.groups.first?.summary, plots.samples.first?.box)
         let figures = native.members.filter { $0.key.hasSuffix("/figure.json") }
-        XCTAssertEqual(figures.count, 2)
+        XCTAssertEqual(figures.count, 3)
+        let points = try XCTUnwrap(mpx.runs.first?.minitabGraphs?.flatMap { $0.individualValuePlots ?? [] }.first)
+        XCTAssertEqual(points.panels.first?.groups.first?.values, differences)
         let payload = try XCTUnwrap(figures.values.compactMap {
             try JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }.first { ($0["Figure"] as? [String: Any])?["ClassId"] as? Int == 239 })
@@ -215,6 +217,10 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(archivedGroups.map(\.label), groups.samples.map(\.label))
         XCTAssertEqual(archivedGroups.map(\.count), groups.samples.map { $0.values.count })
         XCTAssertEqual(archivedGroups.map { $0.summary?.median }, groups.samples.map { $0.box?.median })
+        let individual = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?
+            .minitabGraphs?.flatMap { $0.individualValuePlots ?? [] }.first)
+        XCTAssertEqual(individual.panels.first?.groups.map(\.label), groups.samples.map(\.label))
+        XCTAssertEqual(individual.panels.first?.groups.map(\.values), groups.samples.map(\.values))
         let notSupported = try SessionCommands.execute("TWOT C1 C2;\nGHISTOGRAM.", workbook: hospital, sheetID: hospital.sheets[0].id)
         XCTAssertNotNil(notSupported.issue)
 

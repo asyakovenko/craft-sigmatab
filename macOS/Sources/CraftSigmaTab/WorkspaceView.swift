@@ -721,6 +721,14 @@ private struct ResultView: View {
                            graph.boxplots?.first?.panels.first?.groups.map(\.label) == plots.samples.map(\.label) {
                             return false
                         }
+                        if let plots = run.tTestPlots, plots.kinds.contains(.individual),
+                           graph.title == TTestPlots.Kind.individual.title,
+                           let individual = graph.individualValuePlots, individual.count == 1,
+                           let panels = individual.first?.panels, panels.count == 1,
+                           panels[0].groups.map(\.label) == plots.samples.map(\.label),
+                           panels[0].groups.map(\.values) == plots.samples.map(\.values) {
+                            return false
+                        }
                         guard let sample, let bins = sample.bins,
                               graph.title == TTestPlots.Kind.histogram.title + " · " + sample.label,
                               let histograms = graph.histograms,

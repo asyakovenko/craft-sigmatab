@@ -1,6 +1,6 @@
 import Foundation
 
-struct MinitabBoxplotDocument: Decodable {
+struct MinitabCategoryPlotDocument: Decodable {
     private typealias FigureStorage = MinitabHistogramDocument.FigureData
 
     private struct Variable: Decodable {
@@ -25,11 +25,13 @@ struct MinitabBoxplotDocument: Decodable {
         struct Axis: Decodable {
             struct Sheet: Decodable { let Columns: [Variable] }
             let sheet: Sheet?
-            private enum CodingKeys: CodingKey { case Graphsheet }
+            let variable: Variable?
+            private enum CodingKeys: CodingKey { case Graphsheet, WorksheetVar }
 
             init(from decoder: any Decoder) throws {
                 let fields = try decoder.container(keyedBy: CodingKeys.self)
                 sheet = try? fields.decode(Sheet.self, forKey: .Graphsheet)
+                variable = try? fields.decode(Variable.self, forKey: .WorksheetVar)
             }
         }
 
@@ -46,9 +48,12 @@ struct MinitabBoxplotDocument: Decodable {
         let BlockSize: Int
         let Blocks: [UInt8]
 
-        func indices(in count: Int) -> [Int]? {
+        func indices(in count: Int, allowingAllRows: Bool = false) -> [Int]? {
             guard ClassId == 433, RowCt >= 0, RowCt <= count else { return nil }
             if RowCt == 0 { return [] }
+            if allowingAllRows && UseAllRows {
+                return RowCt == count && BlockSize == 0 && Blocks.isEmpty ? Array(0..<count) : nil
+            }
             guard !UseAllRows, BlockSize > 0, BlockSize <= (count + 63) / 64,
                   Blocks.count == BlockSize * 16 else { return nil }
             func word(at offset: Int) -> UInt64 {
@@ -89,16 +94,17 @@ struct MinitabBoxplotDocument: Decodable {
         let WhiskerYMin: [Double]?
         let WhiskerYMax: [Double]?
         let OutlierRows: RowSelection?
+        let IndividualRows: RowSelection?
 
-        func appendLeaves(path: [String], depth: Int, to result: inout [(label: String, node: Node)]) -> Bool {
-            guard ClassId == 201, depth < 12, result.count < 2_048 else { return false }
+        func appendLeaves(classID: Int, path: [String], depth: Int, to result: inout [(label: String, node: Node)]) -> Bool {
+            guard ClassId == classID, depth < 12, result.count < 2_048 else { return false }
             let next = path + (TickLabel.flatMap { $0.isEmpty ? nil : [$0] } ?? [])
             if Leaf {
                 result.append((next.joined(separator: " · "), self))
                 return true
             }
             return SubCategories?.allSatisfy {
-                $0.Value.appendLeaves(path: next, depth: depth + 1, to: &result)
+                $0.Value.appendLeaves(classID: classID, path: next, depth: depth + 1, to: &result)
             } ?? false
         }
     }
@@ -154,33 +160,76 @@ struct MinitabBoxplotDocument: Decodable {
               figure.GraphModels.allSatisfy({ $0.ClassId == 204 }),
               figure.ScaleStates?.map(\.CalcScaleType) == [7, 2],
               figure.DataRepList.count == 1, let model = figure.DataRepList.first, model.GraphType == 17,
-              model.DataReps.first(where: { $0.Key == 7 })?.Value.DataRepState?.Hinge?.Value == 0 else { return nil }
+              model.DataReps.first(where: { $0.Key == 7 })?.Value.DataRepState?.Hinge?.Value == 0,
+              let categories = categoryPanels(classID: 201) else { return nil }
+        let panels = categories.compactMap { panel -> MinitabProjectGraph.Boxplot.Panel? in
+            let groups = panel.leaves.compactMap { label, node in group(label: label, node: node, path: path) }
+            return groups.count == panel.leaves.count ? .init(label: panel.label, groups: groups) : nil
+        }
+        guard panels.count == categories.count else { return nil }
+        let plot = MinitabProjectGraph.Boxplot(
+            categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
+            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels
+        )
+        return plot.isValid ? plot : nil
+    }
+
+    func individualValuePlot(path: String) -> MinitabProjectGraph.IndividualValuePlot? {
+        let figure = Figure
+        guard figure.ClassId == 248, (1...32).contains(figure.Panels.count), (1...64).contains(figure.GraphModels.count),
+              figure.GraphModels.allSatisfy({ $0.ClassId == 249 }), figure.ScaleStates?.map(\.CalcScaleType) == [7, 2],
+              figure.DataRepList.count == 1, let model = figure.DataRepList.first, model.GraphType == 18,
+              model.DataReps.contains(where: { $0.Key == 36 }), let categories = categoryPanels(classID: 246) else { return nil }
+        var remaining = WorkbookReading.maxCells
+        var panels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
+        for panel in categories {
+            var groups: [MinitabProjectGraph.IndividualValuePlot.Group] = []
+            for (label, node) in panel.leaves {
+                guard let selection = node.IndividualRows, (0...remaining).contains(selection.RowCt),
+                      selection.RowCt == node.NonMissingSampleSizeAtNode else { return nil }
+                if selection.RowCt == 0 {
+                    groups.append(.init(label: label, values: []))
+                    continue
+                }
+                guard let assignments = node.PanelModels, assignments.count == 1, let assignment = assignments.first,
+                      let column = values(panel: assignment.PanelIndex, model: assignment.ModelIndex, path: path,
+                                          allowingUnmodified: true),
+                      let rows = selection.indices(in: column.count, allowingAllRows: true) else { return nil }
+                let observations = rows.map { column[$0] }
+                guard observations.allSatisfy({ $0 != WorkbookReading.minitabMissingNumber }) else { return nil }
+                remaining -= observations.count
+                groups.append(.init(label: label, values: observations))
+            }
+            panels.append(.init(label: panel.label, groups: groups))
+        }
+        let plot = MinitabProjectGraph.IndividualValuePlot(
+            categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
+            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels
+        )
+        return plot.isValid ? plot : nil
+    }
+
+    private func categoryPanels(classID: Int) -> [(index: Int, label: String, leaves: [(label: String, node: Node)])]? {
+        let figure = Figure
         let trees = figure.PanelCategoryTrees?.map(\.Value) ?? [figure.OverallCategoryTree].compactMap { $0 }
         guard trees.count == figure.Panels.count else { return nil }
-        var panels: [(index: Int, panel: MinitabProjectGraph.Boxplot.Panel)] = []
+        var panels: [(index: Int, label: String, leaves: [(label: String, node: Node)])] = []
         for tree in trees {
             var leaves: [(label: String, node: Node)] = []
             if tree.Leaf {
-                guard tree.appendLeaves(path: [], depth: 0, to: &leaves) else { return nil }
+                guard tree.appendLeaves(classID: classID, path: [], depth: 0, to: &leaves) else { return nil }
             } else {
-                guard tree.ClassId == 201, tree.SubCategories?.allSatisfy({
-                    $0.Value.appendLeaves(path: [], depth: 1, to: &leaves)
+                guard tree.ClassId == classID, tree.SubCategories?.allSatisfy({
+                    $0.Value.appendLeaves(classID: classID, path: [], depth: 1, to: &leaves)
                 }) == true else { return nil }
             }
             let panelIndices = Set(leaves.flatMap { ($0.node.PanelModels ?? []).map(\.PanelIndex) })
             guard let index = panelIndices.first ?? (trees.count == 1 ? 0 : nil),
                   panelIndices.count <= 1, figure.Panels.indices.contains(index),
                   !panels.contains(where: { $0.index == index }) else { return nil }
-            let groups = leaves.compactMap { label, node in group(label: label, node: node, path: path) }
-            guard groups.count == leaves.count else { return nil }
-            panels.append((index, .init(label: figure.Panels[index].PanelLabel?.PanelLabel ?? "", groups: groups)))
+            panels.append((index, figure.Panels[index].PanelLabel?.PanelLabel ?? "", leaves))
         }
-        let plot = MinitabProjectGraph.Boxplot(
-            categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
-            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "",
-            panels: panels.sorted { $0.index < $1.index }.map(\.panel)
-        )
-        return plot.isValid ? plot : nil
+        return panels.sorted { $0.index < $1.index }
     }
 
     private func group(label: String, node: Node, path: String) -> MinitabProjectGraph.Boxplot.Group? {
@@ -208,12 +257,14 @@ struct MinitabBoxplotDocument: Decodable {
         return box.isValid ? .init(label: label, count: count, summary: box) : nil
     }
 
-    private func values(panel: Int, model index: Int, path: String) -> [Double]? {
+    private func values(panel: Int, model index: Int, path: String, allowingUnmodified: Bool = false) -> [Double]? {
         let models = Figure.GraphModels
         let root = "/" + path + "/Figure/GraphModels/"
         guard Figure.Panels.indices.contains(panel), let modelLinks = Figure.Panels[panel].GraphModels,
-              modelLinks.indices.contains(index), models.indices.contains(modelLinks[index]),
-              let body = models[modelLinks[index]].NewModifiedYCol?.WorksheetVarBody else { return nil }
+              modelLinks.indices.contains(index), models.indices.contains(modelLinks[index]) else { return nil }
+        let model = models[modelLinks[index]]
+        guard let body = model.NewModifiedYCol?.WorksheetVarBody
+            ?? (allowingUnmodified ? model.YCol?.variable?.WorksheetVarBody : nil) else { return nil }
         switch body {
         case .embedded(let column): return column.VarData.VarDataBody.NumericData
         case .reference(let reference):

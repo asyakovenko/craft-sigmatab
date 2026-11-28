@@ -31,17 +31,57 @@ struct MinitabImportedGraphView: View {
             .frame(minHeight: 240)
         } else if let heatmap = graph.heatmap {
             heatmapChart(heatmap)
-        } else if graph.histograms != nil || graph.boxplots != nil {
+        } else if graph.histograms != nil || graph.boxplots != nil || graph.individualValuePlots != nil {
             if let histograms = graph.histograms {
                 ForEach(histograms.indices, id: \.self) { index in histogramCharts(histograms[index]) }
             }
             if let boxplots = graph.boxplots {
                 ForEach(boxplots.indices, id: \.self) { index in boxplotCharts(boxplots[index]) }
             }
+            if let plots = graph.individualValuePlots {
+                ForEach(plots.indices, id: \.self) { index in individualCharts(plots[index]) }
+            }
         } else {
             Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot) -> some View {
+        ForEach(plot.panels.indices, id: \.self) { index in
+            let panel = plot.panels[index]
+            if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
+            let minimum = panel.groups.compactMap { $0.values.min() }.min() ?? 0
+            let maximum = panel.groups.compactMap { $0.values.max() }.max() ?? 1
+            let padding = max((maximum - minimum) * 0.04, max(minimum.ulp, maximum.ulp) * 4)
+            let low = minimum - padding
+            let high = maximum + padding
+            let scale = (high - low).isFinite ? low...high : minimum...maximum
+            Chart {
+                ForEach(panel.groups.indices, id: \.self) { index in
+                    PointMark(x: .value("Выборка", Double(index)), y: .value("Значение", minimum))
+                        .opacity(0)
+                        .accessibilityLabel(panel.groups[index].label)
+                        .accessibilityValue("\(panel.groups[index].values.count) наблюдений")
+                }
+            }
+            .chartXScale(domain: -0.5...(Double(panel.groups.count) - 0.5))
+            .chartYScale(domain: scale)
+            .chartXAxis {
+                AxisMarks(values: panel.groups.indices.map(Double.init)) { value in
+                    if let position = value.as(Double.self), let index = Int(exactly: position), panel.groups.indices.contains(index) {
+                        AxisValueLabel { Text(panel.groups[index].label) }
+                    }
+                }
+            }
+            .chartXAxisLabel(plot.categoryAxis)
+            .chartYAxisLabel(plot.valueAxis)
+            .chartOverlay {
+                ComparisonPlotPoints(groups: panel.groups.map(\.values), scale: scale, accent: .accentColor,
+                                     spread: true, proxy: $0)
+            }
+            .frame(minHeight: 240)
         }
     }
 

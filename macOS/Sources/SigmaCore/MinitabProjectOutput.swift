@@ -20,11 +20,48 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var heatmap: Heatmap? = nil
     public internal(set) var histograms: [Histogram]? = nil
     public internal(set) var boxplots: [Boxplot]? = nil
+    public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
 
     var isValid: Bool {
         bars?.isValid != false && heatmap?.isValid != false
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
+            && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
+    }
+
+    public struct IndividualValuePlot: Codable, Equatable, Sendable {
+        public struct Group: Codable, Equatable, Sendable {
+            public let label: String
+            public let values: [Double]
+        }
+
+        public struct Panel: Codable, Equatable, Sendable {
+            public let label: String
+            public let groups: [Group]
+        }
+
+        public let categoryAxis: String
+        public let valueAxis: String
+        public let panels: [Panel]
+
+        var isValid: Bool {
+            guard (1...32).contains(panels.count) else { return false }
+            var total = 0
+            for panel in panels {
+                guard (1...2_048).contains(panel.groups.count) else { return false }
+                var minimum = Double.infinity
+                var maximum = -Double.infinity
+                for group in panel.groups {
+                    guard group.values.count <= WorkbookReading.maxCells - total,
+                          group.values.allSatisfy(\.isFinite) else { return false }
+                    total += group.values.count
+                    minimum = min(minimum, group.values.min() ?? .infinity)
+                    maximum = max(maximum, group.values.max() ?? -.infinity)
+                }
+                guard (maximum - minimum).isFinite else { return false }
+            }
+            return total > 0
+        }
     }
 
     public struct Boxplot: Codable, Equatable, Sendable {
@@ -477,9 +514,15 @@ struct MinitabProjectOutput: Decodable {
             if let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram {
                 if plot.histograms == nil { plot.histograms = [] }
                 plot.histograms?.append(histogram)
-            } else if let boxplot = (try? decoder.decode(MinitabBoxplotDocument.self, from: figure))?.boxplot(path: String(file.dropLast(5))) {
-                if plot.boxplots == nil { plot.boxplots = [] }
-                plot.boxplots?.append(boxplot)
+            } else if let category = try? decoder.decode(MinitabCategoryPlotDocument.self, from: figure) {
+                let path = String(file.dropLast(5))
+                if let boxplot = category.boxplot(path: path) {
+                    if plot.boxplots == nil { plot.boxplots = [] }
+                    plot.boxplots?.append(boxplot)
+                } else if let individual = category.individualValuePlot(path: path) {
+                    if plot.individualValuePlots == nil { plot.individualValuePlots = [] }
+                    plot.individualValuePlots?.append(individual)
+                }
             }
         }
         return plot

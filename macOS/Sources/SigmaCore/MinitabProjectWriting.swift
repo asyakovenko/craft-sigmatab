@@ -149,11 +149,14 @@ public enum MinitabProjectWriting {
                     worksheetName: run.worksheet, archivedSource: snapshot
                 ))
             }
-            if let plots = run.tTestPlots, plots.kinds.contains(.boxplot) {
-                graphDocuments.append(try MinitabBoxplotWriting.document(
-                    samples: plots.samples, base: base, index: index + graphDocuments.count,
-                    worksheetID: source, worksheetName: run.worksheet
-                ))
+            if let plots = run.tTestPlots {
+                for (plotKind, archiveKind) in [(TTestPlots.Kind.individual, MinitabGraphWriting.Kind.individual), (.boxplot, .boxplot)]
+                    where plots.kinds.contains(plotKind) {
+                    graphDocuments.append(try MinitabCategoryPlotWriting.document(
+                        kind: archiveKind, samples: plots.samples, base: base, index: index + graphDocuments.count,
+                        worksheetID: source, worksheetName: run.worksheet
+                    ))
+                }
             }
             for (offset, native) in graphDocuments.enumerated() {
                 documents.append((native.graphPath + ".json", native.graph))

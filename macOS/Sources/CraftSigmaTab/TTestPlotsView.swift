@@ -82,35 +82,8 @@ struct TTestPlotsView: View {
             }
         }
         .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let anchor = proxy.plotFrame {
-                    let frame = geometry[anchor]
-                    let centers = plots.samples.indices.map { proxy.position(forX: Double($0)) ?? 0 }
-                    let top = proxy.position(forY: scale.upperBound) ?? 0
-                    let bottom = proxy.position(forY: scale.lowerBound) ?? frame.height
-                    Canvas { context, size in
-                        for index in plots.samples.indices {
-                            let sample = plots.samples[index]
-                            let values = kind == .individual ? sample.values : sample.box?.outliers ?? []
-                            var marks = Path()
-                            let radius = values.count > 500 ? 1.0 : 2.4
-                            let width = min(size.width / CGFloat(plots.samples.count) * 0.13, 24)
-                            for (row, value) in values.enumerated() {
-                                let jitter = kind == .individual ? (Double((row * 37) % 31) / 15 - 1) * width : 0
-                                let x = centers[index] + jitter
-                                let fraction = (value - scale.lowerBound) / (scale.upperBound - scale.lowerBound)
-                                let y = bottom + (top - bottom) * fraction
-                                marks.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
-                            }
-                            context.fill(marks, with: .color(accent.opacity(0.65)))
-                        }
-                    }
-                    .frame(width: frame.width, height: frame.height)
-                    .position(x: frame.midX, y: frame.midY)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                }
-            }
+            ComparisonPlotPoints(groups: plots.samples.map { kind == .individual ? $0.values : $0.box?.outliers ?? [] },
+                                 scale: scale, accent: accent, spread: kind == .individual, proxy: proxy)
         }
         .accessibilityLabel(kind.title)
     }
@@ -175,5 +148,45 @@ struct BoxPlotMarks: ChartContent {
         RuleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14), y: .value("Медиана", summary.median))
             .foregroundStyle(accent)
             .lineStyle(StrokeStyle(lineWidth: 2))
+    }
+}
+
+struct ComparisonPlotPoints: View {
+    let groups: [[Double]]
+    let scale: ClosedRange<Double>
+    let accent: Color
+    let spread: Bool
+    let proxy: ChartProxy
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let anchor = proxy.plotFrame {
+                let frame = geometry[anchor]
+                let centers = groups.indices.map { proxy.position(forX: Double($0)) ?? 0 }
+                let top = proxy.position(forY: scale.upperBound) ?? 0
+                let bottom = proxy.position(forY: scale.lowerBound) ?? frame.height
+                Canvas { context, size in
+                    for (index, values) in groups.enumerated() {
+                        var marks = Path()
+                        let radius = values.count > 500 ? 1.0 : 2.4
+                        let width = min(size.width / CGFloat(groups.count) * 0.13, 24)
+                        let span = scale.upperBound - scale.lowerBound
+                        for (row, value) in values.enumerated() {
+                            let jitter = spread ? (Double((row * 37) % 31) / 15 - 1) * width : 0
+                            let x = centers[index] + jitter
+                            let fraction = span > 0 ? (value - scale.lowerBound) / span : 0.5
+                            let y = bottom + (top - bottom) * fraction
+                            marks.addEllipse(in: CGRect(x: x - radius, y: y - radius,
+                                                        width: radius * 2, height: radius * 2))
+                        }
+                        context.fill(marks, with: .color(accent.opacity(0.65)))
+                    }
+                }
+                .frame(width: frame.width, height: frame.height)
+                .position(x: frame.midX, y: frame.midY)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }
