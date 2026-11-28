@@ -8,10 +8,23 @@ enum HistogramAutomaticIntervals {
     private static let digitCosts: [Double] = [1, 7, 5, 7, 5, 2, 5, 7, 5, 7]
 
     static func cutpoints(for values: [Double]) -> [Double]? {
-        guard values.count > 10, let minimum = values.min(), let maximum = values.max() else { return nil }
-        let minBins = Int((pow(16 * Double(values.count), 1.0 / 3) + 0.5).rounded())
-        let maxBins = min(values.count, minBins + Int((0.5 * Double(minBins)).rounded()))
-        guard let (exponent, scale) = decimalScale(minimumWidth: (maximum - minimum) / Double(maxBins)) else {
+        guard let minimum = values.min(), let maximum = values.max(), (maximum - minimum).isFinite,
+              let precision = measurementPrecision(values, magnitude: max(abs(minimum), abs(maximum))) else {
+            return nil
+        }
+        let range = minimum...maximum
+        let span = maximum - minimum
+        let seedCount = (span / precision.scale + 1).rounded()
+        // Short decimal grids keep one midpoint at each observed measurement increment.
+        if seedCount <= 10 {
+            return boundaries(count: Int(seedCount), first: (minimum / precision.scale).rounded(), width: 1,
+                              exponent: precision.exponent, covering: range)
+        }
+
+        let target = Int((pow(16 * Double(values.count), 1.0 / 3) + 0.5).rounded())
+        let maxBins = Int(min(seedCount, Double(target + Int((0.5 * Double(target)).rounded()))))
+        let minBins = min(target, maxBins)
+        guard let (exponent, scale) = decimalScale(minimumWidth: span / Double(maxBins)) else {
             return nil
         }
         let mirrored = abs(minimum) > abs(maximum)
@@ -31,16 +44,37 @@ enum HistogramAutomaticIntervals {
             count -= 1
         }
         while count > 1, upperObservation < first + (Double(count) - 1.5) * axis.width { count -= 1 }
+        return boundaries(count: count, first: first, width: axis.width, exponent: exponent, covering: range)
+    }
 
+    private static func measurementPrecision(_ values: [Double], magnitude: Double) -> (exponent: Int, scale: Double)? {
+        guard magnitude > 0 else { return (0, 1) }
+        var exponent = min(290, Int(log10(magnitude)) + 1)
+        var scale = pow(10.0, Double(exponent))
+        let absoluteTolerance = magnitude * 5e-14
+        for value in values {
+            let tolerance = max(absoluteTolerance, abs(value) * 1e-12)
+            while abs(value - (value / scale).rounded() * scale) > tolerance {
+                guard exponent > -298 else { return nil }
+                exponent -= 1
+                scale = pow(10.0, Double(exponent))
+            }
+        }
+        return (exponent, scale)
+    }
+
+    private static func boundaries(count: Int, first: Double, width: Double, exponent: Int,
+                                   covering range: ClosedRange<Double>) -> [Double]? {
+        guard count <= 1_000, abs(first) <= 1e13 else { return nil }
         // Integer units of 1/20 keep decimal cutpoints on the same grid as the midpoints.
-        let step = Int((axis.width * 20).rounded())
+        let step = Int((width * 20).rounded())
         let start = Int((first * 20).rounded()) - step / 2
         let decimal = pow(10.0, Double(abs(exponent - 2)))
         let boundaries = (0...count).map { index in
             let units = Double(start + index * step) * 5
             return exponent >= 2 ? units * decimal : units / decimal
         }
-        guard boundaries.allSatisfy(\.isFinite), boundaries[0] <= minimum, boundaries[count] >= maximum,
+        guard boundaries.allSatisfy(\.isFinite), boundaries[0] <= range.lowerBound, boundaries[count] >= range.upperBound,
               zip(boundaries, boundaries.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
         return boundaries
     }

@@ -3,6 +3,33 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testAutomaticHistogramUsesMeasurementPrecisionAndSampleSize() throws {
+        // Observed with the automatic midpoint routine in Minitab 22.6.
+        let cases: [([Double], [Double], [Int])] = [
+            ([-2, -1, 2], [-2.5, -1.5, -0.5, 0.5, 1.5, 2.5], [1, 1, 0, 0, 1]),
+            ([0.12, 0.13, 0.15], [0.115, 0.125, 0.135, 0.145, 0.155], [1, 1, 0, 1]),
+            ([100, 300, 450], [50, 150, 250, 350, 450, 550], [1, 0, 1, 0, 1]),
+            ([2.5, 2.5, 2.5, 2.5], [2.45, 2.55], [4]),
+            ([0], [-0.5, 0.5], [1]),
+            (Array(repeating: [0.0, 0.5, 0.9], count: 4).flatMap { $0 },
+             [-0.05, 0.05, 0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95],
+             [4, 0, 0, 0, 0, 4, 0, 0, 0, 4]),
+            (Array(repeating: [0.0, 0.5, 1.0], count: 4).flatMap { $0 },
+             [-0.1, 0.1, 0.3, 0.5, 0.7, 0.9, 1.1], [4, 0, 0, 4, 0, 4])
+        ]
+        for (values, cutpoints, frequencies) in cases {
+            let column = Column(id: "C1", name: "Samples", kind: .numeric, values: values.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Test", rowCount: values.count, columns: [column])
+            let workbook = Workbook(name: "Histogram", sheets: [sheet])
+            let result = try SessionCommands.execute("HIST C1.", workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let bins = try XCTUnwrap(result.reports.first?.histogram)
+            let first = try XCTUnwrap(bins.first)
+            XCTAssertEqual([first.lower] + bins.map(\.upper), cutpoints, "Sample: \(values)")
+            XCTAssertEqual(bins.map(\.count), frequencies, "Sample: \(values)")
+        }
+    }
+
     func testSessionHistogramReproducesSavedSalesGroupsAndExportsThem() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_MPX_GRAPH_SAMPLES"] else {
             throw XCTSkip("MINITAB_MPX_GRAPH_SAMPLES is not set")
