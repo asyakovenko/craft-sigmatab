@@ -30,6 +30,14 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(saved.count, 4)
         XCTAssertEqual(result.reports.map(\.histogram), saved)
         XCTAssertEqual(result.reports.flatMap(\.histogram).reduce(0) { $0 + $1.count }, 96)
+        let automatic = try SessionCommands.execute("""
+            HIST 'Sales';
+              SEPARATE 'Associate';
+              YFREQUENCY.
+            """, workbook: original.workbook, sheetID: sheet.id)
+        XCTAssertNil(automatic.issue)
+        XCTAssertEqual(automatic.reports.map(\.histogram), saved)
+
         let values = try XCTUnwrap(sheet.columns.first { $0.name == "Sales" })
         let associate = try XCTUnwrap(sheet.columns.first { $0.name == "Associate" })
         let formReports = try HistogramAnalysis.reports(in: sheet, columns: [values], groups: [associate],

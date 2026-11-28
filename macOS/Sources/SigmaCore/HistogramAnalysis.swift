@@ -51,7 +51,7 @@ public enum HistogramAnalysis {
             // With SEPARATE every graph uses the same cutpoints for its response column.
             var edges = cutpoints
             if edges == nil, !groups.isEmpty {
-                let bins = try Statistics.histogram(observations.values.flatMap { $0 })
+                let bins = try automaticHistogram(observations.values.flatMap { $0 })
                 edges = [bins[0].lower] + bins.map(\.upper)
             }
             let order = observations.keys.sorted { first, second in
@@ -75,7 +75,7 @@ public enum HistogramAnalysis {
             for key in order {
                 try cancellation()
                 guard let sample = observations[key] else { continue }
-                let bins = try edges.map { try Statistics.histogram(sample, cutpoints: $0) } ?? Statistics.histogram(sample)
+                let bins = try edges.map { try Statistics.histogram(sample, cutpoints: $0) } ?? automaticHistogram(sample)
                 let labels = zip(groups, key).map { "\($0.name) = \($1.text)" }
                 let title = (["Гистограмма", source.name] + labels).joined(separator: " · ")
                 var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
@@ -88,5 +88,13 @@ public enum HistogramAnalysis {
             }
         }
         return reports
+    }
+
+    private static func automaticHistogram(_ data: [Double?]) throws -> [HistogramBin] {
+        let values = try Statistics.observations(data)
+        if let cutpoints = HistogramAutomaticIntervals.cutpoints(for: values) {
+            return try Statistics.histogram(data, cutpoints: cutpoints)
+        }
+        return try Statistics.histogram(data)
     }
 }
