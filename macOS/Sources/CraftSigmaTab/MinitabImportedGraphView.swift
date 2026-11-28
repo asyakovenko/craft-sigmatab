@@ -52,8 +52,9 @@ struct MinitabImportedGraphView: View {
         ForEach(plot.panels.indices, id: \.self) { index in
             let panel = plot.panels[index]
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
-            let minimum = panel.groups.compactMap { $0.values.min() }.min() ?? 0
-            let maximum = panel.groups.compactMap { $0.values.max() }.max() ?? 1
+            let bounds = panel.groups.flatMap { [$0.confidenceInterval?.lower, $0.confidenceInterval?.upper].compactMap { $0 } }
+            let minimum = (panel.groups.compactMap { $0.values.min() } + bounds).min() ?? 0
+            let maximum = (panel.groups.compactMap { $0.values.max() } + bounds).max() ?? 1
             let padding = max((maximum - minimum) * 0.04, max(minimum.ulp, maximum.ulp) * 4)
             let low = minimum - padding
             let high = maximum + padding
@@ -65,6 +66,15 @@ struct MinitabImportedGraphView: View {
                         .opacity(0)
                         .accessibilityLabel(group.label)
                         .accessibilityValue("\(group.values.count) наблюдений")
+                    if let interval = group.confidenceInterval {
+                        let confidence = interval.level.formatted(.percent)
+                        RuleMark(x: .value("Выборка", Double(index)),
+                                 yStart: .value("Граница ДИ", interval.lower ?? scale.lowerBound),
+                                 yEnd: .value("Граница ДИ", interval.upper ?? scale.upperBound))
+                            .foregroundStyle(Color.orange)
+                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .accessibilityLabel("\(group.label), доверительный интервал \(confidence)")
+                    }
                     groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
                               index: index, showsSymbol: plot.showsMeanSymbols == true, connects: plot.connectsMeans == true)
                 }

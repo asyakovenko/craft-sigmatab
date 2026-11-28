@@ -11,6 +11,9 @@ enum MinitabCategoryPlotWriting {
         guard let minimum = values.min(), let maximum = values.max() else { throw WorkbookReading.archiveError }
         let categoryAxis = "Выборка"
         let valueAxis = samples.count == 1 ? samples[0].label : "Значение"
+        let groupedIntervals = !boxplot && samples.count == 2
+        let intervals = groupedIntervals ? samples.flatMap { [$0.lower, $0.upper].compactMap { $0 } } : []
+        let extent = min(minimum, intervals.min() ?? minimum)...max(maximum, intervals.max() ?? maximum)
         let labels = samples.map(\.label)
         let sameLabels = Set(labels).count != labels.count
         let keys = labels.enumerated().flatMap { index, label in
@@ -58,6 +61,13 @@ enum MinitabCategoryPlotWriting {
                 "DataMin": low, "DataMax": high, "Mean": sample.mean,
                 "TreeRows": selection, "IndividualRows": selection
             ]
+            if groupedIntervals {
+                state.merge([
+                    "ConfIntBarType": 0,
+                    "IntervalBarMin": sample.lower ?? extent.lowerBound,
+                    "IntervalBarMax": sample.upper ?? extent.upperBound
+                ]) { _, value in value }
+            }
             if boxplot {
                 guard let box = sample.box else { throw WorkbookReading.archiveError }
                 let outliers = rows.filter { values[$0] < box.low || values[$0] > box.high }
@@ -81,8 +91,7 @@ enum MinitabCategoryPlotWriting {
         ]) { _, value in value }
         let annotations = MinitabTTestGraphAnnotations(plots)
         let xRange = 0.5...(Double(samples.count) + 0.5)
-        let dataRange = minimum...maximum
-        let yRange = annotations?.extent(in: dataRange) ?? dataRange
+        let yRange = annotations?.extent(in: extent) ?? extent
         let frame = MinitabGraphWriting.element(0).merging([
             "XScale": MinitabGraphWriting.scale(axis: 1, minimum: xRange.lowerBound, maximum: xRange.upperBound),
             "YScale": MinitabGraphWriting.scale(axis: 2, minimum: yRange.lowerBound, maximum: yRange.upperBound), "ZScale": NSNull(),
@@ -111,8 +120,23 @@ enum MinitabCategoryPlotWriting {
                 state: ["ClassId": 55, "UserEntered": false, "Class_Version": [2, 1, 2]],
                 version: [1, 3, 1, 3, 1, 1])
         ] : []
-        let representations = (boxplot ? boxRepresentations : [individual]) + means +
+        var representations = (boxplot ? boxRepresentations : [individual]) + means +
             (annotations?.representations(startingAt: firstAvailableID, x: xRange, y: yRange) ?? [])
+        if groupedIntervals, let sample = samples.first {
+            // INTBAR's SIDE describes the endpoint retained, independently of the t-test alternative.
+            let side = sample.upper == nil ? -1 : (sample.lower == nil ? 1 : 0)
+            func option(_ value: Double) -> [String: Any] {
+                MinitabGraphWriting.setting(value).merging(["VarEntered": 2]) { _, entered in entered }
+            }
+            let state: [String: Any] = [
+                "ClassId": 61, "UserEntered": false, "Class_Version": [2, 1, 2],
+                "CICoeff": option(plots.confidence), "CIFlag": option(1), "Side": option(Double(side)),
+                "ShowSymbols": false, "VerticalBar": true, "NumOfCIBarsOnFig": samples.count
+            ]
+            representations.append(representation(type: 30, id: firstAvailableID + means.count,
+                tag: "Confidence Interval Bar", state: state, version: [3, 1, 3, 1, 1],
+                settings: ["NumXValuesPerMarker": 1, "NumYValuesPerMarker": 2, "NodeIDsBeingRendered": [Int]()]))
+        }
         let dataRepList = MinitabGraphWriting.element(boxplot ? 105 : 128).merging([
             "GraphType": boxplot ? 17 : 18, "PanelIndices": [0],
             "DataReps": representations, "Class_Version": [1, 1, 1]
@@ -152,12 +176,12 @@ enum MinitabCategoryPlotWriting {
     }
 
     private static func representation(type: Int, id: Int, tag: String, state: [String: Any],
-                                       version: [Int]) -> [String: Any] {
+                                       version: [Int], settings: [String: Any] = [:]) -> [String: Any] {
         let value = MinitabGraphWriting.element(0).merging([
             "DataRepType": type, "DataRepID": id, "Show": true, "Active": true, "Tag": tag,
             "ModelAttrIndex": 0, "OverlayMode": 0, "RequiresRawData": false,
             "DataRepState": state, "Class_Version": version
-        ]) { _, value in value }
+        ]) { _, value in value }.merging(settings) { _, value in value }
         return ["Key": type, "Value": value]
     }
 

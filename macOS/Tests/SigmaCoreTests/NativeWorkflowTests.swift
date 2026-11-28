@@ -254,6 +254,13 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(individual.panels.first?.groups.map(\.label), groups.samples.map(\.label))
         XCTAssertEqual(individual.panels.first?.groups.map(\.values), groups.samples.map(\.values))
         XCTAssertEqual(individual.panels.first?.groups.map(\.mean), groups.samples.map { Optional($0.mean) })
+        let groupIntervals = try XCTUnwrap(individual.panels.first?.groups.map(\.confidenceInterval))
+        let intervals = try groupIntervals.map { try XCTUnwrap($0) }
+        XCTAssertEqual(intervals.map(\.level), [0.95, 0.95])
+        for (interval, bounds) in zip(intervals, [(76.4703408979, 84.1296591021), (53.4819796171, 65.1180203829)]) {
+            XCTAssertEqual(try XCTUnwrap(interval.lower), bounds.0, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(interval.upper), bounds.1, accuracy: 1e-9)
+        }
         for (path, data) in independentGraph.members where path.hasSuffix("/figure.json") {
             let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let figure = try XCTUnwrap(payload["Figure"] as? [String: Any])
@@ -262,9 +269,34 @@ final class NativeWorkflowTests: XCTestCase {
                 let mark = try XCTUnwrap(native.first { $0["DataRepType"] as? Int == repType })
                 XCTAssertEqual((mark["DataRepState"] as? [String: Any])?["ClassId"] as? Int, classID)
             }
+            let confidence = native.first { $0["DataRepType"] as? Int == 30 }
+            if figure["ClassId"] as? Int == 248 {
+                XCTAssertEqual((confidence?["DataRepState"] as? [String: Any])?["ClassId"] as? Int, 61)
+                XCTAssertEqual(confidence?["NumYValuesPerMarker"] as? Int, 2)
+            } else {
+                XCTAssertNil(confidence)
+            }
         }
         try MinitabProjectWriting.encode(imported).write(to: file)
         XCTAssertEqual(try WorkbookReading.openProject(file).runs.first?.minitabGraphCommand?.members, independentGraph.members)
+        for (alternative, upperOnly) in [(-1, true), (1, false)] {
+            let outcome = try SessionCommands.execute("TWOT 90 C1 C2;\nALTERNATIVE \(alternative);\nGINDPLOT.",
+                                                      workbook: hospital, sheetID: hospital.sheets[0].id)
+            XCTAssertNil(outcome.issue)
+            let samples = try XCTUnwrap(outcome.reports.first?.tTestPlots?.samples)
+            try MinitabProjectWriting.encode(SigmaProject(workbook: outcome.workbook, runs: outcome.reports)).write(to: file)
+            let graph = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?.minitabGraphs?.first?.individualValuePlots?.first)
+            let firstPanel = try XCTUnwrap(graph.panels.first)
+            XCTAssertEqual(firstPanel.groups.count, 2)
+            for (group, sample) in zip(firstPanel.groups, samples) {
+                let confidence = try XCTUnwrap(group.confidenceInterval)
+                XCTAssertEqual(confidence.level, 0.9)
+                XCTAssertEqual(confidence.lower, sample.lower)
+                XCTAssertEqual(confidence.upper, sample.upper)
+                XCTAssertEqual(confidence.lower == nil, upperOnly)
+                XCTAssertEqual(confidence.upper == nil, !upperOnly)
+            }
+        }
         let notSupported = try SessionCommands.execute("TWOT C1 C2;\nGHISTOGRAM.", workbook: hospital, sheetID: hospital.sheets[0].id)
         XCTAssertNotNil(notSupported.issue)
 

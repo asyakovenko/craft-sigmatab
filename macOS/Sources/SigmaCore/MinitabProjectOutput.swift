@@ -30,10 +30,23 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     }
 
     public struct IndividualValuePlot: Codable, Equatable, Sendable {
+        public struct ConfidenceInterval: Codable, Equatable, Sendable {
+            public let lower: Double?
+            public let upper: Double?
+            public let level: Double
+
+            var isValid: Bool {
+                level > 0 && level < 1 && (lower != nil || upper != nil)
+                    && lower?.isFinite != false && upper?.isFinite != false
+                    && (lower ?? -.infinity) <= (upper ?? .infinity)
+            }
+        }
+
         public struct Group: Codable, Equatable, Sendable {
             public let label: String
             public let values: [Double]
             public var mean: Double? = nil
+            public var confidenceInterval: ConfidenceInterval? = nil
         }
 
         public struct Panel: Codable, Equatable, Sendable {
@@ -56,10 +69,12 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
                 var maximum = -Double.infinity
                 for group in panel.groups {
                     guard group.values.count <= WorkbookReading.maxCells - total,
-                          group.values.allSatisfy(\.isFinite), group.mean?.isFinite != false else { return false }
+                          group.values.allSatisfy(\.isFinite), group.mean?.isFinite != false,
+                          group.confidenceInterval?.isValid != false else { return false }
                     total += group.values.count
-                    minimum = min(minimum, group.values.min() ?? .infinity)
-                    maximum = max(maximum, group.values.max() ?? -.infinity)
+                    let bounds = [group.confidenceInterval?.lower, group.confidenceInterval?.upper].compactMap { $0 }
+                    minimum = min(minimum, group.values.min() ?? .infinity, bounds.min() ?? .infinity)
+                    maximum = max(maximum, group.values.max() ?? -.infinity, bounds.max() ?? -.infinity)
                 }
                 guard (maximum - minimum).isFinite else { return false }
             }

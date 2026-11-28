@@ -89,6 +89,8 @@ struct MinitabCategoryPlotDocument: Decodable {
         let PanelModels: [PanelModel]?
         let NonMissingSampleSizeAtNode: Int?
         let Mean: Double?
+        let IntervalBarMin: Double?
+        let IntervalBarMax: Double?
         let Median: Double?
         let BoxYMin: [Double]?
         let BoxYMax: [Double]?
@@ -99,6 +101,20 @@ struct MinitabCategoryPlotDocument: Decodable {
         var mean: Double? {
             guard let Mean, Mean.isFinite, abs(Mean) != WorkbookReading.minitabMissingNumber else { return nil }
             return Mean
+        }
+
+        func confidenceInterval(level: Double, side: Double) -> MinitabProjectGraph.IndividualValuePlot.ConfidenceInterval? {
+            guard side == -1 || side == 0 || side == 1 else { return nil }
+            func endpoint(_ value: Double?) -> Double? {
+                guard let value, value.isFinite, abs(value) != WorkbookReading.minitabMissingNumber else { return nil }
+                return value
+            }
+            let interval = MinitabProjectGraph.IndividualValuePlot.ConfidenceInterval(
+                lower: side == 1 ? nil : endpoint(IntervalBarMin),
+                upper: side == -1 ? nil : endpoint(IntervalBarMax),
+                level: level
+            )
+            return interval.isValid ? interval : nil
         }
 
         func appendLeaves(classID: Int, path: [String], depth: Int, to result: inout [(label: String, node: Node)]) -> Bool {
@@ -121,6 +137,19 @@ struct MinitabCategoryPlotDocument: Decodable {
                     struct State: Decodable {
                         struct Option: Decodable { let Value: Double? }
                         let Hinge: Option?
+                        let CICoeff: Option?
+                        let CIFlag: Option?
+                        let Side: Option?
+
+                        private enum CodingKeys: CodingKey { case Hinge, CICoeff, CIFlag, Side }
+
+                        init(from decoder: any Decoder) throws {
+                            let values = try decoder.container(keyedBy: CodingKeys.self)
+                            Hinge = try? values.decode(Option.self, forKey: .Hinge)
+                            CICoeff = try? values.decode(Option.self, forKey: .CICoeff)
+                            CIFlag = try? values.decode(Option.self, forKey: .CIFlag)
+                            Side = try? values.decode(Option.self, forKey: .Side)
+                        }
                     }
                     let DataRepState: State?
                     let Show: Bool?
@@ -198,6 +227,9 @@ struct MinitabCategoryPlotDocument: Decodable {
               model.DataReps.contains(where: { $0.Key == 36 }), let categories = categoryPanels(classID: 246) else { return nil }
         let symbols = model.shows(37)
         let connect = model.shows(16)
+        let intervalState = model.DataReps.first { $0.Key == 30 && $0.Value.Show != false && $0.Value.Active != false }?
+            .Value.DataRepState
+        let level = intervalState?.CIFlag?.Value == 1 ? intervalState?.CICoeff?.Value : nil
         var remaining = WorkbookReading.maxCells
         var panels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
         for panel in categories {
@@ -216,7 +248,9 @@ struct MinitabCategoryPlotDocument: Decodable {
                 let observations = rows.map { column[$0] }
                 guard observations.allSatisfy({ $0 != WorkbookReading.minitabMissingNumber }) else { return nil }
                 remaining -= observations.count
-                groups.append(.init(label: label, values: observations, mean: symbols || connect ? node.mean : nil))
+                let interval = level.flatMap { node.confidenceInterval(level: $0, side: intervalState?.Side?.Value ?? 0) }
+                groups.append(.init(label: label, values: observations, mean: symbols || connect ? node.mean : nil,
+                                    confidenceInterval: interval))
             }
             panels.append(.init(label: panel.label, groups: groups))
         }
