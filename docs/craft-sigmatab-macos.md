@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 431 тест Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/python-tests.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 434 теста Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-variances/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-variances/python-tests.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -775,6 +775,22 @@ ONEV 'Length';
 На исходном `BeamLength.MWX` по 50 измерениям получили стандартное отклонение 0,870943. Для Бонетта 95%-й интервал составил 0,704440–1,120734 при p = 0,274562. Для χ² интервал составил 0,727529–1,085311 при p = 0,215412. Независимая сверка также охватила обе односторонние альтернативы. При повторном открытии `.sigmatab` и MPX в Craft SigmaTab проверены пять отчётов и история. Исходный MWX сохранился побайтно. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-variance/before-you-start/example/) · [Данные MWX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/BeamLength.MWX) · [Расчёт SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/reference.json) · [Журнал проверки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/archive-check.log) · [Экспорт MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/BeamLength-ONEV.mpx)
 
 В справке Minitab для выборок из пяти наблюдений и меньше указаны разные значения центра `m` для интервала и теста Бонетта. Интервал использует выборочное среднее, в разделе теста указан ноль. Craft SigmaTab при проверке гипотезы инвертирует тот же интервал и использует выборочное среднее. В контрольном примере прибавление 10 000 ко всем четырём наблюдениям сохранило интервал и p-value. [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-variance/methods-and-formulas/methods-and-formulas/) · [Проверка сдвига](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/archive-check.log:7)
+
+### Сравнение двух дисперсий
+
+Форма «Сравнение двух дисперсий» в панели «Анализ» и команда `TWOVARIANCES` принимают два числовых столбца, столбец значений со столбцом групп или объём и разброс каждой выборки. По исходным данным рассчитываются методы Бонетта и Левена. `USEF` выбирает F-тест, который также применяется к сводному вводу. `STDEV` задаёт стандартные отклонения для сводного ввода и шкалу вывода. `STEST` задаёт отношение стандартных отклонений при H₀, `VTEST` — отношение дисперсий. Поддерживаются двусторонний и односторонние интервалы. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/)
+
+```text
+TWOVARIANCES 'Rating' 'Hospital';
+  STACKED;
+  STDEV.
+```
+
+На исходном `HospitalComparison.MWX` с 20 измерениями в каждой группе отношение стандартных отклонений равно 0,658241. Метод Бонетта дал 95%-й ДИ 0,372470–1,214986 и p = 0,148465, метод Левена — 0,377793–1,296194 и p = 0,214111. Сверены расчёты с неравными объёмами выборок и односторонний F-тест по сводным данным. При повторном открытии файлов `.sigmatab` и MPX в Craft SigmaTab сохранились три отчёта и история команд. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-variances/before-you-start/example/) · [Расчёты SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-variances/reference.json) · [Проверка файлов](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-variances/archive-check.log) · [Экспорт MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-variances/HospitalComparison-TWOVARIANCES.mpx)
+
+Для двустороннего F-теста справка Minitab выбирает хвост по положению отношения относительно единицы. В функции `mFPValue` Minitab берёт меньшую из двух хвостовых вероятностей и удваивает её. Craft SigmaTab следует этому поведению. [Формулы Minitab, раздел теста F](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-variances/methods-and-formulas/methods-and-formulas/) · [Разбор функции mFPValue, строки 67–68](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-variances/f-pvalue.disassembly.txt:67)
+
+Графики `GINTERVAL`, `GHISTOGRAM` и `GINDPLOT` для этой команды остаются в плане.
 
 ### Оценка и проверка одной доли
 

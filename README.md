@@ -14,6 +14,8 @@
 
 «Оценка и проверка одной дисперсии» и команда `ONEV` рассчитывают доверительные интервалы и тесты Бонетта и χ² по числовым столбцам. По сводным данным доступен χ². [Оценка и проверка одной дисперсии](docs/craft-sigmatab-macos.md#оценка-и-проверка-одной-дисперсии)
 
+«Сравнение двух дисперсий» и команда `TWOVARIANCES` оценивают отношение дисперсий или стандартных отклонений. По исходным данным доступны методы Бонетта и Левена и F-тест, по сводным данным выполняется F-тест. [Сравнение двух дисперсий](docs/craft-sigmatab-macos.md#сравнение-двух-дисперсий)
+
 «Оценка и проверка одной доли» и команда `PONE` рассчитывают интервалы и проверяют гипотезы по сводным числам или двоичным столбцам. Включены методы Блейкера, Клоппера–Пирсона, Уилсона, Агрести–Коулла и Вальда. [Оценка и проверка одной доли](docs/craft-sigmatab-macos.md#оценка-и-проверка-одной-доли)
 
 «Сравнение двух долей» и команда `PTWO` принимают два столбца, общий столбец с метками групп или число событий и испытаний. Результат включает оценку разности долей, доверительный интервал, Z-тест и точный критерий Фишера при нулевой разности в H₀. [Сравнение двух долей](docs/craft-sigmatab-macos.md#сравнение-двух-долей)
@@ -186,6 +188,7 @@ MINITAB_ZONE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-component
 MINITAB_WEIGHTED_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/small-shift-control-charts" \
 MINITAB_RUN_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/run-chart" \
 MINITAB_ONE_VARIANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-variance" \
+MINITAB_TWO_VARIANCES_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-variances" \
 MINITAB_ONE_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate" \
 MINITAB_TWO_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-poisson-rates" \
 MINITAB_ONE_Z_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z" \

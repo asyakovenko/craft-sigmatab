@@ -60,6 +60,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case oneProportion = "Оценка и проверка одной доли"
     case twoProportions = "Сравнение двух долей"
     case oneVariance = "Оценка и проверка одной дисперсии"
+    case twoVariances = "Сравнение двух дисперсий"
     case onePoissonRate = "Интенсивность событий по Пуассону"
     case twoPoissonRates = "Сравнение пуассоновских интенсивностей"
     case mannWhitney = "Критерий Манна–Уитни"
@@ -361,6 +362,21 @@ struct AnalysisInspector: View {
         var pooled = false
     }
 
+    private struct VarianceComparisonInputs {
+        var layout = TwoSampleInputs.Layout.separate
+        var first: String?
+        var second: String?
+        var firstCount = ""
+        var firstSpread = ""
+        var secondCount = ""
+        var secondSpread = ""
+        var standardDeviation = true
+        var hypothesis = "1"
+        var confidence = "95"
+        var alternative = Alternative.twoSided
+        var useF = false
+    }
+
     private struct TwoPoissonRateInputs {
         var samples = TwoSampleInputs()
         var firstLength = "1"
@@ -385,6 +401,7 @@ struct AnalysisInspector: View {
     @State private var oneProportion = OneProportionInputs()
     @State private var proportions = TwoSampleInputs()
     @State private var oneVariance = VarianceInputs()
+    @State private var twoVariances = VarianceComparisonInputs()
     @State private var oneZ = OneZInputs()
     @State private var onePoissonRate = PoissonRateInputs()
     @State private var twoPoissonRates = TwoPoissonRateInputs()
@@ -918,6 +935,8 @@ struct AnalysisInspector: View {
             onePoissonRateFields
         } else if method == .oneVariance {
             oneVarianceFields
+        } else if method == .twoVariances {
+            twoVariancesFields
         } else if method == .oneProportion {
             oneProportionFields
         } else if method == .twoProportions {
@@ -2375,7 +2394,7 @@ struct AnalysisInspector: View {
     private var allowsNoInputColumn: Bool {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
-            || method == .oneProportion || method == .twoProportions || method == .oneVariance
+            || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
     }
@@ -2539,6 +2558,41 @@ struct AnalysisInspector: View {
             }
             field("Длительность в первой выборке", text: $twoPoissonRates.firstLength, hint: "1")
             field("Длительность во второй выборке", text: $twoPoissonRates.secondLength, hint: "Как в первой")
+        }
+    }
+
+    private var twoVariancesFields: some View {
+        let layout = twoVariances.layout
+        return Group {
+            Picker("Входные данные", selection: $twoVariances.layout) {
+                ForEach(TwoSampleInputs.Layout.allCases, id: \.self) { layout in
+                    Text(layout == .summary ? "Сводные данные" : layout.rawValue).tag(layout)
+                }
+            }
+            Picker("Показатель", selection: $twoVariances.standardDeviation) {
+                Text("Стандартное отклонение").tag(true)
+                Text("Дисперсия").tag(false)
+            }
+            if layout == .summary {
+                let spread = twoVariances.standardDeviation ? "Стандартное отклонение" : "Дисперсия"
+                field("Объём первой выборки", text: $twoVariances.firstCount, hint: "20")
+                field("\(spread) первой выборки", text: $twoVariances.firstSpread, hint: "8,2")
+                field("Объём второй выборки", text: $twoVariances.secondCount, hint: "20")
+                field("\(spread) второй выборки", text: $twoVariances.secondSpread, hint: "12,4")
+            } else {
+                let stacked = layout == .stacked
+                columnPicker(stacked ? "Значения" : "Первая выборка", selection: $twoVariances.first, columns: numeric)
+                columnPicker(stacked ? "Группы" : "Вторая выборка", selection: $twoVariances.second,
+                             columns: (stacked ? sheet.columns : numeric).filter { $0.id != twoVariances.first })
+                Toggle("Использовать F-тест", isOn: $twoVariances.useF)
+            }
+            field("Отношение при H₀", text: $twoVariances.hypothesis, hint: "1")
+            field("Уровень доверия, %", text: $twoVariances.confidence, hint: "95")
+            Picker("Альтернатива", selection: $twoVariances.alternative) {
+                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                Text("Меньше (<)").tag(Alternative.less)
+                Text("Больше (>)").tag(Alternative.greater)
+            }
         }
     }
 
@@ -3263,6 +3317,7 @@ struct AnalysisInspector: View {
         if method == .twoPoissonRates { runTwoPoissonRates(); return }
         if method == .onePoissonRate { runOnePoissonRate(); return }
         if method == .oneVariance { runOneVariance(); return }
+        if method == .twoVariances { runTwoVariances(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
@@ -3866,6 +3921,37 @@ struct AnalysisInspector: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func runTwoVariances() {
+        do {
+            let input = twoVariances
+            let arguments: String
+            if input.layout == .summary {
+                let n1 = try integer(input.firstCount, name: "Объём первой выборки")
+                let s1 = try number(input.firstSpread, name: "Разброс первой выборки")
+                let n2 = try integer(input.secondCount, name: "Объём второй выборки")
+                let s2 = try number(input.secondSpread, name: "Разброс второй выборки")
+                arguments = "\(n1) \(s1) \(n2) \(s2)"
+            } else {
+                let choices = input.layout == .stacked ? sheet.columns : numeric
+                guard let first = input.first, let second = input.second, first != second,
+                      numeric.contains(where: { $0.id == first }), choices.contains(where: { $0.id == second }) else {
+                    throw SigmaError.invalid("Выберите два разных столбца.")
+                }
+                arguments = "\(first) \(second)"
+            }
+            let confidence = try number(input.confidence, name: "Уровень доверия")
+            let hypothesis = try number(input.hypothesis, name: "Отношение при H₀")
+            let direction = input.alternative == .twoSided ? 0 : (input.alternative == .less ? -1 : 1)
+            let test = input.standardDeviation ? "STEST" : "VTEST"
+            var lines = ["TWOVARIANCES \(arguments)", "\(test) \(hypothesis)",
+                         "CONFIDENCE \(confidence)", "ALTERNATIVE \(direction)"]
+            if input.standardDeviation { lines.append("STDEV") }
+            if input.layout == .stacked { lines.append("STACKED") }
+            if input.useF && input.layout != .summary { lines.append("USEF") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
     }
 
     private func runTwoProportions() {
@@ -4809,7 +4895,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneZ, .oneProportion, .twoProportions, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

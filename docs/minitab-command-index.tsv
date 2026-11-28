@@ -535,7 +535,7 @@ TWORATE	subcommand	1008	26	unverified
 TWOSAMPLE	command	151	26	session_command_subset
 TWOT	command	150	26	session_command_subset
 TWOVARIANCE	subcommand	1009	26	unverified
-TWOVARIANCES	command	159	26	unverified
+TWOVARIANCES	command	159	26	session_command_subset
 UCHART	command	565	26	ui_subset_no_session_command
 UDIAGNOSTIC	command	570	26	ui_subset_no_session_command
 UNSTACK	command	128	26	unverified

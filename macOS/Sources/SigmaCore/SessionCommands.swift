@@ -66,7 +66,7 @@ public enum SessionCommands {
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
-        case twoPoissonRates = "TWORATE"
+        case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -957,6 +957,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .twoVariances {
+            return ([try twoVariances(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .oneProportion {
             return try oneProportion(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1018,7 +1021,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates,
+        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1310,6 +1313,105 @@ public enum SessionCommands {
         }
         return try OnePoissonRate.report(samples, lengths: lengths, options: options, sheet: sheet, columns: ids,
                                          command: command.text.components(separatedBy: .newlines), cancellation: cancellation)
+    }
+
+    private static func twoVariances(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                     cancellation: () throws -> Void) throws -> AnalysisRun {
+        var options = TwoVariances.Options()
+        var hypothesis: OneVariance.Hypothesis?
+        var stacked = false
+        var stdev = false
+        var noDefault = false
+        var labels: [String]?
+        var tables = Set<TwoVariances.Table>()
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let key = String(clause.verb.prefix(4))
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для TWOVARIANCES.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            if let table = TwoVariances.Table.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
+                guard args.isEmpty else { throw error }
+                tables.insert(table)
+                continue
+            }
+            switch clause.verb {
+            case "CONF", "CONFIDENCE", "ALTE", "ALTERNATIVE", "STES", "STEST", "VTES", "VTEST":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                switch key {
+                case "CONF": options.confidence = value / 100
+                case "ALTE":
+                    guard [-1, 0, 1].contains(value) else { throw error }
+                    options.alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
+                default:
+                    guard hypothesis == nil else { throw error }
+                    hypothesis = .init(value: value, usesStandardDeviation: key == "STES")
+                }
+            case "STAC", "STACKED", "STDE", "STDEV", "USEF", "NODE", "NODEFAULT":
+                guard args.isEmpty else { throw error }
+                switch key {
+                case "STAC": stacked = true
+                case "STDE": stdev = true
+                case "USEF": options.useF = true
+                default: noDefault = true
+                }
+            case "SNAM", "SNAMES":
+                guard args.count == 2, args.allSatisfy({ $0.quoted && !$0.value.isEmpty }) else { throw error }
+                labels = args.map(\.value)
+            default: throw error
+            }
+        }
+        options.standardDeviation = stdev || hypothesis?.usesStandardDeviation == true
+        options.hypothesis = hypothesis ?? .init(value: 1, usesStandardDeviation: options.standardDeviation)
+        if noDefault { options.tables = tables }
+        let args = try expandColumns(arguments)
+        let samples: [OneVariance.Sample]
+        let ids: [String]
+        switch args.count {
+        case 2 where labels == nil:
+            let first = try column(args[0], in: sheet)
+            let second = try column(args[1], in: sheet)
+            guard first.id != second.id, first.kind == .numeric, stacked || second.kind == .numeric else {
+                throw SigmaError.invalid("Укажите два числовых столбца или числовой столбец и группы для TWOVARIANCES.")
+            }
+            if stacked {
+                var groups: [Cell: [Double]] = [:]
+                for (index, pair) in zip(first.numbers, second.values).enumerated() {
+                    if index.isMultiple(of: 1024) { try cancellation() }
+                    let (value, group) = pair
+                    if let value, group != .missing, group != .text("") {
+                        groups[group, default: []].append(value)
+                    }
+                }
+                guard groups.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать две группы.") }
+                let levels = groups.keys.sorted(by: Cell.levelPrecedes)
+                let firstLevel = second.levelOrder?.first { groups[$0] != nil } ?? levels[0]
+                let secondLevel = firstLevel == levels[0] ? levels[1] : levels[0]
+                samples = try [firstLevel, secondLevel].map { level in
+                    let values = try Statistics.observations(groups[level, default: []].map(Optional.some))
+                    let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
+                    return .init(label: level.text, count: values.count, variance: variance, observations: values)
+                }
+            } else {
+                samples = try [OneVariance.Sample(first), OneVariance.Sample(second)]
+            }
+            ids = [first.id, second.id]
+        case 4 where !stacked:
+            samples = try [0, 2].map { offset in
+                let n = try seriesInteger(args[offset], sheet: sheet)
+                guard let spread = try scalarArgument(args[offset + 1], sheet: sheet), spread > 0 else {
+                    throw SigmaError.invalid("Укажите положительный выборочный разброс.")
+                }
+                return .init(label: labels?[offset / 2] ?? "Выборка \(offset / 2 + 1)", count: n,
+                             variance: stdev ? spread * spread : spread)
+            }
+            ids = []
+        default:
+            throw SigmaError.invalid("Для TWOVARIANCES укажите два столбца или объём и разброс каждой выборки.")
+        }
+        try cancellation()
+        return try TwoVariances.report(samples[0], samples[1], options: options, sheet: sheet, columns: ids,
+                                       command: command.text.components(separatedBy: .newlines))
     }
 
     private static func oneVariance(_ command: Command, arguments: [Token], sheet: Worksheet,
