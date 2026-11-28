@@ -12,7 +12,7 @@ enum MinitabCategoryPlotWriting {
         let categoryAxis = "Выборка"
         let valueAxis = samples.count == 1 ? samples[0].label : "Значение"
         let groupedIntervals = !boxplot && samples.count == 2
-        let intervals = groupedIntervals ? samples.flatMap { [$0.lower, $0.upper].compactMap { $0 } } : []
+        let intervals = samples.count == 2 ? samples.flatMap { [$0.lower, $0.upper].compactMap { $0 } } : []
         let extent = min(minimum, intervals.min() ?? minimum)...max(maximum, intervals.max() ?? maximum)
         let labels = samples.map(\.label)
         let sameLabels = Set(labels).count != labels.count
@@ -163,10 +163,13 @@ enum MinitabCategoryPlotWriting {
             "FigureState": figureState, "Class_Version": [1, 2, 3, 8, 1]
         ]) { _, value in value }
         let plotKind: TTestPlots.Kind = boxplot ? .boxplot : .individual
+        let lines = boxplot && samples.count == 2
+            ? try MinitabBoxplotIntervalAnnotations.lines(for: plots, range: yRange, parent: export.figureLink + "/GraphModels/0")
+            : []
         return export.documents(figure: figure, title: plotKind.title, worksheetID: worksheetID,
                                 worksheetName: worksheetName, kind: kind,
                                 statement: boxplot ? "BOXPLOT C1 * C2;" : "INDPLOT C1 * C2;",
-                                variables: [response, grouping])
+                                variables: [response, grouping], annotations: lines)
     }
 
     private static func node(classID: Int, id: Int, path: String, label: String, leaf: Bool,

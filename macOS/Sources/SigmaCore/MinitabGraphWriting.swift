@@ -22,7 +22,8 @@ struct MinitabGraphWriting {
     var graphsheetLink: String { figureLink + "/GraphModels/0/XCol/Graphsheet" }
 
     func documents(figure: [String: Any], title: String, worksheetID: String, worksheetName: String,
-                   kind: Kind, statement: String, variables: [[String: Any]]) -> Documents {
+                   kind: Kind, statement: String, variables: [[String: Any]],
+                   annotations: [[String: Any]] = []) -> Documents {
         let figureList = Self.element(77, type: 3).merging([
             "AutoSpace": true, "AutoPosition": true, "NumFigRows": 1, "NumFigCols": 1, "FigureNextID": 1,
             "Figures": [figureLink], "XMin": 0, "XMax": 1, "YMin": 0, "YMax": 1, "Class_Version": [1, 6, 1]
@@ -32,7 +33,8 @@ struct MinitabGraphWriting {
             "Title": title, "Type_DEP": 1213223495, "FitWindow": true, "FigureListNextID": 1,
             "Graphsheets": attached ? [graphsheetLink] : [], "WorksheetDependencies": worksheetID.isEmpty ? [] : [worksheetID],
             "FigureList": [figureList], "GraphicsLinkID": index, "GraphMagPercent": 100, "UseOpenGLDriver": true,
-            "AnnotationSet": ["ClassId": 0, "ElementCt": 0, "GraphElements": []], "Class_Version": [1, 7, 1]
+            "AnnotationSet": ["ClassId": 0, "UseDataCoordinates": true,
+                              "ElementCt": annotations.count, "GraphElements": annotations], "Class_Version": [1, 7, 1]
         ]) { _, value in value }
         let histogram = kind == .histogram
         let verb: String

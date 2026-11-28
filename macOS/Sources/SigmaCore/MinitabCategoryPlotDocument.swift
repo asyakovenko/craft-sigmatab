@@ -194,7 +194,7 @@ struct MinitabCategoryPlotDocument: Decodable {
 
     private let Figure: FigureData
 
-    func boxplot(path: String) -> MinitabProjectGraph.Boxplot? {
+    func boxplot(path: String, intervals: [Int: MinitabProjectGraph.ConfidenceInterval] = [:]) -> MinitabProjectGraph.Boxplot? {
         let figure = Figure
         guard figure.ClassId == 203, (1...32).contains(figure.Panels.count), (1...64).contains(figure.GraphModels.count),
               figure.GraphModels.allSatisfy({ $0.ClassId == 204 }),
@@ -204,9 +204,14 @@ struct MinitabCategoryPlotDocument: Decodable {
               let categories = categoryPanels(classID: 201) else { return nil }
         let symbols = model.shows(37)
         let connect = model.shows(16)
+        let annotations = categories.count == 1 && figure.GraphModels.count == 1 ? intervals : [:]
         let panels = categories.compactMap { panel -> MinitabProjectGraph.Boxplot.Panel? in
-            let groups = panel.leaves.compactMap { label, node in
-                group(label: label, node: node, path: path, showsMean: symbols || connect)
+            let groups = panel.leaves.enumerated().compactMap { index, leaf in
+                var decoded = group(label: leaf.label, node: leaf.node, path: path, showsMean: symbols || connect)
+                if decoded?.summary != nil {
+                    decoded?.confidenceInterval = annotations[index]
+                }
+                return decoded
             }
             return groups.count == panel.leaves.count ? .init(label: panel.label, groups: groups) : nil
         }

@@ -67,13 +67,7 @@ struct MinitabImportedGraphView: View {
                         .accessibilityLabel(group.label)
                         .accessibilityValue("\(group.values.count) наблюдений")
                     if let interval = group.confidenceInterval {
-                        let confidence = interval.level.formatted(.percent)
-                        RuleMark(x: .value("Выборка", Double(index)),
-                                 yStart: .value("Граница ДИ", interval.lower ?? scale.lowerBound),
-                                 yEnd: .value("Граница ДИ", interval.upper ?? scale.upperBound))
-                            .foregroundStyle(Color.orange)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
-                            .accessibilityLabel("\(group.label), доверительный интервал \(confidence)")
+                        confidenceInterval(interval, label: group.label, at: index, in: scale)
                     }
                     groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
                               index: index, showsSymbol: plot.showsMeanSymbols == true, connects: plot.connectsMeans == true)
@@ -101,6 +95,7 @@ struct MinitabImportedGraphView: View {
     private func boxplotCharts(_ boxplot: MinitabProjectGraph.Boxplot) -> some View {
         ForEach(boxplot.panels.indices, id: \.self) { panelIndex in
             let panel = boxplot.panels[panelIndex]
+            let range = panel.dataRange
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
             Chart {
                 ForEach(panel.groups.indices, id: \.self) { index in
@@ -115,6 +110,9 @@ struct MinitabImportedGraphView: View {
                                 .accessibilityLabel("\(group.label), выброс")
                                 .accessibilityValue(box.outliers[outlier].formatted())
                         }
+                    }
+                    if let interval = group.confidenceInterval, let range {
+                        confidenceInterval(interval, label: group.label, at: index, in: range)
                     }
                     groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
                               index: index, showsSymbol: boxplot.showsMeanSymbols == true, connects: boxplot.connectsMeans == true)
@@ -133,6 +131,17 @@ struct MinitabImportedGraphView: View {
             .chartYAxisLabel(boxplot.valueAxis)
             .frame(minHeight: 240)
         }
+    }
+
+    private func confidenceInterval(_ interval: MinitabProjectGraph.ConfidenceInterval, label: String,
+                                    at index: Int, in range: ClosedRange<Double>) -> some ChartContent {
+        let confidence = interval.level.formatted(.percent)
+        return RuleMark(x: .value("Выборка", Double(index)),
+                        yStart: .value("Граница ДИ", interval.lower ?? range.lowerBound),
+                        yEnd: .value("Граница ДИ", interval.upper ?? range.upperBound))
+            .foregroundStyle(Color.orange)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+            .accessibilityLabel("\(label), доверительный интервал \(confidence)")
     }
 
     @ChartContentBuilder

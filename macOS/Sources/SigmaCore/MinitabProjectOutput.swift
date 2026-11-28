@@ -29,18 +29,20 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
     }
 
-    public struct IndividualValuePlot: Codable, Equatable, Sendable {
-        public struct ConfidenceInterval: Codable, Equatable, Sendable {
-            public let lower: Double?
-            public let upper: Double?
-            public let level: Double
+    public struct ConfidenceInterval: Codable, Equatable, Sendable {
+        public let lower: Double?
+        public let upper: Double?
+        public let level: Double
 
-            var isValid: Bool {
-                level > 0 && level < 1 && (lower != nil || upper != nil)
-                    && lower?.isFinite != false && upper?.isFinite != false
-                    && (lower ?? -.infinity) <= (upper ?? .infinity)
-            }
+        var isValid: Bool {
+            level > 0 && level < 1 && (lower != nil || upper != nil)
+                && lower?.isFinite != false && upper?.isFinite != false
+                && (lower ?? -.infinity) <= (upper ?? .infinity)
         }
+    }
+
+    public struct IndividualValuePlot: Codable, Equatable, Sendable {
+        public typealias ConfidenceInterval = MinitabProjectGraph.ConfidenceInterval
 
         public struct Group: Codable, Equatable, Sendable {
             public let label: String
@@ -88,10 +90,12 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let count: Int
             public let summary: BoxPlotSummary?
             public var mean: Double? = nil
+            public var confidenceInterval: ConfidenceInterval? = nil
 
             var isValid: Bool {
                 (0...WorkbookReading.maxCells).contains(count) && (summary == nil) == (count == 0)
                     && summary?.isValid != false && (summary?.outliers.count ?? 0) <= count && mean?.isFinite != false
+                    && confidenceInterval?.isValid != false
             }
         }
 
@@ -99,9 +103,18 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let label: String
             public let groups: [Group]
 
+            public var dataRange: ClosedRange<Double>? {
+                let edges = groups.flatMap { group -> [Double] in
+                    [group.summary?.low, group.summary?.high, group.summary?.outliers.min(), group.summary?.outliers.max(),
+                     group.confidenceInterval?.lower, group.confidenceInterval?.upper].compactMap { $0 }
+                }
+                guard let minimum = edges.min(), let maximum = edges.max(), (maximum - minimum).isFinite else { return nil }
+                return minimum...maximum
+            }
+
             var isValid: Bool {
                 (1...2_048).contains(groups.count) && groups.allSatisfy(\.isValid)
-                    && groups.contains { $0.count > 0 }
+                    && groups.contains { $0.count > 0 } && dataRange != nil
             }
         }
 
@@ -255,6 +268,16 @@ struct MinitabProjectOutput: Decodable {
             }
             let Title: String?
             let FigureList: [FigureGroup]?
+            let AnnotationSet: MinitabBoxplotIntervalAnnotations.Set?
+
+            private enum CodingKeys: CodingKey { case Title, FigureList, AnnotationSet }
+
+            init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                Title = try fields.decodeIfPresent(String.self, forKey: .Title)
+                FigureList = try fields.decodeIfPresent([FigureGroup].self, forKey: .FigureList)
+                AnnotationSet = try? fields.decode(MinitabBoxplotIntervalAnnotations.Set.self, forKey: .AnnotationSet)
+            }
         }
         struct GraphsheetLink: Decodable {
             let Value: String?
@@ -537,7 +560,8 @@ struct MinitabProjectOutput: Decodable {
                 plot.histograms?.append(histogram)
             } else if let category = try? decoder.decode(MinitabCategoryPlotDocument.self, from: figure) {
                 let path = String(file.dropLast(5))
-                if let boxplot = category.boxplot(path: path) {
+                let intervals = graph.Graph.AnnotationSet?.intervals(parent: "/" + path + "/Figure/GraphModels/0") ?? [:]
+                if let boxplot = category.boxplot(path: path, intervals: intervals) {
                     if plot.boxplots == nil { plot.boxplots = [] }
                     plot.boxplots?.append(boxplot)
                 } else if let individual = category.individualValuePlot(path: path) {
