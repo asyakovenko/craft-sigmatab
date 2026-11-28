@@ -53,6 +53,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case glm = "Общая линейная модель"
     case fullyNested = "Полностью вложенная ANOVA"
     case mixedEffects = "Смешанная модель"
+    case oneZ = "Одновыборочный Z-тест"
     case one = "Одновыборочный t-тест"
     case paired = "Парный t-тест"
     case independent = "Двухвыборочный t-тест"
@@ -291,6 +292,18 @@ enum PairwiseDestination: String, CaseIterable {
 }
 
 struct AnalysisInspector: View {
+    private struct OneZInputs {
+        var summarized = false
+        var columns = Set<String>()
+        var count = ""
+        var mean = ""
+        var sigma = ""
+        var hypothesis = ""
+        var confidence = "95"
+        var alternative = Alternative.twoSided
+        var graphs = Set<TTestPlots.Kind>()
+    }
+
     private struct PoissonRateInputs {
         var summarized = false
         var columns = Set<String>()
@@ -372,6 +385,7 @@ struct AnalysisInspector: View {
     @State private var oneProportion = OneProportionInputs()
     @State private var proportions = TwoSampleInputs()
     @State private var oneVariance = VarianceInputs()
+    @State private var oneZ = OneZInputs()
     @State private var onePoissonRate = PoissonRateInputs()
     @State private var twoPoissonRates = TwoPoissonRateInputs()
     @State private var histogramMultiple = false
@@ -896,7 +910,9 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
-        if method == .twoPoissonRates {
+        if method == .oneZ {
+            oneZFields
+        } else if method == .twoPoissonRates {
             twoPoissonRateFields
         } else if method == .onePoissonRate {
             onePoissonRateFields
@@ -2360,8 +2376,41 @@ struct AnalysisInspector: View {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance
-            || method == .onePoissonRate || method == .twoPoissonRates
+            || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private var oneZFields: some View {
+        Group {
+            Picker("Входные данные", selection: $oneZ.summarized) {
+                Text("Числовые столбцы").tag(false)
+                Text("Объём и выборочное среднее").tag(true)
+            }
+            if oneZ.summarized {
+                field("Объём выборки", text: $oneZ.count, hint: "20")
+                field("Выборочное среднее", text: $oneZ.mean, hint: "16,46")
+            } else {
+                selectVariables("Выборки", in: $oneZ.columns)
+            }
+            field("Известное стандартное отклонение σ", text: $oneZ.sigma, hint: "2,6")
+            field("Среднее при H₀", text: $oneZ.hypothesis, hint: "Необязательно")
+            field("Уровень доверия, %", text: $oneZ.confidence, hint: "95")
+            Picker("Альтернатива", selection: $oneZ.alternative) {
+                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                Text("Меньше (<)").tag(Alternative.less)
+                Text("Больше (>)").tag(Alternative.greater)
+            }
+            if !oneZ.summarized {
+                ForEach(TTestPlots.Kind.allCases, id: \.self) { kind in
+                    Toggle(kind.title, isOn: Binding(
+                        get: { oneZ.graphs.contains(kind) },
+                        set: { active in
+                            if active { oneZ.graphs.insert(kind) } else { oneZ.graphs.remove(kind) }
+                        }
+                    ))
+                }
+            }
+        }
     }
 
     private var onePoissonRateFields: some View {
@@ -3210,6 +3259,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .oneZ { runOneZ(); return }
         if method == .twoPoissonRates { runTwoPoissonRates(); return }
         if method == .onePoissonRate { runOnePoissonRate(); return }
         if method == .oneVariance { runOneVariance(); return }
@@ -3691,6 +3741,32 @@ struct AnalysisInspector: View {
         do {
             onRun(try makeResult())
             error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runOneZ() {
+        do {
+            let arguments: String
+            if oneZ.summarized {
+                let count = try integer(oneZ.count, name: "Объём выборки")
+                let mean = try number(oneZ.mean, name: "Выборочное среднее")
+                arguments = "\(count) \(mean)"
+            } else {
+                let columns = numeric.filter { oneZ.columns.contains($0.id) }
+                guard !columns.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один числовой столбец.") }
+                arguments = columns.map(\.id).joined(separator: " ")
+            }
+            let sigma = try number(oneZ.sigma, name: "Известное стандартное отклонение")
+            let confidence = try number(oneZ.confidence, name: "Уровень доверия")
+            let direction = oneZ.alternative == .twoSided ? 0 : (oneZ.alternative == .less ? -1 : 1)
+            var lines = ["ONEZ \(arguments)", "SIGMA \(sigma)", "CONFIDENCE \(confidence)", "ALTERNATIVE \(direction)"]
+            if let hypothesis = try optionalNumber(oneZ.hypothesis, name: "Среднее при H₀") {
+                lines.append("TEST \(hypothesis)")
+            }
+            if !oneZ.summarized { lines += TTestPlots.Kind.allCases.filter(oneZ.graphs.contains).map(\.rawValue) }
+            runAnalysisCommand(lines)
         } catch {
             self.error = error.localizedDescription
         }
@@ -4733,7 +4809,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

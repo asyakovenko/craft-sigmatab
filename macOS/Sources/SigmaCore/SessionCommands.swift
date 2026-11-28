@@ -64,7 +64,7 @@ public enum SessionCommands {
     private typealias Token = SessionSyntax.Token
 
     private enum Verb: String, CaseIterable {
-        case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE"
+        case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
@@ -876,9 +876,9 @@ public enum SessionCommands {
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
-                let tTest = verb.map { [.oneT, .pairT, .twoT, .separateT].contains($0) } ?? false
-                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || tTest,
-                                         preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || tTest,
+                let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest,
+                                         preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
@@ -942,6 +942,9 @@ public enum SessionCommands {
             throw SigmaError.invalid("Команда \(command.main.verb) пока недоступна.")
         }
         var arguments = Array(command.main.tokens.dropFirst())
+        if verb == .oneZ {
+            return try oneSampleZ(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if [.oneT, .pairT, .twoT, .separateT].contains(verb) {
             return try tTest(command, verb: verb, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1015,7 +1018,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates,
+        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1527,6 +1530,92 @@ public enum SessionCommands {
         let last = try outputs.isEmpty ? nil : store(outputs, in: &destinationSheet, at: storage.map(\.token)[...]).last
         sheet = destinationSheet
         return ([result.report(sheet: source, columns: input.columnIDs, command: command.text.components(separatedBy: .newlines))], last)
+    }
+
+    private static func oneSampleZ(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                   cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        var sigma: Double?
+        var confidence = 0.95
+        var alternative = Alternative.twoSided
+        var hypothesis: Double?
+        var graphKinds: Set<TTestPlots.Kind> = []
+        var storage: [(title: String, destination: Token, value: KeyPath<OneSampleZ.Result, Double?>)] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let key = String(clause.verb.prefix(4))
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для ONEZ.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            func scalar() throws -> Double {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                return value
+            }
+            switch clause.verb {
+            case "SIGM", "SIGMA": sigma = try scalar()
+            case "CONF", "CONFIDENCE": confidence = try scalar() / 100
+            case "TEST": hypothesis = try scalar()
+            case "ALTE", "ALTERNATIVE":
+                let direction = try scalar()
+                guard [-1, 0, 1].contains(direction) else { throw error }
+                alternative = direction == 0 ? .twoSided : (direction < 0 ? .less : .greater)
+            case "SPVA", "SPVALUE":
+                guard args.count == 1 else { throw error }
+                storage.append(("PValue", args[0], \.p))
+            case "SCON", "SCONF":
+                guard args.count == 2 else { throw error }
+                storage += [("LowerCI", args[0], \.lower), ("UpperCI", args[1], \.upper)]
+            default:
+                guard args.isEmpty, let kind = TTestPlots.Kind.allCases.first(where: {
+                    $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb
+                }) else { throw error }
+                graphKinds.insert(kind)
+            }
+        }
+        guard let sigma, sigma > 0, sigma.isFinite else { throw SigmaError.invalid("В ONEZ укажите положительное известное отклонение через SIGMA.") }
+        guard confidence > 0, confidence < 1 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
+        guard hypothesis != nil || !seen.contains("SPVA") else {
+            throw SigmaError.invalid("Для сохранения p-value укажите проверяемое среднее в TEST.")
+        }
+        guard let first = arguments.first else {
+            throw SigmaError.invalid("Для ONEZ укажите числовые столбцы или объём выборки и среднее.")
+        }
+        let options = OneSampleZ.Options(sigma: sigma, confidence: confidence, alternative: alternative, hypothesis: hypothesis)
+        let lines = command.text.components(separatedBy: .newlines)
+        var reports: [AnalysisRun] = []
+        var results: [OneSampleZ.Result] = []
+        if try scalarArgument(first, sheet: source) != nil {
+            guard arguments.count == 2, let mean = try scalarArgument(arguments[1], sheet: source) else {
+                throw SigmaError.invalid("Для сводного ввода задайте объём выборки и среднее.")
+            }
+            let count = try seriesInteger(first, sheet: source)
+            let result = try OneSampleZ.estimate(count: count, mean: mean, stdev: nil, options: options)
+            results.append(result)
+            reports.append(result.report(options: options, sheet: source, column: nil, label: "Сводные данные",
+                                         command: lines, plots: nil))
+        } else {
+            for column in try expandColumns(arguments).map({ try column($0, in: source) }) {
+                try cancellation()
+                guard column.kind == .numeric else { throw SigmaError.invalid("Для ONEZ нужен числовой столбец.") }
+                let values = try Statistics.observations(column.sampleNumbers)
+                let mean = try Statistics.center(values)
+                let stdev = values.count > 1 ? try sqrt(Statistics.sampleVariance(values, center: mean)) : nil
+                let result = try OneSampleZ.estimate(count: values.count, mean: mean, stdev: stdev, options: options)
+                let plots = try TTestPlots.singleSample(kinds: graphKinds, label: column.name, values: values,
+                                                       interval: (mean, result.lower, result.upper),
+                                                       confidence: confidence, reference: hypothesis)
+                results.append(result)
+                reports.append(result.report(options: options, sheet: source, column: column.id, label: column.name,
+                                             command: lines, plots: plots))
+            }
+        }
+        try cancellation()
+        let output = storage.map { field in
+            Column(id: "", name: field.title, kind: .numeric,
+                   values: results.map { $0[keyPath: field.value].map(Cell.number) ?? .missing })
+        }
+        let last = try output.isEmpty ? nil : store(output, in: &sheet, at: storage.map(\.destination)[...]).last
+        return (reports, last)
     }
 
     private static func tTest(_ command: Command, verb: Verb, arguments: [Token], sheet: inout Worksheet,

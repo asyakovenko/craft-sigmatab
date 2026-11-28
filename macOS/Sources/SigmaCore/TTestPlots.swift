@@ -44,13 +44,13 @@ public struct TTestPlots: Codable, Equatable, Sendable {
                             reference: Double?) throws -> Self? {
         guard !selected.isEmpty else { return nil }
         let kinds = Kind.allCases.filter(selected.contains)
-        let single = samples.count == 1
+        if samples.count == 1, let sample = samples.first {
+            return try singleSample(kinds: selected, label: sample.label, values: Statistics.observations(sample.values),
+                                    interval: (result.estimate, result.lower, result.upper),
+                                    confidence: confidence, reference: reference)
+        }
         let series = try samples.map { sample -> Sample in
             let values = try Statistics.observations(sample.values)
-            if single {
-                return try Sample(label: sample.label, values: values, mean: result.estimate,
-                                  lower: result.lower, upper: result.upper, kinds: kinds)
-            }
             let mean = try Statistics.center(values)
             let variance = try Statistics.sampleVariance(values, center: mean)
             let tail = alternative == .twoSided ? (1 - confidence) / 2 : 1 - confidence
@@ -59,7 +59,19 @@ public struct TTestPlots: Codable, Equatable, Sendable {
                               lower: alternative == .less ? nil : mean - margin,
                               upper: alternative == .greater ? nil : mean + margin, kinds: kinds)
         }
-        let plots = Self(kinds: kinds, samples: series, confidence: confidence, reference: single ? reference : nil)
+        let plots = Self(kinds: kinds, samples: series, confidence: confidence, reference: nil)
+        try plots.validate()
+        return plots
+    }
+
+    static func singleSample(kinds selected: Set<Kind>, label: String, values: [Double],
+                             interval: (mean: Double, lower: Double?, upper: Double?),
+                             confidence: Double, reference: Double?) throws -> Self? {
+        guard !selected.isEmpty else { return nil }
+        let kinds = Kind.allCases.filter(selected.contains)
+        let sample = try Sample(label: label, values: values, mean: interval.mean,
+                                lower: interval.lower, upper: interval.upper, kinds: kinds)
+        let plots = Self(kinds: kinds, samples: [sample], confidence: confidence, reference: reference)
         try plots.validate()
         return plots
     }
@@ -73,7 +85,8 @@ public struct TTestPlots: Codable, Equatable, Sendable {
         }
         var domain = reference.map { [$0] } ?? []
         for sample in samples {
-            guard !sample.label.isEmpty, sample.values.count >= 2, sample.values.allSatisfy(\.isFinite),
+            guard !sample.label.isEmpty, sample.values.count >= (samples.count == 1 ? 1 : 2),
+                  sample.values.allSatisfy(\.isFinite),
                   sample.mean.isFinite, sample.lower?.isFinite != false, sample.upper?.isFinite != false,
                   sample.lower != nil || sample.upper != nil,
                   (sample.lower ?? -.infinity) <= (sample.upper ?? .infinity),

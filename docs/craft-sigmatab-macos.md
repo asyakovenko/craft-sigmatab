@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 428 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-poisson-rates/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-poisson-rates/python-tests.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 431 тест Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/python-tests.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -716,6 +716,23 @@ ONET C3;
 Нативный сценарий SessionChecks выполнил восемь команд, создал семь столбцов и пять отчётов, затем остановился на строке 10. Столбец C15 из следующей строки отсутствует. После повторного открытия сохранились восемь записей истории, 136 средних Уолша с 272 индексами, попарные разности и наклоны. Численная сверка p и обоих типов интервалов совпала с ранее полученными эталонами. Пройдены 71 тест Swift и 13 тестов Python. [Пакет команд](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/example.mtb>) · [Контрольный проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/SessionChecks.sigmatab>) · [Сверка проекта](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/saved-session-check.log>) · [Проверка сборки REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/native-release.evidence.json>)
 
 После повторного открытия выбор `WINTERVAL 95 C1` в истории перенёс команду в редактор. Повторный запуск построил интервал от 9,2 до 12,6 с достигнутым доверием 94,75%. [Повтор из истории](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/session-history-reused.png>)
+
+### Одновыборочный Z-тест
+
+Форма «Одновыборочный Z-тест» в панели «Анализ» и команда `ONEZ` принимают один или несколько числовых столбцов либо объём и среднее сводной выборки. `SIGMA` задаёт известное стандартное отклонение генеральной совокупности, по которому рассчитываются стандартная ошибка, доверительные границы и Z. Выборочное стандартное отклонение выводится для исходных данных. `TEST` задаёт среднее при H₀. Без него выводится оценка с доверительным интервалом. `ALTERNATIVE -1` даёт верхнюю границу, `ALTERNATIVE 1` — нижнюю. `SPVALUE` записывает p-value в столбец, `SCONF` — нижнюю и верхнюю границы, с пропуском для отсутствующей границы. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/) · [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-z/methods-and-formulas/methods-and-formulas/)
+
+```text
+ONEZ 'Percent Fat';
+  SIGMA 2.6;
+  TEST 15;
+  GHISTOGRAM;
+  GINDPLOT;
+  GBOXPLOT;
+  SPVALUE C3;
+  SCONF C4 C5.
+```
+
+Для исходных столбцов `GHISTOGRAM`, `GINDPLOT` и `GBOXPLOT` создают гистограмму, график отдельных значений и диаграмму размаха. Графики содержат оценку среднего и границы Z-интервала. Для сводных данных выводятся числовые результаты. На `FatContent.MWX` для 20 наблюдений при σ = 2,6 получены среднее 16,46, 95%-й интервал от 15,320521 до 17,599479, Z = 2,511276 и p = 0,012030. При повторном открытии проверены четыре отчёта, графики, история и записанные значения. Исходный MWX сохранился побайтно. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-z/before-you-start/example/) · [Расчёт SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/reference.json) · [Журнал проверки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/archive-check.log) · [Экспорт MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z/FatContent-ONEZ.mpx)
 
 ### Сравнение пуассоновских интенсивностей
 
