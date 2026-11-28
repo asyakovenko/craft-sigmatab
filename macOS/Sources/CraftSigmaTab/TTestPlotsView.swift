@@ -64,7 +64,7 @@ struct TTestPlotsView: View {
         return Chart {
             ForEach(plots.samples.indices, id: \.self) { index in
                 let sample = plots.samples[index], x = Double(index)
-                if kind == .boxplot, let box = sample.box { boxMarks(box, x: x) }
+                if kind == .boxplot, let box = sample.box { BoxPlotMarks(summary: box, x: x, accent: accent) }
                 intervalMarks(sample, x: x + 0.25, scale: scale)
             }
             if let reference = plots.reference {
@@ -116,22 +116,6 @@ struct TTestPlotsView: View {
     }
 
     @ChartContentBuilder
-    private func boxMarks(_ box: BoxPlotSummary, x: Double) -> some ChartContent {
-        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", box.low), yEnd: .value("Верхний ус", box.high))
-            .foregroundStyle(accent)
-        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Нижний ус", box.low))
-            .foregroundStyle(accent)
-        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Верхний ус", box.high))
-            .foregroundStyle(accent)
-        RectangleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14),
-                      yStart: .value("Первый квартиль", box.lowerQuartile), yEnd: .value("Третий квартиль", box.upperQuartile))
-            .foregroundStyle(accent.opacity(0.35))
-        RuleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14), y: .value("Медиана", box.median))
-            .foregroundStyle(accent)
-            .lineStyle(StrokeStyle(lineWidth: 2))
-    }
-
-    @ChartContentBuilder
     private func intervalMarks(_ sample: TTestPlots.Sample, x: Double, scale: ClosedRange<Double>) -> some ChartContent {
         RuleMark(x: .value("Выборка", x), yStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
                  yEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound))
@@ -169,5 +153,27 @@ struct TTestPlotsView: View {
 
     private func format(_ value: Double) -> String {
         value.formatted(.number.precision(.significantDigits(1...8)))
+    }
+}
+
+struct BoxPlotMarks: ChartContent {
+    let summary: BoxPlotSummary
+    let x: Double
+    let accent: Color
+
+    var body: some ChartContent {
+        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", summary.low), yEnd: .value("Верхний ус", summary.high))
+            .foregroundStyle(accent)
+        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Нижний ус", summary.low))
+            .foregroundStyle(accent)
+        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Верхний ус", summary.high))
+            .foregroundStyle(accent)
+        RectangleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14),
+                      yStart: .value("Первый квартиль", summary.lowerQuartile),
+                      yEnd: .value("Третий квартиль", summary.upperQuartile))
+            .foregroundStyle(accent.opacity(0.35))
+        RuleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14), y: .value("Медиана", summary.median))
+            .foregroundStyle(accent)
+            .lineStyle(StrokeStyle(lineWidth: 2))
     }
 }

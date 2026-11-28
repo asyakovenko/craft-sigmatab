@@ -31,14 +31,52 @@ struct MinitabImportedGraphView: View {
             .frame(minHeight: 240)
         } else if let heatmap = graph.heatmap {
             heatmapChart(heatmap)
-        } else if let histograms = graph.histograms {
-            ForEach(histograms.indices, id: \.self) { index in
-                histogramCharts(histograms[index])
+        } else if graph.histograms != nil || graph.boxplots != nil {
+            if let histograms = graph.histograms {
+                ForEach(histograms.indices, id: \.self) { index in histogramCharts(histograms[index]) }
+            }
+            if let boxplots = graph.boxplots {
+                ForEach(boxplots.indices, id: \.self) { index in boxplotCharts(boxplots[index]) }
             }
         } else {
             Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func boxplotCharts(_ boxplot: MinitabProjectGraph.Boxplot) -> some View {
+        ForEach(boxplot.panels.indices, id: \.self) { panelIndex in
+            let panel = boxplot.panels[panelIndex]
+            if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
+            Chart {
+                ForEach(panel.groups.indices, id: \.self) { index in
+                    let group = panel.groups[index]
+                    if let box = group.summary {
+                        BoxPlotMarks(summary: box, x: Double(index), accent: .accentColor)
+                            .accessibilityLabel(group.label)
+                            .accessibilityValue("Медиана \(box.median.formatted()), N \(group.count)")
+                        ForEach(box.outliers.indices, id: \.self) { outlier in
+                            PointMark(x: .value("Выборка", Double(index)), y: .value("Выброс", box.outliers[outlier]))
+                                .foregroundStyle(Color.accentColor)
+                                .accessibilityLabel("\(group.label), выброс")
+                                .accessibilityValue(box.outliers[outlier].formatted())
+                        }
+                    }
+                }
+            }
+            .chartXScale(domain: -0.5...(Double(panel.groups.count) - 0.5))
+            .chartXAxis {
+                AxisMarks(values: panel.groups.indices.map(Double.init)) { value in
+                    if let position = value.as(Double.self), let index = Int(exactly: position), panel.groups.indices.contains(index) {
+                        AxisValueLabel { Text(panel.groups[index].label) }
+                    }
+                }
+            }
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXAxisLabel(boxplot.categoryAxis)
+            .chartYAxisLabel(boxplot.valueAxis)
+            .frame(minHeight: 240)
         }
     }
 

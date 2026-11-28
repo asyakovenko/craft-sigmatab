@@ -333,7 +333,7 @@ enum MinitabModelWriting {
         let all = rows.count == total
         var blocks: [UInt8] = []
         if !all {
-            // The CreditSurvey archive confirms one 64-bit selection word prefixed by the word count.
+            // The first selection word starts at row 1.
             guard total <= 64 else { return nil }
             let mask = rows.reduce(UInt64(0)) { $0 | (UInt64(1) << $1) }
             blocks = [UInt64(1), mask].flatMap { word in

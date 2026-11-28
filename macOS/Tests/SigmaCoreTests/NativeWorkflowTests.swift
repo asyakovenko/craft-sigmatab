@@ -345,6 +345,21 @@ final class NativeWorkflowTests: XCTestCase {
         let url = URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX")
         let source = try Data(contentsOf: url)
         var project = try WorkbookReading.openProject(url)
+        let boxIndex = try XCTUnwrap(project.runs.firstIndex { $0.minitabGraphCommand?.prefix == "commands/8" })
+        let boxRun = project.runs[boxIndex]
+        let boxGraph = try XCTUnwrap(boxRun.minitabGraphs?.first)
+        let box = try XCTUnwrap(boxGraph.boxplots?.first)
+        XCTAssertEqual(boxGraph.title, "Boxplot of Profit")
+        XCTAssertEqual(box.categoryAxis, "Product")
+        XCTAssertEqual(box.valueAxis, "Profit")
+        let groups = try XCTUnwrap(box.panels.first?.groups)
+        XCTAssertEqual(groups.map(\.label), ["Crossover", "Luxury", "Sedan", "SUV"])
+        XCTAssertEqual(groups.map(\.count), [24, 25, 15, 16])
+        XCTAssertEqual(groups.compactMap { $0.summary?.lowerQuartile }, [4258.5, 6339.5, 3227, 5264.5])
+        XCTAssertEqual(groups.compactMap { $0.summary?.median }, [4351.5, 6462, 3478, 5377.5])
+        XCTAssertEqual(groups.compactMap { $0.summary?.upperQuartile }, [4682.75, 6565, 3690, 5444])
+        XCTAssertEqual(groups.compactMap { $0.summary?.high }, [4799, 6768, 3790, 5532])
+        XCTAssertEqual(groups.compactMap { $0.summary?.outliers }, [[], [], [], [5746]])
         let index = try XCTUnwrap(project.runs.firstIndex { $0.title == "Heatmap of Profit" })
         let map = try XCTUnwrap(project.runs[index].minitabGraphs?.first?.heatmap)
         XCTAssertEqual(map.columns, ["Anne", "David", "Jane", "Jose"])
@@ -370,9 +385,19 @@ final class NativeWorkflowTests: XCTestCase {
         let graph = try XCTUnwrap(project.runs[index].minitabGraphs?.first)
         project.runs[index].minitabGraphs = [.init(title: graph.title)]
         project.runs[index].minitabGraphCommand?.previewVersion = nil
+        project.runs[boxIndex].minitabGraphs = [.init(title: boxGraph.title)]
+        project.runs[boxIndex].minitabGraphCommand?.previewVersion = 3
         let migrated = try SigmaProject.decode(project.encode())
         XCTAssertEqual(migrated.runs[index].minitabGraphs?.first?.heatmap, map)
         XCTAssertEqual(migrated.runs[index].minitabGraphCommand, original)
+        XCTAssertEqual(migrated.runs[boxIndex].minitabGraphs?.first?.boxplots, [box])
+        let exportedURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: exportedURL) }
+        try MinitabProjectWriting.encode(migrated).write(to: exportedURL)
+        let reopened = try WorkbookReading.openProject(exportedURL)
+        let restored = try XCTUnwrap(reopened.runs.first { $0.minitabGraphCommand?.prefix == "commands/8" })
+        XCTAssertEqual(restored.minitabGraphs, boxRun.minitabGraphs)
+        XCTAssertEqual(restored.minitabGraphCommand?.members, boxRun.minitabGraphCommand?.members)
         XCTAssertEqual(try Data(contentsOf: url), source)
     }
 

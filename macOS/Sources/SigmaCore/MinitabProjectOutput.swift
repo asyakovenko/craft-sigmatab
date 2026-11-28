@@ -19,10 +19,41 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var bars: Bars? = nil
     public internal(set) var heatmap: Heatmap? = nil
     public internal(set) var histograms: [Histogram]? = nil
+    public internal(set) var boxplots: [Boxplot]? = nil
 
     var isValid: Bool {
         bars?.isValid != false && heatmap?.isValid != false
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
+            && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
+    }
+
+    public struct Boxplot: Codable, Equatable, Sendable {
+        public struct Group: Codable, Equatable, Sendable {
+            public let label: String
+            public let count: Int
+            public let summary: BoxPlotSummary?
+
+            var isValid: Bool {
+                (0...WorkbookReading.maxCells).contains(count) && (summary == nil) == (count == 0)
+                    && summary?.isValid != false && (summary?.outliers.count ?? 0) <= count
+            }
+        }
+
+        public struct Panel: Codable, Equatable, Sendable {
+            public let label: String
+            public let groups: [Group]
+
+            var isValid: Bool {
+                (1...2_048).contains(groups.count) && groups.allSatisfy(\.isValid)
+                    && groups.contains { $0.count > 0 }
+            }
+        }
+
+        public let categoryAxis: String
+        public let valueAxis: String
+        public let panels: [Panel]
+
+        var isValid: Bool { (1...32).contains(panels.count) && panels.allSatisfy(\.isValid) }
     }
 
     public struct Bars: Codable, Equatable, Sendable {
@@ -121,7 +152,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 3
+    static let currentPreviewVersion = 4
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -442,11 +473,14 @@ struct MinitabProjectOutput: Decodable {
                   let link = reference.dropFirst(command.count)
                     .wholeMatch(of: #/(\/figures\/[0-9]+\/figure)\/Figure(?:\/.*)?/#) else { continue }
             let file = command + link.1 + ".json"
-            guard figures.insert(file).inserted, let figure = read(file),
-                  let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram
-            else { continue }
-            if plot.histograms == nil { plot.histograms = [] }
-            plot.histograms?.append(histogram)
+            guard figures.insert(file).inserted, let figure = read(file) else { continue }
+            if let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram {
+                if plot.histograms == nil { plot.histograms = [] }
+                plot.histograms?.append(histogram)
+            } else if let boxplot = (try? decoder.decode(MinitabBoxplotDocument.self, from: figure))?.boxplot(path: String(file.dropLast(5))) {
+                if plot.boxplots == nil { plot.boxplots = [] }
+                plot.boxplots?.append(boxplot)
+            }
         }
         return plot
     }
