@@ -102,8 +102,17 @@ enum MinitabCategoryPlotWriting {
         let individual = representation(type: 36, id: 0, tag: "Individual Symbols",
             state: ["ClassId": 144, "UserEntered": false, "Class_Version": [1, 2, 2]],
             version: [4, 1, 3, 1, 1])
-        let representations = (boxplot ? boxRepresentations : [individual]) +
-            (annotations?.representations(startingAt: boxplot ? 5 : 1, x: xRange, y: yRange) ?? [])
+        let firstAvailableID = boxplot ? 5 : 1
+        let means = samples.count == 2 ? [
+            representation(type: 37, id: firstAvailableID, tag: "Mean Symbols",
+                state: ["ClassId": 154, "UserEntered": false, "Class_Version": [1, 2, 2]],
+                version: [4, 1, 3, 1, 1]),
+            representation(type: 16, id: firstAvailableID + 1, tag: "Mean Connect Line",
+                state: ["ClassId": 55, "UserEntered": false, "Class_Version": [2, 1, 2]],
+                version: [1, 3, 1, 3, 1, 1])
+        ] : []
+        let representations = (boxplot ? boxRepresentations : [individual]) + means +
+            (annotations?.representations(startingAt: firstAvailableID, x: xRange, y: yRange) ?? [])
         let dataRepList = MinitabGraphWriting.element(boxplot ? 105 : 128).merging([
             "GraphType": boxplot ? 17 : 18, "PanelIndices": [0],
             "DataReps": representations, "Class_Version": [1, 1, 1]

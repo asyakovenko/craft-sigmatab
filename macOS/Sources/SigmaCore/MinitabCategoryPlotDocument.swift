@@ -88,6 +88,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         let SubCategories: [Branch]?
         let PanelModels: [PanelModel]?
         let NonMissingSampleSizeAtNode: Int?
+        let Mean: Double?
         let Median: Double?
         let BoxYMin: [Double]?
         let BoxYMax: [Double]?
@@ -95,6 +96,10 @@ struct MinitabCategoryPlotDocument: Decodable {
         let WhiskerYMax: [Double]?
         let OutlierRows: RowSelection?
         let IndividualRows: RowSelection?
+        var mean: Double? {
+            guard let Mean, Mean.isFinite, abs(Mean) != WorkbookReading.minitabMissingNumber else { return nil }
+            return Mean
+        }
 
         func appendLeaves(classID: Int, path: [String], depth: Int, to result: inout [(label: String, node: Node)]) -> Bool {
             guard ClassId == classID, depth < 12, result.count < 2_048 else { return false }
@@ -118,12 +123,18 @@ struct MinitabCategoryPlotDocument: Decodable {
                         let Hinge: Option?
                     }
                     let DataRepState: State?
+                    let Show: Bool?
+                    let Active: Bool?
                 }
                 let Key: Int
                 let Value: Plot
             }
             let GraphType: Int
             let DataReps: [Element]
+
+            func shows(_ type: Int) -> Bool {
+                DataReps.contains { $0.Key == type && $0.Value.Show != false && $0.Value.Active != false }
+            }
         }
         struct PanelTree: Decodable { let Value: Node }
         struct Panel: Decodable {
@@ -162,14 +173,19 @@ struct MinitabCategoryPlotDocument: Decodable {
               figure.DataRepList.count == 1, let model = figure.DataRepList.first, model.GraphType == 17,
               model.DataReps.first(where: { $0.Key == 7 })?.Value.DataRepState?.Hinge?.Value == 0,
               let categories = categoryPanels(classID: 201) else { return nil }
+        let symbols = model.shows(37)
+        let connect = model.shows(16)
         let panels = categories.compactMap { panel -> MinitabProjectGraph.Boxplot.Panel? in
-            let groups = panel.leaves.compactMap { label, node in group(label: label, node: node, path: path) }
+            let groups = panel.leaves.compactMap { label, node in
+                group(label: label, node: node, path: path, showsMean: symbols || connect)
+            }
             return groups.count == panel.leaves.count ? .init(label: panel.label, groups: groups) : nil
         }
         guard panels.count == categories.count else { return nil }
         let plot = MinitabProjectGraph.Boxplot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
-            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels
+            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
+            showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil
         )
         return plot.isValid ? plot : nil
     }
@@ -180,6 +196,8 @@ struct MinitabCategoryPlotDocument: Decodable {
               figure.GraphModels.allSatisfy({ $0.ClassId == 249 }), figure.ScaleStates?.map(\.CalcScaleType) == [7, 2],
               figure.DataRepList.count == 1, let model = figure.DataRepList.first, model.GraphType == 18,
               model.DataReps.contains(where: { $0.Key == 36 }), let categories = categoryPanels(classID: 246) else { return nil }
+        let symbols = model.shows(37)
+        let connect = model.shows(16)
         var remaining = WorkbookReading.maxCells
         var panels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
         for panel in categories {
@@ -198,13 +216,14 @@ struct MinitabCategoryPlotDocument: Decodable {
                 let observations = rows.map { column[$0] }
                 guard observations.allSatisfy({ $0 != WorkbookReading.minitabMissingNumber }) else { return nil }
                 remaining -= observations.count
-                groups.append(.init(label: label, values: observations))
+                groups.append(.init(label: label, values: observations, mean: symbols || connect ? node.mean : nil))
             }
             panels.append(.init(label: panel.label, groups: groups))
         }
         let plot = MinitabProjectGraph.IndividualValuePlot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
-            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels
+            valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
+            showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil
         )
         return plot.isValid ? plot : nil
     }
@@ -232,7 +251,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         return panels.sorted { $0.index < $1.index }
     }
 
-    private func group(label: String, node: Node, path: String) -> MinitabProjectGraph.Boxplot.Group? {
+    private func group(label: String, node: Node, path: String, showsMean: Bool) -> MinitabProjectGraph.Boxplot.Group? {
         guard let count = node.NonMissingSampleSizeAtNode, count >= 0 else { return nil }
         if count == 0 { return .init(label: label, count: 0, summary: nil) }
         func iqrCoordinate(_ values: [Double]?) -> Double? {
@@ -254,7 +273,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             guard outliers.allSatisfy({ abs($0) != WorkbookReading.minitabMissingNumber }) else { return nil }
         }
         let box = BoxPlotSummary(low: low, lowerQuartile: q1, median: median, upperQuartile: q3, high: high, outliers: outliers)
-        return box.isValid ? .init(label: label, count: count, summary: box) : nil
+        return box.isValid ? .init(label: label, count: count, summary: box, mean: showsMean ? node.mean : nil) : nil
     }
 
     private func values(panel: Int, model index: Int, path: String, allowingUnmodified: Bool = false) -> [Double]? {

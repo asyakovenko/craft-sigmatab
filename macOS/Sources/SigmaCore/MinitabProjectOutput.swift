@@ -33,6 +33,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public struct Group: Codable, Equatable, Sendable {
             public let label: String
             public let values: [Double]
+            public var mean: Double? = nil
         }
 
         public struct Panel: Codable, Equatable, Sendable {
@@ -43,6 +44,8 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let categoryAxis: String
         public let valueAxis: String
         public let panels: [Panel]
+        public var showsMeanSymbols: Bool? = nil
+        public var connectsMeans: Bool? = nil
 
         var isValid: Bool {
             guard (1...32).contains(panels.count) else { return false }
@@ -53,7 +56,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
                 var maximum = -Double.infinity
                 for group in panel.groups {
                     guard group.values.count <= WorkbookReading.maxCells - total,
-                          group.values.allSatisfy(\.isFinite) else { return false }
+                          group.values.allSatisfy(\.isFinite), group.mean?.isFinite != false else { return false }
                     total += group.values.count
                     minimum = min(minimum, group.values.min() ?? .infinity)
                     maximum = max(maximum, group.values.max() ?? -.infinity)
@@ -69,10 +72,11 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let label: String
             public let count: Int
             public let summary: BoxPlotSummary?
+            public var mean: Double? = nil
 
             var isValid: Bool {
                 (0...WorkbookReading.maxCells).contains(count) && (summary == nil) == (count == 0)
-                    && summary?.isValid != false && (summary?.outliers.count ?? 0) <= count
+                    && summary?.isValid != false && (summary?.outliers.count ?? 0) <= count && mean?.isFinite != false
             }
         }
 
@@ -89,6 +93,8 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let categoryAxis: String
         public let valueAxis: String
         public let panels: [Panel]
+        public var showsMeanSymbols: Bool? = nil
+        public var connectsMeans: Bool? = nil
 
         var isValid: Bool { (1...32).contains(panels.count) && panels.allSatisfy(\.isValid) }
     }

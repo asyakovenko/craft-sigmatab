@@ -238,16 +238,33 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(groups.samples.last?.mean), 59.3, accuracy: 1e-10)
         XCTAssertNil(groups.reference)
         try MinitabProjectWriting.encode(SigmaProject(workbook: independent.workbook, runs: independent.reports)).write(to: file)
-        let independentBoxplot = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?
-            .minitabGraphs?.flatMap { $0.boxplots ?? [] }.first)
+        let imported = try WorkbookReading.openProject(file)
+        let independentGraph = try XCTUnwrap(imported.runs.first?.minitabGraphCommand)
+        let independentBoxplot = try XCTUnwrap(imported.runs.first?.minitabGraphs?.flatMap { $0.boxplots ?? [] }.first)
+        XCTAssertEqual(independentBoxplot.showsMeanSymbols, true)
+        XCTAssertEqual(independentBoxplot.connectsMeans, true)
         let archivedGroups = try XCTUnwrap(independentBoxplot.panels.first?.groups)
         XCTAssertEqual(archivedGroups.map(\.label), groups.samples.map(\.label))
         XCTAssertEqual(archivedGroups.map(\.count), groups.samples.map { $0.values.count })
         XCTAssertEqual(archivedGroups.map { $0.summary?.median }, groups.samples.map { $0.box?.median })
-        let individual = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?
-            .minitabGraphs?.flatMap { $0.individualValuePlots ?? [] }.first)
+        XCTAssertEqual(archivedGroups.map(\.mean), groups.samples.map { Optional($0.mean) })
+        let individual = try XCTUnwrap(imported.runs.first?.minitabGraphs?.flatMap { $0.individualValuePlots ?? [] }.first)
+        XCTAssertEqual(individual.showsMeanSymbols, true)
+        XCTAssertEqual(individual.connectsMeans, true)
         XCTAssertEqual(individual.panels.first?.groups.map(\.label), groups.samples.map(\.label))
         XCTAssertEqual(individual.panels.first?.groups.map(\.values), groups.samples.map(\.values))
+        XCTAssertEqual(individual.panels.first?.groups.map(\.mean), groups.samples.map { Optional($0.mean) })
+        for (path, data) in independentGraph.members where path.hasSuffix("/figure.json") {
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let figure = try XCTUnwrap(payload["Figure"] as? [String: Any])
+            let native = try representations(in: figure)
+            for (repType, classID) in [(37, 154), (16, 55)] {
+                let mark = try XCTUnwrap(native.first { $0["DataRepType"] as? Int == repType })
+                XCTAssertEqual((mark["DataRepState"] as? [String: Any])?["ClassId"] as? Int, classID)
+            }
+        }
+        try MinitabProjectWriting.encode(imported).write(to: file)
+        XCTAssertEqual(try WorkbookReading.openProject(file).runs.first?.minitabGraphCommand?.members, independentGraph.members)
         let notSupported = try SessionCommands.execute("TWOT C1 C2;\nGHISTOGRAM.", workbook: hospital, sheetID: hospital.sheets[0].id)
         XCTAssertNotNil(notSupported.issue)
 

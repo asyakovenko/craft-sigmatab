@@ -60,10 +60,13 @@ struct MinitabImportedGraphView: View {
             let scale = (high - low).isFinite ? low...high : minimum...maximum
             Chart {
                 ForEach(panel.groups.indices, id: \.self) { index in
+                    let group = panel.groups[index]
                     PointMark(x: .value("Выборка", Double(index)), y: .value("Значение", minimum))
                         .opacity(0)
-                        .accessibilityLabel(panel.groups[index].label)
-                        .accessibilityValue("\(panel.groups[index].values.count) наблюдений")
+                        .accessibilityLabel(group.label)
+                        .accessibilityValue("\(group.values.count) наблюдений")
+                    groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
+                              index: index, showsSymbol: plot.showsMeanSymbols == true, connects: plot.connectsMeans == true)
                 }
             }
             .chartXScale(domain: -0.5...(Double(panel.groups.count) - 0.5))
@@ -103,6 +106,8 @@ struct MinitabImportedGraphView: View {
                                 .accessibilityValue(box.outliers[outlier].formatted())
                         }
                     }
+                    groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
+                              index: index, showsSymbol: boxplot.showsMeanSymbols == true, connects: boxplot.connectsMeans == true)
                 }
             }
             .chartXScale(domain: -0.5...(Double(panel.groups.count) - 0.5))
@@ -117,6 +122,25 @@ struct MinitabImportedGraphView: View {
             .chartXAxisLabel(boxplot.categoryAxis)
             .chartYAxisLabel(boxplot.valueAxis)
             .frame(minHeight: 240)
+        }
+    }
+
+    @ChartContentBuilder
+    private func groupMean(_ mean: Double?, previous: Double?, index: Int, showsSymbol: Bool, connects: Bool) -> some ChartContent {
+        if let mean {
+            if connects, let previous {
+                LineMark(x: .value("Выборка", Double(index - 1)), y: .value("Среднее", previous), series: .value("Отрезок", index))
+                    .foregroundStyle(Color.orange)
+                LineMark(x: .value("Выборка", Double(index)), y: .value("Среднее", mean), series: .value("Отрезок", index))
+                    .foregroundStyle(Color.orange)
+            }
+            if showsSymbol {
+                PointMark(x: .value("Выборка", Double(index)), y: .value("Среднее", mean))
+                    .symbol(.diamond)
+                    .foregroundStyle(Color.orange)
+                    .accessibilityLabel("Среднее")
+                    .accessibilityValue(mean.formatted())
+            }
         }
     }
 
