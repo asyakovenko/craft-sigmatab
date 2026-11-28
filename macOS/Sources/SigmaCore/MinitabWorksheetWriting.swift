@@ -91,7 +91,7 @@ public enum MinitabWorksheetWriting {
 
     private static var sizeError: SigmaError { .invalid("Экспорт превышает предельный размер архива Minitab.") }
 
-    private static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil) throws -> [String: Any] {
+    static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil) throws -> [String: Any] {
         let name = column.name == column.id ? "" : column.name
         guard name.utf16.count <= 31, !name.hasPrefix("*"),
               !name.contains("'"), !name.contains("#"), !name.contains("\0") else {

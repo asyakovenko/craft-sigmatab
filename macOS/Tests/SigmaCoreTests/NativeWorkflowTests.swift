@@ -3,6 +3,29 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testExportsStandaloneHistogramAsLinkedMinitabFigure() throws {
+        let workbook = try read("FamilyEnergyCost.MWX")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let energy = try XCTUnwrap(sheet.columns.first { $0.name == "Energy Cost" })
+        let bins = try Statistics.histogram(energy.numbers)
+        let run = AnalysisRun(title: "Гистограмма", worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: [energy.name], parameters: [],
+                              metrics: [], histogram: bins)
+        let project = SigmaProject(workbook: workbook, runs: [run])
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try MinitabProjectWriting.encode(project).write(to: output)
+        let reopened = try WorkbookReading.openProject(output)
+        let restored = try XCTUnwrap(reopened.runs.first)
+        let histogram = try XCTUnwrap(restored.minitabGraphs?.first?.histograms?.first)
+        XCTAssertEqual(histogram.xAxis, "Energy Cost")
+        XCTAssertEqual(histogram.panels.first?.bins, bins)
+        XCTAssertEqual(restored.worksheetID, sheet.id)
+        let native = try XCTUnwrap(restored.minitabGraphCommand)
+        XCTAssertEqual(native.members.keys.filter { $0.contains("/figures/") }.count, 1)
+        XCTAssertEqual(native.members.keys.filter { $0.contains("/graphs/") }.count, 1)
+    }
+
     func testTTestGraphSubcommandsOnPublishedWorksheets() throws {
         let heart = try read("RestingHeartRate.MWX")
         let paired = try SessionCommands.execute("""

@@ -86,7 +86,7 @@ public enum MinitabProjectWriting {
             let columnIDs = run.worksheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
             let function = run.minitabCommandLines?.first { $0.hasPrefix("FUNCTION ") }
             let responseID = function?.matches(of: #/\bC[0-9]+\b/#).first.flatMap { columnIDs[String($0.output)] }
-            let graphNodes = try (run.minitabGraphs ?? []).compactMap { graph -> [String: Any]? in
+            var graphNodes = try (run.minitabGraphs ?? []).compactMap { graph -> [String: Any]? in
                 if let bars = graph.bars {
                     guard bars.isValid, let bounds = bars.bounds else { throw WorkbookReading.archiveError }
                     return barChartNode(bars, title: graph.title, bounds: bounds, responseID: responseID)
@@ -95,7 +95,7 @@ public enum MinitabProjectWriting {
                 guard map.isValid else { throw WorkbookReading.archiveError }
                 return heatmapNode(map, title: graph.title)
             }
-            guard !tables.isEmpty || !graphNodes.isEmpty else { continue }
+            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -113,12 +113,36 @@ public enum MinitabProjectWriting {
                 source = matching.count == 1 ? identifiers[matching[0].id] ?? "" : ""
             }
             let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
+            var record = run
+            var commandDocument: [String: Any] = ["Cmnds": []]
+            if !run.histogram.isEmpty {
+                let input = run.inputs.first ?? "Значение"
+                let sheet = sheets.first { identifiers[$0.id] == source }
+                let matches = sheet?.columns.filter { $0.kind == .numeric && ($0.name == input || $0.id == input) } ?? []
+                let observations: Column?
+                if !project.isOutdated(run), matches.count == 1, let candidate = matches.first,
+                   (try? Statistics.histogram(candidate.numbers)) == run.histogram {
+                    observations = candidate
+                    record.minitabSourceColumns = [candidate.id]
+                    record.minitabCommandLines = ["HIST \(candidate.id)."]
+                } else {
+                    observations = nil
+                }
+                let native = try MinitabHistogramWriting.frequency(
+                    bins: run.histogram, title: title, xAxis: input, base: base, index: index,
+                    worksheetID: source, worksheetName: sheet?.name ?? run.worksheet, archivedSource: observations
+                )
+                documents.append((native.graphPath + ".json", native.graph))
+                documents.append((native.figurePath + ".json", native.figure))
+                graphNodes.append(histogramNode(path: native.graphPath, index: index))
+                commandDocument = native.command
+            }
             var seenDependencies = Set<String>()
-            let dependencies = (run.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
+            let dependencies = (record.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
                 .filter { seenDependencies.insert($0).inserted }
-            commands.append(commandInfo(run, title: title, uri: command, group: group, source: source,
-                                        dependencies: dependencies, columnIDs: run.minitabSourceColumns == nil ? [:] : columnIDs))
-            documents.append((command + ".json", ["Cmnds": []]))
+            commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
+                                        dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
+            documents.append((command + ".json", commandDocument))
             let output = try outputGroup(tables, graphNodes: graphNodes)
             if graphNodes.isEmpty {
                 documents.append((group + ".json", output))
@@ -170,7 +194,7 @@ public enum MinitabProjectWriting {
             let verb = isTTest ? rawVerb.uppercased() : rawVerb
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let hasVariables = storesTTest || tTests.contains(verb)
-                || ["HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
+                || ["HIST", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK"].contains(verb)
             let matches = hasVariables ? original.matches(of: #/\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in
@@ -219,6 +243,17 @@ public enum MinitabProjectWriting {
         return ["Id": uuid(), "Note": "", "InputDecimalSeparator": ".", "OutputDecimalSeparator": ".",
                 "GroupingSymbol": ",", "ListSeparator": ",", "ErrorText": "", "ErrorPosition": -1,
                 "TitleOutput": NSNull(), "ExtraInformation": [:], "Outputs": outputs + graphNodes]
+    }
+
+    private static func histogramNode(path: String, index: Int) -> [String: Any] {
+        var payload = commonOutput(classID: 157, version: [1, 2, 1, 3])
+        payload.merge(["IgnoreBriefZero": true, "Titles": [], "Footnotes": [], "StatGuideId": 0, "GraphId": -1,
+                       "IsBuiltIn": true, "IsStandAloneGraph": false, "Title": "", "GraphDocLinkID": index]) { _, value in value }
+        var link = node(payload)
+        link["GraphDoc"] = path
+        link["EditingAttributes"] = ["igraph": true, "type": "histogram", "version": uuid(),
+                                     "can_export": true, "width": "default", "height": "default"]
+        return link
     }
 
     private static func categoricalAxis(_ title: String, opposite: Bool = false) -> [String: Any] {
