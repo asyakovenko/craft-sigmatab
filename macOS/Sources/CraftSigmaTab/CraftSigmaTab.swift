@@ -337,15 +337,12 @@ final class Workspace {
         let version = projectID
         sessionIssue = nil
         sessionSummary = nil
-        let background = Task.detached(priority: .userInitiated) {
-            try SessionCommands.execute(text, workbook: workbook, sheetID: sheet.id, availableModels: snapshot.runs,
-                                        precedingHistory: snapshot.sessionHistory,
-                                        cancellation: Task.checkCancellation)
-        }
         sessionTask = Task {
             defer { if projectID == version { sessionTask = nil } }
             do {
-                let result = try await withTaskCancellationHandler { try await background.value } onCancel: { background.cancel() }
+                let result = try await SessionCommands.executeInBackground(text, workbook: workbook, sheetID: sheet.id,
+                                                                           availableModels: snapshot.runs,
+                                                                           precedingHistory: snapshot.sessionHistory)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
                 var next = result.workbook

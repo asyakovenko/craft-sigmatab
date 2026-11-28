@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum SessionCommands {
     public struct Record: Codable, Equatable, Identifiable, Sendable {
@@ -178,6 +179,34 @@ public enum SessionCommands {
         let number: Int
         let detail: String
         var errorDescription: String? { "Строка \(number). \(detail)" }
+    }
+
+    public static func executeInBackground(_ source: String, workbook: Workbook, sheetID: Int,
+                                           availableModels: [AnalysisRun] = [],
+                                           precedingHistory: [Record] = []) async throws -> Result {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                let worker = Thread {
+                    do {
+                        let result = try execute(source, workbook: workbook, sheetID: sheetID,
+                                                 availableModels: availableModels, precedingHistory: precedingHistory) {
+                            if cancelled.withLock({ $0 }) { throw CancellationError() }
+                        }
+                        continuation.resume(returning: result)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+                // The optimized dispatcher exceeds the stack of Swift's cooperative workers.
+                worker.stackSize = 4 * 1024 * 1024
+                worker.qualityOfService = .userInitiated
+                worker.start()
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
     }
 
     public static func execute(_ source: String, workbook: Workbook, sheetID initialSheetID: Int,

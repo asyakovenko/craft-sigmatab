@@ -3144,7 +3144,7 @@ struct AnalysisInspector: View {
             let form = multipleCapabilityForm, source = sheet, measurement = firstID
             let nonnormal = method == .multipleNonnormalCapability
             startAnalyses {
-                try form.run(on: source, measurement: measurement, nonnormal: nonnormal, cancellation: Task.checkCancellation)
+                try await form.run(on: source, measurement: measurement, nonnormal: nonnormal)
             }
             return
         }
@@ -3949,16 +3949,16 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func startAnalyses(_ calculate: @escaping @Sendable () throws -> [AnalysisRun]) {
+    private func startAnalyses(_ calculate: @escaping @Sendable () async throws -> [AnalysisRun]) {
         startWork(calculate) { results in
             for result in results { onRun(result) }
         }
     }
 
-    private func startWork<Result: Sendable>(_ calculate: @escaping @Sendable () throws -> Result,
+    private func startWork<Result: Sendable>(_ calculate: @escaping @Sendable () async throws -> Result,
                                              apply: @escaping (Result) -> Void) {
         error = nil
-        let work = Task.detached(priority: .userInitiated) { try calculate() }
+        let work = Task.detached(priority: .userInitiated) { try await calculate() }
         analysisTask = Task {
             defer { analysisTask = nil }
             do {

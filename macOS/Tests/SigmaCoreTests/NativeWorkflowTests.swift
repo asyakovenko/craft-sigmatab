@@ -3,9 +3,10 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
-    func testTTestSessionCommandsOnPublishedMinitabWorksheets() throws {
+    @MainActor
+    func testTTestSessionCommandsOnPublishedMinitabWorksheets() async throws {
         let energy = try read("FamilyEnergyCost.MWX")
-        let one = try SessionCommands.execute("""
+        let one = try await SessionCommands.executeInBackground("""
             ONET C2;
               TEST 200;
               SPVALUE C3;
@@ -18,6 +19,14 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(one.worksheet.columns[3].numbers.first ?? nil), 266.91858206241795, accuracy: 1e-8)
         XCTAssertEqual(try XCTUnwrap(one.worksheet.columns[4].numbers.first ?? nil), 394.20141793758205, accuracy: 1e-8)
         XCTAssertFalse(SigmaProject(workbook: one.workbook).isOutdated(energyReport))
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await SessionCommands.executeInBackground("ONET C2", workbook: energy, sheetID: energy.sheets[0].id)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("The cancelled command started running.")
+        } catch is CancellationError {}
 
         let hospital = try read("HospitalComparison.MWX")
         let welch = try SessionCommands.execute("TWOT 95 C1 C2;\nTEST 0.", workbook: hospital, sheetID: hospital.sheets[0].id)

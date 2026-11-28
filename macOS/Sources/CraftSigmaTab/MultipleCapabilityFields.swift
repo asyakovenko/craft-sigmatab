@@ -22,8 +22,7 @@ struct MultipleCapabilityFields: View {
         var percent = false
         var benchmark = false
 
-        func run(on sheet: Worksheet, measurement: String?, nonnormal: Bool,
-                 cancellation: () throws -> Void = {}) throws -> [AnalysisRun] {
+        func run(on sheet: Worksheet, measurement: String?, nonnormal: Bool) async throws -> [AnalysisRun] {
             let columns = sheet.columns.filter { column in
                 column.kind == .numeric && (byGroup ? column.id == measurement : measurements.contains(column.id))
             }
@@ -82,8 +81,8 @@ struct MultipleCapabilityFields: View {
             if percent { clauses.append(["PERCENT"]) }
             if benchmark { clauses.append(["ZBENCH"]) }
             let source = clauses.map { $0.joined(separator: " ") }.joined(separator: ";\n") + "."
-            let result = try SessionCommands.execute(source, workbook: Workbook(name: sheet.name, sheets: [sheet]),
-                                                     sheetID: sheet.id, cancellation: cancellation)
+            let result = try await SessionCommands.executeInBackground(source, workbook: Workbook(name: sheet.name, sheets: [sheet]),
+                                                                       sheetID: sheet.id)
             if let issue = result.issue { throw SigmaError.invalid(issue) }
             return result.reports
         }
