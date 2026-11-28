@@ -56,6 +56,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case one = "Одновыборочный t-тест"
     case paired = "Парный t-тест"
     case independent = "Двухвыборочный t-тест"
+    case oneProportion = "Оценка и проверка одной доли"
     case twoProportions = "Сравнение двух долей"
     case mannWhitney = "Критерий Манна–Уитни"
     case kruskalWallis = "Критерий Краскела–Уоллиса"
@@ -287,6 +288,19 @@ enum PairwiseDestination: String, CaseIterable {
 }
 
 struct AnalysisInspector: View {
+    private struct OneProportionInputs {
+        var summarized = false
+        var columns = Set<String>()
+        var event: Cell?
+        var trials = ""
+        var events = ""
+        var hypothesis = ""
+        var confidence = "95"
+        var alternative = Alternative.twoSided
+        var method = OneProportion.Method.blaker
+        var correction = false
+    }
+
     private struct ProportionInputs {
         enum Layout: String, CaseIterable {
             case separate = "Два столбца"
@@ -318,6 +332,7 @@ struct AnalysisInspector: View {
     @State private var method: Method = .describe
     @State private var firstID: String?
     @State private var secondID: String?
+    @State private var oneProportion = OneProportionInputs()
     @State private var proportions = ProportionInputs()
     @State private var histogramMultiple = false
     @State private var histogramColumns = Set<String>()
@@ -841,7 +856,9 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
-        if method == .twoProportions {
+        if method == .oneProportion {
+            oneProportionFields
+        } else if method == .twoProportions {
             proportionFields
         } else if method.usesBinaryResponse {
             logisticResponseFields
@@ -2296,8 +2313,50 @@ struct AnalysisInspector: View {
     private var allowsNoInputColumn: Bool {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
-            || method == .twoProportions
+            || method == .oneProportion || method == .twoProportions
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private var oneProportionFields: some View {
+        Group {
+            Picker("Входные данные", selection: $oneProportion.summarized) {
+                Text("Столбцы").tag(false)
+                Text("Число событий и испытаний").tag(true)
+            }
+            if oneProportion.summarized {
+                field("Число испытаний", text: $oneProportion.trials, hint: "1000")
+                field("Число событий", text: $oneProportion.events, hint: "87")
+            } else {
+                let candidates = sheet.columns.filter { $0.kind != .dateSerial }
+                selectVariables("Выборки", in: $oneProportion.columns, candidates: candidates)
+                    .onChange(of: oneProportion.columns) { _, _ in oneProportion.event = nil }
+                let levels = candidates.filter { oneProportion.columns.contains($0.id) }.map {
+                    Set($0.values).subtracting([.missing])
+                }
+                let common = levels.first.map { first in levels.dropFirst().reduce(first) { $0.intersection($1) } } ?? []
+                let events = common.sorted { $0.text.localizedStandardCompare($1.text) == .orderedAscending }
+                Picker("Событие", selection: $oneProportion.event) {
+                    Text("Последний уровень столбца").tag(Cell?.none)
+                    ForEach(events, id: \.self) { Text($0.text).tag(Optional($0)) }
+                }
+            }
+            field("Доля при H₀", text: $oneProportion.hypothesis, hint: "Необязательно")
+            field("Уровень доверия, %", text: $oneProportion.confidence, hint: "95")
+            Picker("Альтернатива", selection: $oneProportion.alternative) {
+                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                Text("Меньше (<)").tag(Alternative.less)
+                Text("Больше (>)").tag(Alternative.greater)
+            }
+            Picker("Метод расчёта", selection: $oneProportion.method) {
+                ForEach(OneProportion.Method.allCases, id: \.self) { method in
+                    Text(method == .blaker && oneProportion.alternative != .twoSided
+                         ? OneProportion.Method.clopperPearson.title + " (по умолчанию)" : method.title).tag(method)
+                }
+            }
+            if oneProportion.method == .wilson {
+                Toggle("Поправка на непрерывность", isOn: $oneProportion.correction)
+            }
+        }
     }
 
     private var proportionFields: some View {
@@ -3012,6 +3071,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
@@ -3494,6 +3554,38 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func runOneProportion() {
+        do {
+            let arguments: String
+            var event: String?
+            if oneProportion.summarized {
+                let trials = try integer(oneProportion.trials, name: "Число испытаний")
+                let events = try integer(oneProportion.events, name: "Число событий")
+                arguments = "\(trials) \(events)"
+            } else {
+                let columns = sheet.columns.filter { oneProportion.columns.contains($0.id) && $0.kind != .dateSerial }
+                guard !columns.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один столбец.") }
+                arguments = columns.map(\.id).joined(separator: " ")
+                switch oneProportion.event {
+                case .number(let value): event = String(value)
+                case .text(let value): event = "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
+                default: break
+                }
+            }
+            let confidence = try number(oneProportion.confidence, name: "Уровень доверия")
+            let direction = oneProportion.alternative == .twoSided ? 0 : (oneProportion.alternative == .less ? -1 : 1)
+            var lines = ["PONE \(arguments)", "CONFIDENCE \(confidence)", "ALTERNATIVE \(direction)", oneProportion.method.rawValue]
+            if oneProportion.method == .wilson && oneProportion.correction { lines.append("CCORRECTION") }
+            if let event { lines.append("EVENT \(event)") }
+            if let hypothesis = try optionalNumber(oneProportion.hypothesis, name: "Доля при H₀") {
+                lines.append("TEST \(hypothesis)")
+            }
+            runProportionCommand(lines)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func runTwoProportions() {
         do {
             let arguments: String
@@ -3516,15 +3608,19 @@ struct AnalysisInspector: View {
             var lines = ["PTWO \(arguments)", "CONFIDENCE \(confidence)", "TEST \(difference)", "ALTERNATIVE \(direction)"]
             if proportions.layout == .stacked { lines.append("STACKED") }
             if proportions.pooled { lines.append("POOLED") }
-            let command = lines.joined(separator: ";\n") + "."
-            let source = sheet
-            startAnalyses {
-                let output = try await SessionCommands.executeInBackground(command, workbook: Workbook(name: source.name, sheets: [source]),
-                                                                          sheetID: source.id)
-                if let issue = output.issue { throw SigmaError.invalid(issue) }
-                return output.reports
-            }
+            runProportionCommand(lines)
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func runProportionCommand(_ lines: [String]) {
+        let command = lines.joined(separator: ";\n") + "."
+        let source = sheet
+        startAnalyses {
+            let output = try await SessionCommands.executeInBackground(
+                command, workbook: Workbook(name: source.name, sheets: [source]), sheetID: source.id)
+            if let issue = output.issue { throw SigmaError.invalid(issue) }
+            return output.reports
+        }
     }
 
     private func runPrincipalComponents() {
@@ -4401,7 +4497,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .twoProportions, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneProportion, .twoProportions, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

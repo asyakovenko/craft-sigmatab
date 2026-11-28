@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 415 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/python-tests.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 419 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/python-tests.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -716,6 +716,23 @@ ONET C3;
 Нативный сценарий SessionChecks выполнил восемь команд, создал семь столбцов и пять отчётов, затем остановился на строке 10. Столбец C15 из следующей строки отсутствует. После повторного открытия сохранились восемь записей истории, 136 средних Уолша с 272 индексами, попарные разности и наклоны. Численная сверка p и обоих типов интервалов совпала с ранее полученными эталонами. Пройдены 71 тест Swift и 13 тестов Python. [Пакет команд](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/example.mtb>) · [Контрольный проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/SessionChecks.sigmatab>) · [Сверка проекта](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/saved-session-check.log>) · [Проверка сборки REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/native-release.evidence.json>)
 
 После повторного открытия выбор `WINTERVAL 95 C1` в истории перенёс команду в редактор. Повторный запуск построил интервал от 9,2 до 12,6 с достигнутым доверием 94,75%. [Повтор из истории](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/session-history-reused.png>)
+
+### Оценка и проверка одной доли
+
+Форма «Оценка и проверка одной доли» в панели «Анализ» и команда `PONE` принимают двоичные столбцы или общее число испытаний с числом событий для каждой выборки. `EVENT` задаёт учитываемое значение, а при его отсутствии берётся последний уровень столбца. Пропуски исключаются. `TEST` задаёт проверяемую долю. Без `TEST` выводятся оценка и границы. `SPVALUE` и `SCONF` записывают p-value и доверительные границы в столбцы. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/)
+
+Двусторонний анализ по умолчанию использует скорректированный метод Блейкера, односторонний — метод Клоппера–Пирсона. В форме также доступны Уилсон с поправкой на непрерывность или без неё, Агрести–Коулл и нормальный интервал Вальда. Для Блейкера через команду можно задать `CTOLERANCE` и `ITERATION`. [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-proportion/methods-and-formulas/methods-and-formulas/) · [Алгоритм Клашки и Рейцигеля](https://d-nb.info/1212855078/34)
+
+```text
+PONE 1000 87;
+  TEST 0.065;
+  SPVALUE C1;
+  SCONF C2 C3.
+```
+
+Для 87 событий из 1000 получены p = 0,006911 и 95%-й интервал от 0,070617 до 0,106130. В контрольном примере с двумя событиями из 50 совпала опубликованная точность результатов Блейкера, Уилсона в обоих режимах и Агрести–Коулла. Для примера с 53 событиями из 1465 расчёт верхней границы Агрести–Коулла по опубликованной формуле дал 4,7093%. В таблице Minitab для тех же входных данных указано 4,74%. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-proportion/before-you-start/example/) · [Техническая записка Minitab](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/Minitab-PONE-whitepaper.pdf) · [Независимый расчёт SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/reference.json)
+
+Из листа `2 PROPORTION TEST.MPJ` по `PONE C1-C2` рассчитаны доли 72 из 80 и 79 из 100. Новый проект объединяет этот расчёт с опубликованными примерами. При повторном открытии в Craft SigmaTab проекта `.sigmatab` и обменного файла MPX проверены 14 отчётов, команды и записанные значения. Исходный MPJ сохранился побайтно. [Проект .sigmatab](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/OneProportion-PONE.sigmatab) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/OneProportion-PONE.mpx) · [Журнал открытия](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/archive-check.log) · [Биномиальные экспорты библиотеки Minitab](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-proportion/pone-binomial-exports.evidence.json)
 
 ### Сравнение двух долей
 

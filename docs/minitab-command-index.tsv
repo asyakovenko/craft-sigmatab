@@ -392,7 +392,7 @@ PLOT	command	1020	22	unverified
 PLS	command	195	22	unverified
 PLTX	command	1068	22	unverified
 POLYGON	subcommand	1136	22	unverified
-PONE	command	153	22	unverified
+PONE	command	153	22	session_command_subset
 PONE	subcommand	996	22	unverified
 POWER	command	997	22	unverified
 PPLOT	command	1036	22	unverified

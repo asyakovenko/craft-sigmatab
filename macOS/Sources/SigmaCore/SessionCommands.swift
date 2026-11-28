@@ -65,7 +65,7 @@ public enum SessionCommands {
 
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE"
-        case twoProportions = "PTWO"
+        case oneProportion = "PONE", twoProportions = "PTWO"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -944,6 +944,9 @@ public enum SessionCommands {
         if [.oneT, .pairT, .twoT, .separateT].contains(verb) {
             return try tTest(command, verb: verb, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .oneProportion {
+            return try oneProportion(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .twoProportions {
             return try proportionsTest(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1002,7 +1005,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .twoProportions,
+        case .oneT, .pairT, .twoT, .separateT, .oneProportion, .twoProportions,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1149,6 +1152,112 @@ public enum SessionCommands {
                          ["H₀ все эффекты воздействий равны нулю", "H₁ хотя бы один эффект отличается от нуля"],
                          revision: revision, friedman: result)], ids.last)
         }
+    }
+
+    private static func oneProportion(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                      cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        var options = OneProportion.Options()
+        var event: Cell?
+        var selectedMethod: OneProportion.Method?
+        var pValue: Token?
+        var limits: [Token] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let verb = clause.verb
+            let key = String(verb.prefix(4))
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(verb) для PONE.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            if let method = OneProportion.Method.allCases.first(where: { $0.rawValue == verb || $0.rawValue.prefix(4) == verb }) {
+                guard args.isEmpty, selectedMethod == nil else { throw error }
+                selectedMethod = method
+                options.method = method
+                continue
+            }
+            func scalar() throws -> Double {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                return value
+            }
+            switch verb {
+            case "EVENT", "EVEN":
+                guard args.count == 1 else { throw error }
+                if args[0].quoted { event = .text(args[0].value) }
+                else { event = .number(try scalar()) }
+            case "TEST": options.hypothesis = try scalar()
+            case "CONF", "CONFIDENCE": options.confidence = try scalar() / 100
+            case "ALTE", "ALTERNATIVE":
+                let direction = try scalar()
+                guard [-1, 0, 1].contains(direction) else { throw error }
+                options.alternative = direction == 0 ? .twoSided : (direction < 0 ? .less : .greater)
+            case "CCOR", "CCORRECTION", "CCORRRECTION":
+                guard args.isEmpty else { throw error }
+                options.continuityCorrection = true
+            case "CTOL", "CTOLERANCE":
+                let tolerance = try scalar()
+                guard tolerance > 0 else { throw error }
+                options.tolerance = tolerance
+            case "ITER", "ITERATION":
+                guard let iterations = Int(exactly: try scalar()), iterations >= 0 else { throw error }
+                options.iterations = iterations
+            case "SPVA", "SPVALUE":
+                guard args.count == 1 else { throw error }
+                pValue = args[0]
+            case "SCON", "SCONF":
+                guard (1...2).contains(args.count) else { throw error }
+                limits = args
+            default: throw error
+            }
+        }
+        guard !options.continuityCorrection || options.method == .wilson,
+              options.method == .blaker || (seen.isDisjoint(with: ["ITER", "CTOL"])) else {
+            throw SigmaError.invalid("Параметры уточнения должны соответствовать выбранному методу PONE.")
+        }
+        guard limits.isEmpty || limits.count == (options.alternative == .twoSided ? 2 : 1) else {
+            throw SigmaError.invalid("Укажите число столбцов SCONF по числу доверительных границ.")
+        }
+        guard pValue == nil || options.hypothesis != nil else {
+            throw SigmaError.invalid("Для сохранения p-value задайте проверяемую долю подкомандой TEST.")
+        }
+        guard let first = arguments.first else { throw SigmaError.invalid("Для PONE укажите столбцы или числа испытаний и событий.") }
+        let samples: [TwoProportions.Sample]
+        let columnIDs: [String]
+        if try scalarArgument(first, sheet: source) != nil {
+            let trials = try seriesInteger(first, sheet: source)
+            guard arguments.count >= 2, event == nil else {
+                throw SigmaError.invalid("После числа испытаний укажите число событий для каждой выборки.")
+            }
+            samples = try arguments.dropFirst().enumerated().map { index, token in
+                try .init(label: "Выборка \(index + 1)", trials: trials, events: seriesInteger(token, sheet: source))
+            }
+            columnIDs = []
+        } else {
+            let columns = try expandColumns(arguments).map { try column($0, in: source) }
+            samples = try columns.map { try OneProportion.sample($0, event: event) }
+            columnIDs = columns.map(\.id)
+        }
+        let results = try samples.map { try OneProportion.estimate($0, options: options, cancellation: cancellation) }
+        var targets: [Token] = []
+        var outputs: [Column] = []
+        func append(_ token: Token, name: String, values: [Double?]) {
+            targets.append(token)
+            outputs.append(Column(id: "", name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing }))
+        }
+        if let pValue { append(pValue, name: "PValue", values: results.map(\.p)) }
+        if let first = limits.first {
+            if options.alternative == .less {
+                append(first, name: "UpperCI", values: results.map(\.upper))
+            } else {
+                append(first, name: "LowerCI", values: results.map(\.lower))
+                if limits.count == 2 { append(limits[1], name: "UpperCI", values: results.map(\.upper)) }
+            }
+        }
+        var updated = sheet
+        let last = try outputs.isEmpty ? nil : store(outputs, in: &updated, at: targets[...]).last
+        sheet = updated
+        let report = OneProportion.Estimate.report(results, options: options, sheet: source, columns: columnIDs,
+                                                   command: command.text.components(separatedBy: .newlines))
+        return ([report], last)
     }
 
     private static func proportionsTest(_ command: Command, arguments: [Token], sheet: inout Worksheet,
