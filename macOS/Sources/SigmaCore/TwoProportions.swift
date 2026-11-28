@@ -1,0 +1,212 @@
+import Foundation
+
+public enum TwoProportions {
+    public static let title = "Сравнение двух долей"
+
+    public struct Sample: Sendable {
+        public let label: String
+        public let trials: Int
+        public let events: Int
+        let event: Cell?
+        var proportion: Double { Double(events) / Double(trials) }
+        var variance: Double { proportion * Double(trials - events) / Double(trials) / Double(trials) }
+
+        public init(label: String, trials: Int, events: Int, event: Cell? = nil) {
+            self.label = label
+            self.trials = trials
+            self.events = events
+            self.event = event
+        }
+    }
+
+    public enum Input: Sendable {
+        case summary(Sample, Sample)
+        case separate(Column, Column)
+        case stacked(response: Column, groups: Column)
+
+        var columnIDs: [String] {
+            switch self {
+            case .summary: []
+            case .separate(let first, let second), .stacked(let first, let second): [first.id, second.id]
+            }
+        }
+    }
+
+    public struct Options: Sendable {
+        public var confidence = 0.95
+        public var difference = 0.0
+        public var alternative = Alternative.twoSided
+        public var pooled = false
+
+        public init() {}
+    }
+
+    public struct Result: Sendable {
+        public let first: Sample
+        public let second: Sample
+        public let estimate: Double
+        public let lower: Double?
+        public let upper: Double?
+        public let z: Double?
+        public let p: Double?
+        public let fisherP: Double?
+        let options: Options
+
+        func report(sheet: Worksheet, columns: [String], command: [String]) -> AnalysisRun {
+            let percent = options.confidence.formatted(.percent)
+            let parameters = ["H₀ p₁ − p₂ = \(options.difference)", "H₁ p₁ − p₂ \(options.alternative.symbol) \(options.difference)",
+                              "Доверие \(percent)", options.pooled ? "Общая оценка доли для Z" : "Раздельные оценки долей для Z"]
+            func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            var tests: [[Cell]] = [[.text("Нормальное приближение"), number(z), number(p)]]
+            if let fisherP { tests.append([.text("Точный критерий Фишера"), .missing, .number(fisherP)]) }
+            let tables = [
+                MinitabProjectTable(section: title, title: "Выборки", headers: ["Выборка", "Событие", "Число событий", "N", "Доля"],
+                    rows: [first, second].map { [.text($0.label), $0.event ?? .text("Событие"), .number(Double($0.events)),
+                                                 .number(Double($0.trials)), .number($0.proportion)] }),
+                MinitabProjectTable(section: title, title: "Оценка разности долей", headers: ["p₁ − p₂", "Нижняя граница", "Верхняя граница"],
+                                    rows: [[.number(estimate), number(lower), number(upper)]]),
+                MinitabProjectTable(section: title, title: "Проверка гипотезы", headers: ["Метод", "Z", "p-value"], rows: tests)
+            ]
+            var record = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [first.label, second.label],
+                                     parameters: parameters, metrics: [])
+            record.minitabTables = tables
+            record.minitabSourceColumns = columns
+            record.minitabCommandLines = command
+            return record
+        }
+    }
+
+    public static func test(_ input: Input, options: Options = .init(),
+                            cancellation: () throws -> Void = {}) throws -> Result {
+        let samples = try samples(input)
+        let first = samples.0
+        let second = samples.1
+        guard first.trials > 0, second.trials > 0, (0...first.trials).contains(first.events),
+              (0...second.trials).contains(second.events),
+              first.trials <= Int(Int32.max) - second.trials else {
+            throw SigmaError.invalid("Укажите положительное число испытаний и число событий от нуля до числа испытаний.")
+        }
+        guard options.confidence > 0, options.confidence < 1, (-1...1).contains(options.difference) else {
+            throw SigmaError.invalid("Укажите уровень доверия между 0 и 100% и проверяемую разность от −1 до 1.")
+        }
+        guard !options.pooled || options.difference == 0 else {
+            throw SigmaError.invalid("Общая оценка доли доступна при нулевой разности в гипотезе.")
+        }
+        let estimate = first.proportion - second.proportion
+        let confidenceVariance = first.variance + second.variance
+        let events = first.events + second.events
+        let total = first.trials + second.trials
+        let rate = Double(events) / Double(total)
+        let pooledVariance = rate * (Double(total - events) / Double(total)) * (1 / Double(first.trials) + 1 / Double(second.trials))
+        let error = sqrt(options.pooled ? pooledVariance : confidenceVariance)
+        let z = error > 0 ? (estimate - options.difference) / error : nil
+        let p = z.map { z in
+            switch options.alternative {
+            case .twoSided: erfc(abs(z) / sqrt(2))
+            case .less: erfc(-z / sqrt(2)) / 2
+            case .greater: erfc(z / sqrt(2)) / 2
+            }
+        }
+        let tails = options.alternative == .twoSided ? 2.0 : 1.0
+        let margin = -Statistics.normalQuantile((1 - options.confidence) / tails) * sqrt(confidenceVariance)
+        let fisher = options.difference == 0 ? try fisherP(first: first, second: second, alternative: options.alternative,
+                                                           cancellation: cancellation) : nil
+        return Result(first: first, second: second, estimate: estimate,
+                      lower: options.alternative == .less ? nil : estimate - margin,
+                      upper: options.alternative == .greater ? nil : estimate + margin,
+                      z: z, p: p, fisherP: fisher, options: options)
+    }
+
+    private static func samples(_ input: Input) throws -> (Sample, Sample) {
+        func ordered(_ values: Set<Cell>, by column: Column) -> [Cell] {
+            let specified = (column.levelOrder ?? []).filter { values.contains($0) }
+            return specified + values.subtracting(specified).sorted(by: Cell.levelPrecedes)
+        }
+        func sample(_ data: [Cell], event: Cell, label: String) -> Sample {
+            Sample(label: label, trials: data.count, events: data.count { $0 == event }, event: event)
+        }
+        let binaryError = SigmaError.invalid("В двоичных данных должны быть два значения, обозначающие событие и его отсутствие.")
+        switch input {
+        case .summary(let first, let second):
+            return (first, second)
+        case .separate(let first, let second):
+            guard first.kind == second.kind, first.kind != .dateSerial else {
+                throw SigmaError.invalid("Выберите два столбца одного типа, числовые или текстовые.")
+            }
+            let a = first.values.filter { $0 != .missing }
+            let b = second.values.filter { $0 != .missing }
+            let aLevels = Set(a), bLevels = Set(b)
+            guard aLevels.count <= 2, bLevels.count <= 2 else { throw binaryError }
+            let all = aLevels.union(bLevels)
+            let firstLevels = aLevels.count == 2 ? aLevels : all
+            let secondLevels = bLevels.count == 2 ? bLevels : all
+            guard firstLevels.count == 2, secondLevels.count == 2,
+                  let aEvent = ordered(firstLevels, by: first).last, let bEvent = ordered(secondLevels, by: second).last else {
+                throw binaryError
+            }
+            return (sample(a, event: aEvent, label: first.name), sample(b, event: bEvent, label: second.name))
+        case .stacked(let response, let grouping):
+            let pairs = zip(response.values, grouping.values).filter { $0.0 != .missing && $0.1 != .missing }
+            let values = Set(pairs.map(\.0))
+            guard values.count == 2, let event = ordered(values, by: response).last else { throw binaryError }
+            let levels = ordered(Set(pairs.map(\.1)), by: grouping)
+            guard levels.count == 2 else { throw SigmaError.invalid("Укажите столбец с двумя группами.") }
+            func grouped(_ level: Cell) -> Sample {
+                sample(pairs.compactMap { $0.1 == level ? $0.0 : nil }, event: event, label: level.text)
+            }
+            return (grouped(levels[0]), grouped(levels[1]))
+        }
+    }
+
+    private static func fisherP(first: Sample, second: Sample, alternative: Alternative,
+                                cancellation: () throws -> Void) throws -> Double {
+        let n = first.trials, m = second.trials, events = first.events + second.events
+        let observed = first.events
+        let lower = max(0, events - m), upper = min(n, events)
+        let mode = min(upper, max(lower, (n + 1) * (events + 1) / (n + m + 2)))
+        if alternative == .twoSided && observed == mode { return 1 }
+
+        // Relative hypergeometric masses centered at the mode avoid subtracting large log-factorials.
+        func step(from x: Int, to next: Int) -> Double {
+            let left = min(x, next)
+            let numerator = (n - left) * (events - left)
+            let denominator = (left + 1) * (m - events + left + 1)
+            let logRatio = log(Double(numerator) / Double(denominator))
+            return x == left ? logRatio : -logRatio
+        }
+        var observedWeight = 0.0
+        if alternative == .twoSided {
+            let direction = observed < mode ? -1 : 1
+            for x in stride(from: mode, to: observed, by: direction) {
+                if x.isMultiple(of: 1024) { try cancellation() }
+                observedWeight += step(from: x, to: x + direction)
+                if observedWeight < -746 { return 0 }
+            }
+        }
+        func included(_ x: Int, weight: Double) -> Bool {
+            switch alternative {
+            case .less: x <= observed
+            case .greater: x >= observed
+            case .twoSided:
+                // Minitab includes the observed tail and uses strictly smaller masses in the opposite tail.
+                (observed < mode ? x <= observed : x >= observed) || weight < observedWeight - 1e-12
+            }
+        }
+        var total = 1.0
+        var selected = included(mode, weight: 0) ? 1.0 : 0.0
+        for (end, direction) in [(lower, -1), (upper, 1)] {
+            var weight = 0.0
+            for x in stride(from: mode, to: end, by: direction) {
+                if x.isMultiple(of: 1024) { try cancellation() }
+                let next = x + direction
+                weight += step(from: x, to: next)
+                let mass = exp(weight)
+                if mass == 0 { break }
+                total += mass
+                if included(next, weight: weight) { selected += mass }
+            }
+        }
+        return min(1, selected / total)
+    }
+}

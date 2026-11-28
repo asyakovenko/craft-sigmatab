@@ -404,7 +404,7 @@ PROJECT	subcommand	1137	22	unverified
 PROPORTIONAL	subcommand	1139	20	unverified
 PROPORTIONAL	subcommand	1139	22	unverified
 PTILES	subcommand	1139	22	unverified
-PTWO	command	155	22	unverified
+PTWO	command	155	22	session_command_subset
 PTWO	subcommand	999	22	unverified
 PYSC	command	55	22	unverified
 RANDOM	command	88	22	unverified

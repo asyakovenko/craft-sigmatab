@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 410 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/check-swift-hcut.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/check-python-hcut.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 415 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/python-tests.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -716,6 +716,20 @@ ONET C3;
 Нативный сценарий SessionChecks выполнил восемь команд, создал семь столбцов и пять отчётов, затем остановился на строке 10. Столбец C15 из следующей строки отсутствует. После повторного открытия сохранились восемь записей истории, 136 средних Уолша с 272 индексами, попарные разности и наклоны. Численная сверка p и обоих типов интервалов совпала с ранее полученными эталонами. Пройдены 71 тест Swift и 13 тестов Python. [Пакет команд](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/example.mtb>) · [Контрольный проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/SessionChecks.sigmatab>) · [Сверка проекта](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/saved-session-check.log>) · [Проверка сборки REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/native-release.evidence.json>)
 
 После повторного открытия выбор `WINTERVAL 95 C1` в истории перенёс команду в редактор. Повторный запуск построил интервал от 9,2 до 12,6 с достигнутым доверием 94,75%. [Повтор из истории](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/session-history-reused.png>)
+
+### Сравнение двух долей
+
+Форма «Сравнение двух долей» в панели «Анализ» и команда `PTWO` принимают три вида ввода: сводные числа испытаний и событий, два отдельных столбца или столбец откликов со столбцом групп (`STACKED`). Для текстовых данных учитывается порядок значений исходного столбца. Пропуски исключаются из расчёта. `TEST` задаёт разность при H₀, `ALTERNATIVE` — направление, `CONFIDENCE` — уровень доверия в процентах. `POOLED` использует общую оценку доли для Z при нулевой разности. Интервал рассчитывается по раздельным оценкам. `SPVALUE`, `SFISHER` и `SCONF` сохраняют Z-тест, точный p-value Фишера и границы интервала в столбцах. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/) · [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-proportions/methods-and-formulas/methods-and-formulas/)
+
+```text
+PTWO 80 72 100 79;
+  CONFIDENCE 95;
+  SPVALUE C1;
+  SFISHER C2;
+  SCONF C3 C4.
+```
+
+Из старого `2 PROPORTION TEST.MPJ` одинаковый результат получен по отдельным столбцам и по сложенным данным. Доли ответов Satisfied равны 72 из 80 для района A и 79 из 100 для района B. Разность составляет 0,11, 95%-й интервал — от 0,006585 до 0,213415. Получены p = 0,037090 для Z-теста и p = 0,065241 для точного критерия Фишера. На опубликованном примере `PTWO 802 725 712 573` получены Z = 5,470863 и 95%-й интервал от 0,063671 до 0,134759. Новый проект со скопированными листами и двумя пересчётами проверен после открытия в `.sigmatab` и MPX. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-proportions/before-you-start/example/) · [Независимый расчёт](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/reference.json) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/CustomerSatisfaction-PTWO.mpx) · [Проверка открытия](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/archive-check.log) · [Экспорты гипергеометрического распределения Minitab 22.6](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/two-proportions/ptwo-hypergeometric-exports.evidence.json)
 
 ### Калькулятор
 

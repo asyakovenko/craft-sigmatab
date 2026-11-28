@@ -65,6 +65,7 @@ public enum SessionCommands {
 
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE"
+        case twoProportions = "PTWO"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -943,6 +944,9 @@ public enum SessionCommands {
         if [.oneT, .pairT, .twoT, .separateT].contains(verb) {
             return try tTest(command, verb: verb, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .twoProportions {
+            return try proportionsTest(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if let method = verb.seriesMethod {
             return try seriesCorrelation(command, method: method, sheet: &sheet, cancellation: cancellation)
         }
@@ -998,7 +1002,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT,
+        case .oneT, .pairT, .twoT, .separateT, .twoProportions,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1145,6 +1149,70 @@ public enum SessionCommands {
                          ["H₀ все эффекты воздействий равны нулю", "H₁ хотя бы один эффект отличается от нуля"],
                          revision: revision, friedman: result)], ids.last)
         }
+    }
+
+    private static func proportionsTest(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                        cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        var options = TwoProportions.Options()
+        var stacked = false
+        var seen = Set<String>()
+        var storage: [(name: String, token: Token, value: (TwoProportions.Result) -> Double?)] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let key = String(clause.verb.prefix(4))
+            let arguments = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для PTWO.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            switch clause.verb {
+            case "CONF", "CONFIDENCE":
+                guard arguments.count == 1, let value = try scalarArgument(arguments[0], sheet: source) else { throw error }
+                options.confidence = value / 100
+            case "TEST":
+                guard arguments.count == 1, let value = try scalarArgument(arguments[0], sheet: source) else { throw error }
+                options.difference = value
+            case "ALTE", "ALTERNATIVE":
+                guard arguments.count == 1, let value = try scalarArgument(arguments[0], sheet: source),
+                      [-1, 0, 1].contains(value) else { throw error }
+                options.alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
+            case "STAC", "STACKED":
+                guard arguments.isEmpty else { throw error }
+                stacked = true
+            case "POOL", "POOLED":
+                guard arguments.isEmpty else { throw error }
+                options.pooled = true
+            case "SPVA", "SPVALUE":
+                guard arguments.count == 1 else { throw error }
+                storage.append(("PValue", arguments[0], { $0.p }))
+            case "SFIS", "SFISHER":
+                guard arguments.count == 1 else { throw error }
+                storage.append(("FisherP", arguments[0], { $0.fisherP }))
+            case "SCON", "SCONF", "SCONFC":
+                guard arguments.count == 2 else { throw error }
+                storage += [("LowerCI", arguments[0], { $0.lower }), ("UpperCI", arguments[1], { $0.upper })]
+            default: throw error
+            }
+        }
+        let input: TwoProportions.Input
+        switch arguments.count {
+        case 2:
+            let first = try column(arguments[0], in: source), second = try column(arguments[1], in: source)
+            guard first.id != second.id else { throw SigmaError.invalid("Укажите два разных столбца.") }
+            input = stacked ? .stacked(response: first, groups: second) : .separate(first, second)
+        case 4 where !stacked:
+            let counts = try arguments.map { try seriesInteger($0, sheet: source) }
+            input = .summary(.init(label: "Выборка 1", trials: counts[0], events: counts[1]),
+                             .init(label: "Выборка 2", trials: counts[2], events: counts[3]))
+        default:
+            throw SigmaError.invalid("Для PTWO укажите два столбца или два числа испытаний с соответствующими числами событий.")
+        }
+        let result = try TwoProportions.test(input, options: options, cancellation: cancellation)
+        let outputs = storage.map {
+            Column(id: "", name: $0.name, kind: .numeric, values: [$0.value(result).map(Cell.number) ?? .missing])
+        }
+        var destinationSheet = sheet
+        let last = try outputs.isEmpty ? nil : store(outputs, in: &destinationSheet, at: storage.map(\.token)[...]).last
+        sheet = destinationSheet
+        return ([result.report(sheet: source, columns: input.columnIDs, command: command.text.components(separatedBy: .newlines))], last)
     }
 
     private static func tTest(_ command: Command, verb: Verb, arguments: [Token], sheet: inout Worksheet,

@@ -56,6 +56,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case one = "Одновыборочный t-тест"
     case paired = "Парный t-тест"
     case independent = "Двухвыборочный t-тест"
+    case twoProportions = "Сравнение двух долей"
     case mannWhitney = "Критерий Манна–Уитни"
     case kruskalWallis = "Критерий Краскела–Уоллиса"
     case friedman = "Критерий Фридмана"
@@ -286,6 +287,25 @@ enum PairwiseDestination: String, CaseIterable {
 }
 
 struct AnalysisInspector: View {
+    private struct ProportionInputs {
+        enum Layout: String, CaseIterable {
+            case separate = "Два столбца"
+            case stacked = "Один столбец и группы"
+            case summary = "Число событий и испытаний"
+        }
+        var layout = Layout.separate
+        var first: String?
+        var second: String?
+        var firstTrials = ""
+        var firstEvents = ""
+        var secondTrials = ""
+        var secondEvents = ""
+        var confidence = "95"
+        var difference = "0"
+        var alternative = Alternative.twoSided
+        var pooled = false
+    }
+
     let sheet: Worksheet
     let onRun: (AnalysisRun) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
@@ -298,6 +318,7 @@ struct AnalysisInspector: View {
     @State private var method: Method = .describe
     @State private var firstID: String?
     @State private var secondID: String?
+    @State private var proportions = ProportionInputs()
     @State private var histogramMultiple = false
     @State private var histogramColumns = Set<String>()
     @State private var histogramGroups: [String?] = [nil, nil, nil]
@@ -818,6 +839,127 @@ struct AnalysisInspector: View {
         }
     }
 
+    @ViewBuilder private var primaryInputFields: some View {
+        if method.isRareEventChart { rareEventInput }
+        if method == .twoProportions {
+            proportionFields
+        } else if method.usesBinaryResponse {
+            logisticResponseFields
+        } else if usesSummaryChartFields {
+            summaryChartFields
+        } else if method == .oneWay {
+            oneWayFields
+        } else if method == .fullyNested {
+            fullyNestedFields
+        } else if method == .principalComponents {
+            pcaFields
+        } else if method == .factorAnalysis {
+            factorFields
+        } else if method == .multipleCorrespondence {
+            MultipleCorrespondenceFields(sheet: sheet, form: $multipleCorrespondenceForm)
+        } else if method == .correspondence {
+            CorrespondenceFields(sheet: sheet, form: $correspondenceForm)
+        } else if method == .itemAnalysis {
+            itemAnalysisFields
+        } else if method == .nonparametricCapability {
+            nonparametricCapabilityFields
+        } else if method == .attributeGage {
+            AttributeGageFields(form: $attributeGageForm, columns: sheet.columns)
+        } else if method == .attributeAgreement {
+            AttributeAgreementFields(form: $attributeAgreementForm, columns: sheet.columns)
+        } else if method.isFactorial {
+            factorialFields
+        } else if let study = method.worksheetStudy {
+            GageWorksheetFields(form: study == .measurement ? $gageWorksheetForm : $attributeWorksheetForm,
+                                study: study, columns: sheet.columns)
+        } else if method.isGageStudy {
+            gageStudyFields
+        } else if method == .automatedCapability {
+            subgroupFields(input: $automatedCapabilityForm.input, size: $automatedCapabilityForm.size,
+                           identifier: $automatedCapabilityForm.identifier, columns: $automatedCapabilityForm.columns)
+            AutomatedCapabilityFields(form: $automatedCapabilityForm)
+        } else if method == .normalTolerance || method == .nonnormalTolerance {
+            toleranceFields(nonnormal: method == .nonnormalTolerance)
+        } else if method == .variableAcceptanceSampling {
+            variableAcceptanceFields
+        } else if method == .acceptanceDecision {
+            acceptanceDecisionFields
+        } else if method == .acceptanceSampling {
+            acceptanceSamplingFields
+        } else if method == .acceleratedTestPlan {
+            acceleratedTestPlanFields
+        } else if method == .estimationTestPlan {
+            estimationTestPlanFields
+        } else if method == .demonstrationTestPlan {
+            demonstrationTestPlanFields
+        } else if method == .toleranceSampleSize {
+            toleranceSampleSizeFields
+        } else if [.reliabilityLifeTest, .intervalLifeTest, .reliabilityDistributionOverview, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression,
+                   .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionID].contains(method) {
+            reliabilityDataFields
+        } else if method == .distributionIdentification {
+            subgroupFields(input: $distributionForm.input, size: $distributionForm.size,
+                           identifier: $distributionForm.identifier, columns: $distributionForm.columns)
+            DistributionIdentificationFields(form: $distributionForm)
+        } else if method == .johnson {
+            Picker("Данные", selection: $johnsonRows) {
+                Text("Один столбец").tag(false)
+                Text("Подгруппы по строкам").tag(true)
+            }
+            if johnsonRows { selectVariables("Столбцы измерений", in: $johnsonInputs) }
+            else { columnPicker("Столбец измерений", selection: $firstID, columns: numeric) }
+            field("Порог p", text: $johnsonCriterion, hint: "0,10")
+        } else if method.isMultipleCapability {
+            Picker("Разбить данные", selection: $multipleCapabilityForm.byGroup) {
+                Text("По столбцам").tag(false)
+                Text("По группам").tag(true)
+            }
+            if multipleCapabilityForm.byGroup {
+                columnPicker("Измерения", selection: $firstID, columns: numeric)
+                selectVariables("Метки групп", in: $multipleCapabilityForm.groups,
+                                candidates: sheet.columns.filter { $0.id != firstID })
+            } else {
+                selectVariables("Измерения", in: $multipleCapabilityForm.measurements)
+            }
+            MultipleCapabilityFields(form: $multipleCapabilityForm, nonnormal: method == .multipleNonnormalCapability)
+        } else if method == .capability {
+            capabilityFields(form: $normalCapabilityForm, betweenWithin: false)
+        } else if method == .betweenWithinCapability {
+            capabilityFields(form: $betweenWithinForm, betweenWithin: true)
+        } else if method == .betweenWithinSixpack {
+            capabilityFields(form: $sixpackForm, betweenWithin: true, sixpack: true)
+        } else if method == .normalSixpack {
+            capabilityFields(form: $normalSixpackForm, betweenWithin: false, sixpack: true)
+        } else if method == .nonnormalSixpack {
+            subgroupFields(input: $nonnormalSixpackForm.input, size: $nonnormalSixpackForm.size,
+                           identifier: $nonnormalSixpackForm.identifier, columns: $nonnormalSixpackForm.columns)
+            NonnormalCapabilityFields(form: $nonnormalSixpackForm, sixpack: true)
+        } else if method == .nonnormalCapability {
+            Picker("Данные", selection: $nonnormalPooled) {
+                Text("Один столбец").tag(false)
+                Text("Несколько столбцов").tag(true)
+            }
+            if nonnormalPooled { selectVariables("Столбцы измерений", in: $nonnormalColumns) }
+            else { columnPicker("Столбец измерений", selection: $firstID, columns: numeric) }
+            NonnormalCapabilityFields(form: $nonnormalForm)
+        } else if method == .discriminant {
+            discriminantFields
+        } else if method.isSeriesPreparation {
+            seriesPreparationFields
+        } else if let series = method.seriesMethod {
+            columnPicker(series == .cross ? "Первый ряд" : "Ряд", selection: $firstID, columns: numeric)
+            if series == .cross { columnPicker("Второй ряд", selection: $secondID, columns: otherNumeric) }
+            field("Число лагов", text: $seriesLags, hint: "Авто")
+            field("Заголовок графика", text: $seriesTitle, hint: "По умолчанию")
+        } else if method == .kMeans {
+            kMeansFields
+        } else if let mode = method.clusterMode {
+            clusterFields(mode)
+        } else {
+            defaultInputFields
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
@@ -843,122 +985,7 @@ struct AnalysisInspector: View {
                         .labelsHidden()
                     }
 
-                    if method.isRareEventChart { rareEventInput }
-                    if method.usesBinaryResponse {
-                        logisticResponseFields
-                    } else if usesSummaryChartFields {
-                        summaryChartFields
-                    } else if method == .oneWay {
-                        oneWayFields
-                    } else if method == .fullyNested {
-                        fullyNestedFields
-                    } else if method == .principalComponents {
-                        pcaFields
-                    } else if method == .factorAnalysis {
-                        factorFields
-                    } else if method == .multipleCorrespondence {
-                        MultipleCorrespondenceFields(sheet: sheet, form: $multipleCorrespondenceForm)
-                    } else if method == .correspondence {
-                        CorrespondenceFields(sheet: sheet, form: $correspondenceForm)
-                    } else if method == .itemAnalysis {
-                        itemAnalysisFields
-                    } else if method == .nonparametricCapability {
-                        nonparametricCapabilityFields
-                    } else if method == .attributeGage {
-                        AttributeGageFields(form: $attributeGageForm, columns: sheet.columns)
-                    } else if method == .attributeAgreement {
-                        AttributeAgreementFields(form: $attributeAgreementForm, columns: sheet.columns)
-                    } else if method.isFactorial {
-                        factorialFields
-                    } else if let study = method.worksheetStudy {
-                        GageWorksheetFields(form: study == .measurement ? $gageWorksheetForm : $attributeWorksheetForm,
-                                            study: study, columns: sheet.columns)
-                    } else if method.isGageStudy {
-                        gageStudyFields
-                    } else if method == .automatedCapability {
-                        subgroupFields(input: $automatedCapabilityForm.input, size: $automatedCapabilityForm.size,
-                                       identifier: $automatedCapabilityForm.identifier, columns: $automatedCapabilityForm.columns)
-                        AutomatedCapabilityFields(form: $automatedCapabilityForm)
-                    } else if method == .normalTolerance || method == .nonnormalTolerance {
-                        toleranceFields(nonnormal: method == .nonnormalTolerance)
-                    } else if method == .variableAcceptanceSampling {
-                        variableAcceptanceFields
-                    } else if method == .acceptanceDecision {
-                        acceptanceDecisionFields
-                    } else if method == .acceptanceSampling {
-                        acceptanceSamplingFields
-                    } else if method == .acceleratedTestPlan {
-                        acceleratedTestPlanFields
-                    } else if method == .estimationTestPlan {
-                        estimationTestPlanFields
-                    } else if method == .demonstrationTestPlan {
-                        demonstrationTestPlanFields
-                    } else if method == .toleranceSampleSize {
-                        toleranceSampleSizeFields
-                    } else if [.reliabilityLifeTest, .intervalLifeTest, .reliabilityDistributionOverview, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression,
-                               .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionID].contains(method) {
-                        reliabilityDataFields
-                    } else if method == .distributionIdentification {
-                        subgroupFields(input: $distributionForm.input, size: $distributionForm.size,
-                                       identifier: $distributionForm.identifier, columns: $distributionForm.columns)
-                        DistributionIdentificationFields(form: $distributionForm)
-                    } else if method == .johnson {
-                        Picker("Данные", selection: $johnsonRows) {
-                            Text("Один столбец").tag(false)
-                            Text("Подгруппы по строкам").tag(true)
-                        }
-                        if johnsonRows { selectVariables("Столбцы измерений", in: $johnsonInputs) }
-                        else { columnPicker("Столбец измерений", selection: $firstID, columns: numeric) }
-                        field("Порог p", text: $johnsonCriterion, hint: "0,10")
-                    } else if method.isMultipleCapability {
-                        Picker("Разбить данные", selection: $multipleCapabilityForm.byGroup) {
-                            Text("По столбцам").tag(false)
-                            Text("По группам").tag(true)
-                        }
-                        if multipleCapabilityForm.byGroup {
-                            columnPicker("Измерения", selection: $firstID, columns: numeric)
-                            selectVariables("Метки групп", in: $multipleCapabilityForm.groups,
-                                            candidates: sheet.columns.filter { $0.id != firstID })
-                        } else {
-                            selectVariables("Измерения", in: $multipleCapabilityForm.measurements)
-                        }
-                        MultipleCapabilityFields(form: $multipleCapabilityForm, nonnormal: method == .multipleNonnormalCapability)
-                    } else if method == .capability {
-                        capabilityFields(form: $normalCapabilityForm, betweenWithin: false)
-                    } else if method == .betweenWithinCapability {
-                        capabilityFields(form: $betweenWithinForm, betweenWithin: true)
-                    } else if method == .betweenWithinSixpack {
-                        capabilityFields(form: $sixpackForm, betweenWithin: true, sixpack: true)
-                    } else if method == .normalSixpack {
-                        capabilityFields(form: $normalSixpackForm, betweenWithin: false, sixpack: true)
-                    } else if method == .nonnormalSixpack {
-                        subgroupFields(input: $nonnormalSixpackForm.input, size: $nonnormalSixpackForm.size,
-                                       identifier: $nonnormalSixpackForm.identifier, columns: $nonnormalSixpackForm.columns)
-                        NonnormalCapabilityFields(form: $nonnormalSixpackForm, sixpack: true)
-                    } else if method == .nonnormalCapability {
-                        Picker("Данные", selection: $nonnormalPooled) {
-                            Text("Один столбец").tag(false)
-                            Text("Несколько столбцов").tag(true)
-                        }
-                        if nonnormalPooled { selectVariables("Столбцы измерений", in: $nonnormalColumns) }
-                        else { columnPicker("Столбец измерений", selection: $firstID, columns: numeric) }
-                        NonnormalCapabilityFields(form: $nonnormalForm)
-                    } else if method == .discriminant {
-                        discriminantFields
-                    } else if method.isSeriesPreparation {
-                        seriesPreparationFields
-                    } else if let series = method.seriesMethod {
-                        columnPicker(series == .cross ? "Первый ряд" : "Ряд", selection: $firstID, columns: numeric)
-                        if series == .cross { columnPicker("Второй ряд", selection: $secondID, columns: otherNumeric) }
-                        field("Число лагов", text: $seriesLags, hint: "Авто")
-                        field("Заголовок графика", text: $seriesTitle, hint: "По умолчанию")
-                    } else if method == .kMeans {
-                        kMeansFields
-                    } else if let mode = method.clusterMode {
-                        clusterFields(mode)
-                    } else {
-                        defaultInputFields
-                    }
+                    primaryInputFields
                     if method == .paired || method == .mannWhitney || (method == .independent && !grouped) {
                         columnPicker("Второй столбец", selection: $secondID, columns: otherNumeric)
                     }
@@ -2269,7 +2296,36 @@ struct AnalysisInspector: View {
     private var allowsNoInputColumn: Bool {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
+            || method == .twoProportions
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private var proportionFields: some View {
+        Group {
+            Picker("Входные данные", selection: $proportions.layout) {
+                ForEach(ProportionInputs.Layout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if proportions.layout == .summary {
+                field("Испытаний в первой выборке", text: $proportions.firstTrials, hint: "80")
+                field("Событий в первой выборке", text: $proportions.firstEvents, hint: "72")
+                field("Испытаний во второй выборке", text: $proportions.secondTrials, hint: "100")
+                field("Событий во второй выборке", text: $proportions.secondEvents, hint: "79")
+            } else {
+                let separate = proportions.layout == .separate
+                let columns = separate ? sheet.columns.filter { $0.kind != .dateSerial } : sheet.columns
+                columnPicker(separate ? "Первая выборка" : "Значения", selection: $proportions.first, columns: columns)
+                columnPicker(separate ? "Вторая выборка" : "Группы", selection: $proportions.second,
+                             columns: columns.filter { $0.id != proportions.first })
+            }
+            field("Разность при H₀", text: $proportions.difference, hint: "0")
+            field("Уровень доверия, %", text: $proportions.confidence, hint: "95")
+            Picker("Альтернатива", selection: $proportions.alternative) {
+                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                Text("Меньше (<)").tag(Alternative.less)
+                Text("Больше (>)").tag(Alternative.greater)
+            }
+            Toggle("Общая оценка доли для Z", isOn: $proportions.pooled)
+        }
     }
 
     private var variableAcceptanceFields: some View {
@@ -2956,6 +3012,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
@@ -3435,6 +3492,39 @@ struct AnalysisInspector: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func runTwoProportions() {
+        do {
+            let arguments: String
+            if proportions.layout == .summary {
+                let n1 = try integer(proportions.firstTrials, name: "Испытаний в первой выборке")
+                let e1 = try integer(proportions.firstEvents, name: "Событий в первой выборке")
+                let n2 = try integer(proportions.secondTrials, name: "Испытаний во второй выборке")
+                let e2 = try integer(proportions.secondEvents, name: "Событий во второй выборке")
+                arguments = "\(n1) \(e1) \(n2) \(e2)"
+            } else {
+                guard let first = sheet.columns.first(where: { $0.id == proportions.first }),
+                      let second = sheet.columns.first(where: { $0.id == proportions.second }), first.id != second.id else {
+                    throw SigmaError.invalid("Выберите два разных столбца.")
+                }
+                arguments = "\(first.id) \(second.id)"
+            }
+            let confidence = try number(proportions.confidence, name: "Уровень доверия")
+            let difference = try number(proportions.difference, name: "Разность при H₀")
+            let direction = proportions.alternative == .twoSided ? 0 : (proportions.alternative == .less ? -1 : 1)
+            var lines = ["PTWO \(arguments)", "CONFIDENCE \(confidence)", "TEST \(difference)", "ALTERNATIVE \(direction)"]
+            if proportions.layout == .stacked { lines.append("STACKED") }
+            if proportions.pooled { lines.append("POOLED") }
+            let command = lines.joined(separator: ";\n") + "."
+            let source = sheet
+            startAnalyses {
+                let output = try await SessionCommands.executeInBackground(command, workbook: Workbook(name: source.name, sheets: [source]),
+                                                                          sheetID: source.id)
+                if let issue = output.issue { throw SigmaError.invalid(issue) }
+                return output.reports
+            }
+        } catch { self.error = error.localizedDescription }
     }
 
     private func runPrincipalComponents() {
@@ -4311,7 +4401,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .twoProportions, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
