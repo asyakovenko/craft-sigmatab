@@ -1157,6 +1157,7 @@ public enum SessionCommands {
         var hypothesis: Double?
         var alternative = Alternative.twoSided
         var pooled = false
+        var graphKinds: Set<TTestPlots.Kind> = []
         var storage: [(name: String, token: Token, value: (TTestResult) -> Double?)] = []
         var seen = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -1183,6 +1184,15 @@ public enum SessionCommands {
             case "SCON", "SCONF":
                 guard args.count == 2 else { throw error }
                 storage += [("LowerCI", args[0], { $0.lower }), ("UpperCI", args[1], { $0.upper })]
+            case "GHIS", "GHISTOGRAM":
+                guard !independent, args.isEmpty else { throw error }
+                graphKinds.insert(.histogram)
+            case "GIND", "GINDPLOT":
+                guard args.isEmpty else { throw error }
+                graphKinds.insert(.individual)
+            case "GBOX", "GBOXPLOT":
+                guard args.isEmpty else { throw error }
+                graphKinds.insert(.boxplot)
             default: throw error
             }
         }
@@ -1199,7 +1209,7 @@ public enum SessionCommands {
         var parameters = hasTest ? ["H₀ \(parameter) = \(null)", "H₁ \(parameter) \(alternative.symbol) \(null)"] : []
         parameters.append("Доверие \(percent.formatted())%")
         if independent { parameters.append(pooled ? "Равные дисперсии" : "Метод Уэлча") }
-        var results: [(result: TTestResult, inputs: [String], sourceIDs: [String])] = []
+        var results: [(result: TTestResult, inputs: [String], sourceIDs: [String], plots: TTestPlots?)] = []
 
         func summary(_ tokens: ArraySlice<Token>) throws -> (count: Int, mean: Double, stdev: Double) {
             let values = try tokens.compactMap { try scalarArgument($0, sheet: source) }
@@ -1217,10 +1227,10 @@ public enum SessionCommands {
                 let second = try summary(arguments.suffix(3))
                 let result = try Statistics.twoSample(first, second, null: null, equalVariance: pooled,
                                                       confidence: confidence, alternative: alternative)
-                results = [(result, ["Сводные данные (N₁ = \(first.count), N₂ = \(second.count))"], [])]
+                results = [(result, ["Сводные данные (N₁ = \(first.count), N₂ = \(second.count))"], [], nil)]
             } else {
                 let result = try Statistics.oneSample(first, null: null, confidence: confidence, alternative: alternative)
-                results = [(result, ["Сводные данные (N = \(first.count))"], [])]
+                results = [(result, ["Сводные данные (N = \(first.count))"], [], nil)]
             }
         } else {
             let tokens = try expandColumns(arguments)
@@ -1236,14 +1246,19 @@ public enum SessionCommands {
             if verb == .oneT {
                 for column in columns {
                     try cancellation()
-                    let result = try Statistics.oneSample(column.sampleNumbers, null: null,
+                    let values = column.sampleNumbers
+                    let result = try Statistics.oneSample(values, null: null,
                                                           confidence: confidence, alternative: alternative)
-                    results.append((result, [column.name], [column.id]))
+                    let plots = try TTestPlots.make(kinds: graphKinds, samples: [(column.name, values)],
+                                                    confidence: confidence, alternative: alternative, result: result,
+                                                    reference: hypothesis)
+                    results.append((result, [column.name], [column.id], plots))
                 }
             } else {
                 let second = columns[1]
                 let result: TTestResult
                 let inputs: [String]
+                let samples: [(label: String, values: [Double?])]
                 if verb == .twoT {
                     let groups = Dictionary(grouping: zip(second.values, first.numbers).filter {
                         $0.0 != .missing && $0.0 != .text("")
@@ -1252,20 +1267,27 @@ public enum SessionCommands {
                     let levels = groups.keys.sorted(by: Cell.levelPrecedes)
                     let a = second.levelOrder?.first { groups[$0] != nil } ?? levels[0]
                     let b = a == levels[0] ? levels[1] : levels[0]
-                    result = try Statistics.twoSample(groups[a, default: []].map { $0.1 },
-                                                      groups[b, default: []].map { $0.1 }, null: null, equalVariance: pooled,
+                    let valuesA = groups[a, default: []].map { $0.1 }
+                    let valuesB = groups[b, default: []].map { $0.1 }
+                    result = try Statistics.twoSample(valuesA, valuesB, null: null, equalVariance: pooled,
                                                       confidence: confidence, alternative: alternative)
                     inputs = ["\(first.name) · \(second.name): \(a.text) − \(b.text)"]
+                    samples = [(a.text, valuesA), (b.text, valuesB)]
                 } else if paired {
-                    result = try Statistics.paired(first.numbers, second.numbers, null: null,
-                                                   confidence: confidence, alternative: alternative)
+                    let values = try Statistics.pairedDifferences(first.numbers, second.numbers)
+                    result = try Statistics.oneSample(values, null: null, confidence: confidence, alternative: alternative)
                     inputs = ["\(first.name) − \(second.name)"]
+                    samples = [(inputs[0], values)]
                 } else {
-                    result = try Statistics.twoSample(first.sampleNumbers, second.sampleNumbers, null: null,
+                    let valuesA = first.sampleNumbers, valuesB = second.sampleNumbers
+                    result = try Statistics.twoSample(valuesA, valuesB, null: null,
                                                       equalVariance: pooled, confidence: confidence, alternative: alternative)
                     inputs = ["\(first.name) − \(second.name)"]
+                    samples = [(first.name, valuesA), (second.name, valuesB)]
                 }
-                results = [(result, inputs, [first.id, second.id])]
+                let plots = try TTestPlots.make(kinds: graphKinds, samples: samples, confidence: confidence,
+                                                alternative: alternative, result: result, reference: paired ? null : nil)
+                results = [(result, inputs, [first.id, second.id], plots)]
             }
         }
         try cancellation()
@@ -1280,6 +1302,7 @@ public enum SessionCommands {
                                      metrics: item.result.metrics(paired: paired, hypothesisTest: hasTest))
             report.minitabCommandLines = command.text.components(separatedBy: .newlines)
             report.minitabSourceColumns = item.sourceIDs
+            report.tTestPlots = item.plots
             return report
         }
         return (reports, last)

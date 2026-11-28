@@ -26,6 +26,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public let inputs: [String]
     public let parameters: [String]
     public let metrics: [AnalysisMetric]
+    public var tTestPlots: TTestPlots? = nil
     public var minitabTables: [MinitabProjectTable]? = nil
     public var minitabCommandLines: [String]? = nil
     var minitabSourceColumns: [String]? = nil
@@ -343,6 +344,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try run.minitabTables?.forEach { try $0.validate() }
             try run.pareto?.validate()
             try run.processRunChart?.validate()
+            try run.tTestPlots?.validate()
             try run.minitabGraphCommand?.validate()
             guard run.minitabGraphs?.allSatisfy(\.isValid) != false else {
                 throw WorkbookReading.archiveError

@@ -338,6 +338,7 @@ struct AnalysisInspector: View {
     @State private var equalVariance = false
     @State private var null = "0"
     @State private var confidence = "95"
+    @State private var tTestGraphKinds: Set<TTestPlots.Kind> = []
     @State private var alternative: Alternative = .twoSided
     @State private var rankConfidence = "95"
     @State private var medianNull = "0"
@@ -980,6 +981,19 @@ struct AnalysisInspector: View {
                         }
                         if !method.isMedianTest {
                             field("Уровень доверия, %", text: method == .mannWhitney ? $rankConfidence : $confidence, hint: "95")
+                        }
+                    }
+                    if method.isTest {
+                        GroupBox("Графики") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(TTestPlots.Kind.allCases.filter { method != .independent || $0 != .histogram }, id: \.self) { kind in
+                                    Toggle(kind.title, isOn: Binding(
+                                        get: { tTestGraphKinds.contains(kind) },
+                                        set: { if $0 { tTestGraphKinds.insert(kind) } else { tTestGraphKinds.remove(kind) } }
+                                    ))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     if method == .binaryLine { fittedLineFields }
@@ -4207,6 +4221,7 @@ struct AnalysisInspector: View {
         var histogram: [HistogramBin] = []
         var controlCharts: [ControlChartSeries]?
         var dispersionDiagnostic: AttributeDispersion?
+        var tTestPlots: TTestPlots?
 
         switch method {
         case .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
@@ -4338,8 +4353,11 @@ struct AnalysisInspector: View {
             parameters = ["H₀ \(hypothesis) = \(target)", "H₁ \(hypothesis) \(alternative.symbol) \(target)",
                           "Доверие \(level.formatted())%"]
             let result: TTestResult
+            let samples: [(label: String, values: [Double?])]
             if method == .one {
-                result = try Statistics.oneSample(first.numbers, null: target, confidence: level / 100, alternative: alternative)
+                let values = first.numbers
+                result = try Statistics.oneSample(values, null: target, confidence: level / 100, alternative: alternative)
+                samples = [(first.name, values)]
             } else if useGroups {
                 guard let label = labels.first(where: { $0.id == labelID }),
                       let groupA, let groupB, groupA != groupB else {
@@ -4352,26 +4370,36 @@ struct AnalysisInspector: View {
                 parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
                 result = try Statistics.twoSample(a, b, null: target, equalVariance: equalVariance,
                                                   confidence: level / 100, alternative: alternative)
+                samples = [(groupA.text, a), (groupB.text, b)]
             } else {
                 guard let second = numeric.first(where: { $0.id == secondID && $0.id != first.id }) else {
                     throw SigmaError.invalid("Укажите второй числовой столбец.")
                 }
                 inputs = ["\(first.name) − \(second.name)"]
                 if method == .paired {
-                    result = try Statistics.paired(first.numbers, second.numbers, null: target,
-                                                   confidence: level / 100, alternative: alternative)
+                    let values = try Statistics.pairedDifferences(first.numbers, second.numbers)
+                    result = try Statistics.oneSample(values, null: target, confidence: level / 100, alternative: alternative)
+                    samples = [(inputs[0], values)]
                 } else {
                     parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
-                    result = try Statistics.twoSample(first.numbers, second.numbers, null: target,
+                    let a = first.numbers, b = second.numbers
+                    result = try Statistics.twoSample(a, b, null: target,
                                                       equalVariance: equalVariance, confidence: level / 100, alternative: alternative)
+                    samples = [(first.name, a), (second.name, b)]
                 }
             }
             metrics = result.metrics(paired: method == .paired)
+            var graphs = tTestGraphKinds
+            if method == .independent { graphs.remove(.histogram) }
+            tTestPlots = try TTestPlots.make(kinds: graphs, samples: samples, confidence: level / 100,
+                                             alternative: alternative, result: result, reference: target)
         }
-        return AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
-                           worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
-                           metrics: metrics, histogram: histogram, controlCharts: controlCharts,
-                           dispersionDiagnostic: dispersionDiagnostic)
+        var run = AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
+                              metrics: metrics, histogram: histogram, controlCharts: controlCharts,
+                              dispersionDiagnostic: dispersionDiagnostic)
+        run.tTestPlots = tTestPlots
+        return run
     }
 
     private func attributeSizes(count: Int) throws -> (values: [Double?]?, label: String?) {

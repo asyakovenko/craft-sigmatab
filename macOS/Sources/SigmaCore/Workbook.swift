@@ -413,6 +413,7 @@ public enum WorkbookReading {
                         if !lines.isEmpty { run.minitabCommandLines = lines }
                         run.pareto = ParetoAnalysis.restore(tables: selection.tables, lines: lines)
                         run.processRunChart = ProcessRunChart.restore(tables: selection.tables, lines: lines)
+                        run.tTestPlots = TTestPlots.restore(tables: selection.tables)
                         run.controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
                         output.append(run)
                     }

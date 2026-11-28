@@ -131,12 +131,15 @@ public enum Statistics {
 
     public static func paired(_ first: [Double?], _ second: [Double?], null: Double = 0,
                               confidence: Double = 0.95, alternative: Alternative = .twoSided) throws -> TTestResult {
+        try oneSample(pairedDifferences(first, second), null: null, confidence: confidence, alternative: alternative)
+    }
+
+    public static func pairedDifferences(_ first: [Double?], _ second: [Double?]) throws -> [Double?] {
         guard first.count == second.count else { throw SigmaError.invalid("Для парного теста нужны строки одинаковой длины.") }
-        let differences: [Double?] = zip(first, second).map { a, b in
+        return zip(first, second).map { a, b in
             guard let a, let b else { return nil }
             return a - b
         }
-        return try oneSample(differences, null: null, confidence: confidence, alternative: alternative)
     }
 
     public static func twoSample(_ first: [Double?], _ second: [Double?], null: Double = 0,

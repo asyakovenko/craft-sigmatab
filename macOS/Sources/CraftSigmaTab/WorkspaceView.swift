@@ -717,6 +717,7 @@ private struct ResultView: View {
                 }
                 if let pareto = run.pareto { ParetoChartView(result: pareto) }
                 if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
+                if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
                 if let tables = run.minitabTables {
                     if run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                        run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
@@ -724,6 +725,7 @@ private struct ResultView: View {
                     }
                     let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
                     let visible = tables.indices.filter { index in
+                        if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
                         let title = tables[index].title ?? ""
                         if run.processRunChart != nil && title == ProcessRunChart.pointsTitle { return false }
                         if run.mixedTablesOnly == false {

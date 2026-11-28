@@ -74,10 +74,15 @@ public enum MinitabProjectWriting {
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
                 continue
             }
-            let tables = run.minitabTables ?? (run.metrics.isEmpty ? [] : [
+            var tables = run.minitabTables ?? (run.metrics.isEmpty ? [] : [
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
+            if let plots = run.tTestPlots {
+                try plots.validate()
+                tables.removeAll(where: TTestPlots.isPlotTable)
+                tables += plots.tables
+            }
             let columnIDs = run.worksheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
             let function = run.minitabCommandLines?.first { $0.hasPrefix("FUNCTION ") }
             let responseID = function?.matches(of: #/\bC[0-9]+\b/#).first.flatMap { columnIDs[String($0.output)] }

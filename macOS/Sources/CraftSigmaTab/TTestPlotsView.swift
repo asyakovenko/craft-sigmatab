@@ -1,0 +1,173 @@
+import Charts
+import SigmaCore
+import SwiftUI
+
+struct TTestPlotsView: View {
+    let plots: TTestPlots
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ForEach(plots.kinds, id: \.self) { kind in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(kind.title).font(.headline)
+                    if kind == .histogram, let sample = plots.samples.first {
+                        histogram(sample).frame(height: 200)
+                    } else {
+                        comparison(kind).frame(height: 245)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(plots.samples.indices, id: \.self) { index in
+                    sampleNote(plots.samples[index])
+                }
+                if let reference = plots.reference { Text("Значение при H₀  \(format(reference))").foregroundStyle(.orange) }
+            }
+            .font(.caption)
+            .textSelection(.enabled)
+        }
+    }
+
+    private func histogram(_ sample: TTestPlots.Sample) -> some View {
+        let bins = sample.bins ?? []
+        let frequency = Double(bins.map(\.count).max() ?? 1)
+        let scale = domain(adding: [bins.first?.lower, bins.last?.upper].compactMap { $0 })
+        return Chart {
+            ForEach(bins) { bin in
+                RectangleMark(xStart: .value("От", bin.lower), xEnd: .value("До", bin.upper),
+                              yStart: .value("Частота", 0), yEnd: .value("Частота", bin.count))
+                    .foregroundStyle(accent.opacity(0.35))
+            }
+            if let reference = plots.reference {
+                RuleMark(x: .value("H₀", reference)).foregroundStyle(Color.orange)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+            RuleMark(xStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
+                     xEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound),
+                     y: .value("Частота", frequency * 1.08))
+                .foregroundStyle(accent)
+                .lineStyle(StrokeStyle(lineWidth: 2))
+            PointMark(x: .value("Среднее", sample.mean), y: .value("Частота", frequency * 1.08))
+                .foregroundStyle(accent)
+                .symbol(.diamond)
+        }
+        .chartXScale(domain: scale)
+        .chartYScale(domain: 0...(frequency * 1.21))
+        .chartXAxisLabel(sample.label)
+        .chartYAxisLabel("Частота")
+        .accessibilityLabel("Гистограмма, \(sample.label)")
+    }
+
+    private func comparison(_ kind: TTestPlots.Kind) -> some View {
+        let scale = domain(adding: [])
+        return Chart {
+            ForEach(plots.samples.indices, id: \.self) { index in
+                let sample = plots.samples[index], x = Double(index)
+                if kind == .boxplot, let box = sample.box { boxMarks(box, x: x) }
+                intervalMarks(sample, x: x + 0.25, scale: scale)
+            }
+            if let reference = plots.reference {
+                RuleMark(y: .value("H₀", reference)).foregroundStyle(Color.orange)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+        }
+        .chartXScale(domain: -0.55...(Double(plots.samples.count) - 0.45))
+        .chartYScale(domain: scale)
+        .chartXAxis {
+            AxisMarks(values: plots.samples.indices.map(Double.init)) { value in
+                if let x = value.as(Double.self), let index = Int(exactly: x), plots.samples.indices.contains(index) {
+                    AxisValueLabel { Text(plots.samples[index].label) }
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    let frame = geometry[anchor]
+                    let centers = plots.samples.indices.map { proxy.position(forX: Double($0)) ?? 0 }
+                    let top = proxy.position(forY: scale.upperBound) ?? 0
+                    let bottom = proxy.position(forY: scale.lowerBound) ?? frame.height
+                    Canvas { context, size in
+                        for index in plots.samples.indices {
+                            let sample = plots.samples[index]
+                            let values = kind == .individual ? sample.values : sample.box?.outliers ?? []
+                            var marks = Path()
+                            let radius = values.count > 500 ? 1.0 : 2.4
+                            let width = min(size.width / CGFloat(plots.samples.count) * 0.13, 24)
+                            for (row, value) in values.enumerated() {
+                                let jitter = kind == .individual ? (Double((row * 37) % 31) / 15 - 1) * width : 0
+                                let x = centers[index] + jitter
+                                let fraction = (value - scale.lowerBound) / (scale.upperBound - scale.lowerBound)
+                                let y = bottom + (top - bottom) * fraction
+                                marks.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
+                            }
+                            context.fill(marks, with: .color(accent.opacity(0.65)))
+                        }
+                    }
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+        }
+        .accessibilityLabel(kind.title)
+    }
+
+    @ChartContentBuilder
+    private func boxMarks(_ box: BoxPlotSummary, x: Double) -> some ChartContent {
+        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", box.low), yEnd: .value("Верхний ус", box.high))
+            .foregroundStyle(accent)
+        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Нижний ус", box.low))
+            .foregroundStyle(accent)
+        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Верхний ус", box.high))
+            .foregroundStyle(accent)
+        RectangleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14),
+                      yStart: .value("Первый квартиль", box.lowerQuartile), yEnd: .value("Третий квартиль", box.upperQuartile))
+            .foregroundStyle(accent.opacity(0.35))
+        RuleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14), y: .value("Медиана", box.median))
+            .foregroundStyle(accent)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+    }
+
+    @ChartContentBuilder
+    private func intervalMarks(_ sample: TTestPlots.Sample, x: Double, scale: ClosedRange<Double>) -> some ChartContent {
+        RuleMark(x: .value("Выборка", x), yStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
+                 yEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound))
+            .foregroundStyle(accent)
+            .lineStyle(StrokeStyle(lineWidth: 2))
+        PointMark(x: .value("Выборка", x), y: .value("Среднее", sample.mean))
+            .foregroundStyle(accent)
+            .symbol(.diamond)
+    }
+
+    private func domain(adding edges: [Double]) -> ClosedRange<Double> {
+        var values = edges
+        if let reference = plots.reference { values.append(reference) }
+        for sample in plots.samples {
+            values += [sample.values.min(), sample.values.max(), sample.mean, sample.lower, sample.upper].compactMap { $0 }
+        }
+        let lo = values.min() ?? 0, hi = values.max() ?? 1
+        let padding = max((hi - lo) * 0.04, max(lo.ulp, hi.ulp) * 4)
+        if ((hi + padding) - (lo - padding)).isFinite, padding > 0 { return (lo - padding)...(hi + padding) }
+        return lo...hi
+    }
+
+    private func sampleNote(_ sample: TTestPlots.Sample) -> some View {
+        let confidence = plots.confidence.formatted(.percent)
+        let interval: String
+        switch (sample.lower, sample.upper) {
+        case (.some(let lower), .some(let upper)): interval = "[\(format(lower)); \(format(upper))]"
+        case (.some(let lower), nil): interval = "≥ \(format(lower))"
+        case (nil, .some(let upper)): interval = "≤ \(format(upper))"
+        default: interval = "—"
+        }
+        return Text("\(sample.label) · N = \(sample.values.count) · Среднее \(format(sample.mean)) · \(confidence) ДИ \(interval)")
+            .foregroundStyle(.secondary)
+    }
+
+    private func format(_ value: Double) -> String {
+        value.formatted(.number.precision(.significantDigits(1...8)))
+    }
+}

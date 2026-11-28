@@ -3,6 +3,69 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testTTestGraphSubcommandsOnPublishedWorksheets() throws {
+        let heart = try read("RestingHeartRate.MWX")
+        let paired = try SessionCommands.execute("""
+            PAIR C1 C2;
+              TEST 0;
+              GHISTOGRAM;
+              GINDPLOT;
+              GBOXPLOT.
+            """, workbook: heart, sheetID: heart.sheets[0].id)
+        XCTAssertNil(paired.issue)
+        let plots = try XCTUnwrap(paired.reports.first?.tTestPlots)
+        XCTAssertEqual(plots.kinds, [.histogram, .individual, .boxplot])
+        XCTAssertEqual(plots.reference, 0)
+        let differences = zip(heart.sheets[0].columns[0].numbers, heart.sheets[0].columns[1].numbers)
+            .compactMap { p in p.0.flatMap { a in p.1.map { a - $0 } } }
+        XCTAssertEqual(plots.samples.first?.values, differences)
+        XCTAssertEqual(plots.samples.first?.bins?.reduce(0) { $0 + $1.count }, 20)
+        XCTAssertEqual(plots.samples.first?.box?.median, 3)
+
+        var project = SigmaProject(workbook: paired.workbook, runs: paired.reports)
+        project.sessionHistory = paired.history
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.tTestPlots, plots)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let mpx = try WorkbookReading.openProject(file)
+        XCTAssertEqual(mpx.runs.first?.tTestPlots, plots)
+        XCTAssertEqual(mpx.workbook.minitabHistory, paired.history.map(\.text))
+        try MinitabProjectWriting.encode(mpx).write(to: file)
+        let exportedAgain = try WorkbookReading.openProject(file)
+        XCTAssertEqual(exportedAgain.runs.first?.tTestPlots, plots)
+        XCTAssertEqual(exportedAgain.runs.first?.minitabTables?.filter(TTestPlots.isPlotTable).count, 2)
+
+        let hospital = try read("HospitalComparison.MWX")
+        let independent = try SessionCommands.execute("""
+            TWOT C1 C2;
+              GINDPLOT;
+              GBOXPLOT.
+            """, workbook: hospital, sheetID: hospital.sheets[0].id)
+        XCTAssertNil(independent.issue)
+        let groups = try XCTUnwrap(independent.reports.first?.tTestPlots)
+        XCTAssertEqual(groups.samples.map(\.label), ["A", "B"])
+        XCTAssertEqual(groups.samples.map { $0.values.count }, [20, 20])
+        XCTAssertEqual(try XCTUnwrap(groups.samples.first?.mean), 80.3, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(groups.samples.last?.mean), 59.3, accuracy: 1e-10)
+        XCTAssertNil(groups.reference)
+        let notSupported = try SessionCommands.execute("TWOT C1 C2;\nGHISTOGRAM.", workbook: hospital, sheetID: hospital.sheets[0].id)
+        XCTAssertNotNil(notSupported.issue)
+
+        let energy = try read("FamilyEnergyCost.MWX")
+        let one = try SessionCommands.execute("ONET C2;\nTEST 200;\nALTERNATIVE 1;\nGHISTOGRAM.",
+                                               workbook: energy, sheetID: energy.sheets[0].id)
+        XCTAssertNil(one.issue)
+        let sample = try XCTUnwrap(one.reports.first?.tTestPlots?.samples.first)
+        XCTAssertEqual(sample.values.count, 25)
+        XCTAssertNotNil(sample.lower)
+        XCTAssertNil(sample.upper)
+        let summary = try SessionCommands.execute("ONET 25 330.56 154.2;\nGBOXPLOT.",
+                                                  workbook: energy, sheetID: energy.sheets[0].id)
+        XCTAssertNil(summary.issue)
+        XCTAssertNil(summary.reports.first?.tTestPlots)
+    }
+
     @MainActor
     func testTTestSessionCommandsOnPublishedMinitabWorksheets() async throws {
         let energy = try read("FamilyEnergyCost.MWX")

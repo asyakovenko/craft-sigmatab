@@ -1,0 +1,144 @@
+import Foundation
+
+public struct TTestPlots: Codable, Equatable, Sendable {
+    public enum Kind: String, CaseIterable, Codable, Sendable {
+        case histogram = "GHISTOGRAM", individual = "GINDPLOT", boxplot = "GBOXPLOT"
+
+        public var title: String {
+            switch self {
+            case .histogram: "Гистограмма"
+            case .individual: "График отдельных значений"
+            case .boxplot: "Диаграмма размаха"
+            }
+        }
+    }
+
+    public struct Sample: Codable, Equatable, Sendable {
+        public let label: String
+        public let values: [Double]
+        public let mean: Double
+        public let lower: Double?
+        public let upper: Double?
+        public let bins: [HistogramBin]?
+        public let box: BoxPlotSummary?
+
+        fileprivate init(label: String, values: [Double], mean: Double, lower: Double?, upper: Double?,
+                         kinds: [Kind]) throws {
+            self.label = label
+            self.values = values
+            self.mean = mean
+            self.lower = lower
+            self.upper = upper
+            bins = try kinds.contains(.histogram) ? Statistics.histogram(values.map(Optional.some)) : nil
+            box = kinds.contains(.boxplot) ? BoxPlotSummary.fit(values) : nil
+        }
+    }
+
+    public let kinds: [Kind]
+    public let samples: [Sample]
+    public let confidence: Double
+    public let reference: Double?
+
+    public static func make(kinds selected: Set<Kind>, samples: [(label: String, values: [Double?])],
+                            confidence: Double, alternative: Alternative, result: TTestResult,
+                            reference: Double?) throws -> Self? {
+        guard !selected.isEmpty else { return nil }
+        let kinds = Kind.allCases.filter(selected.contains)
+        let single = samples.count == 1
+        let series = try samples.map { sample -> Sample in
+            let values = try Statistics.observations(sample.values)
+            if single {
+                return try Sample(label: sample.label, values: values, mean: result.estimate,
+                                  lower: result.lower, upper: result.upper, kinds: kinds)
+            }
+            let mean = try Statistics.center(values)
+            let variance = try Statistics.sampleVariance(values, center: mean)
+            let tail = alternative == .twoSided ? (1 - confidence) / 2 : 1 - confidence
+            let margin = try StudentT.inverseSurvival(tail, df: Double(values.count - 1)) * sqrt(variance / Double(values.count))
+            return try Sample(label: sample.label, values: values, mean: mean,
+                              lower: alternative == .less ? nil : mean - margin,
+                              upper: alternative == .greater ? nil : mean + margin, kinds: kinds)
+        }
+        let plots = Self(kinds: kinds, samples: series, confidence: confidence, reference: single ? reference : nil)
+        try plots.validate()
+        return plots
+    }
+
+    func validate() throws {
+        guard !kinds.isEmpty, Set(kinds).count == kinds.count, (1...2).contains(samples.count),
+              (samples.count == 1 || (!kinds.contains(.histogram) && reference == nil)),
+              confidence > 0, confidence < 1, reference?.isFinite != false,
+              samples.reduce(0, { $0 + $1.values.count }) <= WorkbookReading.maxCells else {
+            throw WorkbookReading.archiveError
+        }
+        var domain = reference.map { [$0] } ?? []
+        for sample in samples {
+            guard !sample.label.isEmpty, sample.values.count >= 2, sample.values.allSatisfy(\.isFinite),
+                  sample.mean.isFinite, sample.lower?.isFinite != false, sample.upper?.isFinite != false,
+                  sample.lower != nil || sample.upper != nil,
+                  (sample.lower ?? -.infinity) <= (sample.upper ?? .infinity),
+                  (sample.bins != nil) == kinds.contains(.histogram), (sample.box != nil) == kinds.contains(.boxplot),
+                  sample.box?.isValid != false else { throw WorkbookReading.archiveError }
+            if let bins = sample.bins {
+                guard !bins.isEmpty, bins.count <= 30, bins.allSatisfy({
+                    $0.count >= 0 && $0.count <= sample.values.count && $0.lower.isFinite && $0.upper.isFinite && $0.lower < $0.upper
+                }), bins.reduce(0, { $0 + $1.count }) == sample.values.count,
+                    zip(bins, bins.dropFirst()).allSatisfy({ $0.upper == $1.lower }) else {
+                    throw WorkbookReading.archiveError
+                }
+                domain += [bins.first?.lower, bins.last?.upper].compactMap { $0 }
+            }
+            domain += [sample.values.min(), sample.values.max(), sample.lower, sample.upper].compactMap { $0 }
+        }
+        guard let minimum = domain.min(), let maximum = domain.max(), (maximum - minimum).isFinite else {
+            throw Statistics.rangeError
+        }
+    }
+
+    private static let section = "Craft SigmaTab · Графики t-теста"
+    private static let summaryTitle = "Оценки на графиках"
+    private static let summaryHeaders = ["Выборка", "Среднее", "Нижняя граница ДИ", "Верхняя граница ДИ",
+                                         "Уровень доверия", "Значение при H₀", "Виды графиков"]
+    private static let valueHeaders = ["Значение"]
+
+    public static func isPlotTable(_ table: MinitabProjectTable) -> Bool { table.section == section }
+
+    var tables: [MinitabProjectTable] {
+        let flags = kinds.map(\.rawValue).joined(separator: " ")
+        let summary = MinitabProjectTable(section: Self.section, title: Self.summaryTitle,
+                                          headers: Self.summaryHeaders, rows: samples.map {
+            [.text($0.label), .number($0.mean), $0.lower.map(Cell.number) ?? .missing,
+             $0.upper.map(Cell.number) ?? .missing, .number(confidence), reference.map(Cell.number) ?? .missing, .text(flags)]
+        })
+        return [summary] + samples.enumerated().map { index, sample in
+            .init(section: Self.section, title: "Наблюдения \(index + 1)", headers: Self.valueHeaders,
+                  rows: sample.values.map { [.number($0)] })
+        }
+    }
+
+    static func restore(tables: [MinitabProjectTable]) -> Self? {
+        let plotTables = tables.filter(isPlotTable)
+        guard let summary = plotTables.first(where: { $0.title == summaryTitle && $0.headers == summaryHeaders }),
+              (1...2).contains(summary.rows.count), plotTables.count == summary.rows.count + 1,
+              let first = summary.rows.first, first.count == summaryHeaders.count,
+              let confidence = first[4].number, case .text(let flags) = first[6] else { return nil }
+        let requested = flags.split(separator: " ").map(String.init)
+        let kinds = requested.compactMap(Kind.init(rawValue:))
+        guard kinds.count == requested.count else { return nil }
+        var samples: [Sample] = []
+        for (index, row) in summary.rows.enumerated() {
+            guard row.count == summaryHeaders.count, case .text(let label) = row[0], let mean = row[1].number,
+                  row[4...6].elementsEqual(first[4...6]),
+                  let observations = plotTables.first(where: { $0.title == "Наблюдения \(index + 1)" && $0.headers == valueHeaders })
+            else { return nil }
+            let data = observations.rows.compactMap { $0.first?.number }
+            guard data.count == observations.rows.count,
+                  let sample = try? Sample(label: label, values: data, mean: mean, lower: row[2].number,
+                                           upper: row[3].number, kinds: kinds) else { return nil }
+            samples.append(sample)
+        }
+        let plots = Self(kinds: kinds, samples: samples, confidence: confidence, reference: first[5].number)
+        guard (try? plots.validate()) != nil else { return nil }
+        return plots
+    }
+}
