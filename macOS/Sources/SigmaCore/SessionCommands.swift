@@ -7629,8 +7629,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Для HISTOGRAM укажите один или несколько числовых столбцов.")
         }
         var groups: [Column] = []
-        var cutpoints: [Double]?
-        var cutpointColumn: Column?
+        var binning: HistogramAnalysis.Binning = .automatic
         var omitMissingGroups = false
         var seen = Set<String>()
         for line in command.subcommands where !line.tokens.isEmpty {
@@ -7650,10 +7649,9 @@ public enum SessionCommands {
                    try scalarArgument(args[0], sheet: sheet) == nil {
                     let source = try column(args[0], in: sheet)
                     guard source.kind == .numeric else { throw invalid }
-                    cutpointColumn = source
-                    cutpoints = try Statistics.observations(source.sampleNumbers)
+                    binning = .column(source)
                 } else {
-                    cutpoints = try args.flatMap { token in
+                    let values = try args.flatMap { token in
                         if let value = try scalarArgument(token, sheet: sheet) { return [value] }
                         let pattern = token.value.split(separator: "/", omittingEmptySubsequences: false)
                         guard !token.quoted, (1...2).contains(pattern.count) else { throw invalid }
@@ -7669,69 +7667,15 @@ public enum SessionCommands {
                             i == limit && abs(steps - Double(i)) <= 4 * steps.ulp ? upper : lower + Double(i) * step
                         }
                     }
+                    binning = .boundaries(values)
                 }
             default:
                 guard args.isEmpty else { throw invalid }
                 if word == "NOMISS" { omitMissingGroups = true }
             }
         }
-        var reports: [AnalysisRun] = []
-        for source in columns {
-            let sample = source.sampleNumbers
-            var observations: [[Cell]: [Double?]] = [:]
-            for (row, number) in sample.enumerated() {
-                if row.isMultiple(of: 1024) { try cancellation() }
-                guard let number else { continue }
-                let levels = groups.map { row < $0.values.count ? $0.values[row] : .missing }
-                if omitMissingGroups && levels.contains(.missing) { continue }
-                observations[levels, default: []].append(number)
-                guard observations.count + reports.count <= WorkbookReading.maxArchiveEntries / 4 else {
-                    throw Statistics.rangeError
-                }
-            }
-            guard !observations.isEmpty else {
-                throw SigmaError.invalid("Для HISTOGRAM нет полных наблюдений.")
-            }
-            // With SEPARATE every graph uses the same cutpoints for its response column.
-            var edges = cutpoints
-            if edges == nil, !groups.isEmpty {
-                let bins = try Statistics.histogram(observations.values.flatMap { $0 })
-                edges = [bins[0].lower] + bins.map(\.upper)
-            }
-            let order = observations.keys.sorted { first, second in
-                guard let differing = first.indices.first(where: { first[$0] != second[$0] }) else { return false }
-                if first[differing] == .missing { return false }
-                if second[differing] == .missing { return true }
-                let group = groups[differing]
-                let recorded = group.levelOrder ?? []
-                let a = recorded.firstIndex(of: first[differing]) ?? recorded.count
-                let b = recorded.firstIndex(of: second[differing]) ?? recorded.count
-                return a == b ? Cell.levelPrecedes(first[differing], second[differing]) : a < b
-            }
-            var lines = ["HIST \(source.id)"]
-            if let edges = cutpoints {
-                let specification = cutpointColumn?.id ?? edges.map { String($0) }.joined(separator: " ")
-                lines.append("CUTPOINT " + specification)
-            }
-            if !groups.isEmpty { lines.append("SEPARATE " + groups.map(\.id).joined(separator: " ")) }
-            if omitMissingGroups { lines.append("NOMISS") }
-            let commandLines = lines.map { $0 + ";" } + ["YFREQUENCY."]
-            for key in order {
-                try cancellation()
-                guard let sample = observations[key] else { continue }
-                let bins = try edges.map { try Statistics.histogram(sample, cutpoints: $0) } ?? Statistics.histogram(sample)
-                let labels = zip(groups, key).map { "\($0.name) = \($1.text)" }
-                let title = (["Гистограмма", source.name] + labels).joined(separator: " · ")
-                var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
-                                         worksheetRevision: sheet.dataRevision, inputs: [source.name],
-                                         parameters: labels, metrics: [], histogram: bins)
-                let boundaryID = cutpointColumn.map { [$0.id] } ?? []
-                report.minitabSourceColumns = [source.id] + groups.map(\.id) + boundaryID
-                report.minitabCommandLines = commandLines
-                reports.append(report)
-            }
-        }
-        return reports
+        return try HistogramAnalysis.reports(in: sheet, columns: columns, groups: groups, binning: binning,
+                                             omitMissingGroups: omitMissingGroups, cancellation: cancellation)
     }
 
     private static func heatmap(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {

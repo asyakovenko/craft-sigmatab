@@ -55,6 +55,17 @@ public struct Summary: Sendable {
     public let min: Double
     public let max: Double
     public var se: Double? { stdev.map { $0 / sqrt(Double(count)) } }
+
+    public var metrics: [AnalysisMetric] {
+        var values = [
+            AnalysisMetric("Наблюдения (N)", Double(count)), AnalysisMetric("Пропуски", Double(missing)),
+            AnalysisMetric("Среднее", mean), AnalysisMetric("Медиана", median),
+            AnalysisMetric("Минимум", min), AnalysisMetric("Максимум", max)
+        ]
+        if let stdev { values.append(AnalysisMetric("Стандартное отклонение", stdev)) }
+        if let se { values.append(AnalysisMetric("Стандартная ошибка среднего", se)) }
+        return values
+    }
 }
 
 public struct TTestResult: Sendable {

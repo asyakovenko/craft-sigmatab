@@ -30,6 +30,14 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(saved.count, 4)
         XCTAssertEqual(result.reports.map(\.histogram), saved)
         XCTAssertEqual(result.reports.flatMap(\.histogram).reduce(0) { $0 + $1.count }, 96)
+        let values = try XCTUnwrap(sheet.columns.first { $0.name == "Sales" })
+        let associate = try XCTUnwrap(sheet.columns.first { $0.name == "Associate" })
+        let formReports = try HistogramAnalysis.reports(in: sheet, columns: [values], groups: [associate],
+                                                       binning: .boundaries([5_200] + saved[0].map(\.upper)),
+                                                       includeSummary: true)
+        XCTAssertEqual(formReports.map(\.histogram), saved)
+        XCTAssertEqual(formReports.map { $0.minitabSourceColumns }, result.reports.map { $0.minitabSourceColumns })
+
 
         var project = SigmaProject(workbook: result.workbook, runs: result.reports)
         project.sessionHistory = result.history
@@ -62,6 +70,13 @@ final class NativeWorkflowTests: XCTestCase {
             """, workbook: Workbook(name: "Histogram", sheets: [sheet]), sheetID: sheet.id)
         XCTAssertNil(result.issue)
         XCTAssertEqual(result.reports.map { $0.histogram.map(\.count) }, [[1, 2], [1, 1], [0, 1], [1, 1]])
+        let reports = try HistogramAnalysis.reports(in: sheet, columns: [sheet.columns[0]],
+                                                    binning: .column(sheet.columns[2]), includeSummary: true)
+        let summary = try XCTUnwrap(reports.first)
+        XCTAssertEqual(summary.histogram.map(\.count), [1, 2])
+        XCTAssertEqual(summary.metrics.first { $0.name == "Наблюдения (N)" }?.value, 3)
+        XCTAssertEqual(summary.minitabSourceColumns, ["C1", "C3"])
+
     }
 
     func testExportsStandaloneHistogramAsLinkedMinitabFigure() throws {

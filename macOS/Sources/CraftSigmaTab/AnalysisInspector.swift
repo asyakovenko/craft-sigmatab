@@ -254,6 +254,12 @@ private enum Method: String, CaseIterable, Identifiable {
     var usesSigmaZ: Bool { self == .laneyP || self == .laneyU }
 }
 
+private enum HistogramIntervals: String, CaseIterable {
+    case automatic = "Автоматически"
+    case boundaries = "Ввести границы"
+    case column = "Границы из столбца"
+}
+
 private enum ClusterCut: String, CaseIterable {
     case all = "Один кластер"
     case count = "Число кластеров"
@@ -292,6 +298,13 @@ struct AnalysisInspector: View {
     @State private var method: Method = .describe
     @State private var firstID: String?
     @State private var secondID: String?
+    @State private var histogramMultiple = false
+    @State private var histogramColumns = Set<String>()
+    @State private var histogramGroups: [String?] = [nil, nil, nil]
+    @State private var histogramOmitMissingGroups = false
+    @State private var histogramIntervals: HistogramIntervals = .automatic
+    @State private var histogramBoundaryText = ""
+    @State private var histogramBoundaryColumnID: String?
     @State private var chartCategoriesID: String?
     @State private var chartSeriesID: String?
     @State private var chartResponseID: String?
@@ -944,7 +957,7 @@ struct AnalysisInspector: View {
                     } else if let mode = method.clusterMode {
                         clusterFields(mode)
                     } else {
-                        columnPicker(inputLabel, selection: $firstID, columns: inputColumns)
+                        defaultInputFields
                     }
                     if method == .paired || method == .mannWhitney || (method == .independent && !grouped) {
                         columnPicker("Второй столбец", selection: $secondID, columns: otherNumeric)
@@ -2169,6 +2182,9 @@ struct AnalysisInspector: View {
         if !otherNumeric.contains(where: { $0.id == logisticTrialsID }) { logisticTrialsID = otherNumeric.first?.id }
         if !otherNumeric.contains(where: { $0.id == logisticFrequencyID }) { logisticFrequencyID = nil }
         updateLogisticInputs()
+        histogramColumns.formIntersection(numeric.map(\.id))
+        histogramGroups = histogramGroups.map { id in sheet.columns.contains { $0.id == id } ? id : nil }
+        if !numeric.contains(where: { $0.id == histogramBoundaryColumnID }) { histogramBoundaryColumnID = nil }
         pcaColumns.formIntersection(numeric.map(\.id))
         factorColumns.formIntersection(numeric.map(\.id))
         clusterColumns.formIntersection(numeric.map(\.id))
@@ -2843,6 +2859,77 @@ struct AnalysisInspector: View {
         }
     }
 
+    @ViewBuilder private var defaultInputFields: some View {
+        if method == .histogram { histogramFields }
+        else { columnPicker(inputLabel, selection: $firstID, columns: inputColumns) }
+    }
+
+    private var histogramFields: some View {
+        Group {
+            Picker("Измерения", selection: $histogramMultiple) {
+                Text("Один столбец").tag(false)
+                Text("Несколько столбцов").tag(true)
+            }
+            if histogramMultiple {
+                selectVariables("Столбцы данных", in: $histogramColumns)
+            } else {
+                columnPicker("Столбец данных", selection: $firstID, columns: numeric)
+            }
+
+            Picker("Интервалы", selection: $histogramIntervals) {
+                ForEach(HistogramIntervals.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if histogramIntervals == .boundaries {
+                field("Границы интервалов", text: $histogramBoundaryText, hint: "0 10 20 30")
+            } else if histogramIntervals == .column {
+                columnPicker("Столбец границ", selection: $histogramBoundaryColumnID, columns: numeric,
+                             emptyLabel: "Выберите столбец")
+            }
+
+            DisclosureGroup("Группировка") {
+                ForEach(histogramGroups.indices, id: \.self) { index in
+                    let chosen = histogramGroups.enumerated().filter { $0.offset != index }.compactMap(\.element)
+                    let candidates = sheet.columns.filter { !chosen.contains($0.id) }
+                    columnPicker("Группа \(index + 1)", selection: $histogramGroups[index], columns: candidates,
+                                 emptyLabel: "Не задана")
+                }
+                if histogramGroups.contains(where: { $0 != nil }) {
+                    Toggle("Исключить группы с пропусками", isOn: $histogramOmitMissingGroups)
+                }
+            }
+        }
+        .onChange(of: histogramMultiple) { _, multiple in
+            if multiple, histogramColumns.isEmpty, let firstID { histogramColumns.insert(firstID) }
+        }
+    }
+
+    private func runHistogram() {
+        let source = sheet
+        let columns = numeric.filter { histogramMultiple ? histogramColumns.contains($0.id) : $0.id == firstID }
+        let groups = histogramGroups.compactMap { id in source.columns.first { $0.id == id } }
+        let omitMissing = histogramOmitMissingGroups && !groups.isEmpty
+        do {
+            let binning: HistogramAnalysis.Binning
+            switch histogramIntervals {
+            case .automatic:
+                binning = .automatic
+            case .boundaries:
+                let tokens = histogramBoundaryText.split { $0.isWhitespace || $0 == ";" }
+                binning = .boundaries(try tokens.map { try number(String($0), name: "Границы интервалов") })
+            case .column:
+                guard let column = numeric.first(where: { $0.id == histogramBoundaryColumnID }) else {
+                    throw SigmaError.invalid("Выберите столбец границ.")
+                }
+                binning = .column(column)
+            }
+            startAnalyses {
+                try HistogramAnalysis.reports(in: source, columns: columns, groups: groups, binning: binning,
+                                              omitMissingGroups: omitMissing, includeSummary: true,
+                                              cancellation: Task.checkCancellation)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
     private var paretoFields: some View {
         let categories = sheet.columns.filter { $0.kind != .dateSerial }
         return Group {
@@ -2869,6 +2956,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .histogram { runHistogram(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
         if method == .pareto {
@@ -4218,7 +4306,6 @@ struct AnalysisInspector: View {
         var metrics: [AnalysisMetric] = []
         var inputs = [first.name]
         var parameters: [String] = []
-        var histogram: [HistogramBin] = []
         var controlCharts: [ControlChartSeries]?
         var dispersionDiagnostic: AttributeDispersion?
         var tTestPlots: TTestPlots?
@@ -4228,18 +4315,10 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .histogram, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
-        case .describe, .histogram:
-            let summary = try Statistics.describe(first.numbers)
-            metrics = [
-                AnalysisMetric("Наблюдения (N)", Double(summary.count)), AnalysisMetric("Пропуски", Double(summary.missing)),
-                AnalysisMetric("Среднее", summary.mean), AnalysisMetric("Медиана", summary.median),
-                AnalysisMetric("Минимум", summary.min), AnalysisMetric("Максимум", summary.max)
-            ]
-            if let stdev = summary.stdev { metrics.append(AnalysisMetric("Стандартное отклонение", stdev)) }
-            if let se = summary.se { metrics.append(AnalysisMetric("Стандартная ошибка среднего", se)) }
-            if method == .histogram { histogram = try Statistics.histogram(first.numbers) }
+        case .describe:
+            metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
         case .individuals, .range, .deviation:
@@ -4396,7 +4475,7 @@ struct AnalysisInspector: View {
         }
         var run = AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
-                              metrics: metrics, histogram: histogram, controlCharts: controlCharts,
+                              metrics: metrics, controlCharts: controlCharts,
                               dispersionDiagnostic: dispersionDiagnostic)
         run.tTestPlots = tTestPlots
         return run
