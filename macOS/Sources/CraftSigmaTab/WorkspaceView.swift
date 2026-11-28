@@ -535,13 +535,15 @@ private struct ResultView: View {
                 if let sampleSize = run.toleranceSampleSize {
                     ToleranceSampleSizeView(result: sampleSize).id(run.id)
                 }
-                if !run.histogram.isEmpty {
+                if let first = run.histogram.first, let last = run.histogram.last,
+                   first.lower.isFinite, last.upper.isFinite, first.lower < last.upper {
                     Chart(run.histogram) { bin in
                         RectangleMark(xStart: .value("Нижняя граница", bin.lower),
                                       xEnd: .value("Верхняя граница", bin.upper),
                                       yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
                             .foregroundStyle(accent)
                     }
+                    .chartXScale(domain: first.lower...last.upper)
                     .chartYAxisLabel("Частота")
                     .frame(height: 250)
                     .accessibilityLabel("Гистограмма выбранного столбца")
