@@ -1,0 +1,480 @@
+import Foundation
+
+public struct MinitabProjectTable: Codable, Equatable, Sendable {
+    public let section: String?
+    public let title: String?
+    public let headers: [String]
+    public let rows: [[Cell]]
+
+    func validate() throws {
+        guard !headers.isEmpty, headers.count <= 2_048, rows.count <= WorkbookReading.maxCells / headers.count,
+              rows.allSatisfy({ $0.count == headers.count }) else {
+            throw SigmaError.invalid("Сохранённая таблица Minitab повреждена.")
+        }
+    }
+}
+
+public struct MinitabProjectGraph: Codable, Equatable, Sendable {
+    public let title: String
+    public internal(set) var bars: Bars? = nil
+    public internal(set) var heatmap: Heatmap? = nil
+    public internal(set) var histograms: [Histogram]? = nil
+
+    var isValid: Bool {
+        bars?.isValid != false && heatmap?.isValid != false
+            && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
+    }
+
+    public struct Bars: Codable, Equatable, Sendable {
+        public let categories: [String]
+        public let labels: [String]
+        public let values: [[Double?]]
+        public let categoryAxis: String
+        public let valueAxis: String
+        public let stacked: Bool
+        public var seriesAxis: String? = nil
+
+        var isValid: Bool {
+            !categories.isEmpty && !labels.isEmpty && labels.count == values.count
+                && labels.count <= 2_048 / categories.count
+                && Set(labels).count == labels.count && Set(categories).count == categories.count
+                && values.allSatisfy { $0.count == categories.count && $0.allSatisfy { $0?.isFinite != false } }
+                && bounds != nil
+        }
+
+        var bounds: ClosedRange<Double>? {
+            var low = 0.0, high = 0.0
+            for index in categories.indices {
+                let column = values.compactMap { $0[index] }
+                if stacked {
+                    low = min(low, column.reduce(0) { $0 + min(0, $1) })
+                    high = max(high, column.reduce(0) { $0 + max(0, $1) })
+                } else {
+                    low = min(low, column.min() ?? 0)
+                    high = max(high, column.max() ?? 0)
+                }
+            }
+            guard values.contains(where: { $0.contains(where: { $0 != nil }) }),
+                  (high - low).isFinite else { return nil }
+            return low...high
+        }
+    }
+
+    public struct Heatmap: Codable, Equatable, Sendable {
+        public struct Tile: Codable, Equatable, Sendable {
+            public let x: Int
+            public let y: Int
+            public let value: Double
+        }
+
+        public let columns: [String]
+        public let rows: [String]
+        public let tiles: [Tile]
+        public let columnAxis: String
+        public let rowAxis: String
+        public let statistic: String
+        public let low: Double
+        public let high: Double
+        public let center: Double?
+        public let upperXAxis: Bool
+        public var diverging: Bool? = nil
+
+        var isValid: Bool {
+            guard !columns.isEmpty, !rows.isEmpty, !tiles.isEmpty,
+                  rows.count <= 2_048 / columns.count, tiles.count <= columns.count * rows.count,
+                  Set(columns).count == columns.count, Set(rows).count == rows.count,
+                  low.isFinite, high.isFinite, low <= high, (high - low).isFinite,
+                  center.map({ low < $0 && $0 < high }) != false,
+                  tiles.allSatisfy({ columns.indices.contains($0.x) && rows.indices.contains($0.y) && $0.value.isFinite })
+            else { return false }
+            return Set(tiles.map { $0.y * columns.count + $0.x }).count == tiles.count
+        }
+    }
+
+    public struct Histogram: Codable, Equatable, Sendable {
+        public struct Panel: Codable, Equatable, Sendable {
+            public struct Point: Codable, Equatable, Sendable {
+                public let x: Double
+                public let y: Double
+            }
+            public let label: String
+            public let bins: [HistogramBin]
+            public let fit: [Point]
+
+            var isValid: Bool {
+                guard !bins.isEmpty, bins.count <= 2_048, fit.count <= 4_096,
+                      bins.allSatisfy({ $0.lower.isFinite && $0.upper.isFinite && $0.lower < $0.upper && $0.count >= 0 }),
+                      zip(bins, bins.dropFirst()).allSatisfy({ $0.upper == $1.lower }),
+                      let low = bins.first?.lower, let high = bins.last?.upper, (high - low).isFinite else { return false }
+                return fit.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.y >= 0 }
+                    && zip(fit, fit.dropFirst()).allSatisfy { $0.x < $1.x }
+            }
+        }
+
+        public let xAxis: String
+        public let yAxis: String
+        public let panels: [Panel]
+        public let sharedY: Bool
+
+        var isValid: Bool { !panels.isEmpty && panels.count <= 32 && panels.allSatisfy(\.isValid) }
+    }
+}
+
+struct MinitabGraphCommand: Codable, Equatable, Sendable {
+    static let currentPreviewVersion = 3
+    let prefix: String
+    let metadata: Data
+    let members: [String: Data]
+    var previewVersion: Int? = nil
+
+    func validate() throws {
+        guard prefix.wholeMatch(of: #/commands\/[0-9]+/#) != nil,
+              members.count <= WorkbookReading.maxArchiveEntries,
+              members[prefix + "/command.json"] != nil,
+              members.keys.allSatisfy({ key in
+                  key.hasPrefix(prefix + "/") && (try? WorkbookReading.archiveKey(key)) == key
+              }) else { throw WorkbookReading.archiveError }
+    }
+
+    func rebuildGraphs() -> [MinitabProjectGraph] {
+        let command = try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata)
+        var budget = 0
+        return (command?.OutputGroups ?? []).flatMap { group -> [MinitabProjectGraph] in
+            guard let uri = group.Uri, let key = try? WorkbookReading.archiveKey(uri + ".json"),
+                  key.hasPrefix(prefix + "/groups/"), let bytes = members[key],
+                  let output = try? MinitabProjectOutput.decode(bytes) else { return [] }
+            return output.results(budget: &budget) { uri in
+                MinitabProjectOutput.linkedGraph(uri, in: prefix) { members[$0] }
+            }.graphs
+        }
+    }
+}
+
+struct MinitabProjectOutput: Decodable {
+    struct CommandDocument: Decodable { let Cmnds: [String] }
+    struct GraphDocument: Decodable {
+        struct Body: Decodable {
+            struct FigureGroup: Decodable {
+                let Figures: [String]?
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try? decoder.container(keyedBy: CodingKeys.self)
+                    Figures = try? fields?.decode([String].self, forKey: .Figures)
+                }
+
+                private enum CodingKeys: String, CodingKey { case Figures }
+            }
+            let Title: String?
+            let FigureList: [FigureGroup]?
+        }
+        struct GraphsheetLink: Decodable {
+            let Value: String?
+
+            init(from decoder: any Decoder) throws {
+                let fields = try? decoder.container(keyedBy: CodingKeys.self)
+                Value = try? fields?.decode(String.self, forKey: .Value)
+            }
+
+            private enum CodingKeys: String, CodingKey { case Value }
+        }
+        let Graph: Body
+        let CmndsToGraphsheets: [GraphsheetLink]?
+
+        var figurePaths: [String] {
+            let direct = Graph.FigureList?.flatMap { $0.Figures ?? [] } ?? []
+            // Split graphs can refer to their original graph's layout but have their own data.
+            return direct.isEmpty ? CmndsToGraphsheets?.compactMap(\.Value) ?? [] : direct
+        }
+    }
+
+    struct Command: Decodable {
+        struct GroupLink: Decodable {
+            let Title: String?
+            let Uri: String?
+        }
+        struct Line: Decodable { let Original: String? }
+
+        let Uri: String?
+        let Id: String?
+        let InputWorksheet: String?
+        let OutputGroups: [GroupLink]?
+        let CommandLines: [Line]?
+
+        private enum CodingKeys: String, CodingKey { case Uri, Id, InputWorksheet, OutputGroups, CommandLines }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try? decoder.container(keyedBy: CodingKeys.self)
+            Uri = try? fields?.decode(String.self, forKey: .Uri)
+            Id = try? fields?.decode(String.self, forKey: .Id)
+            InputWorksheet = try? fields?.decode(String.self, forKey: .InputWorksheet)
+            OutputGroups = try? fields?.decode([GroupLink].self, forKey: .OutputGroups)
+            CommandLines = try? fields?.decode([Line].self, forKey: .CommandLines)
+        }
+    }
+
+    private struct Keyed<Element: Decodable>: Decodable { let Value: Element }
+    private struct TextValue: Decodable { let Base: String? }
+    private struct Header: Decodable { let Label: String }
+
+    private struct TableColumn: Decodable {
+        private struct SummaryCell: Decodable {
+            let ClassId: Int
+            let text: Keyed<TextValue>?
+            private enum CodingKeys: String, CodingKey { case ClassId, text = "String" }
+        }
+        let UnformattedLabels: [Header]?
+        let Values: [Double]?
+        let StringValues: [Keyed<TextValue>]?
+
+        private let Cells: [Keyed<SummaryCell>]?
+
+        func cells(allowSummaryCells: Bool = false) -> [Cell]? {
+            if let Values, StringValues == nil {
+                return Values.map { $0 == WorkbookReading.minitabMissingNumber ? .missing : .number($0) }
+            }
+            if let StringValues, Values == nil, StringValues.allSatisfy({ $0.Value.Base != nil }) {
+                return StringValues.map { $0.Value.Base!.isEmpty ? .missing : .text($0.Value.Base!) }
+            }
+            if allowSummaryCells, let Cells, Values == nil, StringValues == nil,
+               Cells.allSatisfy({ $0.Value.ClassId == 408 && $0.Value.text?.Value.Base != nil }) {
+                return Cells.map { $0.Value.text!.Value.Base!.isEmpty ? .missing : .text($0.Value.text!.Value.Base!) }
+            }
+            return nil
+        }
+    }
+
+    private struct Payload: Decodable {
+        let ClassId: Int
+        let Title: TextValue?
+        let Titles: [Keyed<TextValue>]?
+        let TableCol: [Keyed<TableColumn>]?
+        let Tag: String?
+        let Tables: [Payload]?
+
+        func table(section: String?, budget: inout Int, recodeSummary: Bool = false) -> MinitabProjectTable? {
+            guard ClassId == 406, budget > 0, let columns = TableCol?.map(\.Value), !columns.isEmpty, columns.count <= 2_048 else { return nil }
+            let footer = recodeSummary && Tag == "SummaryTableBottom" && columns.count == 2
+            let labels: [String]
+            if footer {
+                labels = ["Параметр", "Значение"]
+            } else if columns.allSatisfy({ $0.UnformattedLabels?.isEmpty ?? true }) {
+                // Older Minitab design summaries use alternating text and value columns with no headers.
+                labels = Array(repeating: "", count: columns.count)
+            } else {
+                guard columns.allSatisfy({ $0.UnformattedLabels?.count == 1 }) else { return nil }
+                labels = columns.compactMap { $0.UnformattedLabels?.first?.Label }
+            }
+            let cells = columns.compactMap { $0.cells(allowSummaryCells: footer) }
+            guard cells.count == columns.count, let count = cells.map(\.count).max(),
+                  count > 0, count <= budget / columns.count else { return nil }
+            budget -= count * columns.count
+            let rows = (0..<count).map { row in cells.map { $0.indices.contains(row) ? $0[row] : .missing } }
+            return MinitabProjectTable(section: section, title: Titles?.first?.Value.Base,
+                                       headers: labels, rows: rows)
+        }
+
+        func recodeTables(section: String?, budget: inout Int) -> [MinitabProjectTable]? {
+            guard ClassId == 1364, let Tables, Tables.map(\.Tag) == ["SummaryTableTop", "SummaryTableBottom"] else { return nil }
+            var remaining = budget
+            let tables = Tables.compactMap { $0.table(section: section, budget: &remaining, recodeSummary: true) }
+            guard tables.count == Tables.count else { return nil }
+            budget = remaining
+            return tables
+        }
+    }
+
+    private struct InlineGraph: Decodable {
+        struct SeriesData: Decodable { let data: [[Double?]]; let Labels: [String] }
+        struct Details: Decodable {
+            struct Variables: Decodable {
+                struct Variable: Decodable { let levels: [String] }
+                let xAxis: [Variable]
+                let yAxis: [Variable]?
+            }
+            let categoricalVariables: Variables
+            let stack: Bool?
+            let tooltipLabel: String?
+            let overlayColumnLabel: String?
+        }
+        struct Axis: Decodable { let Title: String?; let Opposite: Bool? }
+        struct HeatData: Decodable {
+            struct Bins: Decodable {
+                let Start: Double
+                let Interval: Double
+                let Count: Int
+
+                func index(_ midpoint: Double) -> Int? {
+                    guard Interval > 0, Interval.isFinite else { return nil }
+                    let index = (midpoint - Start) / Interval - 0.5
+                    let nearest = index.rounded()
+                    guard abs(nearest - index) <= 1e-6 else { return nil }
+                    return Int(exactly: nearest)
+                }
+            }
+            struct Bin: Decodable { let XMid: Double; let YMid: Double; let Statistic: Double? }
+            let ClassId: Int
+            let XBins: Bins
+            let YBins: Bins
+            let BinStatistics: [Bin]
+        }
+        struct Colors: Decodable {
+            struct Scale: Decodable { let Min: Double; let Max: Double }
+            let Range: Scale?
+            let DivergingCenterValue: Double?
+            let GradientType: Int?
+        }
+
+        let ClassId: Int
+        let Title: String?
+        let type: String?
+        let Series: SeriesData?
+        let heatData: HeatData?
+        let ColorAxis: Colors?
+        let ExtraInfo: Details?
+        let XAxis: Axis?
+        let YAxis: Axis?
+
+        var bars: MinitabProjectGraph.Bars? {
+            guard type == "barchart", let Series,
+                  let categories = ExtraInfo?.categoricalVariables.xAxis.first?.levels else { return nil }
+            let result = MinitabProjectGraph.Bars(categories: categories, labels: Series.Labels, values: Series.data,
+                                                  categoryAxis: XAxis?.Title ?? "", valueAxis: YAxis?.Title ?? "",
+                                                  stacked: ExtraInfo?.stack == true,
+                                                  seriesAxis: ExtraInfo?.overlayColumnLabel)
+            return result.isValid ? result : nil
+        }
+
+        var heatmap: MinitabProjectGraph.Heatmap? {
+            guard type == "heatmap", let heatData, heatData.ClassId == 1386,
+                  let axes = ExtraInfo?.categoricalVariables, axes.xAxis.count == 1, let y = axes.yAxis, y.count == 1,
+                  let columns = axes.xAxis.first?.levels, let rows = y.first?.levels,
+                  heatData.XBins.Count == columns.count, heatData.YBins.Count == rows.count,
+                  heatData.BinStatistics.count <= 2_048 else { return nil }
+            var tiles: [MinitabProjectGraph.Heatmap.Tile] = []
+            for bin in heatData.BinStatistics {
+                guard let value = bin.Statistic, value != WorkbookReading.minitabMissingNumber else { continue }
+                guard let x = heatData.XBins.index(bin.XMid), let y = heatData.YBins.index(bin.YMid) else { return nil }
+                tiles.append(.init(x: x, y: y, value: value))
+            }
+            guard let low = tiles.map(\.value).min(), let high = tiles.map(\.value).max() else { return nil }
+            let heatmap = MinitabProjectGraph.Heatmap(columns: columns, rows: rows, tiles: tiles,
+                columnAxis: XAxis?.Title ?? "", rowAxis: YAxis?.Title ?? "", statistic: ExtraInfo?.tooltipLabel ?? "",
+                low: ColorAxis?.Range?.Min ?? low, high: ColorAxis?.Range?.Max ?? high,
+                center: ColorAxis?.DivergingCenterValue, upperXAxis: XAxis?.Opposite == true,
+                diverging: ColorAxis?.GradientType == 0 ? true : nil)
+            return heatmap.isValid ? heatmap : nil
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case ClassId, Title, Series, ExtraInfo, XAxis, YAxis, ColorAxis
+            case type = "Type"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            ClassId = try fields.decode(Int.self, forKey: .ClassId)
+            guard ClassId == 1384 else { throw WorkbookReading.archiveError }
+            Title = try? fields.decode(String.self, forKey: .Title)
+            type = try? fields.decode(String.self, forKey: .type)
+            Series = type == "barchart" ? try? fields.decode(SeriesData.self, forKey: .Series) : nil
+            heatData = type == "heatmap" ? try? fields.decode(HeatData.self, forKey: .Series) : nil
+            ColorAxis = try? fields.decode(Colors.self, forKey: .ColorAxis)
+            ExtraInfo = try? fields.decode(Details.self, forKey: .ExtraInfo)
+            XAxis = try? fields.decode(Axis.self, forKey: .XAxis)
+            YAxis = try? fields.decode(Axis.self, forKey: .YAxis)
+        }
+    }
+
+    private struct Node: Decodable {
+        let Data: Payload?
+        let Outputs: [Node]
+        let Visible: Bool?
+        let GraphDoc: String?
+        let inlineGraph: InlineGraph?
+
+        enum CodingKeys: String, CodingKey { case Data, Outputs, Visible, GraphDoc }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            Data = try? fields.decode(Payload.self, forKey: .Data)
+            Outputs = try fields.decodeIfPresent([Node].self, forKey: .Outputs) ?? []
+            Visible = try fields.decodeIfPresent(Bool.self, forKey: .Visible)
+            GraphDoc = try fields.decodeIfPresent(String.self, forKey: .GraphDoc)
+            inlineGraph = Data == nil || Data?.ClassId == 1384 ? try? fields.decode(InlineGraph.self, forKey: .Data) : nil
+        }
+
+        func collect(section: String?, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
+                     complete: inout Bool, recode: inout Bool, budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
+            guard Visible != false else { return }
+            let heading = Data?.ClassId == 1365 ? Data?.Title?.Base ?? section : section
+            if let summary = Data?.recodeTables(section: heading, budget: &budget) {
+                tables += summary
+                recode = true
+            } else if let table = Data?.table(section: heading, budget: &budget) {
+                tables.append(table)
+            } else if let path = GraphDoc, !path.isEmpty, let graph = linkedGraph(path) {
+                graphs.append(graph)
+            } else if let inlineGraph {
+                graphs.append(.init(title: inlineGraph.Title ?? "", bars: inlineGraph.bars, heatmap: inlineGraph.heatmap))
+            } else if Outputs.isEmpty {
+                complete = false
+            } else if Data?.ClassId != 1365 {
+                complete = false
+            }
+            for child in Outputs {
+                child.collect(section: heading, tables: &tables, graphs: &graphs, complete: &complete,
+                              recode: &recode, budget: &budget, linkedGraph: linkedGraph)
+            }
+        }
+    }
+
+    private let Outputs: [Node]
+
+    static func linkedGraph(_ uri: String, in command: String, read: (String) -> Data?) -> MinitabProjectGraph? {
+        let decoder = JSONDecoder()
+        guard let key = try? WorkbookReading.archiveKey(uri + ".json"), key.hasPrefix(command + "/graphs/"),
+              key.dropFirst(command.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil,
+              let bytes = read(key), let graph = try? decoder.decode(GraphDocument.self, from: bytes) else { return nil }
+        var plot = MinitabProjectGraph(title: graph.Graph.Title ?? "")
+        var figures = Set<String>()
+        for value in graph.figurePaths.prefix(16) {
+            guard let reference = try? WorkbookReading.archiveKey(value), reference.hasPrefix(command + "/figures/"),
+                  let link = reference.dropFirst(command.count)
+                    .wholeMatch(of: #/(\/figures\/[0-9]+\/figure)\/Figure(?:\/.*)?/#) else { continue }
+            let file = command + link.1 + ".json"
+            guard figures.insert(file).inserted, let figure = read(file),
+                  let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram
+            else { continue }
+            if plot.histograms == nil { plot.histograms = [] }
+            plot.histograms?.append(histogram)
+        }
+        return plot
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        let decoder = JSONDecoder()
+        if let result = try? decoder.decode(Self.self, from: data) { return result }
+        guard let source = String(data: data, encoding: .utf8) else { throw WorkbookReading.archiveError }
+        // Some Minitab chart settings emit non-JSON numbers. The original bytes are kept for export.
+        let tokens = try NSRegularExpression(pattern: #""(?:[^"\\]++|\\.)*+"|(?:-?Infinity|NaN)(?=\s*[,}\]])"#)
+        let repaired = NSMutableString(string: source)
+        for match in tokens.matches(in: source, range: NSRange(location: 0, length: repaired.length)).reversed()
+            where repaired.character(at: match.range.location) != 34 {
+            repaired.replaceCharacters(in: match.range, with: "null")
+        }
+        return try decoder.decode(Self.self, from: Data((repaired as String).utf8))
+    }
+
+    func results(budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?)
+        -> (tables: [MinitabProjectTable], graphs: [MinitabProjectGraph], complete: Bool, recode: Bool) {
+        var tables: [MinitabProjectTable] = []
+        var graphs: [MinitabProjectGraph] = []
+        var complete = !Outputs.isEmpty
+        var recode = false
+        for node in Outputs {
+            node.collect(section: nil, tables: &tables, graphs: &graphs, complete: &complete,
+                         recode: &recode, budget: &budget, linkedGraph: linkedGraph)
+        }
+        return (tables, graphs, complete, recode)
+    }
+}

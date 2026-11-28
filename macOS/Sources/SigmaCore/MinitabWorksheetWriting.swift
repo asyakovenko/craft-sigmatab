@@ -1,0 +1,182 @@
+import Foundation
+import ZIPFoundation
+
+public enum MinitabWorksheetWriting {
+    static let version = 20200604.0
+    private static let sheetID = "/sheets/0/sheet"
+
+    public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = []) throws -> Data {
+        try Workbook.checkDimensions([sheet])
+        let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
+        return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", document(sheet, runs: runs))])
+    }
+
+    static func metadataLink(_ sheet: Worksheet, uri: String, identifier: String? = nil) -> [String: Any] {
+        var link: [String: Any] = ["Name": sheet.name, "Uri": uri, "Comments": "", "Creator": "", "Date": "",
+                                  "ExtraInformation": [String: String]()]
+        link["Id"] = identifier
+        return link
+    }
+
+    static func document(_ sheet: Worksheet, identifier: String = UUID().uuidString.lowercased(),
+                         uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:]) throws -> [String: Any] {
+        let columns = try sheet.columns.map { column in
+            guard let match = column.id.wholeMatch(of: #/C([1-9][0-9]*)/#),
+                  let number = Int(match.1), (1...2_048).contains(number) else {
+                throw SigmaError.invalid("Столбец «\(column.name)» не имеет идентификатора Minitab.")
+            }
+            return try variable(column, number: number, type: 3, identifier: columnIDs[column.id])
+        }
+        let names = sheet.columns.filter { $0.name != $0.id }.map(\.name)
+        guard Set(names.map { $0.lowercased() }).count == names.count else {
+            throw SigmaError.invalid("Перед экспортом укажите разные имена столбцов.")
+        }
+        let constants = try (sheet.constants ?? [:]).sorted { $0.key < $1.key }.map { number, constant in
+            let column = Column(id: "K\(number)", name: constant.name ?? "K\(number)", kind: constant.kind,
+                                values: [constant.cell], storedRowCount: 1)
+            return try variable(column, number: number, type: 2)
+        }
+        let models = MinitabModelWriting.graph(runs, sheet: sheet, uri: uri)
+        let design = try MinitabFactorialDesignFormat.encode(sheet, screeningResponses: models.screeningResponses)
+        var payload: [String: Any] = [
+            "ClassId": 1, "Type_DEP": 1263685463, "IOtype_DEP": 1, "Name": "", "PrivateTitle": sheet.name,
+            "HTMLOptions": ["ClassId": 0, "Title": ""], "UseHiddenColumns": true,
+            "WorksheetViewData": ["ClassId": 0, "PrintGrid": true, "PrintColNames": true, "PrintColLabels": true,
+                                  "PrintRowLabels": true, "UseAllColumns": true, "DirectionIsHorizontal": true,
+                                  "ActiveRow": 1, "ActiveCol": 1, "TopVisibleRow": 1, "LeftmostVisibleCol": 1,
+                                  "StandardColumnWidthInt": 8, "PrintJustification": 2, "DataStyle": 0, "LabelStyle": 2,
+                                  "DataPointSize": 10, "LabelPointSize": 10, "StandardColumnWidthDouble": 8,
+                                  "DataFaceName": "Arial", "LabelFaceName": "Arial", "MissingValue": "*"],
+            "Columns": columns, "Constants": constants, "Matrices": [], "HasDOE": design != nil, "DDE": [], "Unknown_DEP": [],
+            "FormulaManager": ["ClassId": 0, "UpdateAutomatically": true, "RecalcNeeded": false,
+                               "StatusUpdateNeeded": false, "SetNodes": models.nodes, "Class_Version": [1, 1]],
+            "ConditionalFormatManager": ["ClassId": 0, "Formats": [], "Class_Version": [1, 1]],
+            "CellPropertiesManager": ["ClassId": 0, "CellStyles": [], "UserDefinedCellStyle": [],
+                                      "CellComments": [], "Class_Version": [1, 1]],
+            "RegressionModel": models.regressions, "ResponseSurfaceModel": models.surfaces, "FactorialModel": models.factorials, "BinaryLogisticModel": models.binary,
+            "PoissonRegressionModel": models.poisson, "GeneralLinearModel": models.generalLinear, "StabilityStudyModel": [],
+            "DefinitiveScreeningModel": models.screenings, "REMLModel": [],
+            "WorksheetId_DEP": identifier, "Class_Version": [1, 7]
+        ]
+        payload["DOE"] = design
+        let now = WorksheetDates.serial(local: Date())
+        return [
+            "Data": payload, "Word_DEP": [:], "MaxRows_DEP": sheet.rowCount, "MaxColumns_DEP": columns.count,
+            "MaxConstants_DEP": constants.count, "MaxMatrices_DEP": 0, "CreationDate": 0, "LastSavedDate": 0,
+            "Version": version, "SaveAsVersion": version, "Creator": "", "Date": "", "Comment": "",
+            "OSVersion_DEP": 0, "CodePage_DEP": 0, "CreatedDate": now, "SavedDate": now, "Class_Version": [2]
+        ]
+    }
+
+    static func archive(_ documents: [(String, [String: Any])], preserving members: [(String, Data)] = []) throws -> Data {
+        let archive = try Archive(accessMode: .create)
+        var expanded = 0
+        var names = Set<String>()
+        guard documents.count + members.count <= WorkbookReading.maxArchiveEntries else { throw sizeError }
+        func add(_ path: String, _ data: Data) throws {
+            guard names.insert(path).inserted else { throw WorkbookReading.archiveError }
+            expanded += data.count
+            guard expanded <= WorkbookReading.maxInflated else { throw sizeError }
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count), compressionMethod: .deflate) { offset, size in
+                data.subdata(in: Int(offset)..<(Int(offset) + size))
+            }
+        }
+        for (path, document) in documents {
+            try add(path, JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes]))
+        }
+        for (path, data) in members { try add(path, data) }
+        guard let data = archive.data, data.count <= WorkbookReading.maxFile else { throw sizeError }
+        return data
+    }
+
+    private static var sizeError: SigmaError { .invalid("Экспорт превышает предельный размер архива Minitab.") }
+
+    private static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil) throws -> [String: Any] {
+        let name = column.name == column.id ? "" : column.name
+        guard name.utf16.count <= 31, !name.hasPrefix("*"),
+              !name.contains("'"), !name.contains("#"), !name.contains("\0") else {
+            throw SigmaError.invalid("Имя «\(column.name)» не соответствует правилам Minitab. Используйте до 31 символа, без ' и # и без звёздочки в начале.")
+        }
+        let values = column.values.prefix(column.dataRowCount)
+        let isText = column.kind == .text
+        let isDate = column.kind == .dateSerial
+        let display = column.dateDisplay ?? .dateTime
+        let missingLabel = isText ? "" : "*"
+        var format: [String: Any] = ["AutoFormat": !isDate, "MissingValueLabel": missingLabel,
+                                     "PrevMissingValueLabel": missingLabel, "StrToStr": [], "DataToStr": []]
+        var storage: [String: Any] = ["ClassId": 447, "CellCt": values.count, "ColCt": 1, "CharCt": isText ? 80 : 0,
+                                      "HasNumericData": !isText, "HasTextData": isText]
+        if isText {
+            storage["TextData"] = try values.map { try textValue($0, column: column.name) }
+            format.merge(["ClassId": 18, "CharCt": 80, "Class_Version": [1, 1]]) { _, new in new }
+        } else {
+            let numbers = try values.map { try numericValue($0, column: column.name) }
+            storage["NumericData"] = numbers
+            if isDate {
+                let packed = dateFormat(display)
+                format.merge(["ClassId": 19, "TimeFmt14_DEP": packed.legacy,
+                              "TimeFmt17_DEP": packed.legacy + [0], "TimeFmt": packed.modern,
+                              "Class_Version": [2, 1]]) { _, new in new }
+            } else {
+                let present = numbers.lazy.filter { $0 != WorkbookReading.minitabMissingNumber }
+                format.merge(["ClassId": 17, "Numeric": 0, "NumDecPlaces": 0, "PlacesToLeft": 0,
+                              "MinValue": present.min() ?? 0, "MaxValue": present.max() ?? 0, "Subtype": 0,
+                              "ShowFullPrecision": false, "Class_Version": [3, 1]]) { _, new in new }
+            }
+        }
+        let order = column.levelOrder ?? []
+        var ordering: [String: Any] = ["ClassId": 0, "DefinedSortOrder": order.isEmpty ? 0 : 2,
+                                       "NumericOrder": [], "TextOrder": []]
+        if !order.isEmpty {
+            guard Set(order).count == order.count, !order.contains(.missing) else {
+                throw SigmaError.invalid("Проверьте порядок значений столбца «\(column.name)».")
+            }
+            ordering[isText ? "TextOrder" : "NumericOrder"] = try order.enumerated().map { rank, level -> [String: Any] in
+                if isText {
+                    return ["Key": try textValue(level, column: column.name), "Value": rank + 1]
+                }
+                return ["Key": try numericValue(level, column: column.name), "Value": rank + 1]
+            }
+        }
+        let body: [String: Any] = [
+            "ClassId": 437, "Name": name, "Desc": "", "Format": ["Key": isText ? 3 : isDate ? 2 : 1, "Value": format],
+            "VarData": ["ClassId": 439, "VariableType": type, "Data": isText ? 2 : 1, "VarDataBody": storage,
+                        "Locked": false, "Class_Version": [2]], "Ordering": ordering,
+            "FormatType": 3, "GeneralVarFmt": ["ClassId": 0, "Hidden": false, "AutoWidening": true,
+                                              "FormatSet": false, "DisplayedWidthDouble": 0,
+                                              "DisplayedWidthInt": 0, "WidthSetIndividually": false],
+            "Available": true, "Compressed": false, "HasChanged": false, "FormatDirty": false, "Class_Version": [2]
+        ]
+        return ["ClassId": 434, "DefaultBody": false,
+                "VarId": ["ClassId": 440, "Variable": type, "Copy": false, "Attached": true, "VarId": number],
+                "WorksheetVarBody": body, "WorksheetVar": NSNull(), "Id": identifier ?? UUID().uuidString.lowercased(),
+                "ReadOnly": false, "OriginalVarId": "", "Class_Version": [1, 4]]
+    }
+
+    private static func numericValue(_ cell: Cell, column: String) throws -> Double {
+        if cell == .missing { return WorkbookReading.minitabMissingNumber }
+        guard let number = cell.number, number.isFinite, number != WorkbookReading.minitabMissingNumber else {
+            throw SigmaError.invalid("В «\(column)» есть значение, которое нельзя записать как число Minitab.")
+        }
+        return number
+    }
+
+    private static func textValue(_ cell: Cell, column: String) throws -> String {
+        if cell == .missing { return "" }
+        guard case .text(let text) = cell, text.utf16.count <= 80, !text.contains("\0") else {
+            throw SigmaError.invalid("В «\(column)» есть значение, которое нельзя записать как текст Minitab. Допускается до 80 символов.")
+        }
+        return text
+    }
+
+    private static func dateFormat(_ display: Column.DateDisplay) -> (modern: [UInt32], legacy: [UInt32]) {
+        // Date, date-time and time words are recorded in RiverSediment, Reports and Paint Thickness.
+        switch display {
+        case .date: ([1_091_113_026, 0, 0, 0, 3_801_135], [102_730, 0, 3_801_135])
+        case .dateTime: ([1_091_113_028, 2_150_668, 0, 0, 3_801_135], [2_980_155_724, 2, 3_801_135])
+        case .time: ([1_108_156_610, 0, 0, 0, 3_801_088], [176_810, 0, 3_801_088])
+        case .elapsedMinutes: ([0x020e20d2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
+        case .elapsedHours: ([0x020d20c2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
+        }
+    }
+}

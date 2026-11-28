@@ -1,0 +1,128 @@
+import XCTest
+@testable import SigmaCore
+
+final class BlockAndMedianTests: XCTestCase {
+    func testPublishedFriedmanAndMoodReportsRoundTrip() throws {
+        let advertising = try sample("AdvertisingEffectiveness")
+        let advertisingColumns = try XCTUnwrap(advertising.sheets.first).columns
+        let friedman = try FriedmanTest.fit(response: advertisingColumns[0], treatment: advertisingColumns[2],
+                                           block: advertisingColumns[1])
+        XCTAssertEqual(friedman.blocks, 12)
+        XCTAssertEqual(friedman.df, 2)
+        XCTAssertEqual(friedman.treatments.map(\.name), ["direct-mail", "magazine", "newspaper"])
+        XCTAssertEqual(friedman.treatments.map(\.rankSum), [16, 24, 32])
+        for (row, median) in zip(friedman.treatments, [6.1, 8.15, 13.3]) {
+            XCTAssertEqual(row.median, median, accuracy: 1e-12)
+        }
+        XCTAssertEqual(friedman.overallMedian, 9.183333333333, accuracy: 1e-11)
+        XCTAssertEqual(friedman.test.statistic, 10.666666666667, accuracy: 1e-11)
+        XCTAssertEqual(friedman.test.p, 0.004827949994, accuracy: 1e-11)
+        XCTAssertNil(friedman.adjusted)
+        XCTAssertEqual(friedman.diagnostics.fitted.count, 36)
+        for i in 0..<36 {
+            let observed = try XCTUnwrap(advertisingColumns[0].values[i].number)
+            let fit = try XCTUnwrap(friedman.diagnostics.fitted[i])
+            let residual = try XCTUnwrap(friedman.diagnostics.residuals[i])
+            XCTAssertEqual(fit + residual, observed, accuracy: 1e-12)
+        }
+
+        let fish = try sample("FishWeights")
+        let fishColumns = try XCTUnwrap(fish.sheets.first).columns
+        let mood = try MoodMedianTest.fit(response: fishColumns[0], factor: fishColumns[1])
+        XCTAssertEqual(mood.overallMedian, 19)
+        XCTAssertEqual(mood.df, 3)
+        XCTAssertEqual(mood.test.statistic, 1.438492063492, accuracy: 1e-11)
+        XCTAssertEqual(mood.test.p, 0.696537297140, accuracy: 1e-11)
+        XCTAssertEqual(mood.groups.map(\.below), [4, 3, 2, 4])
+        XCTAssertEqual(mood.groups.map(\.above), [3, 3, 4, 2])
+        XCTAssertEqual(mood.groups.map(\.iqr), [4, 9.5, 7.25, 4.25])
+        for (row, bounds) in zip(mood.groups, [(17.4666666667, 22.5333333333), (15.3571428571, 25.6428571429),
+                                               (15.7857142857, 26.5714285714), (14.4285714286, 20.6428571429)]) {
+            XCTAssertEqual(row.interval.lower, bounds.0, accuracy: 1e-9)
+            XCTAssertEqual(row.interval.upper, bounds.1, accuracy: 1e-9)
+            XCTAssertEqual(row.interval.confidence, 0.95)
+        }
+        XCTAssertEqual(mood.diagnostics.fitted[0], 19)
+        XCTAssertEqual(mood.diagnostics.residuals[0], 3)
+        let project = SigmaProject(workbook: fish, runs: [
+            AnalysisRun(title: "Friedman", worksheet: "Advertising", inputs: [], metrics: [], friedman: friedman),
+            AnalysisRun(title: "Mood", worksheet: "Fish", inputs: [], metrics: [], moodMedian: mood)
+        ])
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testFriedmanCorrectsTiesAndChecksCompleteBlocks() throws {
+        let y = numeric("Y", [0.15, 0.55, 0.55, 0.26, 0.26, 0.66, 0.23, -0.22, 0.77, 0.99, 0.99, 0.99, nil])
+        let treatments = text("Treatment", ["a", "b", "c", "a", "b", "c", "a", "b", "c", "a", "b", "c", nil])
+        let blocks = numeric("Block", [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, nil])
+        let result = try FriedmanTest.fit(response: y, treatment: treatments, block: blocks)
+        XCTAssertEqual(result.test.statistic, 2.375, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(result.adjusted).statistic, 3.8, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(result.adjusted).p, 0.149568619223, accuracy: 1e-11)
+        XCTAssertEqual(result.overallMedian, 0.378333333333, accuracy: 1e-11)
+        XCTAssertEqual(try XCTUnwrap(result.diagnostics.fitted[0]), 0.216666666667, accuracy: 1e-11)
+        XCTAssertNil(result.diagnostics.fitted.last ?? nil)
+        var duplicated = treatments
+        duplicated.values[1] = .text("a")
+        XCTAssertThrowsError(try FriedmanTest.fit(response: y, treatment: duplicated, block: blocks))
+        var incomplete = blocks
+        incomplete.values[2] = .number(5)
+        XCTAssertThrowsError(try FriedmanTest.fit(response: y, treatment: treatments, block: incomplete))
+        incomplete = blocks
+        incomplete.values[0] = .missing
+        XCTAssertThrowsError(try FriedmanTest.fit(response: y, treatment: treatments, block: incomplete))
+    }
+
+    func testMoodReassignsTiesAndExcludesSingletonFromTest() throws {
+        let y = numeric("Y", [-8, -7, -6, 0, 0, 1, -5, -4, 0, 0, 0, 2, -3, -2, 0, 0, 0, 3, -50, nil])
+        let levels = Array(repeating: "A" as String?, count: 6) + Array(repeating: "B", count: 6) +
+            Array(repeating: "C", count: 6) + ["D", nil]
+        let result = try MoodMedianTest.fit(response: y, factor: text("Group", levels))
+        XCTAssertTrue(result.tiesAbove)
+        XCTAssertEqual(result.overallMedian, 0)
+        XCTAssertEqual(result.groups.map(\.below), [3, 2, 2, 1])
+        XCTAssertEqual(result.groups.map(\.included), [true, true, true, false])
+        XCTAssertEqual(result.df, 2)
+        XCTAssertEqual(result.missing, 1)
+        XCTAssertEqual(result.test.statistic, 0.467532467532, accuracy: 1e-11)
+        XCTAssertEqual(result.groups.last?.interval.confidence, 0)
+        XCTAssertNil(result.diagnostics.residuals.last ?? nil)
+
+        let withSingletons = numeric("Y", [-5, -4, -3, 0, 1, -2, 0, 0, 2, 3, -1, 0, 4])
+        let shortLevels = text("Group", Array(repeating: "A", count: 5) +
+                               Array(repeating: "B", count: 5) + ["C", "D", "E"])
+        let reassigned = try MoodMedianTest.fit(response: withSingletons, factor: shortLevels)
+        XCTAssertTrue(reassigned.tiesAbove)
+        XCTAssertEqual(reassigned.groups.map(\.below), [3, 1, 1, 0, 0])
+        XCTAssertEqual(reassigned.test.statistic, 5.0 / 3.0, accuracy: 1e-12)
+    }
+
+    func testMoodTwoGroupIntervalAndSmallSampleCoverage() throws {
+        let y = numeric("Y", [1, 2, 3, 7, 9, 10, 5, 8, 12, 13, 14, 17])
+        let labels = text("Group", Array(repeating: "A", count: 6) + Array(repeating: "B", count: 6))
+        let result = try MoodMedianTest.fit(response: y, factor: labels)
+        let difference = try XCTUnwrap(result.difference)
+        XCTAssertEqual(difference.lower, -16, accuracy: 1e-12)
+        XCTAssertEqual(difference.upper, 5, accuracy: 1e-12)
+        XCTAssertEqual(difference.confidence, 0.95, accuracy: 1e-12)
+        let small = try MedianInterval.interpolated([1, 2, 3], confidence: 0.95)
+        XCTAssertEqual(small.lower, 1)
+        XCTAssertEqual(small.upper, 3)
+        XCTAssertEqual(small.confidence, 0.75, accuracy: 1e-12)
+    }
+
+    private func numeric(_ name: String, _ values: [Double?]) -> Column {
+        Column(id: name, name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing })
+    }
+
+    private func text(_ name: String, _ values: [String?]) -> Column {
+        Column(id: name, name: name, kind: .text, values: values.map { $0.map(Cell.text) ?? .missing })
+    }
+
+    private func sample(_ name: String) throws -> Workbook {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_BLOCK_MEDIAN_SAMPLES"] else {
+            throw XCTSkip("MINITAB_BLOCK_MEDIAN_SAMPLES is not set")
+        }
+        return try WorkbookReading.read(URL(fileURLWithPath: folder).appendingPathComponent(name + ".MWX"))
+    }
+}

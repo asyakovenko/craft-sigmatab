@@ -1,0 +1,56 @@
+# Как Minitab 22.6 считает и сохраняет результаты
+
+25 ноября 2026 года. Изучена настольная версия 22.6.0.0 для Windows x64. Работа компонентов подтверждена локально на macOS arm64. Основание — статический анализ поставляемых файлов, официальные контрольные примеры и независимый расчёт.
+
+## От листа к статистическому результату
+
+Пользователь выбирает данные на листе, задаёт проверяемую гипотезу и запускает анализ. Например, у парного теста `Before − After` сначала образуются разности по строкам. По этим разностям оцениваются среднее и стандартная ошибка. Статистика t равна разнице между оценкой и гипотетическим значением, делённой на стандартную ошибку. Распределение Стьюдента даёт p-value и критическое значение для доверительного интервала. Для независимых выборок с разными дисперсиями Minitab использует отдельно оценённые дисперсии и дробное число степеней свободы по Уэлчу. [Официальные примеры парного теста](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/paired-t/before-you-start/example/) · [Двухвыборочный тест](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-sample-t/before-you-start/example/)
+
+### Наблюдения по бинарным файлам
+
+У `Mtb.exe` статически видны импорты `MtbCore.dll`, `MtbDlg.dll` и `libcef.dll`. Порядок запуска и взаимодействие интерфейса с ядром в работающем приложении остаются открытыми. [Архив REA по точке входа](/Users/ayakovenko/Documents/REA/Minitab-22/windows-entrypoint-rea.evidence.json)
+
+В `MtbCore.dll` с SHA-256 `5cc268c91d0bf018a770b076d212a0ba85c9adfc76ad82e2dcfaca41a3e650c3` REA прочитал имена экспортов. Дизассемблирование LLVM внутри границ процедур, заданных PE-таблицей исключений, подтвердило прямые вызовы. Все адреса — виртуальные адреса в статическом образе. [Свидетельства REA](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/rea.evidence.json) · [Вызовы с адресами и байтами инструкций](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mtbcore-static-calls.json)
+
+| Процедура Minitab | Вход | Вызов `mTCritValue` | Вызов `mTPValue` |
+|---|---:|---:|---:|
+| Парный тест `CmCmndPair::mComputeAndStoreForEachGroup` | `0x1817964e0` | `0x18179697f` | `0x181796a18` |
+| Двухвыборочный тест `CmCmndTWOT::mComputeAndStoreForEachGroup` | `0x181797830` | `0x181798664` | `0x1817986c3` |
+
+Обе процедуры также вызывают `CmCmndStat::mComputeAndStore`. В `mTCritValue` есть переход на экспорт `mTInvCdf` по адресу `0x18090e500`. В `mTPValue` есть вызов адреса `0x18090e204`, который LLVM относит к области `mTCdf`. Экспорты `mMakeDescriptiveStatsTable`, `mMakeEstimationForDiffTable` / `mMakeEstimationForPairedDiffTable` и `mMakeTestTable` указывают на отдельные процедуры построения таблиц. Динамическая последовательность вызовов и обработка всех ветвей оригинала остаются открытыми. [Две инструкции перехода](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/shared-t-branches.txt)
+
+Идентификаторы REA. Полный экспорт — `ev_a82ef8b7f62146540a40edfb597983745f8415a2a5c26d0b4e543d2616bbfe38`. Расчётные процедуры — `ev_46b14c5d5387090bc233e0fe201f4f4819c6877e4a0c0a5a11de2221494bc1fd`. Таблицы — `ev_dfd4ed4bbc3a554c18321c1475b62af9d434eb331591bf23bd1e5d0af9b9bf41` и `ev_cfca7ed29ea27f1f075d8233099f48d8410da3988ccacfef1667ca09cbf4b91c`. Распределение t — `ev_3cda65e3001b01ca04273ccdeffbb76d44a749517df867d4be8b8bff8eb83a2d`.
+
+### Таблицы и сохранённые объекты
+
+В проверенных MWX данные листа хранятся в `sheets/0/sheet.json` в ZIP-контейнере. На лист ссылается запись из `sheet_metadata.json` или `sheet_metadata_20.json`. Числовые значения находятся в `NumericData`, текстовые — в `TextData`. Проверенные файлы с датами используют числовой массив и отдельный тип формата. В упражнениях обнаружено числовое обозначение пропуска `1.23456e30`.
+
+В официальном `Reports.MPX` найден лист `ShippingData` с 319 строками и 6 столбцами, включая две даты. История версий проекта содержит `22.2`. В метаданных — 2 команды и 20 записей истории, в архиве — отдельные файлы графика, фигуры и групп результатов. Импортёр открывает исходный MPX. REA отклонил начинающиеся с `/` имена исходного архива. Для инвентаризации подготовлена копия с относительными именами. SHA-256 содержимого всех восьми файлов совпали с оригиналом. Свидетельство инвентаризации — `ev_4405c05b5a41e7885426802ba13e103810739bb4ff8b890f6b6e7fb49645789d`, страница записей — `ev_3327370c916fca26c4e2d6041af4aa58b18b9343d5fc0fb21b0f02f4cb755752`. [Официальный пример Reports.MPX](https://support.minitab.com/en-us/datasets/getting-started-guide-data-sets/shipping-center-data-minitab-project/) · [Имена и хеши элементов](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/Reports-normalized-manifest.json)
+
+На 21 пользовательском MWX проверено открытие листов. В пяти парах MWX и Excel совпали 384 сохранённые ячейки, расхождений 0. Сопоставление по названиям столбцов на одном известном листе каждого XLSX. Для чисел использованы абсолютная и относительная погрешности `1e-12`. В `baby_doe.mwx` открывается таблица на восемь строк и появляется сообщение о наличии DOE. [Локальные результаты и версии библиотек](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/component-results.json) · [Команда сверки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/verify_analysis.py)
+
+## Численная сверка
+
+| Проверка | Опубликованный вывод Minitab | Результат компонента |
+|---|---|---|
+| Семейные расходы, одновыборочный t, H₀ μ = 200 | N = 25, t = 4,23, p = 0,000, ДИ 95% 266,9–394,2 | N = 25, t = 4,23407594, p = 0,000291197, ДИ 266,918582–394,201418 |
+| Оценки больниц, тест Уэлча, A − B | 20 + 20, t = 6,31, df = 32,86, p = 0,000, ДИ 95% 14,23–27,77 | 20 + 20, t = 6,31033749, df = 32,86228123, p = 3,9521263 × 10⁻⁷, ДИ 14,228314–27,771686 |
+| Пульс до и после, парный t, Before − After | 20 пар, t = 3,02, p = 0,007, ДИ 95% 0,677–3,723 | 20 пар, t = 3,02343399, p = 0,006989194, ДИ 0,677012–3,722988 |
+| Диаметр колец, нормальная пригодность, 25 подгрупп по 5 | Cp = 1,66, Cpk = 1,62, Pp = 1,63, Ppk = 1,60 | Cp = 1,658233, Cpk = 1,619231, Pp = 1,634166, Ppk = 1,595731 |
+
+Два значения `0,000` в справке получаются при округлении до трёх знаков. В описании парного примера говорится о 15 участниках, а файл и опубликованная таблица содержат 20 пар. Сверка использует 20 пар. [1-Sample t](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-t/before-you-start/example/) · [2-Sample t](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-sample-t/before-you-start/example/) · [Paired t](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/paired-t/before-you-start/example/) · [Normal Capability Analysis](https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/capability-analysis/how-to/capability-analysis/normal-capability-analysis/before-you-start/example/)
+
+В наборе NIST NumAcc4 среднее 10 000 000,2 и выборочное стандартное отклонение 0,1 проверены с абсолютной погрешностью `1e-8`. Три t-теста проверены по несокращённым значениям и округлённым границам опубликованных интервалов. Для пригодности процесса внутригрупповое и общее стандартные отклонения рассчитываются раздельно. [NIST NumAcc4](https://www.itl.nist.gov/div898/strd/univ/addinfo/numacc4.html) · [Формулы Minitab для оценки вариации](https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/capability-analysis/how-to/capability-analysis/normal-capability-analysis/methods-and-formulas/methods/)
+
+## Решение для проекта
+
+В проверенной ревизии jamovi `57027933b2ec5b7853949b83b73be9a90d23545d` штатный загрузчик регистрирует форматы из встроенных модулей. Для MWX и MPX регистраций нет. Для работы с этими файлами понадобился бы отдельный импортёр даже при выборе jamovi как интерфейса. Этот этап использует Python и SciPy для своего импортёра и вычислений. Пакет предоставляет Python API и локальный CLI. Решение о дальнейшем использовании jamovi оставлено открытым. [Регистрация форматов jamovi](https://github.com/jamovi/jamovi/blob/57027933b2ec5b7853949b83b73be9a90d23545d/server/jamovi/server/formatio/__init__.py) · [Модули импорта](https://github.com/jamovi/jamovi/tree/57027933b2ec5b7853949b83b73be9a90d23545d/server/jamovi/server/formatio)
+
+| Вопрос | Статус и граница |
+|---|---|
+| Как по листу получить t, p-value и интервал | Подтверждено на трёх контрольных примерах. Вызовы общих статистических функций статически подтверждены для двух процедур. |
+| Как таблица связана с проектом | Подтверждено по 21 пользовательскому MWX и одному официальному MPX. Проверка пользовательских MPX остаётся открытой. |
+| Какие части доступны проекту | Пакет импортирует поддерживаемые листы и рассчитывает пять видов сводок и анализов. Проверки включают ошибки файлов, пропуски, малые выборки и нулевую вариацию. |
+| Совместимость за пределами проверенных случаев | Открыты запуск Minitab в Windows, другие методы и варианты формата, восстановление объектов, сохранение и повторное открытие. Отдельные приложения для macOS и браузера на этом этапе не собирались. |
+
+Собранный пакет прошёл 13 тестов на Python 3.12.7 с SciPy 1.18.1 и NumPy 2.5.5. Повторная загрузка SciPy с PyPI оборвалась, поэтому для проверки пакета использованы локальные кэшированные библиотеки этих версий. Прогон контрольных данных также прошёл с SciPy 1.13.1 из установленной Anaconda. [Журнал тестов собранного пакета](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/wheel-tests.log)

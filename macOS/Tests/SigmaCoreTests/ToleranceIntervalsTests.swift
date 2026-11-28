@@ -1,0 +1,109 @@
+import XCTest
+@testable import SigmaCore
+
+final class ToleranceIntervalsTests: XCTestCase {
+    func testPublishedNormalAndWeibullCommandsStoreLimits() throws {
+        let directory = ProcessInfo.processInfo.environment["MINITAB_TOLERANCE_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/tolerance-intervals"
+        func execute(_ sample: String, _ command: String) throws -> SessionCommands.Result {
+            let url = URL(fileURLWithPath: directory).appendingPathComponent(sample + ".MWX")
+            guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Provide \(sample).MWX.") }
+            let workbook = try WorkbookReading.read(url)
+            return try SessionCommands.execute(command, workbook: workbook, sheetID: workbook.sheets[0].id)
+        }
+
+        let bulbs = try execute("LightBulbBurnTime", """
+            TOLINTERVALS C1;
+              ITYPE -1;
+              SPTLIMITS C2;
+              SNPTLIMITS C3;
+              STFACTOR C4.
+            """)
+        XCTAssertNil(bulbs.issue)
+        guard bulbs.issue == nil else { return }
+        XCTAssertEqual(try XCTUnwrap(bulbs.worksheet.columns[1].values.first?.number), 1085.947430684603, accuracy: 1e-6)
+        XCTAssertEqual(bulbs.worksheet.columns[2].values.first?.number, 1070.7)
+        XCTAssertEqual(try XCTUnwrap(bulbs.worksheet.columns[3].values.first?.number), 1.92653885051, accuracy: 1e-8)
+        XCTAssertEqual(try SigmaProject.decode(SigmaProject(workbook: bulbs.workbook, runs: bulbs.reports).encode()).runs, bulbs.reports)
+
+        let pulp = try execute("PulpBrightness", """
+            NNTINTERVALS C1;
+              WEIBULL;
+              PPERCENT 99;
+              SPTLIMITS C2 C3;
+              SNPTLIMITS C4 C5.
+            """)
+        XCTAssertNil(pulp.issue)
+        guard pulp.issue == nil else { return }
+        XCTAssertEqual(try XCTUnwrap(pulp.worksheet.columns[1].values.first?.number), 69.059, accuracy: 0.0006)
+        XCTAssertEqual(try XCTUnwrap(pulp.worksheet.columns[2].values.first?.number), 89.684, accuracy: 0.0006)
+        XCTAssertEqual(pulp.worksheet.columns[3].values.first?.number, 70.57)
+        XCTAssertEqual(pulp.worksheet.columns[4].values.first?.number, 90.05)
+    }
+
+    func testNumericalFactorsAndSummaryOutput() throws {
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 0, columns: [])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let summary = try SessionCommands.execute("""
+            TOLI 12 10 2;
+              PPERCENT .8;
+              CONFIDENCE 90;
+              TTOLINTERVAL;
+              SPTLIMITS C1 C2.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(summary.issue)
+        let interval = try XCTUnwrap(summary.reports.first?.toleranceIntervals)
+        XCTAssertNil(interval.nonparametric)
+        XCTAssertTrue(interval.histogram.isEmpty)
+        XCTAssertEqual(interval.options.sections, [.interval])
+        XCTAssertEqual(try XCTUnwrap(interval.lowerFactor), 1.8851735824950677, accuracy: 2e-8)
+        XCTAssertEqual(try XCTUnwrap(summary.worksheet.columns[0].values.first?.number), 6.22965283501, accuracy: 5e-8)
+        XCTAssertEqual(try XCTUnwrap(summary.worksheet.columns[1].values.first?.number), 13.77034716499, accuracy: 5e-8)
+        XCTAssertEqual(try ToleranceFactors.normal(count: 2, coverage: 0.95, confidence: 0.95, both: true),
+                       36.5192146121, accuracy: 2e-7)
+        XCTAssertEqual(try ToleranceFactors.normal(count: 2, coverage: 0.95, confidence: 0.999, both: false),
+                       1314.31560925108, accuracy: 5e-5)
+        XCTAssertEqual(try ToleranceFactors.normal(count: 8, coverage: 0.2, confidence: 0.3, both: false),
+                       -1.12705118732, accuracy: 2e-8)
+        let factor = try ToleranceFactors.exponential(count: 10, coverage: 0.8, confidence: 0.9, side: .both)
+        XCTAssertEqual(try XCTUnwrap(factor.0), 0.05693158748198, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(factor.1), 2.8942356987553, accuracy: 1e-10)
+    }
+
+    func testNonnormalChoicesAndAtomicRankStorage() throws {
+        let data = [2.4, 5, 3.8, 4.4, 6.4, 9.1, 1.2, 8.4, 0.7, 2.1]
+        let column = Column(id: "C1", name: "Time", kind: .numeric, values: data.map(Cell.number) + [.missing])
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: data.count + 1, columns: [column])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        for distribution in ToleranceIntervals.distributions {
+            var options = ToleranceIntervals.Options()
+            options.distribution = distribution
+            let result = try ToleranceIntervals.fit(column, options: options)
+            XCTAssertEqual(result.distribution?.distribution, distribution)
+            XCTAssertLessThan(try XCTUnwrap(result.parametric?.lower), try XCTUnwrap(result.parametric?.upper))
+            XCTAssertEqual(result.count, data.count)
+        }
+        let duplicate = try SessionCommands.execute("""
+            NNTI C1;
+              NOPARA;
+              SNPTLIMITS C2 C2.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(duplicate.issue)
+        XCTAssertEqual(duplicate.workbook, workbook)
+
+        let ranks = try SessionCommands.execute("""
+            NNTI C1;
+              NOPARA;
+              GTIPLOT;
+              SNPTLIMITS C2 C3.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(ranks.issue)
+        let rank = try XCTUnwrap(ranks.reports.first?.toleranceIntervals)
+        XCTAssertNil(rank.parametric)
+        XCTAssertNil(rank.normalPlot)
+        XCTAssertEqual(rank.histogram.map(\.count).reduce(0, +), data.count)
+        XCTAssertEqual(rank.nonparametric?.lower, data.min())
+        XCTAssertEqual(rank.nonparametric?.upper, data.max())
+        XCTAssertLessThan(try XCTUnwrap(rank.nonparametric?.achievedConfidence), 0.95)
+    }
+}

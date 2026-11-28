@@ -1,0 +1,212 @@
+import Foundation
+
+extension Column {
+    public func displayText(for cell: Cell) -> String {
+        guard kind == .dateSerial, let serial = cell.number else { return cell.text }
+        return WorksheetDates.format(serial, as: dateDisplay ?? .dateTime) ?? cell.text
+    }
+
+    public func editingText(for cell: Cell) -> String {
+        guard kind == .dateSerial, let serial = cell.number else { return cell.editingText }
+        let display = dateDisplay ?? .dateTime
+        let editable = display == .date && WorksheetDates.timePart(serial) != 0 ? .dateTime : display
+        return WorksheetDates.format(serial, as: editable) ?? cell.editingText
+    }
+}
+
+enum WorksheetDates {
+    static let dayMilliseconds = 86_400_000
+    static let minimumDay = ordinal(1000, 1, 1) - origin
+    static let maximumDay = ordinal(4000, 12, 31) - origin
+    static let maximumDuration = Double(maximumDay - minimumDay + 1)
+    private static let monthOffsets = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    private static let origin = ordinal(1899, 12, 30)
+
+    static func contains(_ serial: Double) -> Bool {
+        serial >= Double(minimumDay) && serial < Double(maximumDay + 1)
+    }
+
+    static func timePart(_ serial: Double) -> Double { serial - floor(serial) }
+
+    static func importedDisplay(_ packed: [UInt32]?) -> Column.DateDisplay? {
+        guard let packed, packed.count >= 5 else { return nil }
+        let first = packed[0]
+        let count = Int(first & 0xf)
+        let parts: [(word: Int, shift: Int)] = [(0, 4), (0, 16), (1, 0), (1, 12), (1, 24), (2, 4), (2, 16)]
+        guard (1...parts.count).contains(count) else { return nil }
+        // Minitab's UnpackFormat stores a field ID and width for each component.
+        let units = parts.prefix(count).map { (packed[$0.word] >> $0.shift) & 0xff }
+        guard units.allSatisfy({ $0 <= 17 }) else { return nil }
+        let hasDate = units.contains { $0 < 12 }
+        let hasTime = units.contains { $0 >= 12 }
+        if first & (1 << 30) == 0 { return hasDate || units.contains(12) ? .elapsedHours : .elapsedMinutes }
+        if !hasDate { return .time }
+        return hasTime ? .dateTime : .date
+    }
+
+    static func serial(local date: Date) -> Double {
+        let fields = Calendar(identifier: .gregorian).dateComponents(in: .current, from: date)
+        let day = ordinal(fields.year ?? 1970, fields.month ?? 1, fields.day ?? 1) - origin
+        let seconds = (fields.hour ?? 0) * 3_600 + (fields.minute ?? 0) * 60 + (fields.second ?? 0)
+        let milliseconds = seconds * 1_000 + (fields.nanosecond ?? 0) / 1_000_000
+        return Double(day) + Double(milliseconds) / Double(dayMilliseconds)
+    }
+
+    static func parse(_ text: String) -> Double? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let match = value.wholeMatch(of: #/([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:[ T]+(.+))?/#) {
+            return make(year: match.1, month: match.2, day: match.3, time: match.4)
+        }
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})\/([0-9]{1,2})\/([0-9]{2}|[0-9]{4})(?: +(.+))?/#) {
+            return make(year: match.3, month: match.1, day: match.2, time: match.4)
+        }
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{2}|[0-9]{4})(?: +(.+))?/#) {
+            return make(year: match.3, month: match.2, day: match.1, time: match.4)
+        }
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})[- ]([a-zA-Z]{3,9})[- ]([0-9]{2}|[0-9]{4})(?: +(.+))?/#),
+           let month = month(named: match.2) {
+            return make(year: match.3, month: Substring(String(month)), day: match.1, time: match.4)
+        }
+        if let match = value.wholeMatch(of: #/([a-zA-Z]{3,9})[- ]([0-9]{1,2})[,]?[- ]+([0-9]{2}|[0-9]{4})(?: +(.+))?/#),
+           let month = month(named: match.1) {
+            return make(year: match.3, month: Substring(String(month)), day: match.2, time: match.4)
+        }
+        return parseClock(Substring(value))
+    }
+
+    static func editedSerial(_ text: String, display: Column.DateDisplay) -> Double? {
+        if display == .elapsedMinutes || display == .elapsedHours {
+            return (DelimitedWorkbook.number(text) ?? parseDuration(text, minutesOnly: display == .elapsedMinutes))
+                .flatMap { normalized($0, as: display) }
+        }
+        return (DelimitedWorkbook.number(text) ?? parse(text)).flatMap { normalized($0, as: display) }
+    }
+
+    static func normalized(_ serial: Double, as display: Column.DateDisplay) -> Double? {
+        if display == .elapsedMinutes || display == .elapsedHours { return abs(serial) <= maximumDuration ? serial : nil }
+        guard contains(serial) else { return nil }
+        return display == .time ? timePart(serial) : serial
+    }
+
+    static func format(_ serial: Double, as display: Column.DateDisplay) -> String? {
+        if display == .elapsedMinutes || display == .elapsedHours {
+            guard serial.isFinite, abs(serial) <= maximumDuration else { return nil }
+            let ticks = Int64((serial * Double(dayMilliseconds)).rounded())
+            let sign = ticks < 0 ? "-" : ""
+            return sign + clock(abs(ticks), minutesOnly: display == .elapsedMinutes)
+        }
+        guard contains(serial) else { return nil }
+        var day = Int(floor(serial))
+        let ticks = Int64((timePart(serial) * Double(dayMilliseconds)).rounded())
+        if display == .time { return clock(ticks % Int64(dayMilliseconds)) }
+        if display == .date { return dateString(day) }
+        if ticks == dayMilliseconds {
+            day += 1
+            guard day <= maximumDay else { return nil }
+        }
+        return dateString(day) + " " + clock(ticks % Int64(dayMilliseconds))
+    }
+
+    private static func make(year yearText: Substring, month monthText: Substring, day dayText: Substring,
+                             time: Substring?) -> Double? {
+        guard var year = Int(yearText), let month = Int(monthText), let day = Int(dayText), (1...12).contains(month) else {
+            return nil
+        }
+        if yearText.count == 2 { year += year <= 29 ? 2000 : 1900 }
+        guard let date = dayIndex(year: year, month: month, day: day) else { return nil }
+        let fraction: Double
+        if let time {
+            guard let parsed = parseClock(time) else { return nil }
+            fraction = parsed
+        } else { fraction = 0 }
+        return Double(date) + fraction
+    }
+
+    private static func parseClock(_ time: Substring) -> Double? {
+        guard let match = time.wholeMatch(of: #/([0-9]{1,2}):([0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,3}))?)?[ ]*((?i:AM|PM))?/#),
+              var hours = Int(match.1), let minutes = Int(match.2), minutes < 60 else { return nil }
+        let seconds = match.3.flatMap { Int($0) } ?? 0
+        guard seconds < 60 else { return nil }
+        if let suffix = match.5 {
+            guard (1...12).contains(hours) else { return nil }
+            hours = hours % 12 + (suffix.uppercased() == "PM" ? 12 : 0)
+        }
+        guard hours < 24 else { return nil }
+        let fraction = match.4.flatMap { Double("0." + $0) } ?? 0
+        return (Double(hours * 3_600 + minutes * 60 + seconds) + fraction) / 86_400
+    }
+
+    private static func parseDuration(_ input: String, minutesOnly: Bool) -> Double? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unsigned = value.first == "-" || value.first == "+" ? value.dropFirst() : value[...]
+        let fields = unsigned.split(separator: ":", omittingEmptySubsequences: false)
+        guard (2...3).contains(fields.count), let high = Int(fields[0]), high >= 0,
+              Double(high) <= maximumDuration * 1_440 else { return nil }
+        let seconds: Double
+        if fields.count == 2 && minutesOnly {
+            guard let low = DelimitedWorkbook.number(String(fields[1])), (0..<60).contains(low) else { return nil }
+            seconds = Double(high * 60) + low
+        } else {
+            guard let minutes = Int(fields[1]), (0..<60).contains(minutes) else { return nil }
+            let remaining = fields.count == 3 ? DelimitedWorkbook.number(String(fields[2])) : 0
+            guard let remaining, (0..<60).contains(remaining) else { return nil }
+            seconds = Double(high * 3_600 + minutes * 60) + remaining
+        }
+        return (value.first == "-" ? -seconds : seconds) / 86_400
+    }
+
+    private static func month(named text: Substring) -> Int? {
+        let names = ["january", "february", "march", "april", "may", "june",
+                     "july", "august", "september", "october", "november", "december"]
+        let name = text.lowercased()
+        return names.firstIndex { $0 == name || String($0.prefix(3)) == name }.map { $0 + 1 }
+    }
+
+    private static func ordinal(_ year: Int, _ month: Int, _ day: Int) -> Int {
+        let years = year - 1
+        return years * 365 + years / 4 - years / 100 + years / 400 + offset(year, month) + day - 1
+    }
+
+    private static func offset(_ year: Int, _ month: Int) -> Int {
+        monthOffsets[month - 1] + (month > 2 && daysInYear(year) == 366 ? 1 : 0)
+    }
+
+    private static func daysInYear(_ year: Int) -> Int {
+        year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400)) ? 366 : 365
+    }
+
+    static func dayIndex(year: Int, month: Int, day: Int) -> Int? {
+        guard (1000...4000).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
+        let date = ordinal(year, month, day)
+        let nextMonth = month < 12 ? ordinal(year, month + 1, 1) : ordinal(year + 1, 1, 1)
+        return date < nextMonth ? date - origin : nil
+    }
+
+    static func dateParts(_ day: Int) -> (year: Int, month: Int, day: Int) {
+        let ordinalDay = origin + day
+        var lo = 1000
+        var hi = 4001
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if ordinal(mid, 1, 1) <= ordinalDay { lo = mid } else { hi = mid }
+        }
+        let dayOfYear = ordinalDay - ordinal(lo, 1, 1)
+        var month = 12
+        while dayOfYear < offset(lo, month) { month -= 1 }
+        return (lo, month, dayOfYear - offset(lo, month) + 1)
+    }
+
+    private static func dateString(_ day: Int) -> String {
+        let date = dateParts(day)
+        return String(format: "%04d-%02d-%02d", date.year, date.month, date.day)
+    }
+
+    private static func clock(_ ticks: Int64, minutesOnly: Bool = false) -> String {
+        let seconds = ticks / 1_000
+        let tail = String(format: "%02lld", seconds % 60)
+        let fraction = ticks % 1_000
+        let suffix = fraction == 0 ? "" : String(format: ".%03lld", fraction)
+        if minutesOnly { return String(format: "%02lld", seconds / 60) + ":" + tail + suffix }
+        return String(format: "%02lld:%02lld", seconds / 3_600, seconds / 60 % 60) + ":" + tail + suffix
+    }
+}

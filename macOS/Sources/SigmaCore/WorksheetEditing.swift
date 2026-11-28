@@ -1,0 +1,448 @@
+import Foundation
+
+extension Cell {
+    public var editingText: String {
+        switch self {
+        case .number(let value): String(value)
+        case .text(let value): value
+        case .missing: ""
+        }
+    }
+}
+
+extension Worksheet {
+    public mutating func editCell(row: Int, columnID: String, text: String) throws {
+        let index = try columnIndex(columnID)
+        try requireUnassigned(columnID)
+        guard (0..<rowCount).contains(row) else { throw SigmaError.invalid("Строка отсутствует на листе.") }
+        let column = columns[index]
+        let value: Cell
+        if column.kind == .text {
+            value = text.isEmpty ? .missing : .text(text)
+        } else if DelimitedWorkbook.isMissingNumber(text) {
+            value = .missing
+        } else if column.kind == .dateSerial {
+            guard let number = WorksheetDates.editedSerial(text, display: column.dateDisplay ?? .dateTime) else {
+                throw SigmaError.invalid("Введите корректную дату, время или числовое значение для «\(column.name)».")
+            }
+            value = .number(number)
+        } else if let number = DelimitedWorkbook.number(text) {
+            value = .number(number)
+        } else {
+            throw SigmaError.invalid("В столбце «\(column.name)» требуется число. Пустое значение — пропуск.")
+        }
+        let explicitMissing = value == .missing && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        writeCell(value, row: row, column: index, explicitMissing: explicitMissing)
+    }
+
+    private mutating func writeCell(_ value: Cell, row: Int, column index: Int, explicitMissing: Bool) {
+        let column = columns[index]
+        let storedEnd = explicitMissing ? max(column.storedRowCount ?? 0, row + 1) : column.storedRowCount
+        guard value != column.values[row] || storedEnd != column.storedRowCount else { return }
+        columns[index].values[row] = value
+        columns[index].storedRowCount = storedEnd
+        dataRevision = UUID()
+    }
+
+    public mutating func insertRows(count: Int, at row: Int) throws {
+        guard (0...rowCount).contains(row), count >= 0,
+              count <= WorkbookReading.maxCells / max(1, columns.count) - rowCount else {
+            throw SigmaError.invalid("Недопустимая позиция или превышен лимит строк листа.")
+        }
+        guard count > 0 else { return }
+        let values = Array(repeating: Cell.missing, count: count)
+        for index in columns.indices {
+            columns[index].values.insert(contentsOf: values, at: row)
+            if let end = columns[index].storedRowCount, row < end {
+                columns[index].storedRowCount = end + count
+            }
+        }
+        rowCount += count
+        dataRevision = UUID()
+    }
+
+    public mutating func deleteRows(_ rows: IndexSet) throws {
+        guard let last = rows.last else { return }
+        guard last < rowCount else { throw SigmaError.invalid("Выбранные строки отсутствуют на листе.") }
+        let keep = (0..<rowCount).filter { !rows.contains($0) }
+        for index in columns.indices {
+            let values = columns[index].values
+            if let end = columns[index].storedRowCount {
+                columns[index].storedRowCount = keep.prefix { $0 < end }.count
+            }
+            columns[index].values = keep.map { values[$0] }
+        }
+        rowCount -= rows.count
+        dataRevision = UUID()
+    }
+
+    public mutating func addColumn(name: String, kind: Column.Kind) throws {
+        let ids = Set(columns.map(\.id))
+        guard let next = (1...2_048).first(where: { !ids.contains("C\($0)") }) else {
+            throw SigmaError.invalid("Исчерпаны номера столбцов.")
+        }
+        try addColumn(id: "C\(next)", name: name, kind: kind)
+    }
+
+    mutating func addColumn(id: String, name: String, kind: Column.Kind) throws {
+        guard columns.count < 2_048, rowCount <= WorkbookReading.maxCells / (columns.count + 1) else {
+            throw SigmaError.invalid("Превышен лимит размера листа.")
+        }
+        guard !columns.contains(where: { $0.id == id }) else {
+            throw SigmaError.invalid("Столбец \(id) уже существует.")
+        }
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        columns.append(Column(id: id, name: label.isEmpty ? id : label, kind: kind,
+                              values: Array(repeating: .missing, count: rowCount)))
+        dataRevision = UUID()
+    }
+
+    public mutating func renameColumn(id: String, name: String) throws {
+        let index = try columnIndex(id)
+        columns[index].name = try nonemptyName(name)
+    }
+
+    public mutating func deleteColumn(id: String) throws {
+        let index = try columnIndex(id)
+        if let dependent = formulas?.keys.sorted().first(where: { formulas?[$0]?.dependencies.contains(id) == true }) {
+            throw SigmaError.invalid("Столбец \(id) используется формулой \(dependent). Снимите формулу перед удалением.")
+        }
+        removeFormulas(for: [id])
+        columns.remove(at: index)
+        if factorialLayout?.factors.contains(id) == true { factorialLayout = nil }
+        if factorialLayout?.block == id { factorialLayout?.block = nil }
+        if factorialLayout?.center == id { factorialLayout?.center = nil }
+        if factorialLayout?.runOrder == id { factorialLayout?.runOrder = nil }
+        if factorialLayout?.standardOrder == id { factorialLayout?.standardOrder = nil }
+        if responseSurfacePlan?.columns.factors.contains(id) == true { responseSurfacePlan = nil }
+        if responseSurfacePlan?.columns.block == id { responseSurfacePlan?.columns.block = nil }
+        if responseSurfacePlan?.columns.center == id { responseSurfacePlan?.columns.center = nil }
+        if responseSurfacePlan?.columns.runOrder == id { responseSurfacePlan?.columns.runOrder = nil }
+        if responseSurfacePlan?.columns.standardOrder == id { responseSurfacePlan?.columns.standardOrder = nil }
+        dataRevision = UUID()
+    }
+
+    public var storedMatrixIDs: [Int] { matrices?.keys.sorted() ?? [] }
+
+    public func matrixColumns(_ id: Int) throws -> [Column] {
+        guard let values = matrices?[id] else { throw SigmaError.invalid("На листе нет матрицы M\(id).") }
+        return values.enumerated().map { index, column in
+            let name = "M\(id) · \(index + 1)"
+            return Column(id: name, name: name, kind: .numeric,
+                          values: column.map { $0.map(Cell.number) ?? .missing }, storedRowCount: column.count)
+        }
+    }
+
+    public mutating func storeMatrix(_ columns: [Column], id: Int) throws {
+        let rows = columns.map(\.dataRowCount).max() ?? 0
+        guard id > 0, rows > 0, columns.count <= WorkbookReading.maxCells / rows,
+              columns.allSatisfy({ $0.kind == .numeric }) else {
+            throw SigmaError.invalid("Для матрицы нужны числовые столбцы допустимого размера.")
+        }
+        let values = columns.map { column in
+            let numbers = Array(column.values.prefix(rows)).map(\.number)
+            return numbers + Array(repeating: nil, count: rows - numbers.count)
+        }
+        if matrices?[id] != values {
+            var saved = matrices ?? [:]
+            saved[id] = values
+            matrices = saved
+            dataRevision = UUID()
+        }
+    }
+
+    public mutating func storeNumericColumns(_ output: [Column], replacing destinationIDs: [String]? = nil) throws {
+        guard output.allSatisfy({ $0.kind == .numeric }) else {
+            throw SigmaError.invalid("Ожидаются числовые результаты одинаковой длины.")
+        }
+        try storeColumns(output, replacing: destinationIDs, formulaOutput: false)
+    }
+
+    public mutating func storeAnalysisColumns(_ output: [Column], replacing destinationIDs: [String]? = nil) throws {
+        try storeColumns(output, replacing: destinationIDs, formulaOutput: false)
+    }
+
+    private mutating func storeColumns(_ output: [Column], replacing destinationIDs: [String]?, formulaOutput: Bool) throws {
+        guard let first = output.first, output.allSatisfy({
+            let rows = $0.storedRowCount ?? $0.values.count
+            guard (0...$0.values.count).contains(rows) else { return false }
+            let kind = $0.kind
+            return $0.values.count == first.values.count && $0.values.allSatisfy { cell in
+                switch cell {
+                case .missing: true
+                case .text: kind == .text
+                case .number(let number): kind != .text && number.isFinite
+                }
+            }
+        }) else { throw SigmaError.invalid("Тип или длина столбцов не соответствует результату вычисления.") }
+        let destinations = try destinationIDs.map { ids in
+            guard ids.count == output.count, Set(ids).count == ids.count else {
+                throw SigmaError.invalid("Укажите отдельный столбец для каждого ряда результатов.")
+            }
+            if !formulaOutput { try ids.forEach(requireUnassigned) }
+            return try ids.map(columnIndex)
+        }
+        let totalColumns = columns.count + (destinations == nil ? output.count : 0)
+        let totalRows = max(rowCount, first.values.count)
+        guard totalColumns <= 2_048, totalRows <= WorkbookReading.maxCells / totalColumns else {
+            throw SigmaError.invalid("Превышен лимит размера листа.")
+        }
+        var draft = self
+        try draft.insertRows(count: totalRows - rowCount, at: rowCount)
+        for (offset, values) in output.enumerated() {
+            let index: Int
+            if let destinations {
+                index = destinations[offset]
+            } else {
+                try draft.addColumn(name: values.name, kind: values.kind)
+                index = draft.columns.count - 1
+            }
+            draft.columns[index].kind = values.kind
+            draft.columns[index].dateDisplay = values.dateDisplay
+            if let order = values.levelOrder { draft.columns[index].levelOrder = order }
+            draft.columns[index].values = values.values + Array(repeating: .missing, count: totalRows - values.values.count)
+            draft.columns[index].storedRowCount = values.storedRowCount ?? values.values.count
+        }
+        if draft != self {
+            draft.dataRevision = UUID()
+            self = draft
+        }
+    }
+
+    mutating func storeValue(_ value: SessionCalculator.Value, at id: String, row: Int? = nil,
+                             formulaOutput: Bool = false) throws {
+        if !formulaOutput { try requireUnassigned(id) }
+        if let key = try SessionCalculator.constantID(.init(value: id)) {
+            guard row == nil, let cell = value.scalarCell else {
+                throw SigmaError.invalid("В константу K\(key) можно сохранить одно значение.")
+            }
+            var constants = constants ?? [:]
+            constants[key] = value.kind == .text
+                ? StoredConstant(value: nil, text: cell.editingText, name: constants[key]?.name)
+                : StoredConstant(value: cell.number, name: constants[key]?.name)
+            self.constants = constants
+            return
+        }
+        guard let row else {
+            let output = Column(id: id, name: id, kind: value.kind, values: value.cells, dateDisplay: value.dateDisplay)
+            try storeColumns([output], replacing: [id], formulaOutput: formulaOutput)
+            return
+        }
+        let index = try columnIndex(id)
+        guard var cell = value.scalarCell, row > 0 else { throw SigmaError.invalid("В ячейку можно сохранить одно значение.") }
+        let target = columns[index]
+        let kind = target.kind == .dateSerial && value.kind == .numeric ? .dateSerial : value.kind
+        let changesKind = target.kind != kind
+        if changesKind {
+            guard target.kind != .dateSerial, target.values.allSatisfy({ $0 == .missing }) else {
+                throw SigmaError.invalid("Тип значения не подходит для ячейки столбца \(id).")
+            }
+        }
+        let display = changesKind ? value.dateDisplay : target.dateDisplay
+        if kind == .dateSerial, let serial = cell.number {
+            guard let normalized = WorksheetDates.normalized(serial, as: display ?? .dateTime) else {
+                throw SigmaError.invalid("Дата или время выходят за диапазон столбца \(id).")
+            }
+            cell = .number(normalized)
+        }
+        try insertRows(count: max(0, row - rowCount), at: rowCount)
+        if changesKind {
+            columns[index].kind = kind
+            columns[index].dateDisplay = display
+            dataRevision = UUID()
+        }
+        writeCell(cell, row: row - 1, column: index, explicitMissing: cell == .missing)
+    }
+
+    public mutating func sortRows(by columnID: String, ascending: Bool) throws {
+        let column = columns[try columnIndex(columnID)]
+        let textColumn = column.kind == .text
+        let locale = Locale(identifier: "en_US_POSIX")
+        let rows = column.values.indices.sorted { left, right in
+            let a = column.values[left], b = column.values[right]
+            if a == b { return left < right }
+            if a == .missing || b == .missing {
+                return textColumn && ascending ? a == .missing : b == .missing
+            }
+            let order: ComparisonResult
+            switch (a, b) {
+            case let (.number(x), .number(y)):
+                order = x < y ? .orderedAscending : .orderedDescending
+            case let (.text(x), .text(y)):
+                let folded = x.compare(y, options: .caseInsensitive, locale: locale)
+                order = folded == .orderedSame ? y.compare(x, options: .literal) : folded
+            default:
+                return left < right
+            }
+            if order == .orderedSame { return left < right }
+            return ascending ? order == .orderedAscending : order == .orderedDescending
+        }
+        guard !rows.elementsEqual(0..<rowCount) else { return }
+        for index in columns.indices {
+            let values = columns[index].values
+            if let end = columns[index].storedRowCount {
+                columns[index].storedRowCount = rows.lastIndex(where: { $0 < end }).map { $0 + 1 } ?? 0
+            }
+            columns[index].values = rows.map { values[$0] }
+        }
+        dataRevision = UUID()
+    }
+
+    private func columnIndex(_ id: String) throws -> Int {
+        guard let index = columns.firstIndex(where: { $0.id == id }) else {
+            throw SigmaError.invalid("Столбец отсутствует на листе.")
+        }
+        return index
+    }
+}
+
+extension Workbook {
+    public mutating func preserveSheetIdentifiers(from other: Workbook) {
+        if let allocated = other.nextSheetID { nextSheetID = max(allocated, nextSheetID ?? 0) }
+    }
+
+    public mutating func replaceSheet(_ sheet: Worksheet, preservingRevisionWhenAppending: Bool = false,
+                                      preservingRevisionWhenPadding: Bool = false,
+                                      preservingRevisionWhenAddingConstants: Bool = false,
+                                      cancellation: () throws -> Void = {}) throws {
+        let index = try sheetIndex(sheet.id)
+        let previous = sheets[index]
+        var sheet = sheet
+        try sheet.refreshFormulas(previous: previous, manual: usesManualFormulas, cancellation: cancellation)
+        if preservingRevisionWhenAppending,
+           sheet.constants == previous.constants
+            || (preservingRevisionWhenAddingConstants && (previous.constants?.allSatisfy { sheet.constants?[$0.key] == $0.value } ?? true)),
+           sheet.formulas == previous.formulas,
+           (previous.matrices?.allSatisfy { sheet.matrices?[$0.key] == $0.value } ?? true) {
+            let prefix = sheet.columns.prefix(previous.columns.count)
+            if sheet.rowCount == previous.rowCount, prefix.elementsEqual(previous.columns) {
+                sheet.dataRevision = previous.dataRevision
+            } else if preservingRevisionWhenPadding, sheet.rowCount > previous.rowCount,
+                      prefix.count == previous.columns.count,
+                      zip(prefix, previous.columns).allSatisfy({ current, original in
+                          guard current.values.dropFirst(previous.rowCount).allSatisfy({ $0 == .missing }) else { return false }
+                          var snapshot = current
+                          snapshot.values = Array(current.values.prefix(previous.rowCount))
+                          return snapshot == original
+                      }) {
+                sheet.dataRevision = previous.dataRevision
+            }
+        }
+        var replacement = sheets
+        replacement[index] = sheet
+        try Self.checkDimensions(replacement)
+        sheets = replacement
+    }
+
+    mutating func setFormulaCalculation(manual: Bool, cancellation: () throws -> Void) throws {
+        if !manual { try recalculateFormulas(cancellation: cancellation) }
+        manualFormulaCalculation = manual ? true : nil
+    }
+
+    mutating func recalculateFormulas(cancellation: () throws -> Void) throws {
+        let calculated = try sheets.map { sheet in
+            var draft = sheet
+            try draft.refreshFormulas(previous: sheet, manual: false, recalculateAll: true, cancellation: cancellation)
+            return draft
+        }
+        try Self.checkDimensions(calculated)
+        sheets = calculated
+    }
+
+    public mutating func addSheet(name: String) throws -> Int {
+        try appendSheet(Worksheet(id: 0, name: nonemptyName(name), rowCount: 12, columns: [
+            Column(id: "C1", name: "C1", kind: .numeric, values: Array(repeating: .missing, count: 12))
+        ]))
+    }
+
+    public mutating func addSheet(name: String, columns: [Column], factorialLayout: FactorialAnalysis.Layout? = nil,
+                                  responseSurfacePlan: ResponseSurfaceAnalysis.Layout? = nil) throws -> Int {
+        var sheet = Worksheet(id: 0, name: try nonemptyName(name), rowCount: columns.first?.values.count ?? 0, columns: columns)
+        sheet.factorialLayout = factorialLayout
+        sheet.responseSurfacePlan = responseSurfacePlan
+        return try appendSheet(sheet)
+    }
+
+    public mutating func duplicateSheet(id: Int) throws -> Int {
+        var sheet = sheets[try sheetIndex(id)]
+        sheet.name += " — копия"
+        sheet.minitabIdentity = nil
+        return try appendSheet(sheet)
+    }
+
+    public mutating func renameSheet(id: Int, name: String) throws {
+        let index = try sheetIndex(id)
+        sheets[index].name = try nonemptyName(name)
+    }
+
+    public mutating func deleteSheet(id: Int) throws {
+        guard sheets.count > 1 else { throw SigmaError.invalid("В проекте должен остаться хотя бы один лист.") }
+        let index = try sheetIndex(id)
+        if nextSheetID == nil { nextSheetID = try availableSheetID() }
+        sheets.remove(at: index)
+    }
+
+    private mutating func appendSheet(_ source: Worksheet) throws -> Int {
+        let id = try availableSheetID()
+        guard id < Int.max else { throw SigmaError.invalid("Исчерпаны номера листов.") }
+        var source = source
+        source.id = id
+        source.dataRevision = UUID()
+        let replacement = sheets + [source]
+        try Self.checkDimensions(replacement)
+        sheets = replacement
+        nextSheetID = id + 1
+        return id
+    }
+
+    private func availableSheetID() throws -> Int {
+        let maximum = sheets.map(\.id).max() ?? -1
+        guard maximum < Int.max else { throw SigmaError.invalid("Исчерпаны номера листов.") }
+        return max(0, maximum + 1, nextSheetID ?? 0)
+    }
+
+    private func sheetIndex(_ id: Int) throws -> Int {
+        guard let index = sheets.firstIndex(where: { $0.id == id }) else {
+            throw SigmaError.invalid("Лист не найден.")
+        }
+        return index
+    }
+
+    static func checkDimensions(_ sheets: [Worksheet]) throws {
+        var remaining = WorkbookReading.maxCells
+        var ids = Set<Int>()
+        for sheet in sheets {
+            let columnCount = sheet.columns.count
+            guard ids.insert(sheet.id).inserted, sheet.rowCount >= 0, columnCount <= 2_048,
+                  sheet.rowCount <= remaining / max(1, columnCount),
+                  Set(sheet.columns.map(\.id)).count == columnCount,
+                  sheet.constants?.allSatisfy({ id, constant in
+                      (1...1_000).contains(id) && (constant.value?.isFinite ?? true) &&
+                          (constant.text == nil || constant.value == nil)
+                  }) ?? true,
+                  sheet.columns.allSatisfy({ column in
+                      (column.dateDisplay == nil || column.kind == .dateSerial) &&
+                          column.values.count == sheet.rowCount &&
+                          (0...sheet.rowCount).contains(column.storedRowCount ?? 0)
+                  }) else {
+                throw SigmaError.invalid("Некорректная структура листов или превышен лимит ячеек проекта.")
+            }
+            remaining -= sheet.rowCount * max(1, columnCount)
+            for (id, matrix) in sheet.matrices ?? [:] {
+                guard id > 0, let rows = matrix.first?.count, rows > 0, matrix.count <= remaining / rows,
+                      matrix.allSatisfy({ column in
+                          column.count == rows && column.allSatisfy { $0?.isFinite != false }
+                      }) else {
+                    throw SigmaError.invalid("Некорректная структура матрицы или превышен лимит ячеек проекта.")
+                }
+                remaining -= rows * matrix.count
+            }
+        }
+    }
+}
+
+private func nonemptyName(_ name: String) throws -> String {
+    let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty else { throw SigmaError.invalid("Введите название.") }
+    return value
+}

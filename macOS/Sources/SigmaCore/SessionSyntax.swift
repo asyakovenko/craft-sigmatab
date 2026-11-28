@@ -1,0 +1,129 @@
+import Foundation
+
+enum SessionSyntax {
+    struct Token: Equatable {
+        var value: String
+        var quoted = false
+
+        var number: Double? { quoted ? nil : Double(value) }
+        var text: String { quoted ? "'\(value.replacingOccurrences(of: "'", with: "''"))'" : value }
+    }
+
+    enum Ending: String { case newline = "", subcommand = ";", period = "." }
+
+    struct Line {
+        let number: Int
+        let tokens: [Token]
+        let ending: Ending
+        var assignment: String? = nil
+
+        var text: String {
+            if let assignment { return "\(verb) \(assignment)" + ending.rawValue }
+            return tokens.map(\.text).joined(separator: " ") + ending.rawValue
+        }
+        var verb: String { tokens.first?.value.uppercased() ?? "" }
+    }
+
+    struct Command {
+        let main: Line
+        var subcommands: [Line] = []
+
+        var text: String { ([main] + subcommands).map(\.text).joined(separator: "\n") }
+    }
+
+    static func read(_ raw: Substring, number: Int) throws -> Line {
+        var input = raw.trimmingCharacters(in: .whitespaces)
+        for prompt in ["MTB >", "SUBC >"] where input.uppercased().hasPrefix(prompt) {
+            input = String(input.dropFirst(prompt.count)).trimmingCharacters(in: .whitespaces)
+            break
+        }
+        let wordLength = input.prefix { !$0.isWhitespace }.count
+        let command = input.prefix(wordLength).uppercased()
+        let takesCommas = ["DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST"].contains(command)
+        let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP"].contains(command)
+        let modelCharacters = formulaTerms ? "=*()|!-" : ["TERMS", "TERM", "MEANS", "MEAN"].contains(command) ? "*"
+            : ["NESTED", "NEST"].contains(command) ? "()"
+            : command == "TEST" ? "*/"
+            : ["LREGRESSION", "LREG"].contains(command) ? "=*"
+            : command == "CHART" ? "*()"
+            : ["PROBIT", "PROB"].contains(command) ? "=" : ""
+        if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
+            var quote: Character?
+            var body = input.dropFirst(wordLength).prefix { character in
+                if character == quote { quote = nil }
+                else if quote == nil, character == "'" || character == "\"" { quote = character }
+                return quote != nil || character != "#"
+            }.trimmingCharacters(in: .whitespaces)
+            let ending = body.last.flatMap { Ending(rawValue: String($0)) } ?? .newline
+            if ending != .newline {
+                body.removeLast()
+                body = body.trimmingCharacters(in: .whitespaces)
+            }
+            return Line(number: number, tokens: [Token(value: command)], ending: ending, assignment: body)
+        }
+        var tokens: [Token] = []
+        var word = ""
+        var position = input.startIndex
+        while position < input.endIndex {
+            let char = input[position]
+            if char == "#" { break }
+            if modelCharacters.contains(char) {
+                if !word.isEmpty { tokens.append(Token(value: word)); word = "" }
+                tokens.append(Token(value: String(char)))
+                input.formIndex(after: &position)
+                continue
+            }
+            if char.isWhitespace || (takesCommas && char == ",") {
+                if !word.isEmpty {
+                    tokens.append(Token(value: word))
+                    word = ""
+                }
+                input.formIndex(after: &position)
+                continue
+            }
+            if char == "'" || char == "\"" {
+                guard word.isEmpty else { throw SigmaError.invalid("Перед именем в кавычках нужен пробел.") }
+                var name = ""
+                var closed = false
+                input.formIndex(after: &position)
+                while position < input.endIndex {
+                    let current = input[position]
+                    input.formIndex(after: &position)
+                    if current == char {
+                        if position < input.endIndex, input[position] == char {
+                            name.append(char)
+                            input.formIndex(after: &position)
+                        } else {
+                            closed = true
+                            break
+                        }
+                    } else {
+                        name.append(current)
+                    }
+                }
+                guard closed else { throw SigmaError.invalid("Закройте кавычки в имени столбца.") }
+                let allowed = (takesCommas ? "#.;," : "#.;") + modelCharacters
+                if position < input.endIndex, !input[position].isWhitespace, !allowed.contains(input[position]) {
+                    throw SigmaError.invalid("После имени в кавычках нужен пробел или знак окончания команды.")
+                }
+                tokens.append(Token(value: name, quoted: true))
+                continue
+            }
+            word.append(char)
+            input.formIndex(after: &position)
+        }
+        if !word.isEmpty { tokens.append(Token(value: word)) }
+        var ending = Ending.newline
+        if var last = tokens.last, !last.quoted, let final = last.value.last,
+           let period = Ending(rawValue: String(final)) {
+            tokens.removeLast()
+            last.value.removeLast()
+            if !last.value.isEmpty { tokens.append(last) }
+            ending = period
+        }
+        if tokens.contains(where: { !$0.quoted && $0.value.contains(";") }) {
+            throw SigmaError.invalid("Каждая команда или подкоманда занимает отдельную строку.")
+        }
+        return Line(number: number, tokens: tokens, ending: ending)
+    }
+}

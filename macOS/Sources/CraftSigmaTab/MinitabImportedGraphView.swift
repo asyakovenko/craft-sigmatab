@@ -1,0 +1,151 @@
+import Charts
+import SigmaCore
+import SwiftUI
+
+struct MinitabImportedGraphView: View {
+    let graph: MinitabProjectGraph
+    var showTitle = true
+
+    var body: some View {
+        if showTitle, !graph.title.isEmpty { Text(graph.title).font(.headline).textSelection(.enabled) }
+        if let bars = graph.bars {
+            Chart {
+                ForEach(bars.categories.indices, id: \.self) { category in
+                    ForEach(bars.labels.indices, id: \.self) { series in
+                        if let value = bars.values[series][category] {
+                            let mark = BarMark(x: .value("Категория", bars.categories[category]), y: .value("Значение", value))
+                                .foregroundStyle(by: .value(bars.seriesAxis ?? "Ряд", bars.labels[series]))
+                            if bars.stacked {
+                                mark
+                            } else {
+                                mark.position(by: .value("Ряд", bars.labels[series]))
+                            }
+                        }
+                    }
+                }
+            }
+            .chartXScale(domain: bars.categories)
+            .chartXAxisLabel(bars.categoryAxis)
+            .chartYAxisLabel(bars.valueAxis)
+            .chartLegend(bars.labels.count > 1 ? .visible : .hidden)
+            .frame(minHeight: 240)
+        } else if let heatmap = graph.heatmap {
+            heatmapChart(heatmap)
+        } else if let histograms = graph.histograms {
+            ForEach(histograms.indices, id: \.self) { index in
+                histogramCharts(histograms[index])
+            }
+        } else {
+            Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func histogramCharts(_ histogram: MinitabProjectGraph.Histogram) -> some View {
+        let sharedMaximum = histogram.panels.map(histogramMaximum).max()
+        return ForEach(histogram.panels.indices, id: \.self) { index in
+            let panel = histogram.panels[index]
+            let yMax = histogram.sharedY ? sharedMaximum ?? 1 : histogramMaximum(panel)
+            if let first = panel.bins.first, let last = panel.bins.last {
+                if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
+                Chart {
+                    ForEach(panel.bins) { bin in
+                        RectangleMark(xStart: .value("Начало", bin.lower), xEnd: .value("Конец", bin.upper),
+                                      yStart: .value("Частота", 0), yEnd: .value("Частота", bin.count))
+                            .foregroundStyle(Color.accentColor.opacity(0.55))
+                    }
+                    ForEach(panel.fit.indices, id: \.self) { sample in
+                        let point = panel.fit[sample]
+                        if (first.lower...last.upper).contains(point.x) {
+                            LineMark(x: .value("Значение", point.x), y: .value("Подгонка", point.y))
+                                .foregroundStyle(Color.orange)
+                        }
+                    }
+                }
+                .chartXScale(domain: first.lower...last.upper)
+                .chartYScale(domain: 0...max(1, (yMax + min(yMax * 0.08, Double.greatestFiniteMagnitude - yMax)).rounded(.up)))
+                .chartXAxisLabel(histogram.xAxis)
+                .chartYAxisLabel(histogram.yAxis)
+                .frame(minHeight: 195)
+            }
+        }
+    }
+
+    private func histogramMaximum(_ panel: MinitabProjectGraph.Histogram.Panel) -> Double {
+        max(Double(panel.bins.map(\.count).max() ?? 0), panel.fit.map(\.y).max() ?? 0)
+    }
+
+    private func heatmapChart(_ heatmap: MinitabProjectGraph.Heatmap) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Chart {
+                ForEach(heatmap.tiles.indices, id: \.self) { index in
+                    let tile = heatmap.tiles[index]
+                    let column = heatmap.columns[tile.x]
+                    let row = heatmap.rows[tile.y]
+                    RectangleMark(x: .value("Столбец", column), y: .value("Строка", row))
+                        .foregroundStyle(tileColor(tile.value, in: heatmap))
+                        .accessibilityLabel("\(column), \(row)")
+                        .accessibilityValue(tile.value.formatted())
+                        .annotation(position: .overlay) {
+                            if heatmap.columns.count <= 8 && heatmap.rows.count <= 8 {
+                                Text(tile.value.formatted(.number.precision(.fractionLength(0...3))))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(tileIntensity(tile.value, in: heatmap) > 0.6 ? Color.white : Color.primary)
+                            }
+                        }
+                }
+            }
+            .chartXScale(domain: heatmap.columns)
+            .chartYScale(domain: Array(heatmap.rows.reversed()))
+            .chartXAxis { AxisMarks(position: heatmap.upperXAxis ? .top : .bottom) }
+            .chartXAxisLabel(heatmap.columnAxis)
+            .chartYAxisLabel(heatmap.rowAxis)
+            .frame(minHeight: max(230, Double(heatmap.rows.count) * 26))
+
+            VStack(alignment: .leading, spacing: 4) {
+                if !heatmap.statistic.isEmpty { Text(heatmap.statistic).font(.caption) }
+                let center = heatmapCenter(heatmap)
+                let stops = [heatmap.low] + [center].compactMap { $0 } + [heatmap.high]
+                LinearGradient(colors: stops.map { tileColor($0, in: heatmap) }, startPoint: .leading, endPoint: .trailing)
+                    .frame(height: 9)
+                HStack {
+                    Text(heatmap.low.formatted())
+                    Spacer()
+                    if let center {
+                        Text(center.formatted())
+                        Spacer()
+                    }
+                    Text(heatmap.high.formatted())
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: 250)
+        }
+    }
+
+    private func tileIntensity(_ value: Double, in map: MinitabProjectGraph.Heatmap) -> Double {
+        let value = min(map.high, max(map.low, value))
+        if let center = heatmapCenter(map) {
+            return value < center ? (center - value) / (center - map.low) : (value - center) / (map.high - center)
+        }
+        return map.high > map.low ? (value - map.low) / (map.high - map.low) : 0.5
+    }
+
+    private func tileColor(_ value: Double, in map: MinitabProjectGraph.Heatmap) -> Color {
+        let color: Color
+        if let center = heatmapCenter(map) {
+            color = value < center ? Color(red: 0.07, green: 0.31, blue: 0.65) : Color(red: 0.69, green: 0.17, blue: 0.13)
+        } else {
+            color = Color(red: 0.05, green: 0.35, blue: 0.39)
+        }
+        return color.opacity(0.13 + 0.87 * tileIntensity(value, in: map))
+    }
+
+    private func heatmapCenter(_ map: MinitabProjectGraph.Heatmap) -> Double? {
+        if let center = map.center { return center }
+        let midpoint = map.low * 0.5 + map.high * 0.5
+        return map.diverging == true && map.low < midpoint && midpoint < map.high ? midpoint : nil
+    }
+}

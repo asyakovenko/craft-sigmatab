@@ -1,0 +1,90 @@
+import XCTest
+@testable import SigmaCore
+
+final class AugmentedDickeyFullerTests: XCTestCase {
+    func testPublishedShampooOutletAndProjectRoundTrip() throws {
+        let workbook = try sample()
+        let sheet = workbook.sheets[0]
+        let response = try SessionCommands.execute("ADF 'Sales'.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(response.issue)
+        XCTAssertEqual(response.workbook, workbook)
+        let result = try XCTUnwrap(response.reports.first?.adf)
+        XCTAssertEqual(result.maximumLag, 9)
+        XCTAssertEqual(result.selectedLag, 4)
+        XCTAssertEqual(result.sampleCount, 36)
+        XCTAssertEqual(result.regressionRows, 31)
+        XCTAssertEqual(result.statistic, 2.290453610880801, accuracy: 1e-10)
+        XCTAssertEqual(result.pValue, 0.9989490389918229, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(result.criticalValue), -2.960525341210433, accuracy: 1e-12)
+        XCTAssertEqual(result.rejectUnitRoot, false)
+        XCTAssertEqual(result.plots.map(\.series), [.original, .differenced])
+        XCTAssertEqual(result.plots.map { $0.seriesPlot.rowCount }, [36, 35])
+        XCTAssertEqual(result.plots.map { $0.autocorrelation?.values[0].coefficient ?? 0 }.map { ($0 * 100).rounded() }, [66, -72])
+        let project = SigmaProject(workbook: response.workbook, runs: response.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testAllSelectionModesAndDeterministicTerms() throws {
+        let workbook = try sample()
+        let sheet = workbook.sheets[0]
+        let series = try XCTUnwrap(sheet.columns.first { $0.name == "Sales" })
+        let settings: [(AugmentedDickeyFuller.Criterion, AugmentedDickeyFuller.Terms, Double, Int, Double)] = [
+            (.bic, .linear, 0.10, 0, -6.287011642202526),
+            (.fixed, .quadratic, 0.01, 9, -7.867284519331946),
+            (.aic, .none, 0.05, 4, 4.124698534663795),
+            (.tStatistic, .constant, 0.05, 4, 2.290453610880801),
+            (.tStatistic, .constant, 0.02, 4, 2.290453610880801),
+        ]
+        for (criterion, terms, alpha, lag, statistic) in settings {
+            let options = AugmentedDickeyFuller.Options(maximumLag: 9, criterion: criterion, terms: terms,
+                                                       significance: alpha, plots: [])
+            let result = try AugmentedDickeyFuller.test(series, options: options)
+            XCTAssertEqual(result.selectedLag, lag)
+            XCTAssertEqual(result.statistic, statistic, accuracy: 1e-10)
+            XCTAssertEqual(result.criticalValue == nil, alpha == 0.02)
+            XCTAssertEqual(result.rejectUnitRoot, terms == .linear || terms == .quadratic)
+        }
+        let command = try SessionCommands.execute("""
+            ADF C2;
+              MAXLAG 9;
+              AUTOLAG 2;
+              ATERMS 2;
+              SLEVEL 0.1;
+              TTEST;
+              GDPLOT.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(command.issue)
+        let result = try XCTUnwrap(command.reports.first?.adf)
+        XCTAssertEqual(result.selectedLag, 0)
+        XCTAssertFalse(result.options.showMethod)
+        XCTAssertTrue(result.options.showTest)
+        XCTAssertEqual(result.plots.map(\.series), [.differenced])
+    }
+
+    func testMissingSeriesBoundariesAndInvalidInput() throws {
+        let series = try XCTUnwrap(sample().sheets[0].columns.first { $0.name == "Sales" })
+        var offset = series
+        offset.values = [.missing, .missing] + offset.values + [.missing]
+        let result = try AugmentedDickeyFuller.test(offset)
+        XCTAssertEqual(result.firstRow, 3)
+        XCTAssertEqual(result.sampleCount, 36)
+        XCTAssertEqual(result.plots[1].autocorrelation?.firstRow, 4)
+        offset.values[18] = .missing
+        XCTAssertThrowsError(try AugmentedDickeyFuller.test(offset))
+        XCTAssertThrowsError(try AugmentedDickeyFuller.test(series, options: .init(maximumLag: 16)))
+        var constant = series
+        constant.values = Array(repeating: .number(12), count: 36)
+        XCTAssertThrowsError(try AugmentedDickeyFuller.test(constant))
+        XCTAssertThrowsError(try AugmentedDickeyFuller.test(series, cancellation: { throw CancellationError() })) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+    }
+
+    private func sample() throws -> Workbook {
+        let root = ProcessInfo.processInfo.environment["MINITAB_AUTO_ARIMA_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/automatic-arima"
+        let url = URL(fileURLWithPath: root).appendingPathComponent("ShampooSales.MWX")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Provide ShampooSales.MWX.") }
+        return try WorkbookReading.read(url)
+    }
+}

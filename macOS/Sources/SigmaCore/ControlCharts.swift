@@ -1,0 +1,323 @@
+import Foundation
+
+public enum ControlChartKind: String, Codable, Identifiable, Sendable {
+    case individuals, movingRange, mean, range, standardDeviation
+    case p, np, c, u, laneyP, laneyU
+    case g, t
+    case cusumUpper, cusumLower, vMask, ewma, movingAverage, zone, generalizedVariance, hotelling, mewma
+
+    public var id: Self { self }
+}
+
+public enum RareEventUnit: String, Codable, Sendable {
+    case opportunities, days, hours
+}
+
+public struct ControlLimits: Codable, Equatable, Sendable {
+    public let lower: Double
+    public let center: Double
+    public let upper: Double
+}
+
+public struct ControlChartPoint: Codable, Equatable, Identifiable, Sendable {
+    public let index: Int
+    public let label: String?
+    public let size: Int
+    public let exposure: Double?
+    public let value: Double?
+    public let limits: ControlLimits?
+    public let tests: [Int]
+    public let benneyan: Bool?
+    public internal(set) var zoneScore: Double? = nil
+    public var id: Int { index }
+    public var isSignal: Bool { !tests.isEmpty || benneyan == true }
+}
+
+public struct ControlChartSeries: Codable, Equatable, Identifiable, Sendable {
+    public let kind: ControlChartKind
+    public let points: [ControlChartPoint]
+    public let unit: RareEventUnit?
+    public var id: ControlChartKind { kind }
+    public var signals: [ControlChartPoint] { points.filter(\.isSignal) }
+}
+
+public struct ControlChartResult: Sendable {
+    public let series: [ControlChartSeries]
+    public let observations: Int
+    public let missing: Int
+    public let sigma: Double
+}
+
+public struct ControlChartOptions: Sendable {
+    public let tests: Set<Int>
+    public let limitWidth: Double
+    public let historicalMean: Double?
+    public let historicalSigma: Double?
+
+    public init(tests: Set<Int> = [1], limitWidth: Double = 3, historicalMean: Double? = nil,
+                historicalSigma: Double? = nil) {
+        self.tests = tests
+        self.limitWidth = limitWidth
+        self.historicalMean = historicalMean
+        self.historicalSigma = historicalSigma
+    }
+
+    func validate() throws {
+        guard tests.allSatisfy({ (1...8).contains($0) }), limitWidth.isFinite, limitWidth > 0,
+              historicalMean?.isFinite ?? true,
+              historicalSigma.map({ $0.isFinite && $0 > 0 }) ?? true else {
+            throw SigmaError.invalid("Проверьте правила, ширину границ и исторические параметры.")
+        }
+    }
+}
+
+public enum ControlCharts {
+    public enum Grouping: Sendable {
+        case size(Int)
+        case identifiers([Cell])
+    }
+
+    public enum Dispersion: Sendable {
+        case range, standardDeviation
+    }
+
+    public static func individuals(_ data: [Double?], span: Int = 2,
+                                   options: ControlChartOptions = .init()) throws -> ControlChartResult {
+        try options.validate()
+        guard (2...25).contains(span) else {
+            throw SigmaError.invalid("Длина скользящего размаха должна быть целым числом от 2 до 25.")
+        }
+        let values = try Statistics.observations(data)
+        let center = try options.historicalMean ?? Statistics.center(values)
+        guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
+        let constants = rangeConstants[span - 2]
+        let ranges: [Double?] = data.indices.map { i in
+            guard i + 1 >= span else { return nil }
+            let window = data[(i + 1 - span)...i].compactMap { $0 }
+            guard window.count == span, let min = window.min(), let max = window.max() else { return nil }
+            return max - min
+        }
+        let validRanges = try Statistics.observations(ranges)
+        guard options.historicalSigma != nil || !validRanges.isEmpty else {
+            throw SigmaError.invalid("Нет соседних наблюдений для оценки разброса. Проверьте пропуски и длину окна.")
+        }
+        let sigma = try options.historicalSigma ?? (Statistics.center(validRanges) / constants.d2)
+        let individualLimits = try limits(center, sigma, options.limitWidth)
+        let rangeCenter = constants.d2 * sigma
+        let rangeSD = constants.d3 * sigma
+        let movingLimits = try limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
+        let individuals = data.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
+        let movingRanges = ranges.map { Sample(value: $0, size: $0 == nil ? 0 : span, limits: movingLimits, sd: rangeSD) }
+        return ControlChartResult(series: [series(.individuals, individuals, tests: options.tests),
+                                           series(.movingRange, movingRanges, tests: options.tests)],
+                                  observations: values.count, missing: data.count - values.count, sigma: sigma)
+    }
+
+    public static func subgroups(_ data: [Double?], grouping: Grouping, dispersion: Dispersion,
+                                 options: ControlChartOptions = .init()) throws -> ControlChartResult {
+        try options.validate()
+        let values = try Statistics.observations(data)
+        guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
+        let groups = try groups(data, by: grouping)
+        let center = try options.historicalMean ?? Statistics.center(values)
+        let summary = try groups.map { group -> GroupSummary in
+            let size = group.values.count
+            guard size != 0 else { return GroupSummary(size: 0, label: group.label) }
+            let mean = try Statistics.center(group.values)
+            guard size > 1 else { return GroupSummary(size: size, label: group.label, mean: mean) }
+            switch dispersion {
+            case .range:
+                guard size <= 25 else { throw SigmaError.invalid("Для карты R допустимо до 25 наблюдений в подгруппе.") }
+                guard let minimum = group.values.min(), let maximum = group.values.max() else {
+                    throw SigmaError.invalid("В подгруппе нет наблюдений.")
+                }
+                let constants = rangeConstants[size - 2]
+                return GroupSummary(size: size, label: group.label, mean: mean,
+                                    spread: maximum - minimum,
+                                    correction: constants.d2, spreadSD: constants.d3)
+            case .standardDeviation:
+                let c4 = Statistics.c4(degreesOfFreedom: Double(size - 1))
+                let stdev = sqrt(try Statistics.sampleVariance(group.values, center: mean))
+                return GroupSummary(size: size, label: group.label, mean: mean, spread: stdev,
+                                    correction: c4, spreadSD: sqrt(1 - c4 * c4))
+            }
+        }
+        let spreads = summary.filter { $0.spread != nil }
+        let sigma = try options.historicalSigma ?? estimateSigma(spreads)
+        let means = try summary.map { group -> Sample in
+            guard group.size > 0 else { return Sample(label: group.label, size: 0) }
+            let sd = sigma / sqrt(Double(group.size))
+            return Sample(value: group.mean, label: group.label, size: group.size,
+                          limits: try limits(center, sd, options.limitWidth), sd: sd)
+        }
+        let dispersionPoints = try summary.map { group -> Sample in
+            guard let spread = group.spread else { return Sample(label: group.label, size: group.size) }
+            let sd = group.spreadSD * sigma
+            guard spread.isFinite else { throw Statistics.rangeError }
+            return Sample(value: spread, label: group.label, size: group.size,
+                          limits: try limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true), sd: sd)
+        }
+        let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
+        return ControlChartResult(series: [series(.mean, means, tests: options.tests),
+                                           series(kind, dispersionPoints, tests: options.tests)],
+                                  observations: values.count, missing: data.count - values.count, sigma: sigma)
+    }
+
+    struct Group {
+        var label: String?
+        var values: [Double] = []
+    }
+
+    private struct GroupSummary {
+        let size: Int
+        let label: String?
+        var mean: Double?
+        var spread: Double?
+        var correction: Double = 0
+        var spreadSD: Double = 0
+    }
+
+    struct Sample {
+        var value: Double?
+        var label: String?
+        let size: Int
+        var exposure: Double?
+        var limits: ControlLimits?
+        var sd: Double = 0
+    }
+
+    static func groups(_ data: [Double?], by grouping: Grouping) throws -> [Group] {
+        switch grouping {
+        case .size(let size):
+            guard size >= 2, size <= data.count else {
+                throw SigmaError.invalid("Укажите размер подгруппы от 2 до числа строк.")
+            }
+            return stride(from: 0, to: data.count, by: size).map { start in
+                Group(values: data[start..<min(start + size, data.count)].compactMap { $0 })
+            }
+        case .identifiers(let identifiers):
+            guard identifiers.count == data.count else {
+                throw SigmaError.invalid("Столбец подгрупп должен содержать столько же строк, сколько столбец данных.")
+            }
+            var result: [Group] = []
+            var previous: Cell?
+            for (value, identifier) in zip(data, identifiers) {
+                if identifier == .missing {
+                    guard value == nil else { throw SigmaError.invalid("Для каждого наблюдения укажите подгруппу.") }
+                    previous = nil
+                    continue
+                }
+                if identifier != previous {
+                    result.append(Group(label: identifier.text))
+                    previous = identifier
+                }
+                if let value { result[result.count - 1].values.append(value) }
+            }
+            return result
+        }
+    }
+
+    private static func estimateSigma(_ groups: [GroupSummary]) throws -> Double {
+        guard !groups.isEmpty else {
+            throw SigmaError.invalid("Для оценки σ нужна подгруппа хотя бы с двумя наблюдениями.")
+        }
+        let weights = groups.map { pow($0.correction / $0.spreadSD, 2) }
+        let total = weights.reduce(0, +)
+        let sigma = zip(groups, weights).reduce(0.0) { sum, pair in
+            let (group, weight) = pair
+            return sum + (weight / total) * ((group.spread ?? 0) / group.correction)
+        }
+        guard sigma.isFinite else { throw Statistics.rangeError }
+        return sigma
+    }
+
+    static func limits(_ center: Double, _ sd: Double, _ width: Double,
+                       nonnegative: Bool = false, maximum: Double? = nil) throws -> ControlLimits {
+        let distance = width * sd
+        let lower = center - distance
+        let upper = center + distance
+        guard lower.isFinite, upper.isFinite else { throw Statistics.rangeError }
+        return ControlLimits(lower: nonnegative ? max(0, lower) : lower, center: center,
+                             upper: maximum.map { min($0, upper) } ?? upper)
+    }
+
+    static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: Set<Int>, unit: RareEventUnit? = nil,
+                       zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
+                       benneyanLength: Int? = nil) -> ControlChartSeries {
+        let allTests = kind == .individuals || kind == .mean || kind == .t
+        let selected = (allTests ? tests : tests.intersection(1...4)).sorted()
+        let lengths = [1, 9, 6, 14, 3, 5, 15, 8]
+        let maxLength = selected.map { lengths[$0 - 1] }.max() ?? 0
+        var recent: [Sample] = []
+        var zeroRun = 0
+        let points = samples.enumerated().map { index, sample in
+            zeroRun = sample.value == 0 ? zeroRun + 1 : 0
+            let benneyan = benneyanLength.flatMap { zeroRun >= $0 ? true : nil }
+            var failures: [Int] = []
+            if let value = sample.value, let limits = sample.limits, maxLength > 0 {
+                recent.append(sample)
+                if recent.count > maxLength { recent.removeFirst() }
+                for test in selected where recent.count >= lengths[test - 1] {
+                    if test == 1 ? (value < limits.lower || value > limits.upper)
+                        : fails(test, recent.suffix(lengths[test - 1]), zoneLimits: zoneLimits) { failures.append(test) }
+                }
+            } else {
+                recent.removeAll(keepingCapacity: true)
+            }
+            return ControlChartPoint(index: index + 1, label: sample.label, size: sample.size,
+                                     exposure: sample.exposure, value: sample.value, limits: sample.limits,
+                                     tests: failures, benneyan: benneyan)
+        }
+        return ControlChartSeries(kind: kind, points: points, unit: unit)
+    }
+
+    private static func fails(_ test: Int, _ window: ArraySlice<Sample>,
+                              zoneLimits: (one: ControlLimits, two: ControlLimits)?) -> Bool {
+        switch test {
+        case 2:
+            let differences = window.compactMap { sample in sample.value.flatMap { v in sample.limits.map { v - $0.center } } }
+            return differences.allSatisfy { $0 > 0 } || differences.allSatisfy { $0 < 0 }
+        case 3, 4:
+            let values = window.compactMap(\.value)
+            let directions = zip(values, values.dropFirst()).map { a, b in a < b ? 1 : (a > b ? -1 : 0) }
+            guard !directions.contains(0) else { return false }
+            let pairs = zip(directions, directions.dropFirst())
+            return test == 3 ? pairs.allSatisfy { $0 == $1 } : pairs.allSatisfy { $0 != $1 }
+        case 5...8:
+            if let zoneLimits {
+                let limits = test == 5 ? zoneLimits.two : zoneLimits.one
+                let values = window.compactMap(\.value)
+                switch test {
+                case 5, 6:
+                    let required = test == 5 ? 2 : 4
+                    return values.count(where: { $0 < limits.lower }) >= required ||
+                        values.count(where: { $0 > limits.upper }) >= required
+                case 7: return values.allSatisfy { $0 > limits.lower && $0 < limits.upper }
+                default: return values.allSatisfy { $0 < limits.lower || $0 > limits.upper }
+                }
+            }
+            let distances = window.compactMap { sample -> Double? in
+                guard let value = sample.value, let limits = sample.limits, sample.sd > 0 else { return nil }
+                return (value - limits.center) / sample.sd
+            }
+            guard distances.count == window.count else { return false }
+            switch test {
+            case 5: return distances.count(where: { $0 > 2 }) >= 2 || distances.count(where: { $0 < -2 }) >= 2
+            case 6: return distances.count(where: { $0 > 1 }) >= 4 || distances.count(where: { $0 < -1 }) >= 4
+            case 7: return distances.allSatisfy { abs($0) < 1 }
+            default: return distances.allSatisfy { abs($0) > 1 }
+            }
+        default: return false
+        }
+    }
+
+    // Expected range and its standard deviation in standard normal samples, n = 2...25.
+    static let rangeConstants: [(d2: Double, d3: Double)] = [
+        (1.128, 0.8525), (1.693, 0.8884), (2.059, 0.8798), (2.326, 0.8641),
+        (2.534, 0.8480), (2.704, 0.8332), (2.847, 0.8198), (2.970, 0.8078),
+        (3.078, 0.7971), (3.173, 0.7873), (3.258, 0.7785), (3.336, 0.7704),
+        (3.407, 0.7630), (3.472, 0.7562), (3.532, 0.7499), (3.588, 0.7441),
+        (3.640, 0.7386), (3.689, 0.7335), (3.735, 0.7287), (3.778, 0.7242),
+        (3.819, 0.7199), (3.858, 0.7159), (3.895, 0.7121), (3.931, 0.7084)
+    ]
+}

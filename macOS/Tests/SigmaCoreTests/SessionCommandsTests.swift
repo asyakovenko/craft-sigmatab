@@ -1,0 +1,355 @@
+import Foundation
+import XCTest
+@testable import SigmaCore
+
+final class SessionCommandsTests: XCTestCase {
+    func testTextCalculatorValuesAndPublishedFunctionExamples() throws {
+        let data = Data("Name,Rating\nDefective,0\nautocontrol,1\nITtechnician,6\n,3\nJoan Smith,2\n".utf8)
+        let workbook = try DelimitedWorkbook.read(data, name: "Text")
+        let input = #"""
+            LET K1 = "Tag #1: ""checked""" # outside comment
+            LET C3 = IF(C2<=2,"low",C2<=4,"medium","high")
+            LET C4 = CONCATENATE(K1," ",C3," ",TEXT(C2))
+            LET C5 = ANY(C3,"low","high")
+            LET C6 = IF(C1="Defective",LEFT(C1,3),C1="autocontrol",RIGHT(C1,7),MID(C1,3,4))
+            LET C7 = REPLACE("Joan Smith",1,4,"Ted")
+            LET C8 = SUBSTITUTE("600 Pine Lane","0","2",1)
+            LET C9[8] = "blue"
+            LET C10 = VALUE("22.56") + LEN(TRIM("  a   b  "))
+            LET C11 = C1 = ""
+            """#
+        let result = try execute(input, workbook: workbook)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.history.first?.text, #"LET K1 = "Tag #1: ""checked""""#)
+        let byID = Dictionary(uniqueKeysWithValues: result.worksheet.columns.map { ($0.id, $0) })
+        XCTAssertEqual(byID["C3"]?.values.prefix(5), [.text("low"), .text("low"), .text("high"), .text("medium"), .text("low")])
+        XCTAssertEqual(byID["C4"]?.values.first, .text(#"Tag #1: "checked" low 0"#))
+        XCTAssertEqual(byID["C5"]?.sampleNumbers, [1, 1, 1, 0, 1])
+        XCTAssertEqual(byID["C6"]?.values.prefix(4), [.text("Def"), .text("control"), .text("tech"), .missing])
+        XCTAssertEqual(byID["C7"]?.values.first, .text("Ted Smith"))
+        XCTAssertEqual(byID["C8"]?.values.first, .text("620 Pine Lane"))
+        XCTAssertEqual(byID["C9"]?.values.last, .text("blue"))
+        XCTAssertEqual(byID["C9"]?.kind, .text)
+        XCTAssertEqual(byID["C10"]?.values.first, .number(25.56))
+        XCTAssertEqual(byID["C11"]?.sampleNumbers, [0, 0, 0, 1, 0])
+    }
+
+    func testTextFormulasRoundTripAndFeedNumericFunctionsWithoutCoercion() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Label,Amount\nsmall,2\nlarge,4\n".utf8), name: "Text")
+        let initial = try execute("""
+            LET K1 = "QA#"
+            FORMULA C3 = CONCATENATE(K1,UPPER(C1))
+            FORMULA K2 = C3[1]
+            FORMULA C4 = LEN(C3)
+            """, workbook: workbook)
+        XCTAssertNil(initial.issue)
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: initial.workbook).encode()).workbook
+        let updated = try execute("LET K1=\"Lot \"\nLET C1[1]=\"special\"\nLET C5=K2", workbook: reopened)
+        XCTAssertNil(updated.issue)
+        XCTAssertEqual(updated.worksheet.columns[2].values, [.text("Lot SPECIAL"), .text("Lot LARGE")])
+        XCTAssertEqual(updated.worksheet.columns[3].sampleNumbers, [11, 9])
+        XCTAssertEqual(updated.worksheet.columns[4].values.first, .text("Lot SPECIAL"))
+        let invalid = try execute("LET C6=K1+1\nLET C7=42", workbook: updated.workbook)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, updated.workbook)
+        XCTAssertNotNil(try execute("STEST K1 C2", workbook: updated.workbook).issue)
+    }
+
+    func testTextConversionsAndBlankImportedCellsRespectBounds() throws {
+        let column = Column(id: "C1", name: "Label", kind: .text, values: [.text("x,y,z"), .text(""), .text("abc")])
+        let worksheet = Worksheet(id: 0, name: "Labels", rowCount: 3, columns: [column])
+        let workbook = Workbook(name: "Labels", sheets: [worksheet])
+        let result = try execute("""
+            LET C2 = C1=""
+            LET C3 = SUBSTITuTE(ITEM(C1,2,","),"y", "yes")
+            LET C4 = LAG(C1,1)
+            LET C5 = HTOD("1A")
+            LET C6 = FIXED(195833.5,-3,1)
+            LET C7 = PAD("ok",4)
+            LET C8 = WORD("A,,B",2,",")
+            LET C9 = PROPER(LOWER("TEST NAME"))
+            LET C10 = CLEAN(CONCATENATE("A", C1[2], "B"))
+            LET C11 = SEARCH("c*t","Item# C-222-T")
+            LET C12 = SEARCH("~*","814*231*2682",5)
+            LET C13 = FIND("b7","234b75")
+            LET C14 = FIND("B7","234b75")
+            LET C15 = FIND("a*b","ab")
+            LET C16 = FIND("a*b","acb")
+            LET C17 = REPT("na",3)
+            """, workbook: workbook)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns[1].sampleNumbers, [0, 1, 0])
+        XCTAssertEqual(result.worksheet.columns[2].values, [.text("yes"), .missing, .missing])
+        XCTAssertEqual(result.worksheet.columns[3].values, [.missing, .text("x,y,z"), .missing])
+        XCTAssertEqual(result.worksheet.columns[4...].map { $0.values[0] }, [
+            .number(26), .text("196000"), .text("ok  "), .text("B"), .text("Test Name"), .text("AB"),
+            .number(7), .number(8), .number(4), .missing, .missing, .number(1), .text("nanana")
+        ])
+        let tooLarge = try execute("LET C2=PAD(\"x\",1e15)", workbook: workbook)
+        XCTAssertNotNil(tooLarge.issue)
+        XCTAssertEqual(tooLarge.workbook, workbook)
+    }
+
+    func testAssignedFormulasFollowEditsRenamesAndDependenciesAcrossSave() throws {
+        let book = try DelimitedWorkbook.read(Data("Length,Width\n2,3\n4,5\n".utf8), name: "Parts")
+        let setup = try execute("""
+            FORMULA C3 = 'Length' * Width
+            FORM K1 = SUM(C3)
+            FORMULA C4 = C3 / K1
+            """, workbook: book)
+        XCTAssertNil(setup.issue)
+        XCTAssertEqual(setup.worksheet.columns[2].sampleNumbers, [6, 20])
+        XCTAssertEqual(setup.worksheet.constants?[1]?.value, 26)
+        var reopened = try SigmaProject.decode(SigmaProject(workbook: setup.workbook).encode()).workbook
+        var draft = try XCTUnwrap(reopened.sheets.first)
+        try draft.renameColumn(id: "C1", name: "Размер")
+        try draft.editCell(row: 0, columnID: "C1", text: "10")
+        try reopened.replaceSheet(draft)
+        let changed = reopened.sheets[0]
+        XCTAssertEqual(changed.columns[2].sampleNumbers, [30, 20])
+        XCTAssertEqual(changed.constants?[1]?.value, 50)
+        XCTAssertEqual(changed.columns[3].sampleNumbers, [0.6, 0.4])
+        XCTAssertThrowsError(try draft.deleteColumn(id: "C1"))
+        XCTAssertThrowsError(try draft.editCell(row: 0, columnID: "C3", text: "100"))
+
+        let cycle = try execute("FORMULA C1=C4", workbook: reopened)
+        XCTAssertTrue(try XCTUnwrap(cycle.issue).contains("Цикл"))
+        XCTAssertEqual(cycle.workbook, reopened)
+        let detach = try execute("RFORMULA C3-C4 K1\nLET C3[1] = 11", workbook: reopened)
+        XCTAssertNil(detach.issue)
+        XCTAssertEqual(detach.worksheet.columns[2].sampleNumbers, [11, 20])
+        XCTAssertEqual(detach.worksheet.columns[3].sampleNumbers, [0.6, 0.4])
+        XCTAssertEqual(detach.worksheet.constants?[1]?.value, 50)
+    }
+
+    func testManualFormulaCalculationRefreshesEveryWorksheetAndFlowsThroughSession() throws {
+        var book = try DelimitedWorkbook.read(Data("Input\n2\n4\n".utf8), name: "Manual")
+        let id = book.sheets[0].id
+        let other = try book.duplicateSheet(id: id)
+        book = try SessionCommands.execute("FORMULA K2=MEAN(C1)\nFORMULA C2=C1-K2", workbook: book, sheetID: id).workbook
+        book = try SessionCommands.execute("FORMULA C2=C1*2\nCFMANUALLY", workbook: book, sheetID: other).workbook
+        for var sheet in book.sheets {
+            try sheet.editCell(row: 0, columnID: "C1", text: "8")
+            try book.replaceSheet(sheet)
+        }
+        XCTAssertTrue(book.usesManualFormulas)
+        XCTAssertEqual(book.sheets[0].columns[1].sampleNumbers, [-1, 1])
+        XCTAssertEqual(book.sheets[1].columns[1].sampleNumbers, [4, 8])
+        XCTAssertEqual(book.sheets[0].formulas?["C2"]?.stale, true)
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: book).encode())
+        XCTAssertEqual(reopened.workbook, book)
+        let result = try execute("CFNOW\nLET C3 = C2 + K2", workbook: reopened.workbook)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook.sheets[0].columns[1].sampleNumbers, [2, -2])
+        XCTAssertEqual(result.workbook.sheets[0].columns[2].sampleNumbers, [8, 4])
+        XCTAssertEqual(result.workbook.sheets[1].columns[1].sampleNumbers, [16, 8])
+        XCTAssertEqual(result.workbook.sheets[0].formulas?["C2"]?.stale, nil)
+        let auto = try execute("CFAUTOMATICALLY\nCFNOW", workbook: result.workbook)
+        XCTAssertFalse(auto.workbook.usesManualFormulas)
+        XCTAssertTrue(try XCTUnwrap(auto.issue).hasPrefix("Строка 2."))
+    }
+
+    func testAssignedIndexedFormulaTracksRowsAndRejectsInconsistentSavedReferences() throws {
+        let original = try DelimitedWorkbook.read(Data("Measure\n2\n4\n6\n".utf8), name: "Rows")
+        let assigned = try execute("LET K2=2\nFORMULA K1=C1[K2]\nFORMULA C2=C1+K1", workbook: original)
+        XCTAssertNil(assigned.issue)
+        var book = assigned.workbook
+        var sheet = assigned.worksheet
+        try sheet.insertRows(count: 1, at: 0)
+        try book.replaceSheet(sheet)
+        XCTAssertEqual(book.sheets[0].constants?[1]?.value, 2)
+        XCTAssertEqual(book.sheets[0].columns[1].sampleNumbers, [nil, 4, 6, 8])
+        var updated = book.sheets[0]
+        try updated.deleteRows(IndexSet(integer: 0))
+        try book.replaceSheet(updated)
+        XCTAssertEqual(book.sheets[0].constants?[1]?.value, 4)
+        let missingIndex = try execute("LET K2='*'", workbook: book)
+        XCTAssertNil(missingIndex.issue)
+        XCTAssertEqual(missingIndex.worksheet.constants?[1], Worksheet.StoredConstant(value: nil))
+        XCTAssertEqual(missingIndex.worksheet.columns[1].sampleNumbers, [nil, nil, nil])
+        _ = try SigmaProject.decode(SigmaProject(workbook: missingIndex.workbook).encode())
+
+        var damaged = missingIndex.workbook
+        damaged.sheets[0].formulas?["K1"] = Worksheet.Formula(expression: "C1 [ K2 ]", dependencies: ["C1"])
+        XCTAssertThrowsError(try SigmaProject.decode(SigmaProject(workbook: damaged).encode()))
+    }
+
+    func testCalculatorPrecedenceMissingValuesAndColumnExtent() throws {
+        let workbook = try DelimitedWorkbook.read(Data("A # sample,B\n2,1\n*,3\n8,\n".utf8), name: "Calculator")
+        let result = try execute("""
+            MTB > let k1=MEAN('A # sample') # comment
+            LET K2 = -2^2 + 2^3^2 + 2^-1 + .5 + 1e-2.
+            LET K3 = ROUND(-2.136, 1) + MOD(-5, 3) + LOGTEN(1000)
+            LET C3=C1-K1
+            LET C4 = C1-C2
+            LET C5 = C1 / (C2-C2)
+            LET C6 = (C1 >= K1) AND NOT (C1 < 2)
+            LET C3[4] = C1[3] + K1
+            LET K4 = C3[4] + COUNT(C1) + NMISS(C1)
+            LET K5 = SQRT(-1)
+            LET C7 = C1 = '*'
+            """, workbook: workbook)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.history.count, 11)
+        XCTAssertEqual(result.history.first?.text, "LET k1=MEAN('A # sample')")
+        func values(_ id: String) -> [Double?]? { result.worksheet.columns.first { $0.id == id }?.sampleNumbers }
+        XCTAssertEqual(values("C3"), [-3, nil, 3, 13])
+        XCTAssertEqual(values("C4"), [1, nil, nil])
+        XCTAssertEqual(values("C5"), [nil, nil, nil])
+        XCTAssertEqual(values("C6"), [0, nil, 1])
+        XCTAssertEqual(values("C7"), [0, 1, 0])
+        let constants = try XCTUnwrap(result.worksheet.constants)
+        XCTAssertEqual(constants[1]?.value, 5)
+        XCTAssertEqual(try XCTUnwrap(constants[2]?.value), 61.01, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(constants[3]?.value), 1.9, accuracy: 1e-12)
+        XCTAssertEqual(constants[4]?.value, 17)
+        XCTAssertEqual(constants[5], Worksheet.StoredConstant(value: nil))
+    }
+
+    func testCalculatorConstantsSurviveSaveAndFeedOtherSessionCommands() throws {
+        var workbook = try DelimitedWorkbook.read(Data("Measure\n2\n4\n6\n8\n10\n".utf8), name: "Source")
+        let other = try workbook.addSheet(name: "Other")
+        let result = try execute("LET K1 = MEDIAN(C1)\nLET K2 = -1\nLET K3 = 95", workbook: workbook)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.dataRevision, workbook.sheets.first?.dataRevision)
+        try workbook.replaceSheet(result.worksheet)
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: workbook).encode())
+        let continued = try execute("STEST K1 C1;\nALTE K2.\nSINT K3 C1", workbook: reopened.workbook)
+        let reference = try execute("STEST 6 C1;\nALTE -1.\nSINT 95 C1", workbook: workbook)
+        XCTAssertNil(continued.issue)
+        XCTAssertEqual(continued.reports.map(\.oneSampleNonparametric), reference.reports.map(\.oneSampleNonparametric))
+        let isolated = try SessionCommands.execute("LET K1 = K1 + 1", workbook: reopened.workbook, sheetID: other)
+        XCTAssertEqual(isolated.history.count, 0)
+        XCTAssertNil(isolated.worksheet.constants)
+        XCTAssertNotNil(isolated.issue)
+
+        let failed = try execute("LET K1 = 9\nLET C10[8] = C1\nLET K2 = 100", workbook: reopened.workbook)
+        XCTAssertEqual(failed.history.count, 1)
+        XCTAssertEqual(failed.worksheet.rowCount, workbook.sheets[0].rowCount)
+        XCTAssertEqual(failed.worksheet.columns, workbook.sheets[0].columns)
+        XCTAssertEqual(failed.worksheet.constants?[1]?.value, 9)
+        XCTAssertEqual(failed.worksheet.constants?[2]?.value, -1)
+        XCTAssertTrue(try XCTUnwrap(failed.issue).hasPrefix("Строка 2."))
+    }
+
+    func testPairwiseCommandsResolveInputsAndStoreIndexedResults() throws {
+        let data = Data("A # sample,B,Y,X\n2,1,1,3\n5,3,7,5\n,,4,9\n".utf8)
+        let workbook = try DelimitedWorkbook.read(data, name: "Pairs")
+        let input = """
+            MTB > walsh 'A # sample' C9 'Index i' 'Index j' # keep the hash in the name
+            WDIF C1-C2 C10
+            WSLO C3 C4 C11 C12 C13.
+            """
+        let outcome = try execute(input, workbook: workbook)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.history.map(\.text), [
+            "walsh 'A # sample' C9 'Index i' 'Index j'", "WDIF C1-C2 C10", "WSLO C3 C4 C11 C12 C13."
+        ])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.id == "C9" }?.numbers, [2, 3.5, 5, nil])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.name == "Index i" }?.numbers, [1, 1, 2, nil])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.name == "Index j" }?.numbers, [1, 2, 2, nil])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.id == "C10" }?.numbers, [1, -1, 4, 2])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.id == "C11" }?.numbers, [3, 0.5, -0.75, nil])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.id == "C12" }?.numbers, [2, 3, 3, nil])
+        XCTAssertEqual(outcome.worksheet.columns.first { $0.id == "C13" }?.numbers, [1, 1, 2, nil])
+        XCTAssertEqual(outcome.lastColumnID, "C13")
+        XCTAssertEqual(workbook.sheets[0].columns.count, 4)
+        var saved = SigmaProject(workbook: Workbook(name: "Pairs", sheets: [outcome.worksheet]))
+        saved.sessionHistory = outcome.history
+        XCTAssertEqual(try SigmaProject.decode(saved.encode()), saved)
+    }
+
+    func testPublishedSignWilcoxonAndRunsCommands() throws {
+        let steel = try sample("StainlessSteelComposition", variable: "MINITAB_ONE_SAMPLE_SAMPLES")
+        let sign = try execute("STEST 18 '%Chromium'\nSINT 0.95 C1", workbook: steel)
+        XCTAssertNil(sign.issue)
+        guard case .median(let report)? = sign.reports.first?.oneSampleNonparametric,
+              case .sign(let outcome) = report.outcome else { return XCTFail("Missing sign test") }
+        XCTAssertEqual(outcome.p, 0.3876953125, accuracy: 1e-12)
+        XCTAssertEqual(sign.reports.count, 2)
+        guard case .median(let estimate)? = sign.reports[1].oneSampleNonparametric,
+              case .intervals(let ci) = estimate.outcome else { return XCTFail("Missing sign interval") }
+        XCTAssertEqual(ci[1].bounds.confidence, 0.95)
+
+        let antacid = try sample("AntacidReactionTime", variable: "MINITAB_ONE_SAMPLE_SAMPLES")
+        let wilcoxon = try execute("WTEST 12 C1;\r\nSUBC > ALTE -1.\r\nWINT 95 C1", workbook: antacid)
+        XCTAssertNil(wilcoxon.issue)
+        guard case .median(let report)? = wilcoxon.reports.first?.oneSampleNonparametric,
+              case .signedRanks(let outcome) = report.outcome else { return XCTFail("Missing Wilcoxon test") }
+        XCTAssertEqual(outcome.statistic, 53)
+        XCTAssertEqual(try XCTUnwrap(outcome.p), 0.22669446631313372, accuracy: 1e-12)
+        XCTAssertEqual(wilcoxon.history.first?.text, "WTEST 12 C1;\nALTE -1.")
+        guard case .median(let estimate)? = wilcoxon.reports.last?.oneSampleNonparametric,
+              case .intervals(let ci) = estimate.outcome else { return XCTFail("Missing Wilcoxon interval") }
+        XCTAssertEqual(ci[0].bounds.lower, 9.2)
+        XCTAssertEqual(ci[0].bounds.upper, 12.6)
+
+        let treatment = try sample("TreatmentAssignments", variable: "MINITAB_ONE_SAMPLE_SAMPLES")
+        let runs = try execute("RUNS C1\nRUNS 1.5 C1", workbook: treatment)
+        XCTAssertNil(runs.issue)
+        guard case .runs(let defaultCutoff)? = runs.reports.first?.oneSampleNonparametric,
+              case .runs(let manualCutoff)? = runs.reports.last?.oneSampleNonparametric else { return XCTFail("Missing runs reports") }
+        XCTAssertEqual(defaultCutoff.observed, 17)
+        XCTAssertTrue(defaultCutoff.usesMean)
+        XCTAssertEqual(manualCutoff.cutoff, 1.5)
+        XCTAssertEqual(try XCTUnwrap(manualCutoff.p), 0.9304170119168873, accuracy: 1e-12)
+    }
+
+    func testRankAndBlockCommandsUsePublishedExamples() throws {
+        let paint = try sample("HighwayPaint", variable: "MINITAB_RANK_SAMPLES")
+        let mann = try execute("MANN 0.95 C1 C2;\nALTERNATIVE -1\n.", workbook: paint)
+        XCTAssertNil(mann.issue)
+        XCTAssertEqual(mann.reports.first?.rankTest?.test.statistic, 76.5)
+        XCTAssertNil(mann.reports.first?.rankTest?.shift?.lower)
+
+        let hospitals = try sample("HospitalBeds", variable: "MINITAB_RANK_SAMPLES")
+        let kw = try execute("KRUS 'Beds' 'Hospital'", workbook: hospitals)
+        XCTAssertNil(kw.issue)
+        XCTAssertEqual(try XCTUnwrap(kw.reports.first?.rankTest?.adjusted?.statistic), 7.053535860360, accuracy: 1e-10)
+
+        let advertising = try sample("AdvertisingEffectiveness", variable: "MINITAB_BLOCK_MEDIAN_SAMPLES")
+        let friedman = try execute("FRIE 'Response' 'Advtype' 'Company' C8 C9", workbook: advertising)
+        XCTAssertNil(friedman.issue)
+        let ad = try XCTUnwrap(friedman.reports.first?.friedman)
+        XCTAssertEqual(try XCTUnwrap(friedman.worksheet.columns.first { $0.id == "C8" }?.numbers), ad.diagnostics.residuals)
+        XCTAssertEqual(try XCTUnwrap(friedman.worksheet.columns.first { $0.id == "C9" }?.numbers), ad.diagnostics.fitted)
+
+        let fish = try sample("FishWeights", variable: "MINITAB_BLOCK_MEDIAN_SAMPLES")
+        let mood = try execute("MOOD 'Weight' 'Temp' 'Residual' 'Fit'", workbook: fish)
+        XCTAssertNil(mood.issue)
+        let report = try XCTUnwrap(mood.reports.first)
+        XCTAssertEqual(try XCTUnwrap(report.moodMedian?.test.p), 0.696537297140, accuracy: 1e-10)
+        XCTAssertEqual(mood.worksheet.columns.first { $0.name == "Residual" }?.numbers[0], 3)
+        XCTAssertEqual(mood.worksheet.columns.first { $0.name == "Fit" }?.numbers[0], 19)
+        let saved = SigmaProject(workbook: Workbook(name: "FishWeights", sheets: [mood.worksheet]), runs: mood.reports)
+        XCTAssertFalse(saved.isOutdated(report))
+    }
+
+    func testStopsAtErrorAndPreservesOnlySuccessfulCommands() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Column,Other\n1,2\n3,5\n".utf8), name: "Data")
+        let result = try execute("WALSH C1 C4\nWDIFF C1 C2 C9 C9 C10\nWALSH C1 C7", workbook: workbook)
+        XCTAssertEqual(result.history.count, 1)
+        XCTAssertEqual(result.worksheet.columns.map(\.id), ["C1", "C2", "C4"])
+        XCTAssertTrue(try XCTUnwrap(result.issue).hasPrefix("Строка 2."))
+        let unterminated = try execute("RUNS C1\nSTEST 0 C1;\nALTERNATIVE -1", workbook: workbook)
+        XCTAssertEqual(unterminated.reports.count, 1)
+        XCTAssertTrue(try XCTUnwrap(unterminated.issue).contains("точкой"))
+        let malformed = try execute("STEST C1;\nALTE 3.\nRUNS C1", workbook: workbook)
+        XCTAssertTrue(try XCTUnwrap(malformed.issue).hasPrefix("Строка 2."))
+        XCTAssertEqual(malformed.history.count, 0)
+        XCTAssertThrowsError(try SessionCommands.execute("RUNS C1", workbook: workbook, sheetID: 0) {
+            throw CancellationError()
+        })
+    }
+
+    private func execute(_ text: String, workbook: Workbook) throws -> SessionCommands.Result {
+        try SessionCommands.execute(text, workbook: workbook, sheetID: XCTUnwrap(workbook.sheets.first).id)
+    }
+
+    private func sample(_ name: String, variable: String) throws -> Workbook {
+        guard let folder = ProcessInfo.processInfo.environment[variable] else {
+            throw XCTSkip("\(variable) is not set")
+        }
+        return try WorkbookReading.read(URL(fileURLWithPath: folder).appendingPathComponent(name + ".MWX"))
+    }
+}

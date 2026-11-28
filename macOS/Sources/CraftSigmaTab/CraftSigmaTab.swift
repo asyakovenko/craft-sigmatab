@@ -1,0 +1,494 @@
+import AppKit
+import Observation
+import SigmaCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct CraftSigmaTabApp: App {
+    @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var delegate
+    @Environment(\.openWindow) private var openWindow
+    @State private var workspace = Workspace.shared
+
+    var body: some Scene {
+        Window("Craft SigmaTab", id: "workspace") {
+            WorkspaceView(workspace: workspace)
+                .frame(minWidth: 930, minHeight: 580)
+                .onOpenURL { workspace.open($0) }
+        }
+        .defaultSize(width: 1_200, height: 750)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Новый проект", action: workspace.newProject)
+                    .keyboardShortcut("n")
+                    .disabled(workspace.loading)
+                Button("Открыть…", action: workspace.chooseFile)
+                    .keyboardShortcut("o")
+                    .disabled(workspace.loading)
+                Button("Открыть пример", action: workspace.openDemo)
+                    .disabled(workspace.loading)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Отменить правку листа", action: workspace.undo)
+                    .keyboardShortcut("z")
+                    .disabled(!workspace.canUndo)
+                Button("Повторить правку листа", action: workspace.redo)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!workspace.canRedo)
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Сохранить") { _ = workspace.save() }
+                    .keyboardShortcut("s")
+                    .disabled(workspace.project == nil || workspace.loading)
+                Button("Сохранить как…") { _ = workspace.save(asCopy: true) }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(workspace.project == nil || workspace.loading)
+                Button("Экспортировать лист Minitab…", action: workspace.exportMinitabWorksheet)
+                    .disabled(workspace.activeSheet == nil || workspace.loading)
+                Button("Экспортировать проект Minitab…", action: workspace.exportMinitabProject)
+                    .disabled(workspace.project == nil || workspace.loading)
+            }
+            CommandGroup(after: .sidebar) {
+                Button("Команды сессии") { workspace.sessionVisible.toggle() }
+                    .keyboardShortcut("k", modifiers: .control)
+                    .disabled(workspace.activeSheet == nil || workspace.loading)
+            }
+            CommandMenu("Вычисления") {
+                Button("Калькулятор…") {
+                    if workspace.commitEditing() { openWindow(id: "calculator") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Divider()
+                Toggle("Пересчитывать формулы автоматически", isOn: Binding(
+                    get: { workspace.project?.workbook.usesManualFormulas != true },
+                    set: { workspace.runSession($0 ? "CFAUTOMATICALLY" : "CFMANUALLY", action: "Режим пересчёта формул") }
+                ))
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Пересчитать формулы во всех листах") {
+                    workspace.runSession("CFNOW", action: "Пересчитать формулы")
+                }
+                .disabled(workspace.project?.workbook.usesManualFormulas != true || workspace.loading || workspace.sessionTask != nil)
+            }
+        }
+        Window("Калькулятор", id: "calculator") {
+            CalculatorDialog(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+@MainActor
+final class TerminationDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Workspace.shared.mayReplaceProject() ? .terminateNow : .terminateCancel
+    }
+}
+
+enum Destination: Hashable {
+    case sheet(Int)
+    case result(UUID)
+}
+
+@MainActor
+@Observable
+final class Workspace {
+    static let shared = Workspace()
+    private static let projectType = UTType(exportedAs: "app.craft.sigmatab.project", conformingTo: .json)
+    var project: SigmaProject?
+    var projectID = UUID()
+    var selection: Destination?
+    var activeSheetID: Int?
+    var columnToReveal: (sheetID: Int, columnID: String)?
+    var analysisVisible = true
+    var sessionVisible = false
+    var sessionInput = ""
+    private(set) var sessionTask: Task<Void, Never>?
+    private(set) var sessionSummary: String?
+    private(set) var sessionIssue: String?
+    var loading = false
+    var dirty = false
+    var error: String?
+    private var projectURL: URL?
+    private let workbookUndo: UndoManager = {
+        let manager = UndoManager()
+        manager.levelsOfUndo = 12
+        return manager
+    }()
+
+    var activeSheet: Worksheet? {
+        project?.workbook.sheets.first { $0.id == activeSheetID }
+    }
+
+    var canUndo: Bool { project != nil && !loading && workbookUndo.canUndo }
+    var canRedo: Bool { project != nil && !loading && workbookUndo.canRedo }
+
+    func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.title = "Открыть данные"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            Self.projectType, UTType(filenameExtension: "mwx") ?? .data,
+            UTType(filenameExtension: "mpx") ?? .data, UTType(filenameExtension: "mpj") ?? .data,
+            UTType(filenameExtension: "mtw") ?? .data, .commaSeparatedText, .tabSeparatedText
+        ]
+        if panel.runModal() == .OK, let url = panel.url { open(url) }
+    }
+
+    func newProject() {
+        guard !loading, mayReplaceProject() else { return }
+        do {
+            var workbook = Workbook(name: "Новый проект", sheets: [])
+            _ = try workbook.addSheet(name: "Лист 1")
+            load(SigmaProject(workbook: workbook), url: nil)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func open(_ url: URL) {
+        guard !loading, mayReplaceProject() else { return }
+        loading = true
+        let native = url.pathExtension.lowercased() == "sigmatab"
+        Task {
+            do {
+                let opened = try await Task.detached(priority: .userInitiated) {
+                    try WorkbookReading.openProject(url)
+                }.value
+                load(opened, url: native ? url : nil)
+            } catch {
+                self.error = "Не удалось открыть \(url.lastPathComponent). \(error.localizedDescription)"
+            }
+            loading = false
+        }
+    }
+
+    func openDemo() {
+        guard !loading, mayReplaceProject() else { return }
+        let readings = [12.1, 11.6, 12.4, 11.9, 12.7, 11.8, 12.2, 12.1, 11.4, 12.6, 12.0, 11.7,
+                        11.6, 11.7, 11.2, 11.5, 11.9, 11.3, 11.8, 11.4, 11.7, 11.0, 11.2, 11.6]
+        let sheet = Worksheet(id: 0, name: "Замеры цикла", rowCount: readings.count, columns: [
+            Column(id: "C1", name: "Цикл, мин", kind: .numeric, values: readings.map(Cell.number)),
+            Column(id: "C2", name: "Смена", kind: .text, values: readings.indices.map { .text($0 < 12 ? "А" : "Б") })
+        ])
+        load(SigmaProject(workbook: Workbook(name: "Замеры производства", sheets: [sheet])), url: nil)
+    }
+
+    @discardableResult
+    func save(asCopy: Bool = false) -> Bool {
+        guard commitEditing() else { return false }
+        guard let project else { return false }
+        let target: URL
+        if let projectURL, !asCopy {
+            target = projectURL
+        } else {
+            let panel = NSSavePanel()
+            panel.title = "Сохранить проект Craft SigmaTab"
+            panel.allowedContentTypes = [Self.projectType]
+            panel.nameFieldStringValue = project.workbook.name + ".sigmatab"
+            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            target = url.pathExtension.isEmpty ? url.appendingPathExtension("sigmatab") : url
+        }
+        guard target.pathExtension.lowercased() == "sigmatab" else {
+            error = "Сохранять можно только в файл .sigmatab."
+            return false
+        }
+        do {
+            try project.encode().write(to: target, options: .atomic)
+            projectURL = target
+            dirty = false
+            return true
+        } catch {
+            self.error = "Не удалось сохранить проект. \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func mayReplaceProject() -> Bool {
+        guard commitEditing() else { return false }
+        guard dirty else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Сохранить изменения в проекте?"
+        alert.informativeText = "Изменения листов или результатов ещё не записаны на диск."
+        alert.addButton(withTitle: "Сохранить")
+        alert.addButton(withTitle: "Отменить")
+        alert.addButton(withTitle: "Продолжить без сохранения")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return save()
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
+    func exportMinitabWorksheet() {
+        guard !loading, commitEditing(), let sheet = activeSheet, let project else { return }
+        var details = ["В файл MWX войдут столбцы и константы активного листа."]
+        if sheet.formulas?.isEmpty == false { details.append("Формулы будут записаны как значения.") }
+        if sheet.factorialLayout != nil { details.append("В файл войдёт факторный план листа.") }
+        if !sheet.storedMatrixIDs.isEmpty { details.append("Для хранения матриц используйте проект Craft SigmaTab.") }
+        if let plan = sheet.responseSurfacePlan {
+            details.append(plan.kind == .definitiveScreening ? "В файл войдёт отсеивающий план." : "В файл войдёт план поверхности отклика.")
+        }
+        if project.runs.contains(where: { run in
+            run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision &&
+                (run.regression != nil || run.storedLinearRegression != nil || run.storedResponseSurface != nil || run.factorialPredictionModel != nil || run.generalizedFit != nil)
+        }) {
+            details.append("В файл войдут поддерживаемые сохранённые модели.")
+        }
+        exportMinitab(name: sheet.name, suffix: "mwx", title: "Экспорт листа Minitab", details: details) {
+            try MinitabWorksheetWriting.encode(sheet, runs: project.runs)
+        }
+    }
+
+    func exportMinitabProject() {
+        guard !loading, commitEditing(), let project else { return }
+        do { try MinitabProjectWriting.validateExport(project) }
+        catch { self.error = error.localizedDescription; return }
+        var details = ["В файл MPX войдут листы, история команд и поддерживаемые таблицы результатов."]
+        if project.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) {
+            details.append("Формулы будут записаны как значения.")
+        }
+        if project.workbook.sheets.contains(where: { $0.factorialLayout != nil }) {
+            details.append("В файл войдут факторные планы листов.")
+        }
+        if project.workbook.sheets.contains(where: { $0.responseSurfacePlan != nil }) {
+            details.append("В файл войдут планы поверхностей отклика и отсеивающие планы.")
+        }
+        if project.runs.contains(where: { run in
+            !project.isOutdated(run) &&
+                (run.regression != nil || run.storedLinearRegression != nil || run.storedResponseSurface != nil || run.factorialPredictionModel != nil || run.generalizedFit != nil)
+        }) {
+            details.append("В файл войдут поддерживаемые сохранённые модели.")
+        }
+        details.append("Полное содержимое проекта можно сохранить в формате Craft SigmaTab.")
+        exportMinitab(name: project.workbook.name, suffix: "mpx", title: "Экспорт проекта Minitab", details: details) {
+            try MinitabProjectWriting.encode(project)
+        }
+    }
+
+    private func exportMinitab(name: String, suffix: String, title: String, details: [String],
+                               encode: @escaping @Sendable () throws -> Data) {
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.allowedContentTypes = [UTType(filenameExtension: suffix) ?? .data]
+        panel.nameFieldStringValue = name + "." + suffix
+        panel.message = details.joined(separator: " ")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let target = url.pathExtension.lowercased() == suffix ? url : url.appendingPathExtension(suffix)
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try encode().write(to: target, options: .atomic)
+                }.value
+            } catch {
+                self.error = "Не удалось создать файл Minitab. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func addResult(_ record: AnalysisRun) {
+        var run = record
+        if let selection = run.automaticARIMA, selection.options.storeModel, selection.selectedRank == 1, selection.objectID == nil {
+            let highest = project?.runs.compactMap { $0.automaticARIMA?.objectID }.max() ?? 0
+            guard highest < Int.max else { error = "Исчерпаны номера подборов ARIMA."; return }
+            run.automaticARIMA?.objectID = highest + 1
+        }
+        project?.runs.append(run)
+        dirty = true
+        selection = .result(run.id)
+    }
+
+    func addBoxCoxTimeSeries(_ run: AnalysisRun, storage: TimeSeriesBoxCoxFields.Storage) {
+        guard storage != .none, let result = run.boxCoxTimeSeries, let output = result.transformed else { addResult(run); return }
+        guard !loading, var workbook = project?.workbook else { return }
+        do {
+            guard let id = run.worksheetID, var sheet = workbook.sheets.first(where: { $0.id == id }),
+                  sheet.dataRevision == run.worksheetRevision else {
+                throw SigmaError.invalid("Данные исходного листа изменились. Запустите расчёт ещё раз.")
+            }
+            let previous = sheet
+            try sheet.storeNumericColumns([output], replacing: storage.replacement)
+            try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true)
+            if workbook != project?.workbook {
+                applyWorkbook(workbook, focus: id, action: "Записать преобразованный ряд")
+                if let column = storage.replacement?.first ?? sheet.columns.last?.id {
+                    columnToReveal = (id, column)
+                }
+            }
+            if let updated = workbook.sheets.first(where: { $0.id == id }), result.inputsAreUnchanged(from: previous, to: updated) {
+                addResult(result.report(in: updated))
+            } else {
+                addResult(run)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func runSession() {
+        runSession(sessionInput)
+    }
+
+    func runSession(_ text: String, action: String = "Команды сессии") {
+        if let sessionTask {
+            sessionTask.cancel()
+            return
+        }
+        guard !loading, commitEditing(), let sheet = activeSheet, let snapshot = project else { return }
+        let workbook = snapshot.workbook
+        let version = projectID
+        sessionIssue = nil
+        sessionSummary = nil
+        let background = Task.detached(priority: .userInitiated) {
+            try SessionCommands.execute(text, workbook: workbook, sheetID: sheet.id, availableModels: snapshot.runs,
+                                        precedingHistory: snapshot.sessionHistory,
+                                        cancellation: Task.checkCancellation)
+        }
+        sessionTask = Task {
+            defer { if projectID == version { sessionTask = nil } }
+            do {
+                let result = try await withTaskCancellationHandler { try await background.value } onCancel: { background.cancel() }
+                try Task.checkCancellation()
+                guard projectID == version, !loading, let current = project?.workbook else { return }
+                var next = result.workbook
+                if current != workbook {
+                    guard !result.updatesFormulaModeOrAllSheets,
+                          current.usesManualFormulas == workbook.usesManualFormulas,
+                          current.sheets.first(where: { $0.id == sheet.id }) == sheet else {
+                        throw SigmaError.invalid("Данные изменились во время расчёта. Запустите команды повторно.")
+                    }
+                    next = current
+                    if result.worksheet != sheet { try next.replaceSheet(result.worksheet) }
+                }
+                if next != current {
+                    applyWorkbook(next, focus: result.worksheet.id, action: action)
+                    if let column = result.lastColumnID { columnToReveal = (result.worksheet.id, column) }
+                }
+                if !result.history.isEmpty {
+                    var usedARIMAIDs = Set(project?.runs.compactMap { $0.automaticARIMA?.objectID } ?? [])
+                    var highestARIMAID = max(usedARIMAIDs.max() ?? 0,
+                                             result.reports.compactMap { $0.automaticARIMA?.objectID }.max() ?? 0)
+                    let reports = result.reports.map { record in
+                        var run = record
+                        if let id = run.automaticARIMA?.objectID, !usedARIMAIDs.insert(id).inserted {
+                            if highestARIMAID < Int.max {
+                                highestARIMAID += 1
+                                run.automaticARIMA?.objectID = highestARIMAID
+                                usedARIMAIDs.insert(highestARIMAID)
+                            } else { run.automaticARIMA?.objectID = nil }
+                        }
+                        return run
+                    }
+                    project?.sessionHistory += result.history
+                    project?.runs += reports
+                    if let last = reports.last { selection = .result(last.id) }
+                    dirty = true
+                    sessionSummary = "Выполнено команд: \(result.history.count)"
+                } else if result.issue == nil {
+                    sessionSummary = "В редакторе нет команд."
+                }
+                sessionIssue = result.issue
+                var exportIssues: [String] = []
+                var exported = 0
+                for export in result.graphExports {
+                    do {
+                        try Task.checkCancellation()
+                        switch export.plot {
+                        case .correlations:
+                            try SeriesCorrelationPlot.save(export, beside: projectURL)
+                            exported += 1
+                        case .timeSeries:
+                            exported += try TimeSeriesPlotView.save(export, beside: projectURL)
+                        case .attributeCapability:
+                            exported += try AttributeCapabilityView.save(export, beside: projectURL)
+                        case .nonparametricCapability:
+                            try NonparametricCapabilityView.save(export, beside: projectURL)
+                            exported += 1
+                        case .nonnormalCapability:
+                            exported += try NonnormalCapabilityView.save(export, beside: projectURL)
+                        case .normalCapability:
+                            exported += try NormalCapabilityView.save(export, beside: projectURL)
+                        case .automatedCapability:
+                            try AutomatedCapabilityView.save(export, beside: projectURL)
+                            exported += 1
+                        case .fittedLine:
+                            exported += try FittedLineView.save(export, beside: projectURL)
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        exportIssues.append(error.localizedDescription)
+                    }
+                }
+                if exported > 0 {
+                    sessionSummary = [sessionSummary, "Графиков сохранено: \(exported)"].compactMap { $0 }.joined(separator: " · ")
+                }
+                if !exportIssues.isEmpty {
+                    sessionIssue = ([sessionIssue].compactMap { $0 } + exportIssues).joined(separator: "\n")
+                }
+            } catch is CancellationError {
+                if projectID == version { sessionSummary = "Выполнение отменено." }
+            } catch {
+                if projectID == version { sessionIssue = error.localizedDescription }
+            }
+        }
+    }
+
+    func undo() { if canUndo { workbookUndo.undo() } }
+    func redo() { if canRedo { workbookUndo.redo() } }
+
+    func commitEditing() -> Bool {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return true }
+        return window.makeFirstResponder(nil)
+    }
+
+    func editSheet(_ id: Int, action: String, _ edit: (inout Worksheet) throws -> Void) {
+        changeWorkbook(action) { workbook in
+            guard var sheet = workbook.sheets.first(where: { $0.id == id }) else { return nil }
+            try edit(&sheet)
+            try workbook.replaceSheet(sheet)
+            return id
+        }
+    }
+
+    func changeWorkbook(_ action: String, _ edit: (inout Workbook) throws -> Int?) {
+        guard !loading, let previous = project?.workbook else { return }
+        do {
+            var next = previous
+            let focus = try edit(&next)
+            guard next != previous else { return }
+            applyWorkbook(next, focus: focus, action: action)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String) {
+        guard let previous = project?.workbook else { return }
+        let previousFocus = activeSheetID
+        workbookUndo.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.applyWorkbook(previous, focus: previousFocus, action: action) }
+        }
+        workbookUndo.setActionName(action)
+        var next = snapshot
+        next.preserveSheetIdentifiers(from: previous)
+        project?.workbook = next
+        columnToReveal = nil
+        activeSheetID = focus.flatMap { id in next.sheets.first(where: { $0.id == id })?.id } ?? next.sheets.first?.id
+        selection = activeSheetID.map(Destination.sheet)
+        dirty = true
+    }
+
+    private func load(_ project: SigmaProject, url: URL?) {
+        workbookUndo.removeAllActions()
+        sessionTask?.cancel()
+        sessionTask = nil
+        sessionInput = ""
+        sessionSummary = nil
+        sessionIssue = nil
+        projectID = UUID()
+        self.project = project
+        columnToReveal = nil
+        projectURL = url
+        activeSheetID = project.workbook.sheets.first?.id
+        selection = activeSheetID.map(Destination.sheet)
+        dirty = false
+    }
+}

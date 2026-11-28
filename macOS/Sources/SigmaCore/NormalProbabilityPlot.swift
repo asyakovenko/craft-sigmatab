@@ -1,0 +1,82 @@
+import Foundation
+
+public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
+    public struct Test: Codable, Equatable, Sendable {
+        public let statistic: Double
+        public let pValue: Double
+
+        var valid: Bool { statistic.isFinite && statistic >= 0 && (0...1).contains(pValue) }
+    }
+
+    public struct Point: Codable, Equatable, Identifiable, Sendable {
+        public let id: Int
+        public let quantile: Double
+        public let value: Double
+    }
+
+    public let test: Test
+    public let mean: Double
+    public let sigma: Double
+    public let points: [Point]
+
+    var valid: Bool {
+        test.valid && mean.isFinite && sigma.isFinite && sigma > 0 && (2...600).contains(points.count)
+            && Set(points.map(\.id)).count == points.count
+            && points.allSatisfy { $0.id >= 0 && $0.quantile.isFinite && $0.value.isFinite }
+    }
+
+    static func fit(sorted: [Double], test: Test? = nil, adjustedScale: Bool = false, medianRank: Bool = false,
+                    cancellation: () throws -> Void = {}) throws -> Self {
+        try cancellation()
+        let mean = try Statistics.center(sorted)
+        let variance = try Statistics.sampleVariance(sorted, center: mean)
+        let sigma = sqrt(adjustedScale ? variance : variance * (1 - 1 / Double(sorted.count)))
+        let test = try test ?? evaluate(sorted: sorted, cancellation: cancellation)
+        let n = min(600, sorted.count), span = sorted.count - 1
+        let points = (0..<n).map { index in
+            let row = index * span / (n - 1)
+            let probability = medianRank
+                ? (Double(row) + 0.7) / (Double(sorted.count) + 0.4)
+                : (Double(row) + 0.625) / (Double(sorted.count) + 0.25)
+            return Point(id: row, quantile: Statistics.normalQuantile(probability), value: sorted[row])
+        }
+        let result = Self(test: test, mean: mean, sigma: sigma, points: points)
+        guard result.valid else { throw Statistics.rangeError }
+        return result
+    }
+
+    static func evaluate(sorted: [Double], cancellation: () throws -> Void) throws -> Test {
+        let n = Double(sorted.count), mean = try Statistics.center(sorted)
+        let sigma = sqrt(try Statistics.sampleVariance(sorted, center: mean))
+        guard sigma > 0 else { throw Statistics.rangeError }
+        var sum = 0.0
+        for i in sorted.indices {
+            if i.isMultiple(of: 8192) { try cancellation() }
+            let low = (sorted[i] - mean) / sigma
+            let high = (mean - sorted[sorted.count - 1 - i]) / sigma
+            sum += ((2 * Double(i) + 1) / n) * (logNormalCDF(low) + logNormalCDF(high))
+        }
+        let statistic = max(0, -n - sum)
+        return Test(statistic: statistic, pValue: andersonDarlingPValue(statistic, count: n))
+    }
+
+    static func andersonDarlingPValue(_ statistic: Double, count n: Double) -> Double {
+        let a = statistic * (1 + 0.75 / n + 2.25 / (n * n))
+        let p: Double
+        switch a {
+        case ..<0.2: p = -expm1(-13.436 + 101.14 * a - 223.73 * a * a)
+        case ..<0.34: p = -expm1(-8.318 + 42.796 * a - 59.938 * a * a)
+        case ..<0.6: p = exp(0.9177 - 4.279 * a - 1.38 * a * a)
+        case ..<13: p = exp(1.2937 - 5.709 * a + 0.0186 * a * a)
+        default: p = 0
+        }
+        return min(1, max(0, p))
+    }
+
+    private static func logNormalCDF(_ z: Double) -> Double {
+        if z > -35 { return log(erfc(-z / sqrt(2)) / 2) }
+        let inverseSquare = 1 / (z * z)
+        let factor = 1 - inverseSquare + 3 * inverseSquare * inverseSquare
+        return -z * z / 2 - log(-z) - log(2 * Double.pi) / 2 + log(factor)
+    }
+}

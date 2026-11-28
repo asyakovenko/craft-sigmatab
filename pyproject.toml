@@ -1,0 +1,13 @@
+[project]
+name = "minitab-compatible"
+version = "0.1.0"
+description = "Read-only Minitab worksheet import and statistical analysis"
+requires-python = ">=3.11"
+dependencies = ["scipy>=1.11,<2"]
+
+[project.scripts]
+minitab-compatible = "minitab_compatible.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

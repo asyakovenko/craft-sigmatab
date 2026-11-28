@@ -1,0 +1,254 @@
+import SigmaCore
+import SwiftUI
+
+struct ItemAnalysisView: View {
+    let result: ItemAnalysis.Result
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            observations
+            if result.sections.contains(.alpha) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Альфа Кронбаха").font(.headline)
+                    Text(number(result.alpha)).font(.title2.weight(.semibold)).monospacedDigit()
+                }
+            }
+            if result.sections.contains(.summary) { summary }
+            if result.sections.contains(.omitted) { omissions }
+            if result.sections.contains(.correlation) {
+                ItemValueMatrix(title: "Корреляционная матрица", names: result.variables) { row, column in
+                    number(result.correlation[row][column])
+                }
+            }
+            if result.sections.contains(.covariance) {
+                ItemValueMatrix(title: "Ковариационная матрица", names: result.variables) { row, column in
+                    number(result.covariance[row][column])
+                }
+            }
+            if let values = result.observations {
+                ItemScatterMatrix(names: result.variables, columns: values)
+            }
+        }
+    }
+
+    private var observations: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Наблюдения · \(result.count)   Пункты · \(result.variables.count)")
+            if result.excluded > 0 { Text("Исключено строк с пропусками · \(result.excluded)") }
+        }
+        .font(.callout).foregroundStyle(.secondary)
+    }
+
+    private var summary: some View {
+        let header = ["Пункт", "N", "Среднее", "Ст. отклонение"]
+        let values = Array(zip(result.variables, result.summaries)) + [("Сумма", result.total)]
+        let rows = values.map { [$0.0, String(result.count), number($0.1.mean), number($0.1.deviation)] }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Пункты и сумма").font(.headline)
+            AnalysisResultsTable(header: header, rows: rows)
+        }
+    }
+
+    private var omissions: some View {
+        let header = ["Исключённый пункт", "Ср. суммы", "Ст. откл.", "r с остальными", "Множ. R²", "α"]
+        let rows = zip(result.variables, result.omissions).map { name, omitted in
+            [name, number(omitted.summary.mean), number(omitted.summary.deviation), number(omitted.adjustedCorrelation),
+             number(omitted.multipleRSquared), number(omitted.alpha)]
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Исключение одного пункта").font(.headline)
+            if result.standardized {
+                Text("Суммы по стандартизованным пунктам").font(.caption).foregroundStyle(.secondary)
+            }
+            AnalysisResultsTable(header: header, rows: rows)
+        }
+    }
+
+    private func number(_ value: Double?) -> String {
+        value?.formatted(.number.grouping(.never).precision(.fractionLength(4))) ?? "—"
+    }
+}
+
+private struct ItemValueMatrix: View {
+    let title: String
+    let names: [String]
+    let value: (Int, Int) -> String
+    @State private var rowPage = 0
+    @State private var columnPage = 0
+    private let pageSize = 12
+
+    var body: some View {
+        let columns = page(columnPage)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            if names.count > pageSize {
+                HStack {
+                    pages("Строки", selection: $rowPage)
+                    pages("Столбцы", selection: $columnPage)
+                }.fixedSize()
+            }
+            AnalysisResultsTable(header: ["Пункт"] + columns.map { names[$0] },
+                                 rows: page(rowPage).map { row in
+                [names[row]] + columns.map { value(row, $0) }
+            })
+        }
+    }
+
+    private func page(_ index: Int) -> Range<Int> {
+        index * pageSize..<min(names.count, (index + 1) * pageSize)
+    }
+
+    private func pages(_ label: String, selection: Binding<Int>) -> some View {
+        Picker(label, selection: selection) {
+            ForEach(0..<((names.count + pageSize - 1) / pageSize), id: \.self) { index in
+                let bounds = page(index)
+                Text("\(bounds.lowerBound + 1)–\(bounds.upperBound)").tag(index)
+            }
+        }
+    }
+}
+
+struct ItemScatterMatrix: View {
+    let names: [String]
+    let columns: [[Double]]
+    @State private var xPage = 0
+    @State private var yPage = 0
+    private let perPage = 3
+
+    private var pageCount: Int { (names.count + perPage - 1) / perPage }
+
+    private func page(_ index: Int) -> Range<Int> {
+        index * perPage..<min((index + 1) * perPage, names.count)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Матрица диаграмм с LOWESS").font(.headline)
+            if pageCount > 1 {
+                HStack {
+                    Picker("Столбцы", selection: $xPage) {
+                        ForEach(0..<pageCount, id: \.self) { Text(label($0)).tag($0) }
+                    }
+                    Picker("Строки", selection: $yPage) {
+                        ForEach(0..<pageCount, id: \.self) { Text(label($0)).tag($0) }
+                    }
+                }.fixedSize()
+            }
+            ScrollView(.horizontal) {
+                Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Y / X").foregroundStyle(.secondary)
+                        ForEach(page(xPage), id: \.self) { Text(names[$0]).fontWeight(.semibold) }
+                    }
+                    ForEach(page(yPage), id: \.self) { row in
+                        GridRow {
+                            Text(names[row]).fontWeight(.semibold).gridColumnAlignment(.trailing)
+                            ForEach(page(xPage), id: \.self) { column in
+                                if row == column {
+                                    RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(width: 188, height: 132)
+                                        .accessibilityHidden(true)
+                                } else {
+                                    ItemScatter(x: columns[column], y: columns[row], xName: names[column], yName: names[row])
+                                        .id(row * names.count + column)
+                                }
+                            }
+                        }
+                    }
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private func label(_ index: Int) -> String {
+        let range = page(index)
+        return "\(range.lowerBound + 1)–\(range.upperBound)"
+    }
+}
+
+private struct ItemScatter: View {
+    let x: [Double]
+    let y: [Double]
+    let xName: String
+    let yName: String
+    @State private var curve: [Lowess.Point] = []
+
+    private struct Axis {
+        let low: Double
+        let high: Double
+        let scale: Double
+
+        init(_ values: [Double], curve: [Double] = []) {
+            low = min(values.min() ?? 0, curve.min() ?? .infinity)
+            high = max(values.max() ?? 0, curve.max() ?? -.infinity)
+            scale = max(abs(low), abs(high), Double.leastNormalMagnitude)
+        }
+
+        func fraction(_ value: Double) -> Double {
+            guard high > low else { return 0.5 }
+            let scaledLow = low / scale, scaledHigh = high / scale
+            if scaledLow == scaledHigh { return (value - low) / (high - low) }
+            return (value / scale - scaledLow) / (scaledHigh - scaledLow)
+        }
+
+        var labels: (String, String) {
+            let format = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...4))
+            return (low.formatted(format), high.formatted(format))
+        }
+    }
+
+    var body: some View {
+        let horizontal = Axis(x)
+        let vertical = Axis(y, curve: curve.map(\.y))
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                VStack {
+                    Text(vertical.labels.1)
+                    Spacer()
+                    Text(vertical.labels.0)
+                }.monospacedDigit()
+                Canvas { context, size in
+                    let inset: CGFloat = 4
+                    func plot(_ a: Double, _ b: Double) -> CGPoint {
+                        CGPoint(x: inset + horizontal.fraction(a) * (size.width - 2 * inset),
+                                y: inset + (1 - vertical.fraction(b)) * (size.height - 2 * inset))
+                    }
+                    var dots = Path()
+                    var occupied = Set<Int>()
+                    let width = Int(size.width) + 1
+                    for (a, b) in zip(x, y) {
+                        let p = plot(a, b)
+                        let location = Int(p.y.rounded()) * width + Int(p.x.rounded())
+                        guard occupied.insert(location).inserted else { continue }
+                        dots.addEllipse(in: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4))
+                    }
+                    context.fill(dots, with: .color(Color.accentColor.opacity(0.72)))
+                    var line = Path()
+                    if let first = curve.first { line.move(to: plot(first.x, first.y)) }
+                    for point in curve.dropFirst() { line.addLine(to: plot(point.x, point.y)) }
+                    context.stroke(line, with: .color(.orange), lineWidth: 1.5)
+                }
+                .background(.background, in: RoundedRectangle(cornerRadius: 3))
+                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.quaternary))
+            }
+            HStack {
+                Text(horizontal.labels.0)
+                Spacer()
+                Text(horizontal.labels.1)
+            }.monospacedDigit()
+        }
+        .font(.system(size: 9))
+        .padding(8)
+        .frame(width: 188, height: 132)
+        .background(.quaternary.opacity(0.23), in: RoundedRectangle(cornerRadius: 5))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Диаграмма \(yName) по \(xName). \(x.count) наблюдений. Линия LOWESS.")
+        .task {
+            let work = Task.detached(priority: .userInitiated) { [x, y] in
+                try Lowess.fit(x: x, y: y) { try Task.checkCancellation() }
+            }
+            let points = await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+            if !Task.isCancelled, let points { curve = points }
+        }
+    }
+}

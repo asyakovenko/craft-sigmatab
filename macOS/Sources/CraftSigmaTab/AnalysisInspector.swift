@@ -1,0 +1,4453 @@
+import AppKit
+import SigmaCore
+import SwiftUI
+
+private enum Method: String, CaseIterable, Identifiable {
+    case autocorrelation = "Автокорреляция"
+    case partialAutocorrelation = "Частичная автокорреляция"
+    case crossCorrelation = "Взаимная корреляция рядов"
+    case seriesLag = "Лаги"
+    case seriesDifferences = "Разности ряда"
+    case movingAverage = "Скользящее среднее"
+    case trendAnalysis = "Анализ тренда"
+    case decomposition = "Сезонная декомпозиция"
+    case singleExponential = "Простое экспоненциальное сглаживание"
+    case doubleExponential = "Двойное экспоненциальное сглаживание"
+    case holtWinters = "Метод Холта — Уинтерса"
+    case arima = "ARIMA"
+    case automaticARIMA = "Подбор модели ARIMA"
+    case dickeyFuller = "Расширенный тест Дики — Фуллера"
+    case boxCoxTimeSeries = "Преобразование Бокса — Кокса"
+    case timeSeriesPlot = "График временного ряда"
+    case multipleCorrespondence = "Множественный анализ соответствий"
+    case correspondence = "Простой анализ соответствий"
+    case itemAnalysis = "Согласованность шкалы"
+    case discriminant = "Дискриминантный анализ"
+    case kMeans = "Кластеризация K-средних"
+    case clusterObservations = "Кластеризация наблюдений"
+    case clusterVariables = "Кластеризация переменных"
+    case factorAnalysis = "Факторный анализ"
+    case principalComponents = "Метод главных компонент"
+    case describe = "Описательная статистика"
+    case histogram = "Гистограмма"
+    case heatmap = "Тепловая карта"
+    case barChart = "Столбчатая диаграмма"
+    case pareto = "Диаграмма Парето"
+    case processRunChart = "Карта последовательности"
+    case cusum = "Карта CUSUM"
+    case vMask = "Карта CUSUM с V-маской"
+    case ewma = "Карта EWMA"
+    case movingAverageChart = "Карта скользящего среднего"
+    case zoneChart = "Зонная контрольная карта"
+    case generalizedVarianceChart = "Карта обобщённой дисперсии"
+    case hotellingChart = "Карта T² Хотеллинга"
+    case combinedMultivariateChart = "Карты T² и обобщённой дисперсии"
+    case multivariateEWMAChart = "Многомерная карта EWMA"
+    case regression = "Линейная регрессия"
+    case continuousLine = "Линия регрессии"
+    case bestSubsets = "Лучшие подмодели"
+    case logistic = "Бинарная логистическая регрессия"
+    case binaryLine = "Линия бинарной регрессии"
+    case poisson = "Регрессия Пуассона"
+    case oneWay = "Однофакторная ANOVA"
+    case glm = "Общая линейная модель"
+    case fullyNested = "Полностью вложенная ANOVA"
+    case mixedEffects = "Смешанная модель"
+    case one = "Одновыборочный t-тест"
+    case paired = "Парный t-тест"
+    case independent = "Двухвыборочный t-тест"
+    case mannWhitney = "Критерий Манна–Уитни"
+    case kruskalWallis = "Критерий Краскела–Уоллиса"
+    case friedman = "Критерий Фридмана"
+    case moodMedian = "Медианный тест Муда"
+    case sign = "Критерий знаков"
+    case wilcoxon = "Критерий знаковых рангов Уилкоксона"
+    case runs = "Критерий серий"
+    case pairAverages = "Попарные средние"
+    case pairDifferences = "Попарные разности"
+    case pairSlopes = "Попарные наклоны"
+    case johnson = "Преобразование Джонсона"
+    case distributionIdentification = "Подбор распределения"
+    case reliabilityDistributionID = "Подбор распределения с цензурированием"
+    case intervalDistributionID = "Подбор распределения с интервальным цензурированием"
+    case intervalDistributionOverview = "Обзор распределения с интервальным цензурированием"
+    case reliabilityDistributionOverview = "Обзор распределения времени до отказа"
+    case reliabilityLifeTest = "Анализ времени до отказа"
+    case intervalLifeTest = "Анализ времени до отказа с интервальным цензурированием"
+    case warrantyPrediction = "Прогноз гарантийных обращений"
+    case repairableGrowth = "Непараметрическая кривая роста"
+    case parametricGrowth = "Параметрическая кривая роста"
+    case probit = "Пробит-анализ"
+    case lifeRegression = "Регрессия по данным о сроке службы"
+    case acceleratedLife = "Ускоренные испытания на срок службы"
+    case coxRegression = "Регрессия Кокса"
+    case normalTolerance = "Нормальные толерантные интервалы"
+    case nonnormalTolerance = "Ненормальные толерантные интервалы"
+    case toleranceSampleSize = "Размер выборки для толерантных интервалов"
+    case demonstrationTestPlan = "Демонстрационный план испытаний"
+    case estimationTestPlan = "План испытаний для оценки надёжности"
+    case acceleratedTestPlan = "План ускоренных испытаний"
+    case acceptanceSampling = "Приёмочный контроль по альтернативному признаку"
+    case variableAcceptanceSampling = "Приёмочный контроль по количественному признаку"
+    case acceptanceDecision = "Решение о приёмке партии"
+    case automatedCapability = "Автоматическая оценка пригодности"
+    case twoLevelFactorial = "Двухуровневый факторный план"
+    case plackettBurman = "План Плакетта — Бермана"
+    case generalFactorialDesign = "Общий полный факторный план"
+    case responseSurfaceDesign = "План поверхности отклика"
+    case definitiveScreeningDesign = "Определяющий отсеивающий план"
+    case factorialAnalysis = "Анализ факторного плана"
+    case responseSurface = "Анализ поверхности отклика"
+    case definitiveScreening = "Анализ отсеивающего плана"
+    case binaryFactorialAnalysis = "Двоичный отклик в факторном плане"
+    case binaryDefinitiveScreening = "Двоичный отклик в отсеивающем плане"
+    case gageWorksheet = "Лист измерений Gage R&R"
+    case attributeWorksheet = "Лист атрибутивных оценок"
+    case gageRR = "Перекрёстное исследование Gage R&R"
+    case emp = "Оценка процесса измерений (EMP)"
+    case expandedGage = "Расширенное исследование Gage R&R"
+    case typeOneGage = "Исследование прибора типа 1"
+    case gageLinearity = "Линейность и смещение прибора"
+    case gageRunChart = "График повторных измерений"
+    case attributeGage = "Атрибутивное исследование прибора"
+    case attributeAgreement = "Согласованность оценок экспертов"
+    case nestedGageRR = "Вложенное исследование Gage R&R"
+    case capability = "Нормальная пригодность"
+    case multipleNormalCapability = "Сравнение пригодности · нормальное"
+    case betweenWithinCapability = "Пригодность между и внутри подгрупп"
+    case betweenWithinSixpack = "Диагностика пригодности подгрупп"
+    case normalSixpack = "Диагностика нормальной пригодности"
+    case nonnormalCapability = "Пригодность при ненормальном распределении"
+    case multipleNonnormalCapability = "Сравнение пригодности · ненормальное"
+    case nonnormalSixpack = "Диагностика ненормальной пригодности"
+    case nonparametricCapability = "Непараметрическая пригодность"
+    case binomialCapability = "Биномиальная пригодность"
+    case poissonCapability = "Пуассоновская пригодность"
+    case individuals = "Контрольная карта I–MR"
+    case range = "Контрольная карта X̄–R"
+    case deviation = "Контрольная карта X̄–S"
+    case p = "Контрольная карта P"
+    case np = "Контрольная карта NP"
+    case c = "Контрольная карта C"
+    case u = "Контрольная карта U"
+    case laneyP = "Карта Лейни P′"
+    case laneyU = "Карта Лейни U′"
+    case pDiagnostic = "Диагностика карты P"
+    case uDiagnostic = "Диагностика карты U"
+    case g = "Контрольная карта G"
+    case t = "Контрольная карта T"
+    var isSeriesPreparation: Bool {
+        self == .seriesLag || self == .seriesDifferences || self == .movingAverage || self == .singleExponential || self == .doubleExponential || self == .holtWinters || self == .arima || self == .automaticARIMA || self == .dickeyFuller || self == .boxCoxTimeSeries || self == .trendAnalysis || self == .decomposition || self == .timeSeriesPlot
+    }
+
+    var isMultipleCapability: Bool {
+        self == .multipleNormalCapability || self == .multipleNonnormalCapability
+    }
+
+    var isGageRR: Bool { self == .gageRR || self == .nestedGageRR }
+    var isFactorial: Bool {
+        switch self {
+        case .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening: true
+        default: false
+        }
+    }
+    var createsWorksheet: Bool {
+        self == .twoLevelFactorial || self == .plackettBurman || self == .generalFactorialDesign || self == .responseSurfaceDesign
+            || self == .definitiveScreeningDesign || worksheetStudy != nil
+    }
+    var worksheetStudy: GageWorksheet.Study? {
+        switch self {
+        case .gageWorksheet: .measurement
+        case .attributeWorksheet: .attribute
+        default: nil
+        }
+    }
+    var isGageStudy: Bool {
+        worksheetStudy != nil || isGageRR || self == .expandedGage || self == .emp || self == .typeOneGage || self == .gageLinearity || self == .gageRunChart
+            || self == .attributeGage || self == .attributeAgreement
+    }
+
+    var seriesMethod: SeriesCorrelations.Method? {
+        switch self {
+        case .autocorrelation: .autocorrelation
+        case .partialAutocorrelation: .partial
+        case .crossCorrelation: .cross
+        default: nil
+        }
+    }
+
+    var clusterMode: HierarchicalClustering.Mode? {
+        switch self {
+        case .clusterObservations: .observations
+        case .clusterVariables: .variables
+        default: nil
+        }
+    }
+
+    var id: Self { self }
+    var isTest: Bool { self == .one || self == .paired || self == .independent }
+    var isRankTest: Bool {
+        self == .mannWhitney || self == .kruskalWallis || self == .friedman || self == .moodMedian ||
+            isOneSampleNonparametric
+    }
+    var isMedianTest: Bool { self == .sign || self == .wilcoxon }
+    var isOneSampleNonparametric: Bool { isMedianTest || self == .runs }
+    var pairwise: PairwiseTransforms.Method? {
+        switch self {
+        case .pairAverages: .averages
+        case .pairDifferences: .differences
+        case .pairSlopes: .slopes
+        default: nil
+        }
+    }
+    var usesModelInputs: Bool { self == .regression || self == .glm || self == .poisson || usesBinaryResponse }
+    var usesBinaryResponse: Bool { self == .logistic || self == .binaryLine }
+    var isSubgroupChart: Bool { self == .range || self == .deviation }
+    var isRareEventChart: Bool { self == .g || self == .t }
+    var timeWeighted: TimeWeightedCharts.Method? {
+        switch self {
+        case .cusum: .cusum
+        case .vMask: .vMask
+        case .ewma: .ewma
+        case .movingAverageChart: .movingAverage
+        case .zoneChart: .zone
+        default: nil
+        }
+    }
+    var multivariateControlChart: MultivariateControlChart.Method? {
+        switch self {
+        case .generalizedVarianceChart: .variance
+        case .hotellingChart: .hotelling
+        case .combinedMultivariateChart: .combined
+        case .multivariateEWMAChart: .mewma
+        default: nil
+        }
+    }
+    var isMeasurementChart: Bool { self == .individuals || isSubgroupChart }
+    var attributeKind: ControlChartKind? {
+        switch self {
+        case .p: .p
+        case .np: .np
+        case .c: .c
+        case .u: .u
+        case .laneyP: .laneyP
+        case .laneyU: .laneyU
+        default: nil
+        }
+    }
+    var diagnosticModel: AttributeDispersion.Model? {
+        switch self {
+        case .pDiagnostic: .binomial
+        case .uDiagnostic: .poisson
+        default: nil
+        }
+    }
+    var capabilityModel: AttributeCapability.Model? {
+        switch self {
+        case .binomialCapability: .binomial
+        case .poissonCapability: .poisson
+        default: nil
+        }
+    }
+    var usesAttributeInputs: Bool { attributeKind != nil || diagnosticModel != nil || capabilityModel != nil }
+    var usesBinomialInputs: Bool { self == .p || self == .np || self == .laneyP || self == .pDiagnostic || self == .binomialCapability }
+    var usesSigmaZ: Bool { self == .laneyP || self == .laneyU }
+}
+
+private enum ClusterCut: String, CaseIterable {
+    case all = "Один кластер"
+    case count = "Число кластеров"
+    case similarity = "Уровень сходства"
+}
+
+private enum FactorInput: String, CaseIterable {
+    case observations = "Наблюдения"
+    case matrix = "Готовая матрица"
+    case loadings = "Начальные нагрузки"
+}
+
+private enum MixedRole: String, Hashable {
+    case excluded = "Не использовать"
+    case fixed = "Фиксированный фактор"
+    case covariate = "Ковариата"
+    case random = "Случайный фактор"
+}
+
+enum PairwiseDestination: String, CaseIterable {
+    case newSheet = "Новый лист"
+    case append = "Новые столбцы текущего листа"
+    case replace = "Существующие столбцы"
+}
+
+struct AnalysisInspector: View {
+    let sheet: Worksheet
+    let onRun: (AnalysisRun) -> Void
+    let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
+    let onRunBoxCox: (AnalysisRun, TimeSeriesBoxCoxFields.Storage) -> Void
+    let onCreateGageWorksheet: (GageWorksheet.Study, GageWorksheetFields.Form) -> Void
+    let onCreateFactorial: (TwoLevelFactorialFields.Form) -> Void
+    let onCreateGeneralFactorial: (GeneralFactorialDesignFields.Form) -> Void
+    let onCreateResponseSurface: (ResponseSurfaceDesignFields.Form) -> Void
+
+    @State private var method: Method = .describe
+    @State private var firstID: String?
+    @State private var secondID: String?
+    @State private var chartCategoriesID: String?
+    @State private var chartSeriesID: String?
+    @State private var chartResponseID: String?
+    @State private var chartStatistic: HeatmapAnalysis.Statistic = .mean
+    @State private var barChartStacked = false
+    @State private var paretoDefectID: String?
+    @State private var paretoFrequencyID: String?
+    @State private var paretoByID: String?
+    @State private var paretoLayout: ParetoAnalysis.Layout = .combined
+    @State private var paretoCutoff = "95"
+    @State private var paretoShowCumulative = true
+    @State private var paretoXAxis = ""
+    @State private var paretoYAxis = ""
+    @State private var paretoTitle = ""
+    @State private var processChartInput: NormalCapabilityFields.Input = .size
+    @State private var processChartSize = "1"
+    @State private var processChartIdentifier: String?
+    @State private var processChartColumns: Set<String> = []
+    @State private var processChartSummary: ProcessRunChart.Summary = .mean
+    @State private var weightedChartTarget = ""
+    @State private var weightedChartSigma = ""
+    @State private var ewmaWeight = ""
+    @State private var movingAverageChartLength = ""
+    @State private var weightedChartWidth = ""
+    @State private var cusumWidth = ""
+    @State private var cusumAllowance = ""
+    @State private var maskOrigin = ""
+    @State private var maskSubgroupSize = ""
+    @State private var zoneWeights = ""
+    @State private var zoneReset = false
+    @State private var generalizedVarianceColumns: Set<String> = []
+    @State private var generalizedVarianceSize = ""
+    @State private var generalizedVarianceGroup: String?
+    @State private var generalizedVarianceCovariance = ""
+    @State private var mewmaWeight = ""
+    @State private var mewmaARL = ""
+    @State private var mewmaMeans = ""
+    @State private var heatmapCenter = ""
+    @State private var grouped = false
+    @State private var labelID: String?
+    @State private var friedmanBlockID: String?
+    @State private var groupA: Cell?
+    @State private var groupB: Cell?
+    @State private var equalVariance = false
+    @State private var null = "0"
+    @State private var confidence = "95"
+    @State private var alternative: Alternative = .twoSided
+    @State private var rankConfidence = "95"
+    @State private var medianNull = "0"
+    @State private var medianConfidence = "95"
+    @State private var medianInterval = false
+    @State private var runsUseMean = true
+    @State private var runsCutoff = "0"
+    @State private var additionalSamples: Set<String> = []
+    @State private var pairSecondID: String?
+    @State private var pairDestination: PairwiseDestination = .newSheet
+    @State private var pairIncludeRows = false
+    @State private var pairOutputID: String?
+    @State private var pairRowIID: String?
+    @State private var pairRowJID: String?
+    @State private var normalCapabilityForm = NormalCapabilityFields.Form()
+    @State private var multipleCapabilityForm = MultipleCapabilityFields.Form()
+    @State private var betweenWithinForm = NormalCapabilityFields.Form()
+    @State private var sixpackForm = NormalCapabilityFields.Form()
+    @State private var normalSixpackForm = NormalCapabilityFields.Form()
+    @State private var johnsonRows = false
+    @State private var johnsonInputs: Set<String> = []
+    @State private var johnsonCriterion = ""
+    @State private var distributionForm = DistributionIdentificationFields.Form()
+    @State private var reliabilityDistributionForm = ReliabilityDistributionIDFields.Form()
+    @State private var intervalDistributionForm = IntervalReliabilityFields.Form()
+    @State private var intervalOverviewForm = IntervalReliabilityOverviewFields.Form()
+    @State private var reliabilityOverviewForm = ReliabilityDistributionOverviewFields.Form()
+    @State private var reliabilityLifeTestForm = ReliabilityLifeTestFields.Form()
+    @State private var intervalLifeTestForm = IntervalLifeTestFields.Form()
+    @State private var warrantyPredictionForm = WarrantyPredictionFields.Form()
+    @State private var repairableGrowthForm = RepairableGrowthFields.Form()
+    @State private var parametricGrowthForm = ParametricGrowthFields.Form()
+    @State private var probitForm = ProbitFields.Form()
+    @State private var lifeRegressionForm = LifeRegressionFields.Form()
+    @State private var acceleratedLifeForm = LifeRegressionFields.Form(accelerated: true)
+    @State private var coxRegressionForm = CoxRegressionFields.Form()
+    @State private var automatedCapabilityForm = AutomatedCapabilityFields.Form()
+    @State private var gageWorksheetForm = GageWorksheetFields.Form()
+    @State private var twoLevelFactorialForm = TwoLevelFactorialFields.Form()
+    @State private var plackettBurmanForm = TwoLevelFactorialFields.Form(plackettBurman: true)
+    @State private var generalFactorialForm = GeneralFactorialDesignFields.Form()
+    @State private var responseSurfaceDesignForm = ResponseSurfaceDesignFields.Form()
+    @State private var screeningDesignForm = ResponseSurfaceDesignFields.Form(kind: .definitiveScreening, count: 7)
+    @State private var factorialAnalysisForm = FactorialAnalysisFields.Form()
+    @State private var responseSurfaceForm = ResponseSurfaceFields.Form()
+    @State private var screeningForm = ResponseSurfaceFields.Form(screening: true)
+    @State private var binaryFactorialAnalysisForm = FactorialAnalysisFields.Form()
+    @State private var binaryScreeningForm = FactorialAnalysisFields.Form(screening: true)
+    @State private var attributeWorksheetForm = GageWorksheetFields.Form()
+    @State private var gageRRForm = GageRRFields.Form()
+    @State private var empForm = EMPFields.Form()
+    @State private var expandedGageForm = ExpandedGageFields.Form()
+    @State private var normalToleranceForm = ToleranceForm()
+    @State private var nonnormalToleranceForm = ToleranceForm()
+    @State private var toleranceSampleSizeForm = ToleranceSampleSizeForm()
+    @State private var demonstrationTestPlanForm = DemonstrationTestPlanForm()
+    @State private var estimationTestPlanForm = EstimationTestPlanForm()
+    @State private var acceleratedTestPlanForm = AcceleratedTestPlanForm()
+    @State private var acceptanceSamplingForm = AcceptanceSamplingForm()
+    @State private var variableAcceptanceForm = VariableAcceptanceForm()
+    @State private var acceptanceDecisionForm = VariableAcceptanceForm()
+    @State private var typeOneGageForm = TypeOneGageFields.Form()
+    @State private var gageLinearityForm = GageLinearityFields.Form()
+    @State private var gageRunChartForm = GageRunChartFields.Form()
+    @State private var attributeGageForm = AttributeGageFields.Form()
+    @State private var attributeAgreementForm = AttributeAgreementFields.Form()
+    @State private var gageLinearityReferenceID: String?
+    @State private var gageTrialID: String?
+    @State private var gagePartID: String?
+    @State private var gageOperatorID: String?
+    @State private var lower = ""
+    @State private var upper = ""
+    @State private var movingSpan = "2"
+    @State private var chartSubgroup = "5"
+    @State private var useSubgroupColumn = false
+    @State private var chartTests: Set<Int> = [1]
+    @State private var limitWidth = "3"
+    @State private var historicalMean = ""
+    @State private var historicalSigma = ""
+    @State private var sampleSizeID: String?
+    @State private var constantSampleSize = false
+    @State private var sampleSize = ""
+    @State private var attributeTests: Set<Int> = [1]
+    @State private var attributeWidth = "3"
+    @State private var historicalRate = ""
+    @State private var historicalSigmaZ = ""
+    @State private var geometricInput: ControlCharts.GeometricInput = .dates
+    @State private var timeInput: ControlCharts.EventTimeInput = .dates
+    @State private var timeDistribution: ControlCharts.EventTimeDistribution = .weibull
+    @State private var geometricTests: Set<Int> = [1, 2]
+    @State private var timeTests: Set<Int> = [1, 2]
+    @State private var eventWidth = "3"
+    @State private var eventProbability = ""
+    @State private var timeShape = ""
+    @State private var timeScale = ""
+    @State private var benneyan = true
+    @State private var regressionTerms: Set<String> = []
+    @State private var categoricalTerms: Set<String> = []
+    @State private var regressionConfidence = "95"
+    @State private var regressionWeightID: String?
+    @State private var poissonFrequencyID: String?
+    @State private var poissonLink = PoissonRegression.Link.log
+    @State private var poissonTerms: [RegressionTerm] = []
+    @State private var logisticGrouped = false
+    @State private var logisticEvent: Cell?
+    @State private var logisticTrialsID: String?
+    @State private var logisticFrequencyID: String?
+    @State private var logisticTerms: [RegressionTerm] = []
+    @State private var logisticLink = BinaryLogistic.Link.logit
+    @State private var linePredictorID: String?
+    @State private var lineEventName = ""
+    @State private var lineShowData = true
+    @State private var lineConfidence = false
+    @State private var glmTerms: [RegressionTerm] = []
+    @State private var linearTerms: [RegressionTerm] = []
+    @State private var linearConstant = true
+    @State private var continuousLineOptions = FittedLine.Options()
+    @State private var continuousLinePredictor: String?
+    @State private var continuousLineTitle = ""
+    @State private var continuousLineVariables = Set<String>()
+    @State private var subsetPredictors = Set<String>()
+    @State private var subsetRequired = Set<String>()
+    @State private var subsetMinimum = ""
+    @State private var subsetMaximum = ""
+    @State private var subsetBest = "2"
+    @State private var subsetConstant = true
+    @State private var subsetExpanded = false
+    @State private var linearSelectionMethod: LinearRegression.Selection.Method?
+    @State private var linearAlphaEnter = ""
+    @State private var linearAlphaRemove = ""
+    @State private var linearBIC = false
+    @State private var linearHierarchy = LinearRegression.Selection.Hierarchy.always
+    @State private var linearCategoricalHierarchy = false
+    @State private var linearAddTogether = false
+    @State private var linearSelectionDetails = false
+    @State private var linearTermRoles: [RegressionTerm: LinearTermRole] = [:]
+    @State private var linearValidationMode = LinearValidationMode.foldsRandom
+    @State private var linearValidationColumn: String?
+    @State private var linearTestLevel: Cell?
+    @State private var linearValidationSize = ""
+    @State private var linearValidationSeed = ""
+    @State private var linearValidationPlot = true
+
+    private enum LinearTermRole: String, CaseIterable {
+        case candidate = "Кандидат", start = "В начальной модели", forced = "Обязательный"
+    }
+
+    private enum LinearValidationMode: String, CaseIterable {
+        case foldsRandom = "Случайные блоки", foldsColumn = "Блоки из столбца"
+        case testRandom = "Случайная тестовая выборка", testColumn = "Тестовая выборка из столбца"
+
+        var usesColumn: Bool { self == .foldsColumn || self == .testColumn }
+    }
+    @State private var mixedTerms: [RegressionTerm] = []
+    @State private var mixedMeans: Set<RegressionTerm> = []
+    @State private var mixedRoles: [String: MixedRole] = [:]
+    @State private var mixedParents: [String: String] = [:]
+    @State private var mixedEstimation: MixedEffectsModel.Estimation = .reml
+    @State private var mixedFixedEffectMethod: MixedEffectsModel.FixedEffectMethod = .kenwardRoger
+    @State private var mixedConfidence = "95"
+    @State private var baseTerm: RegressionTerm?
+    @State private var crossedID: String?
+    @State private var nesting: [RegressionNesting] = []
+    @State private var nestedChildID: String?
+    @State private var nestedParentID: String?
+    @State private var oneWaySeparate = false
+    @State private var oneWayGroupID: String?
+    @State private var pcaColumns: Set<String> = []
+    @State private var pcaMatrix = PrincipalComponents.Matrix.correlation
+    @State private var pcaCount = ""
+    @State private var seriesLags = ""
+    @State private var lagSpecifications: [String: String] = [:]
+    @State private var lagOtherColumns: Set<String> = []
+    @State private var lagDestination = PairwiseDestination.append
+    @State private var lagIncludeSource = false
+    @State private var differenceLag = "1"
+    @State private var differenceOutputID: String?
+    @State private var averageLength = "2"
+    @State private var averageCentered = false
+    @State private var averageShowSmoothed = false
+    @State private var averageHorizon = ""
+    @State private var averageOrigin = ""
+    @State private var averageTimeScale = TimeSeriesAxisFields.Form()
+    @State private var trend = TrendAnalysisFields.Form()
+    @State private var decomposition = SeasonalDecompositionFields.Form()
+    @State private var singleExponential = SingleExponentialFields.Form()
+    @State private var doubleExponential = SingleExponentialFields.Form()
+    @State private var holtWinters = HoltWintersFields.Form()
+    @State private var arima = ARIMAFields.Form()
+    @State private var automaticARIMA = AutomaticARIMAFields.Form()
+    @State private var dickeyFuller = AugmentedDickeyFullerFields.Form()
+    @State private var boxCoxTimeSeries = TimeSeriesBoxCoxFields.Form()
+    @State private var capabilityTarget = ""
+    @State private var capabilityGraphs = true
+    @State private var nonnormalPooled = false
+    @State private var nonnormalColumns: Set<String> = []
+    @State private var nonnormalForm = NonnormalCapabilityFields.Form()
+    @State private var nonnormalSixpackForm = NonnormalCapabilityFields.Form()
+    @State private var nonparametricPooled = false
+    @State private var nonparametricColumns: Set<String> = []
+    @State private var nonparametricTarget = ""
+    @State private var nonparametricTolerance = ""
+    @State private var nonparametricNaming = NonparametricCapability.Naming.sixSigma
+    @State private var nonparametricPercent = false
+    @State private var nonparametricInterval = NonparametricCapability.ConfidenceInterval.none
+    @State private var nonparametricConfidence = ""
+    @State private var nonparametricGraph = true
+    @State private var nonparametricTitle = ""
+    @State private var timeSeriesPlotForm = TimeSeriesPlotFields.Form()
+    @State private var averageDiagnostics: Set<MovingAverage.ResidualPlot> = []
+    @State private var averageResidualColumns: Set<String> = []
+    @State private var seriesTitle = ""
+    @State private var multipleCorrespondenceForm = MultipleCorrespondenceForm()
+    @State private var correspondenceForm = CorrespondenceForm()
+    @State private var itemColumns = Set<String>()
+    @State private var itemStandardized = false
+    @State private var itemSections: ItemAnalysis.Sections = [.standard, .matrixPlot]
+    @State private var discriminantGroupID: String?
+    @State private var discriminantColumns = Set<String>()
+    @State private var discriminantMethod = DiscriminantAnalysis.Method.linear
+    @State private var discriminantPriors = ""
+    @State private var discriminantValidation = false
+    @State private var discriminantDetail = 2
+    @State private var discriminantPredict = false
+    @State private var discriminantInputs: [String: String] = [:]
+    @State private var kMeansColumns: Set<String> = []
+    @State private var kMeansUseInitial = false
+    @State private var kMeansInitialID: String?
+    @State private var kMeansCount = "2"
+    @State private var kMeansStandardized = false
+    @State private var clusterColumns: Set<String> = []
+    @State private var clusterLinkage = HierarchicalClustering.Linkage.single
+    @State private var clusterObservationMetric = HierarchicalClustering.Distance.euclidean
+    @State private var clusterVariableMetric = HierarchicalClustering.Distance.correlation
+    @State private var clusterStandardized = false
+    @State private var clusterFromMatrix = false
+    @State private var clusterMatrixID: Int?
+    @State private var clusterCaseID: String?
+    @State private var clusterCut = ClusterCut.all
+    @State private var clusterCount = "2"
+    @State private var clusterSimilarity = "70"
+    @State private var clusterDisplay = HierarchicalClustering.Display()
+    @State private var clusterTitle = ""
+    @State private var clusterPerPage = ""
+    @State private var factorInput = FactorInput.observations
+    @State private var factorOptions = FactorAnalysis.Options()
+    @State private var factorColumns: Set<String> = []
+    @State private var initialFactorLoadings: Set<String> = []
+    @State private var factorCount = ""
+    @State private var factorGamma = "0,5"
+    @State private var factorIterations = "25"
+    @State private var factorConvergence = "0,005"
+    @State private var factorPriorID: String?
+    @State private var oneWayColumns: Set<String> = []
+    @State private var oneWayMethod: OneWayANOVA.Method = .pooled
+    @State private var pooledComparison: OneWayANOVA.Comparison = .tukey
+    @State private var welchComparison: OneWayANOVA.Comparison = .gamesHowell
+    @State private var oneWayConfidence = "95"
+    @State private var nestedResponses: Set<String> = []
+    @State private var orderedNestedFactors: [String] = []
+    @State private var nestedCandidateID: String?
+    @State private var analysisTask: Task<Void, Never>?
+    @State private var error: String?
+
+    private var numeric: [Column] { sheet.columns.filter { $0.kind == .numeric } }
+    private var usesDateInput: Bool {
+        (method == .g && geometricInput == .dates) || (method == .t && (timeInput == .dates || timeInput == .elapsedTime))
+    }
+    private var inputColumns: [Column] {
+        if method == .seriesLag { return sheet.columns }
+        if method == .timeSeriesPlot { return sheet.columns.filter { $0.kind != .text } }
+        if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
+        if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
+        return numeric
+    }
+    private var otherNumeric: [Column] { numeric.filter { $0.id != firstID } }
+    private var rateLabel: String { method.usesBinomialInputs ? "Историческая доля" : "Историческая частота" }
+    private var labels: [Column] { sheet.columns.filter { $0.kind != .dateSerial && $0.id != firstID } }
+    private var friedmanBlocks: [Column] { labels.filter { $0.id != labelID } }
+    private var useGroups: Bool { method == .independent && grouped }
+    private var predictorColumns: [Column] {
+        if method == .poisson {
+            return sheet.columns.filter { $0.id != firstID && $0.id != poissonFrequencyID && $0.id != regressionWeightID }
+        }
+        let excluded = method.usesBinaryResponse ? (logisticGrouped ? logisticTrialsID : logisticFrequencyID) : nil
+        return sheet.columns.filter { $0.id != firstID && $0.id != excluded }
+    }
+    private var linePredictors: [Column] { predictorColumns.filter { $0.kind == .numeric } }
+    private var regressionPredictors: [Column] { predictorColumns.filter { regressionTerms.contains($0.id) } }
+    private var selectedPredictors: [Column] {
+        if method == .mixedEffects {
+            return sheet.columns.filter { $0.id != firstID && (mixedRoles[$0.id] == .fixed || mixedRoles[$0.id] == .covariate) }
+        }
+        return regressionPredictors
+    }
+    private var selectedFactors: [Column] { regressionPredictors.filter { $0.kind != .numeric || categoricalTerms.contains($0.id) } }
+    private var additionalTerms: [RegressionTerm] {
+        get {
+            if method == .mixedEffects { return mixedTerms }
+            if method == .logistic { return logisticTerms }
+            if method == .poisson { return poissonTerms }
+            if method == .regression { return linearTerms }
+            return glmTerms
+        }
+        nonmutating set {
+            if method == .mixedEffects { mixedTerms = newValue }
+            else if method == .logistic { logisticTerms = newValue }
+            else if method == .poisson { poissonTerms = newValue }
+            else if method == .regression { linearTerms = newValue }
+            else { glmTerms = newValue }
+        }
+    }
+    private var availableParents: [Column] {
+        let current = nesting.first { $0.predictorID == nestedChildID }?.parentIDs ?? []
+        return selectedFactors.filter { $0.id != nestedChildID && !current.contains($0.id) }
+    }
+    private var termColumns: [Column] {
+        guard method == .mixedEffects else { return selectedPredictors }
+        return sheet.columns.filter { $0.id != firstID && mixedRoles[$0.id] != nil && mixedRoles[$0.id] != .excluded }
+    }
+    private var modelTerms: [RegressionTerm] { termColumns.map { RegressionTerm([$0.id]) } + additionalTerms }
+    private var nestedCandidates: [Column] {
+        sheet.columns.filter { !nestedResponses.contains($0.id) && !orderedNestedFactors.contains($0.id) }
+    }
+
+    private var groupValues: [Cell] {
+        guard let label = labels.first(where: { $0.id == labelID }) else { return [] }
+        var seen = Set<Cell>()
+        return label.values.filter { $0 != .missing && seen.insert($0).inserted }
+    }
+
+    private var methodPicker: some View {
+        Picker("Метод", selection: $method) {
+            Section("Статистика") {
+                methodItems(Method.allCases.filter {
+                    !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                        !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
+                        && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
+                        && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
+                        && $0 != .toleranceSampleSize && $0 != .acceptanceSampling && $0 != .demonstrationTestPlan && $0 != .estimationTestPlan
+                        && $0 != .acceleratedTestPlan && $0 != .reliabilityDistributionID && $0 != .intervalDistributionID && $0 != .intervalDistributionOverview && $0 != .reliabilityDistributionOverview && $0 != .reliabilityLifeTest && $0 != .intervalLifeTest && $0 != .warrantyPrediction && $0 != .repairableGrowth && $0 != .parametricGrowth && $0 != .probit && $0 != .lifeRegression && $0 != .acceleratedLife && $0 != .coxRegression
+                        && $0 != .variableAcceptanceSampling && $0 != .acceptanceDecision
+                        && $0 != .distributionIdentification && $0 != .automatedCapability && $0 != .capability && $0 != .betweenWithinCapability && $0 != .betweenWithinSixpack && $0 != .normalSixpack && $0 != .nonparametricCapability && $0 != .nonnormalCapability && $0 != .nonnormalSixpack && $0 != .principalComponents && $0 != .factorAnalysis && $0.clusterMode == nil && $0 != .kMeans && $0 != .discriminant && $0 != .itemAnalysis && $0 != .correspondence && $0 != .multipleCorrespondence && $0.seriesMethod == nil && !$0.isSeriesPreparation
+                })
+            }
+            Section("Многомерный анализ") {
+                methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
+            }
+            Section("Временные ряды") {
+                methodItems([.timeSeriesPlot, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .autocorrelation, .partialAutocorrelation, .crossCorrelation])
+            }
+            Section("Непараметрические тесты") {
+                methodItems(Method.allCases.filter(\.isRankTest))
+            }
+            Section("Преобразования данных") {
+                methodItems(Method.allCases.filter { $0.pairwise != nil })
+                methodItems([.johnson])
+            }
+            Section("Пригодность процесса") {
+                methodItems([.automatedCapability, .distributionIdentification, .capability, .multipleNormalCapability, .normalSixpack, .betweenWithinCapability, .betweenWithinSixpack, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .nonparametricCapability,
+                             .binomialCapability, .poissonCapability])
+            }
+            Section("Инструменты качества") {
+                methodItems([.normalTolerance, .nonnormalTolerance])
+            }
+            Section("Приёмочный контроль") {
+                methodItems([.acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision])
+            }
+            Section("Надёжность") {
+                methodItems([.demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan,
+                             .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .parametricGrowth, .repairableGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression])
+            }
+            Section("Мощность и размер выборки") {
+                methodItems([.toleranceSampleSize])
+            }
+            Section("Планирование экспериментов") {
+                methodItems([.twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign,
+                             .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening])
+            }
+            Section("Измерительные системы") {
+                methodItems([.gageWorksheet, .attributeWorksheet, .typeOneGage, .gageRunChart, .gageLinearity, .gageRR, .nestedGageRR, .expandedGage, .emp, .attributeGage,
+                             .attributeAgreement])
+            }
+            Section("Карты измерений") {
+                methodItems(Method.allCases.filter { $0.isMeasurementChart || $0.timeWeighted != nil || $0.multivariateControlChart != nil })
+            }
+            Section("Карты дефектов") {
+                methodItems(Method.allCases.filter { $0.usesAttributeInputs && $0.capabilityModel == nil })
+            }
+            Section("Карты редких событий") {
+                methodItems(Method.allCases.filter(\.isRareEventChart))
+            }
+        }
+        .labelsHidden()
+        .accessibilityLabel("Метод анализа")
+    }
+
+    @ViewBuilder private var reliabilityDataFields: some View {
+        switch method {
+        case .coxRegression:
+            CoxRegressionFields(sheet: sheet, form: $coxRegressionForm)
+        case .acceleratedLife:
+            LifeRegressionFields(sheet: sheet, form: $acceleratedLifeForm)
+        case .lifeRegression:
+            LifeRegressionFields(sheet: sheet, form: $lifeRegressionForm)
+        case .probit:
+            ProbitFields(sheet: sheet, form: $probitForm)
+        case .parametricGrowth:
+            ParametricGrowthFields(sheet: sheet, form: $parametricGrowthForm)
+        case .repairableGrowth:
+            RepairableGrowthFields(sheet: sheet, form: $repairableGrowthForm)
+        case .warrantyPrediction:
+            WarrantyPredictionFields(sheet: sheet, form: $warrantyPredictionForm)
+        case .intervalLifeTest:
+            IntervalLifeTestFields(sheet: sheet, form: $intervalLifeTestForm)
+        case .reliabilityLifeTest:
+            ReliabilityLifeTestFields(sheet: sheet, form: $reliabilityLifeTestForm)
+        case .reliabilityDistributionOverview:
+            ReliabilityDistributionOverviewFields(sheet: sheet, form: $reliabilityOverviewForm)
+        case .intervalDistributionOverview:
+            IntervalReliabilityOverviewFields(sheet: sheet, form: $intervalOverviewForm)
+        case .intervalDistributionID:
+            IntervalReliabilityFields(sheet: sheet, form: $intervalDistributionForm)
+        default:
+            ReliabilityDistributionIDFields(sheet: sheet, form: $reliabilityDistributionForm)
+        }
+    }
+
+    @ViewBuilder private var factorialFields: some View {
+        switch method {
+        case .twoLevelFactorial:
+            TwoLevelFactorialFields(form: $twoLevelFactorialForm)
+        case .plackettBurman:
+            TwoLevelFactorialFields(form: $plackettBurmanForm)
+        case .generalFactorialDesign:
+            GeneralFactorialDesignFields(form: $generalFactorialForm)
+        case .responseSurfaceDesign:
+            ResponseSurfaceDesignFields(form: $responseSurfaceDesignForm)
+        case .definitiveScreeningDesign:
+            ResponseSurfaceDesignFields(form: $screeningDesignForm)
+        case .factorialAnalysis:
+            FactorialAnalysisFields(sheet: sheet, form: $factorialAnalysisForm)
+        case .binaryFactorialAnalysis:
+            FactorialAnalysisFields(sheet: sheet, form: $binaryFactorialAnalysisForm, binary: true)
+        case .binaryDefinitiveScreening:
+            FactorialAnalysisFields(sheet: sheet, form: $binaryScreeningForm, binary: true)
+        case .responseSurface:
+            ResponseSurfaceFields(sheet: sheet, form: $responseSurfaceForm)
+        case .definitiveScreening:
+            ResponseSurfaceFields(sheet: sheet, form: $screeningForm)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func applyDesignDefaults(for method: Method) {
+        switch method {
+        case .responseSurface: responseSurfaceForm.applyDefaults(sheet)
+        case .definitiveScreening: screeningForm.applyDefaults(sheet)
+        case .factorialAnalysis: factorialAnalysisForm.applyDefaults(in: sheet)
+        case .binaryFactorialAnalysis: binaryFactorialAnalysisForm.applyDefaults(in: sheet)
+        case .binaryDefinitiveScreening: binaryScreeningForm.applyDefaults(in: sheet)
+        default: break
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Анализ")
+                    .font(.system(size: 18, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Label(sheet.name, systemImage: "tablecells")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(17)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    methodPicker
+                    if method == .independent {
+                        Picker("Входные данные", selection: $grouped) {
+                            Text("Два столбца").tag(false)
+                            Text("По группам").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+
+                    if method.isRareEventChart { rareEventInput }
+                    if method.usesBinaryResponse {
+                        logisticResponseFields
+                    } else if usesSummaryChartFields {
+                        summaryChartFields
+                    } else if method == .oneWay {
+                        oneWayFields
+                    } else if method == .fullyNested {
+                        fullyNestedFields
+                    } else if method == .principalComponents {
+                        pcaFields
+                    } else if method == .factorAnalysis {
+                        factorFields
+                    } else if method == .multipleCorrespondence {
+                        MultipleCorrespondenceFields(sheet: sheet, form: $multipleCorrespondenceForm)
+                    } else if method == .correspondence {
+                        CorrespondenceFields(sheet: sheet, form: $correspondenceForm)
+                    } else if method == .itemAnalysis {
+                        itemAnalysisFields
+                    } else if method == .nonparametricCapability {
+                        nonparametricCapabilityFields
+                    } else if method == .attributeGage {
+                        AttributeGageFields(form: $attributeGageForm, columns: sheet.columns)
+                    } else if method == .attributeAgreement {
+                        AttributeAgreementFields(form: $attributeAgreementForm, columns: sheet.columns)
+                    } else if method.isFactorial {
+                        factorialFields
+                    } else if let study = method.worksheetStudy {
+                        GageWorksheetFields(form: study == .measurement ? $gageWorksheetForm : $attributeWorksheetForm,
+                                            study: study, columns: sheet.columns)
+                    } else if method.isGageStudy {
+                        gageStudyFields
+                    } else if method == .automatedCapability {
+                        subgroupFields(input: $automatedCapabilityForm.input, size: $automatedCapabilityForm.size,
+                                       identifier: $automatedCapabilityForm.identifier, columns: $automatedCapabilityForm.columns)
+                        AutomatedCapabilityFields(form: $automatedCapabilityForm)
+                    } else if method == .normalTolerance || method == .nonnormalTolerance {
+                        toleranceFields(nonnormal: method == .nonnormalTolerance)
+                    } else if method == .variableAcceptanceSampling {
+                        variableAcceptanceFields
+                    } else if method == .acceptanceDecision {
+                        acceptanceDecisionFields
+                    } else if method == .acceptanceSampling {
+                        acceptanceSamplingFields
+                    } else if method == .acceleratedTestPlan {
+                        acceleratedTestPlanFields
+                    } else if method == .estimationTestPlan {
+                        estimationTestPlanFields
+                    } else if method == .demonstrationTestPlan {
+                        demonstrationTestPlanFields
+                    } else if method == .toleranceSampleSize {
+                        toleranceSampleSizeFields
+                    } else if [.reliabilityLifeTest, .intervalLifeTest, .reliabilityDistributionOverview, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression,
+                               .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionID].contains(method) {
+                        reliabilityDataFields
+                    } else if method == .distributionIdentification {
+                        subgroupFields(input: $distributionForm.input, size: $distributionForm.size,
+                                       identifier: $distributionForm.identifier, columns: $distributionForm.columns)
+                        DistributionIdentificationFields(form: $distributionForm)
+                    } else if method == .johnson {
+                        Picker("Данные", selection: $johnsonRows) {
+                            Text("Один столбец").tag(false)
+                            Text("Подгруппы по строкам").tag(true)
+                        }
+                        if johnsonRows { selectVariables("Столбцы измерений", in: $johnsonInputs) }
+                        else { columnPicker("Столбец измерений", selection: $firstID, columns: numeric) }
+                        field("Порог p", text: $johnsonCriterion, hint: "0,10")
+                    } else if method.isMultipleCapability {
+                        Picker("Разбить данные", selection: $multipleCapabilityForm.byGroup) {
+                            Text("По столбцам").tag(false)
+                            Text("По группам").tag(true)
+                        }
+                        if multipleCapabilityForm.byGroup {
+                            columnPicker("Измерения", selection: $firstID, columns: numeric)
+                            selectVariables("Метки групп", in: $multipleCapabilityForm.groups,
+                                            candidates: sheet.columns.filter { $0.id != firstID })
+                        } else {
+                            selectVariables("Измерения", in: $multipleCapabilityForm.measurements)
+                        }
+                        MultipleCapabilityFields(form: $multipleCapabilityForm, nonnormal: method == .multipleNonnormalCapability)
+                    } else if method == .capability {
+                        capabilityFields(form: $normalCapabilityForm, betweenWithin: false)
+                    } else if method == .betweenWithinCapability {
+                        capabilityFields(form: $betweenWithinForm, betweenWithin: true)
+                    } else if method == .betweenWithinSixpack {
+                        capabilityFields(form: $sixpackForm, betweenWithin: true, sixpack: true)
+                    } else if method == .normalSixpack {
+                        capabilityFields(form: $normalSixpackForm, betweenWithin: false, sixpack: true)
+                    } else if method == .nonnormalSixpack {
+                        subgroupFields(input: $nonnormalSixpackForm.input, size: $nonnormalSixpackForm.size,
+                                       identifier: $nonnormalSixpackForm.identifier, columns: $nonnormalSixpackForm.columns)
+                        NonnormalCapabilityFields(form: $nonnormalSixpackForm, sixpack: true)
+                    } else if method == .nonnormalCapability {
+                        Picker("Данные", selection: $nonnormalPooled) {
+                            Text("Один столбец").tag(false)
+                            Text("Несколько столбцов").tag(true)
+                        }
+                        if nonnormalPooled { selectVariables("Столбцы измерений", in: $nonnormalColumns) }
+                        else { columnPicker("Столбец измерений", selection: $firstID, columns: numeric) }
+                        NonnormalCapabilityFields(form: $nonnormalForm)
+                    } else if method == .discriminant {
+                        discriminantFields
+                    } else if method.isSeriesPreparation {
+                        seriesPreparationFields
+                    } else if let series = method.seriesMethod {
+                        columnPicker(series == .cross ? "Первый ряд" : "Ряд", selection: $firstID, columns: numeric)
+                        if series == .cross { columnPicker("Второй ряд", selection: $secondID, columns: otherNumeric) }
+                        field("Число лагов", text: $seriesLags, hint: "Авто")
+                        field("Заголовок графика", text: $seriesTitle, hint: "По умолчанию")
+                    } else if method == .kMeans {
+                        kMeansFields
+                    } else if let mode = method.clusterMode {
+                        clusterFields(mode)
+                    } else {
+                        columnPicker(inputLabel, selection: $firstID, columns: inputColumns)
+                    }
+                    if method == .paired || method == .mannWhitney || (method == .independent && !grouped) {
+                        columnPicker("Второй столбец", selection: $secondID, columns: otherNumeric)
+                    }
+                    if method == .kruskalWallis || method == .moodMedian {
+                        columnPicker("Столбец групп", selection: $labelID, columns: labels)
+                    }
+                    if method == .friedman {
+                        columnPicker("Воздействие", selection: $labelID, columns: labels)
+                        columnPicker("Блок", selection: $friedmanBlockID, columns: friedmanBlocks)
+                    }
+                    if method.isOneSampleNonparametric {
+                        oneSampleNonparametricFields
+                    }
+                    if method.pairwise != nil { pairwiseFields }
+                    if useGroups {
+                        columnPicker("Столбец групп", selection: $labelID, columns: labels)
+                        groupPicker("Первая группа", selection: $groupA)
+                        groupPicker("Вторая группа", selection: $groupB)
+                    }
+                    if method == .independent { Toggle("Равные дисперсии", isOn: $equalVariance) }
+                    if method.isTest {
+                        field(method == .one ? "Среднее при H₀" : "Разность при H₀", text: $null, hint: "0")
+                    }
+                    if method.isTest || method == .mannWhitney || (method.isMedianTest && !medianInterval) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Альтернатива").font(.callout)
+                            Picker("Альтернатива", selection: $alternative) {
+                                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                                Text("Меньше (<)").tag(Alternative.less)
+                                Text("Больше (>)").tag(Alternative.greater)
+                            }
+                            .labelsHidden()
+                        }
+                        if !method.isMedianTest {
+                            field("Уровень доверия, %", text: method == .mannWhitney ? $rankConfidence : $confidence, hint: "95")
+                        }
+                    }
+                    if method == .binaryLine { fittedLineFields }
+                    else if method == .continuousLine { continuousLineFields }
+                    else if method == .bestSubsets { bestSubsetsFields }
+                    else if method.usesModelInputs { regressionFields }
+                    if method == .mixedEffects { mixedFields }
+                    if method.isMeasurementChart { chartFields }
+                    if method.usesAttributeInputs { attributeFields }
+                    if method.isRareEventChart { rareEventOptions }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if method.worksheetStudy == nil && !allowsNoInputColumn && inputColumns.isEmpty && !(method.clusterMode != nil && clusterFromMatrix) {
+                        Text(usesDateInput ? "Для расчёта нужен столбец даты или времени." : "Для расчёта нужен числовой столбец.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(17)
+                .disabled(analysisTask != nil)
+            }
+            Divider()
+            Button(action: run) {
+                if analysisTask == nil {
+                    Label(method.createsWorksheet ? "Создать лист" : "Выполнить",
+                          systemImage: method.worksheetStudy == nil ? "play.fill" : "tablecells.badge.plus")
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Label("Отменить расчёт", systemImage: "xmark").frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!method.createsWorksheet && !allowsNoInputColumn && inputColumns.isEmpty && analysisTask == nil && !(method.clusterMode != nil && activeClusterMatrix != nil && clusterFromMatrix))
+            .padding(16)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear {
+            updateColumns()
+            applyDesignDefaults(for: method)
+        }
+        .onDisappear { analysisTask?.cancel() }
+        .onChange(of: sheet.dataRevision) { _, _ in updateColumns() }
+        .onChange(of: firstID) { _, _ in logisticEvent = nil; updateColumns() }
+        .onChange(of: labelID) { _, _ in updateGroups() }
+        .onChange(of: method) { _, value in
+            error = nil
+            updateColumns()
+            applyDesignDefaults(for: value)
+            if value == .fullyNested, nestedResponses.isEmpty,
+               let first = numeric.first(where: { !orderedNestedFactors.contains($0.id) }) {
+                nestedResponses.insert(first.id)
+            }
+        }
+        .onChange(of: nestedResponses) { _, _ in updateNestedCandidate() }
+        .onChange(of: regressionTerms) { _, _ in updateModelTerms() }
+        .onChange(of: categoricalTerms) { _, _ in updateModelTerms() }
+        .onChange(of: mixedRoles) { _, _ in
+            mixedParents = mixedParents.filter { id, parent in
+                mixedRoles[id] == .random && (mixedRoles[parent] == .random || mixedRoles[parent] == .fixed)
+            }
+            if method == .mixedEffects { updateModelTerms() }
+        }
+        .onChange(of: nestedChildID) { _, _ in updateNestingSelection() }
+        .onChange(of: usesDateInput) { _, _ in updateColumns() }
+        .onChange(of: logisticGrouped) { _, _ in updateColumns() }
+        .onChange(of: logisticTrialsID) { _, _ in updateLogisticInputs() }
+        .onChange(of: logisticFrequencyID) { _, _ in updateLogisticInputs() }
+        .onChange(of: poissonFrequencyID) { _, id in
+            if method == .poisson, id != nil, regressionWeightID == id { regressionWeightID = nil }
+            updateModelTerms()
+        }
+        .onChange(of: regressionWeightID) { _, _ in
+            if method == .poisson { updateModelTerms() }
+        }
+    }
+
+    private var inputLabel: String {
+        if method == .pairSlopes { return "Отклик Y" }
+        if method == .pairDifferences { return "Уменьшаемое" }
+        if method == .paired || method == .mannWhitney { return "Первый столбец" }
+        if method.usesModelInputs || method == .continuousLine || method == .bestSubsets || method == .mixedEffects || method.isRankTest { return "Отклик" }
+        if method.usesAttributeInputs { return method.usesBinomialInputs ? "Число дефектных изделий" : "Число дефектов" }
+        if method.isRareEventChart {
+            if !usesDateInput { return method == .g ? "Столбец возможностей" : "Столбец интервалов" }
+            return method == .t && timeInput == .elapsedTime ? "Продолжительность" : "Дата события"
+        }
+        return "Столбец данных"
+    }
+
+    private var pairwiseFields: some View {
+        Group {
+            if method != .pairAverages {
+                columnPicker(method == .pairSlopes ? "Предиктор X" : "Вычитаемое",
+                             selection: $pairSecondID, columns: numeric)
+            }
+            Picker("Сохранить в", selection: $pairDestination) {
+                ForEach(PairwiseDestination.allCases, id: \.self) { destination in
+                    Text(destination.rawValue).tag(destination)
+                }
+            }
+            .accessibilityLabel("Сохранить в")
+            Toggle("Добавить номера исходных строк", isOn: $pairIncludeRows)
+            if pairDestination == .replace {
+                destinationPicker("Столбец результата", selection: $pairOutputID)
+                if pairIncludeRows {
+                    destinationPicker("Столбец для i", selection: $pairRowIID)
+                    destinationPicker("Столбец для j", selection: $pairRowJID)
+                }
+            }
+        }
+    }
+
+    private func destinationPicker(_ title: String, selection: Binding<String?>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout)
+            Picker(title, selection: selection) {
+                Text("Выберите столбец").tag(String?.none)
+                ForEach(sheet.columns) { column in
+                    Text("\(column.id)  \(column.name)").tag(Optional(column.id))
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    @ViewBuilder
+    private var oneSampleNonparametricFields: some View {
+        if !otherNumeric.isEmpty {
+            DisclosureGroup("Дополнительные столбцы") {
+                ForEach(otherNumeric) { column in
+                    Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: $additionalSamples))
+                }
+            }
+        }
+        if method.isMedianTest {
+            Picker("Задача", selection: $medianInterval) {
+                Text("Проверка гипотезы").tag(false)
+                Text("Доверительный интервал").tag(true)
+            }
+            .accessibilityLabel("Задача")
+            if medianInterval {
+                field("Уровень доверия, %", text: $medianConfidence, hint: "95")
+            } else {
+                field("Медиана при H₀", text: $medianNull, hint: "0")
+            }
+        } else {
+            Toggle("Сравнивать со средним", isOn: $runsUseMean)
+            if !runsUseMean {
+                field("Порог сравнения", text: $runsCutoff, hint: "0")
+            }
+        }
+    }
+
+    private func methodItems(_ methods: [Method]) -> some View {
+        ForEach(methods) { item in Text(item.rawValue).tag(item) }
+    }
+
+    private var pcaFields: some View {
+        Group {
+            Picker("Матрица", selection: $pcaMatrix) {
+                ForEach(PrincipalComponents.Matrix.allCases, id: \.self) { matrix in
+                    Text(matrix.title).tag(matrix)
+                }
+            }
+            field("Число компонент", text: $pcaCount, hint: "Все")
+            selectVariables("Переменные", in: $pcaColumns)
+        }
+    }
+
+    private func selectVariables(_ title: String, in selected: Binding<Set<String>>, candidates: [Column]? = nil) -> some View {
+        let columns = candidates ?? numeric
+        let ids = Set(columns.map(\.id))
+        let allSelected = !columns.isEmpty && ids.isSubset(of: selected.wrappedValue)
+        return Group {
+            HStack {
+                Text(title).font(.callout.weight(.medium))
+                Spacer()
+                Button(allSelected ? "Снять выбор" : "Выбрать все") {
+                    selected.wrappedValue = allSelected ? [] : ids
+                }
+                .disabled(columns.isEmpty)
+            }
+            ForEach(columns) { column in
+                Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: selected))
+            }
+        }
+    }
+
+    private var nonparametricCapabilityFields: some View {
+        Group {
+            Picker("Данные", selection: $nonparametricPooled) {
+                Text("Один столбец").tag(false)
+                Text("Несколько столбцов").tag(true)
+            }
+            if nonparametricPooled {
+                selectVariables("Столбцы измерений", in: $nonparametricColumns)
+            } else {
+                columnPicker("Столбец измерений", selection: $firstID, columns: numeric)
+            }
+            field("Нижняя граница (LSL)", text: $lower, hint: "Не задана")
+            field("Верхняя граница (USL)", text: $upper, hint: "Не задана")
+            DisclosureGroup("Параметры") {
+                field("Цель", text: $nonparametricTarget, hint: "Не задана")
+                field("Допуск, σ", text: $nonparametricTolerance, hint: "6")
+                Picker("Индексы", selection: $nonparametricNaming) {
+                    ForEach(NonparametricCapability.Naming.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Единицы", selection: $nonparametricPercent) {
+                    Text("PPM").tag(false)
+                    Text("Проценты").tag(true)
+                }
+                Picker("Доверительный интервал", selection: $nonparametricInterval) {
+                    ForEach(NonparametricCapability.ConfidenceInterval.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if nonparametricInterval != .none {
+                    field("Уровень доверия, %", text: $nonparametricConfidence, hint: "95")
+                }
+                Toggle("Показать гистограмму", isOn: $nonparametricGraph)
+                if nonparametricGraph { field("Заголовок графика", text: $nonparametricTitle, hint: "По умолчанию") }
+            }
+        }
+    }
+
+    private var itemAnalysisFields: some View {
+        Group {
+            selectVariables("Пункты шкалы", in: $itemColumns)
+            Toggle("Стандартизовать пункты", isOn: $itemStandardized)
+            DisclosureGroup("Результаты") {
+                itemOutput("Корреляционная матрица", .correlation)
+                itemOutput("Ковариационная матрица", .covariance)
+                itemOutput("Пункты и сумма", .summary)
+                itemOutput("Альфа Кронбаха", .alpha)
+                itemOutput("Исключение одного пункта", .omitted)
+                itemOutput("Матрица диаграмм с LOWESS", .matrixPlot)
+            }
+        }
+    }
+
+    private func itemOutput(_ title: String, _ section: ItemAnalysis.Sections) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { itemSections.contains(section) },
+            set: { enabled in
+                if enabled { itemSections.insert(section) }
+                else { itemSections.remove(section) }
+            }))
+    }
+
+    private var discriminantPredictors: [Column] {
+        numeric.filter { $0.id != discriminantGroupID && discriminantColumns.contains($0.id) }
+    }
+
+    private var discriminantFields: some View {
+        Group {
+            Picker("Группы", selection: $discriminantGroupID) {
+                Text("Выберите столбец").tag(String?.none)
+                ForEach(sheet.columns) { column in Text("\(column.id)  \(column.name)").tag(Optional(column.id)) }
+            }
+            Text("Предикторы").font(.callout.weight(.medium))
+            ForEach(numeric.filter { $0.id != discriminantGroupID }) { column in
+                Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: $discriminantColumns))
+            }
+            Picker("Дискриминантная функция", selection: $discriminantMethod) {
+                Text("Линейная").tag(DiscriminantAnalysis.Method.linear)
+                Text("Квадратичная").tag(DiscriminantAnalysis.Method.quadratic)
+            }
+            Toggle("Перекрёстная проверка", isOn: $discriminantValidation)
+            field("Априорные веса групп", text: $discriminantPriors, hint: "Равные")
+            if !discriminantPriors.isEmpty {
+                Text("Разделяйте веса пробелами. Для числовых кодов задайте веса по возрастанию кодов, для текста — по порядку появления.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("Детализация", selection: $discriminantDetail) {
+                Text("Матрица классификации").tag(1)
+                Text("Модель и ошибки").tag(2)
+                Text("Средние и ковариации").tag(3)
+                Text("Все наблюдения").tag(4)
+            }
+            Toggle("Классифицировать новые наблюдения", isOn: $discriminantPredict)
+            if discriminantPredict {
+                ForEach(discriminantPredictors) { column in
+                    field(column.name, text: Binding(
+                        get: { discriminantInputs[column.id, default: ""] },
+                        set: { discriminantInputs[column.id] = $0 }), hint: "Число или C1")
+                }
+            }
+        }
+    }
+
+    private var kMeansFields: some View {
+        Group {
+            Picker("Начальное разбиение", selection: $kMeansUseInitial) {
+                Text("Число кластеров").tag(false)
+                Text("Столбец с кодами").tag(true)
+            }
+            .accessibilityLabel("Начальное разбиение K-средних")
+            if kMeansUseInitial {
+                Picker("Коды кластеров", selection: $kMeansInitialID) {
+                    Text("Выберите столбец").tag(String?.none)
+                    ForEach(numeric) { column in Text("\(column.id)  \(column.name)").tag(Optional(column.id)) }
+                }
+                Text("Используйте коды 1, 2, … для начальных кластеров и 0 для строк без назначения.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                field("Число кластеров", text: $kMeansCount, hint: "2")
+                Text("Начальные центры берутся из первых строк листа.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Toggle("Стандартизовать переменные", isOn: $kMeansStandardized)
+            selectVariables("Переменные", in: $kMeansColumns)
+        }
+    }
+
+    private var activeClusterMatrix: Int? {
+        if let clusterMatrixID, sheet.storedMatrixIDs.contains(clusterMatrixID) { return clusterMatrixID }
+        return sheet.storedMatrixIDs.first
+    }
+
+    private func clusterFields(_ mode: HierarchicalClustering.Mode) -> some View {
+        Group {
+            Picker("Вход", selection: $clusterFromMatrix) {
+                Text("Столбцы листа").tag(false)
+                Text("Матрица расстояний").tag(true)
+            }
+            .accessibilityLabel("Источник кластеризации")
+            if clusterFromMatrix {
+                Picker("Матрица", selection: Binding(get: { activeClusterMatrix }, set: { clusterMatrixID = $0 })) {
+                    if sheet.storedMatrixIDs.isEmpty { Text("Нет сохранённых матриц").tag(Int?.none) }
+                    ForEach(sheet.storedMatrixIDs, id: \.self) { id in Text("M\(id)").tag(Optional(id)) }
+                }
+                .disabled(sheet.storedMatrixIDs.isEmpty)
+            } else {
+                Picker("Расстояние", selection: mode == .observations ? $clusterObservationMetric : $clusterVariableMetric) {
+                    ForEach(mode.distances, id: \.self) { metric in Text(metric.rawValue).tag(metric) }
+                }
+                .accessibilityLabel("Мера расстояния")
+                if mode == .observations { Toggle("Стандартизовать переменные", isOn: $clusterStandardized) }
+            }
+            Picker("Объединение", selection: $clusterLinkage) {
+                ForEach(HierarchicalClustering.Linkage.allCases, id: \.self) { link in Text(link.rawValue).tag(link) }
+            }
+            .accessibilityLabel("Метод объединения")
+            Picker("Разбиение", selection: $clusterCut) {
+                ForEach(ClusterCut.allCases, id: \.self) { cut in Text(cut.rawValue).tag(cut) }
+            }
+            .accessibilityLabel("Итоговое разбиение")
+            switch clusterCut {
+            case .all: EmptyView()
+            case .count: field("Число кластеров", text: $clusterCount, hint: "2")
+            case .similarity: field("Уровень сходства, %", text: $clusterSimilarity, hint: "70")
+            }
+            Toggle("Показать дендрограмму", isOn: $clusterDisplay.dendrogram)
+            if clusterDisplay.dendrogram {
+                DisclosureGroup("Настройки дендрограммы") {
+                    Picker("Ось Y", selection: $clusterDisplay.axis) {
+                        ForEach(HierarchicalClustering.Axis.allCases, id: \.self) { axis in Text(axis.rawValue).tag(axis) }
+                    }
+                    field("Заголовок", text: $clusterTitle, hint: "Дендрограмма")
+                    field("Элементов на странице", text: $clusterPerPage, hint: "Все")
+                    if mode == .observations {
+                        Picker("Метки строк", selection: $clusterCaseID) {
+                            Text("Номера строк").tag(String?.none)
+                            ForEach(sheet.columns) { column in Text(column.name).tag(Optional(column.id)) }
+                        }
+                    }
+                }
+            }
+            if !clusterFromMatrix { selectVariables("Переменные", in: $clusterColumns) }
+        }
+    }
+
+    private var factorFields: some View {
+        Group {
+            Picker("Вход", selection: $factorInput) {
+                ForEach(FactorInput.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+            }
+            Picker("Извлечение", selection: $factorOptions.extraction) {
+                ForEach(FactorAnalysis.Extraction.allCases, id: \.self) { method in Text(method.rawValue).tag(method) }
+            }
+            .accessibilityLabel("Извлечение факторов")
+            if factorOptions.extraction == .principalComponents {
+                Picker("Матрица", selection: $factorOptions.matrix) {
+                    ForEach(PrincipalComponents.Matrix.allCases, id: \.self) { matrix in Text(matrix.title).tag(matrix) }
+                }
+            }
+            if factorInput != .loadings {
+                field("Число факторов", text: $factorCount,
+                      hint: factorOptions.extraction == .maximumLikelihood ? "Укажите число" : "Все")
+            }
+            Picker("Вращение", selection: $factorOptions.rotation) {
+                ForEach(FactorAnalysis.Rotation.allCases, id: \.self) { rotation in Text(rotation.rawValue).tag(rotation) }
+            }
+            .accessibilityLabel("Вращение факторов")
+            if factorOptions.rotation == .orthomax { field("Гамма", text: $factorGamma, hint: "0,5") }
+            if factorOptions.extraction == .maximumLikelihood && factorInput != .loadings {
+                DisclosureGroup("Настройки правдоподобия") {
+                    field("Максимум итераций", text: $factorIterations, hint: "25")
+                    field("Критерий сходимости", text: $factorConvergence, hint: "0,005")
+                    Picker("Начальные общности", selection: $factorPriorID) {
+                        Text("Автоматически").tag(String?.none)
+                        ForEach(numeric) { column in Text(column.name).tag(Optional(column.id)) }
+                    }
+                }
+            }
+            if factorInput == .loadings {
+                DisclosureGroup("Наблюдения для оценок") {
+                    selectVariables("Переменные", in: $factorColumns)
+                }
+                selectVariables("Столбцы нагрузок", in: $initialFactorLoadings)
+            } else {
+                selectVariables(factorInput == .matrix ? "Столбцы матрицы" : "Переменные", in: $factorColumns)
+            }
+        }
+    }
+
+    private var oneWayFields: some View {
+        Group {
+            Picker("Формат ANOVA", selection: $oneWaySeparate) {
+                Text("Отклик и группы").tag(false)
+                Text("Раздельные столбцы").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel("Формат ANOVA")
+            if oneWaySeparate {
+                Text("Столбцы групп").font(.callout)
+                ForEach(numeric) { column in
+                    Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: $oneWayColumns))
+                }
+            } else {
+                columnPicker("Отклик", selection: $firstID, columns: numeric)
+                columnPicker("Столбец групп", selection: $oneWayGroupID, columns: sheet.columns.filter { $0.id != firstID })
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Метод проверки").font(.callout)
+                Picker("Метод ANOVA", selection: $oneWayMethod) {
+                    Text("Равные дисперсии").tag(OneWayANOVA.Method.pooled)
+                    Text("Уэлч").tag(OneWayANOVA.Method.welch)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Метод ANOVA")
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Попарные сравнения").font(.callout)
+                Picker("Попарные сравнения", selection: oneWayMethod == .pooled ? $pooledComparison : $welchComparison) {
+                    Text("Без сравнений").tag(OneWayANOVA.Comparison.none)
+                    if oneWayMethod == .pooled {
+                        Text("Тьюки").tag(OneWayANOVA.Comparison.tukey)
+                        Text("Фишер").tag(OneWayANOVA.Comparison.fisher)
+                    } else {
+                        Text("Геймс–Хауэлл").tag(OneWayANOVA.Comparison.gamesHowell)
+                    }
+                }
+                .labelsHidden()
+            }
+            field("Доверие для ANOVA, %", text: $oneWayConfidence, hint: "95")
+        }
+    }
+
+    private var fullyNestedFields: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Отклики").font(.callout)
+            ForEach(numeric.filter { !orderedNestedFactors.contains($0.id) }) { column in
+                Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: $nestedResponses))
+            }
+            Text("Факторы от внешнего к внутреннему").font(.callout.weight(.semibold))
+            ForEach(Array(orderedNestedFactors.enumerated()), id: \.element) { index, id in
+                let name = sheet.columns.first { $0.id == id }?.name ?? id
+                HStack(spacing: 8) {
+                    Text(name)
+                    Spacer()
+                    Button { orderedNestedFactors.swapAt(index, index - 1) } label: { Image(systemName: "chevron.up") }
+                        .disabled(index == 0)
+                        .accessibilityLabel("Выше \(name)")
+                    Button { orderedNestedFactors.swapAt(index, index + 1) } label: { Image(systemName: "chevron.down") }
+                        .disabled(index == orderedNestedFactors.count - 1)
+                        .accessibilityLabel("Ниже \(name)")
+                    Button {
+                        orderedNestedFactors.remove(at: index)
+                        updateNestedCandidate()
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .accessibilityLabel("Удалить фактор \(name)")
+                }
+                .buttonStyle(.borderless)
+            }
+            columnPicker("Следующий фактор", selection: $nestedCandidateID, columns: nestedCandidates)
+            Button("Добавить фактор") {
+                if let factor = nestedCandidates.first(where: { $0.id == nestedCandidateID }) {
+                    orderedNestedFactors.append(factor.id)
+                }
+                updateNestedCandidate()
+            }
+            .disabled(nestedCandidateID == nil || orderedNestedFactors.count >= FullyNestedANOVA.maximumFactors)
+        }
+    }
+
+    private func updateNestedCandidate() {
+        if !nestedCandidates.contains(where: { $0.id == nestedCandidateID }) { nestedCandidateID = nestedCandidates.first?.id }
+    }
+
+    private var logisticResponseFields: some View {
+        Group {
+            Picker("Формат отклика", selection: $logisticGrouped) {
+                Text("Двоичный отклик").tag(false)
+                Text("События / испытания").tag(true)
+            }
+            columnPicker(logisticGrouped ? "Число событий" : "Отклик", selection: $firstID, columns: inputColumns)
+            if logisticGrouped {
+                columnPicker("Число испытаний", selection: $logisticTrialsID, columns: otherNumeric)
+                if method == .binaryLine { field("Название события", text: $lineEventName, hint: "Название столбца") }
+            } else {
+                if let response = inputColumns.first(where: { $0.id == firstID }) {
+                    let levels = BinaryLogistic.levels(in: response)
+                    if !levels.isEmpty {
+                        Picker("Событие", selection: Binding(get: { logisticEvent ?? levels.last }, set: { logisticEvent = $0 })) {
+                            ForEach(levels, id: \.self) { level in Text(level.text).tag(Optional(level)) }
+                        }
+                    }
+                }
+                Picker("Частота строки", selection: $logisticFrequencyID) {
+                    Text("Одно испытание").tag(String?.none)
+                    ForEach(otherNumeric) { column in Text("\(column.id)  \(column.name)").tag(Optional(column.id)) }
+                }
+            }
+            Picker("Функция связи", selection: $logisticLink) {
+                ForEach(BinaryLogistic.Link.allCases, id: \.self) { link in Text(link.rawValue).tag(link) }
+            }
+            .accessibilityLabel("Функция связи")
+        }
+    }
+
+    private var fittedLineFields: some View {
+        Group {
+            columnPicker("Предиктор", selection: $linePredictorID, columns: linePredictors)
+            Toggle("Показать наблюдаемые доли", isOn: $lineShowData)
+            Toggle("Показать доверительные границы", isOn: $lineConfidence)
+            field("Доверие для регрессии, %", text: $regressionConfidence, hint: "95")
+        }
+    }
+
+    private var continuousLineFields: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            columnPicker("Предиктор", selection: $continuousLinePredictor, columns: otherNumeric)
+            Picker("Вид модели", selection: $continuousLineOptions.degree) {
+                ForEach(FittedLine.Degree.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Toggle("Показать доверительную полосу", isOn: $continuousLineOptions.showConfidence)
+            Toggle("Показать предиктивную полосу", isOn: $continuousLineOptions.showPrediction)
+            field("Доверие для регрессии, %", text: $regressionConfidence, hint: "95")
+            DisclosureGroup("Шкалы и подписи") {
+                Toggle("Подгонять по log₁₀ X", isOn: $continuousLineOptions.logX)
+                if continuousLineOptions.logX { Toggle("Логарифмическая ось X", isOn: $continuousLineOptions.logXScale) }
+                Toggle("Подгонять по log₁₀ Y", isOn: $continuousLineOptions.logY)
+                if continuousLineOptions.logY { Toggle("Логарифмическая ось Y", isOn: $continuousLineOptions.logYScale) }
+                field("Заголовок графика", text: $continuousLineTitle, hint: "По умолчанию")
+            }
+            DisclosureGroup("Остатки") {
+                Picker("Тип остатков", selection: $continuousLineOptions.residual) {
+                    ForEach(FittedLine.Residual.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Toggle("Четыре графика", isOn: $continuousLineOptions.fourPack)
+                if !continuousLineOptions.fourPack {
+                    ForEach(FittedLine.Diagnostic.allCases, id: \.self) { diagnostic in
+                        Toggle(diagnostic.title, isOn: Binding(get: {
+                            continuousLineOptions.diagnostics.contains(diagnostic)
+                        }, set: { visible in
+                            if visible { continuousLineOptions.diagnostics.insert(diagnostic) }
+                            else { continuousLineOptions.diagnostics.remove(diagnostic) }
+                        }))
+                    }
+                }
+                DisclosureGroup("Остатки по столбцам") {
+                    ForEach(otherNumeric) { column in
+                        Toggle(column.name, isOn: selection(column.id, in: $continuousLineVariables))
+                    }
+                }
+            }
+        }
+    }
+
+    private var bestSubsetsFields: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Предикторы").font(.callout)
+            ForEach(sheet.columns.filter { $0.kind != .text && $0.id != firstID }) { column in
+                Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: $subsetPredictors))
+                if subsetPredictors.contains(column.id) {
+                    Toggle("Включать во все модели", isOn: selection(column.id, in: $subsetRequired))
+                        .accessibilityLabel("Включать \(column.name) во все модели")
+                        .padding(.leading, 20)
+                }
+            }
+            field("Минимум свободных предикторов", text: $subsetMinimum, hint: "По умолчанию")
+            field("Максимум свободных предикторов", text: $subsetMaximum, hint: "Все")
+            field("Моделей каждого размера", text: $subsetBest, hint: "2")
+            Toggle("Включить константу", isOn: $subsetConstant)
+            Toggle("Расширенная таблица", isOn: $subsetExpanded)
+        }
+    }
+
+    private var regressionFields: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if method == .poisson {
+                Picker("Функция связи", selection: $poissonLink) {
+                    ForEach(PoissonRegression.Link.allCases, id: \.self) { link in Text(link.rawValue).tag(link) }
+                }
+                .accessibilityLabel("Функция связи")
+                Picker("Частота строки", selection: $poissonFrequencyID) {
+                    Text("Без частот").tag(String?.none)
+                    ForEach(otherNumeric) { column in Text("\(column.id)  \(column.name)").tag(Optional(column.id)) }
+                }
+            }
+            Text(method == .glm ? "Факторы и ковариаты" : "Предикторы").font(.callout)
+            ForEach(predictorColumns) { column in
+                Toggle("\(column.id)  \(column.name)", isOn: selection(column.id, in: $regressionTerms))
+                if regressionTerms.contains(column.id), column.kind == .numeric {
+                    Toggle(method == .glm ? "Фактор" : "Категориальный", isOn: selection(column.id, in: $categoricalTerms))
+                        .accessibilityLabel(method == .glm ? "Фактор \(column.name)" : "Категориальный предиктор \(column.name)")
+                        .padding(.leading, 20)
+                }
+            }
+            if method == .glm, selectedFactors.count > 1 { nestingFields }
+            if (method == .regression || method == .glm || method == .logistic || method == .poisson),
+               !selectedPredictors.isEmpty { termBuilder }
+            if method == .regression {
+                Toggle("Включить константу", isOn: $linearConstant)
+                linearSelectionFields
+            }
+            if method != .logistic, !numeric.isEmpty {
+                Text("Веса наблюдений").font(.callout)
+                Picker("Веса наблюдений", selection: $regressionWeightID) {
+                    Text("Без весов").tag(String?.none)
+                    ForEach(method == .poisson ? otherNumeric.filter { $0.id != poissonFrequencyID } : numeric) { column in
+                        Text("\(column.id)  \(column.name)").tag(Optional(column.id))
+                    }
+                }
+                .labelsHidden()
+            }
+            field(method == .glm ? "Доверие для модели, %" : "Доверие для регрессии, %", text: $regressionConfidence, hint: "95")
+        }
+    }
+
+    private var linearSelectionFields: some View {
+        DisclosureGroup("Отбор членов модели") {
+            VStack(alignment: .leading, spacing: 9) {
+                Picker("Метод отбора", selection: $linearSelectionMethod) {
+                    Text("Все члены модели").tag(LinearRegression.Selection.Method?.none)
+                    ForEach(LinearRegression.Selection.Method.allCases, id: \.self) { method in
+                        Text(method.title).tag(Optional(method))
+                    }
+                }
+                .onChange(of: linearSelectionMethod) { _, method in
+                    if (method == .information || method == .validation), linearHierarchy == .atEnd {
+                        linearHierarchy = .always
+                    }
+                }
+                if let method = linearSelectionMethod {
+                    if method == .forward || method == .stepwise {
+                        field("α для включения", text: $linearAlphaEnter, hint: method == .forward ? "0,25" : "0,15")
+                    }
+                    if method == .backward || method == .stepwise {
+                        field("α для исключения", text: $linearAlphaRemove, hint: method == .backward ? "0,10" : "0,15")
+                    }
+                    if method == .information {
+                        Picker("Информационный критерий", selection: $linearBIC) {
+                            Text("AICc").tag(false)
+                            Text("BIC").tag(true)
+                        }
+                    }
+                    if method == .validation { linearValidationFields }
+                    if !linearTerms.isEmpty {
+                        Picker("Иерархия", selection: $linearHierarchy) {
+                            Text("На каждом шаге").tag(LinearRegression.Selection.Hierarchy.always)
+                            if method != .information, method != .validation {
+                                Text("Только в итоговой модели").tag(LinearRegression.Selection.Hierarchy.atEnd)
+                            }
+                            Text("Без ограничений").tag(LinearRegression.Selection.Hierarchy.none)
+                        }
+                        if linearHierarchy != .none {
+                            Toggle("Только для членов с категориальными предикторами", isOn: $linearCategoricalHierarchy)
+                        }
+                        if linearHierarchy == .always, method != .backward {
+                            Toggle("Добавлять члены вместе с членами меньшего порядка", isOn: $linearAddTogether)
+                        }
+                    }
+                    Toggle("Показать коэффициенты и p-значения по шагам", isOn: $linearSelectionDetails)
+                    DisclosureGroup("Начальные и обязательные члены") {
+                        ForEach(modelTerms, id: \.self) { term in
+                            Picker(termName(term), selection: Binding(get: {
+                                let role = linearTermRoles[term] ?? .candidate
+                                return role == .start && method != .stepwise ? .candidate : role
+                            }, set: { linearTermRoles[term] = $0 })) {
+                                ForEach(LinearTermRole.allCases.filter { $0 != .start || method == .stepwise }, id: \.self) {
+                                    Text($0.rawValue).tag($0)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 5)
+        }
+    }
+
+    private var linearValidationFields: some View {
+        Group {
+            Picker("Выборка для проверки", selection: $linearValidationMode) {
+                ForEach(LinearValidationMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }
+            .onChange(of: linearValidationMode) { _, _ in linearValidationSize = "" }
+            if linearValidationMode.usesColumn {
+                columnPicker("Столбец разделения", selection: $linearValidationColumn, columns: sheet.columns)
+                    .onChange(of: linearValidationColumn) { _, _ in linearTestLevel = nil }
+                if linearValidationMode == .testColumn,
+                   let column = sheet.columns.first(where: { $0.id == linearValidationColumn }) {
+                    let levels = Set(column.values.filter { $0 != .missing })
+                    Picker("Значение для тестовой выборки", selection: $linearTestLevel) {
+                        Text("Выберите значение").tag(Cell?.none)
+                        if levels.count == 2 {
+                            ForEach(levels.sorted { $0.text < $1.text }, id: \.self) { value in
+                                Text(value.text).tag(Optional(value))
+                            }
+                        }
+                    }
+                    if levels.count != 2 { Text("Выберите столбец с двумя значениями.").font(.caption) }
+                }
+            } else {
+                if linearValidationMode == .testRandom {
+                    field("Доля тестовой выборки, %", text: $linearValidationSize, hint: "30")
+                } else {
+                    field("Число блоков", text: $linearValidationSize, hint: "10")
+                }
+                field("База генератора", text: $linearValidationSeed, hint: "Случайная")
+            }
+            Toggle("Показать график R² по шагам", isOn: $linearValidationPlot)
+        }
+    }
+
+    private func linearValidation() throws -> LinearRegression.Validation {
+        if linearValidationMode.usesColumn {
+            guard let source = sheet.columns.first(where: { $0.id == linearValidationColumn }) else {
+                throw SigmaError.invalid("Выберите столбец разделения.")
+            }
+            if linearValidationMode == .foldsColumn { return .foldsColumn(source) }
+            guard let linearTestLevel else { throw SigmaError.invalid("Выберите значение для тестовой выборки.") }
+            return .testColumn(source, testLevel: linearTestLevel)
+        }
+        let seed: Int?
+        if linearValidationSeed.trimmingCharacters(in: .whitespaces).isEmpty {
+            seed = nil
+        } else {
+            guard let base = Int(exactly: try number(linearValidationSeed, name: "База генератора")) else {
+                throw SigmaError.invalid("База генератора должна быть целым числом.")
+            }
+            seed = base
+        }
+        let usesTest = linearValidationMode == .testRandom
+        let size = linearValidationSize.trimmingCharacters(in: .whitespaces).isEmpty ? (usesTest ? 30.0 : 10.0)
+            : try number(linearValidationSize, name: usesTest ? "Доля тестовой выборки" : "Число блоков")
+        if usesTest { return .testRandom(fraction: size / 100, seed: seed) }
+        guard let count = Int(exactly: size), count >= 2 else { throw SigmaError.invalid("Укажите хотя бы два блока.") }
+        return .foldsRandom(count: count, seed: seed)
+    }
+
+    private var mixedFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(sheet.columns.filter { $0.id != firstID }) { column in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("\(column.id)  \(column.name)").font(.callout)
+                    Picker("Роль \(column.name)", selection: Binding(get: { mixedRoles[column.id] ?? .excluded }, set: {
+                        mixedRoles[column.id] = $0 == .excluded ? nil : $0
+                    })) {
+                        Text(MixedRole.excluded.rawValue).tag(MixedRole.excluded)
+                        Text(MixedRole.fixed.rawValue).tag(MixedRole.fixed)
+                        if column.kind == .numeric { Text(MixedRole.covariate.rawValue).tag(MixedRole.covariate) }
+                        Text(MixedRole.random.rawValue).tag(MixedRole.random)
+                    }
+                    .labelsHidden()
+                    if mixedRoles[column.id] == .random {
+                        let parents = sheet.columns.filter { parent in
+                            parent.id != column.id && parent.id != firstID && (mixedRoles[parent.id] == .fixed || mixedRoles[parent.id] == .random)
+                        }
+                        if !parents.isEmpty {
+                            Picker("Вложение \(column.name)", selection: Binding(get: { mixedParents[column.id] }, set: { mixedParents[column.id] = $0 })) {
+                                Text("Без вложения").tag(String?.none)
+                                ForEach(parents) { parent in Text("Вложить в \(parent.name)").tag(Optional(parent.id)) }
+                            }
+                            .labelsHidden()
+                        }
+                    }
+                }
+            }
+            if !termColumns.isEmpty { termBuilder }
+            if !modelTerms.isEmpty {
+                DisclosureGroup("Скорректированные средние") {
+                    ForEach(modelTerms, id: \.self) { term in
+                        Toggle(termName(term), isOn: Binding(get: { mixedMeans.contains(term) }, set: { selected in
+                            if selected { mixedMeans.insert(term) } else { mixedMeans.remove(term) }
+                        }))
+                    }
+                }
+            }
+            Picker("Метод оценки", selection: $mixedEstimation) {
+                ForEach(MixedEffectsModel.Estimation.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+            }
+            .pickerStyle(.segmented)
+            Picker("Тест фиксированных эффектов", selection: $mixedFixedEffectMethod) {
+                ForEach(MixedEffectsModel.FixedEffectMethod.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+            }
+            field("Доверие для модели, %", text: $mixedConfidence, hint: "95")
+        }
+    }
+
+    private var nestingFields: some View {
+        DisclosureGroup("Вложенные факторы") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(nesting, id: \.predictorID) { item in
+                    let name = termName(RegressionTerm([item.predictorID]))
+                    HStack {
+                        Text(name).font(.callout)
+                        Spacer()
+                        Button {
+                            nesting.removeAll { $0.predictorID == item.predictorID }
+                            updateNestingSelection()
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Удалить вложение \(name)")
+                    }
+                }
+                columnPicker("Вложенный фактор", selection: $nestedChildID, columns: selectedFactors)
+                columnPicker("Родительский фактор", selection: $nestedParentID, columns: availableParents)
+                Button("Добавить вложение", action: addNesting)
+                    .disabled(nestedParentID == nil || nestedChildID == nil)
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func addNesting() {
+        guard let child = nestedChildID, let parent = nestedParentID, availableParents.contains(where: { $0.id == parent }) else { return }
+        if let index = nesting.firstIndex(where: { $0.predictorID == child }) {
+            nesting[index] = RegressionNesting(child, within: nesting[index].parentIDs + [parent])
+        } else {
+            nesting.append(RegressionNesting(child, within: [parent]))
+        }
+        updateNestingSelection()
+    }
+
+    private func updateNestingSelection() {
+        let factors = selectedFactors.map(\.id)
+        nesting = nesting.compactMap { item in
+            let parents = item.parentIDs.filter { factors.contains($0) }
+            guard factors.contains(item.predictorID), !parents.isEmpty else { return nil }
+            return RegressionNesting(item.predictorID, within: parents)
+        }
+        if !factors.contains(where: { $0 == nestedChildID }) { nestedChildID = factors.dropFirst().first }
+        if !availableParents.contains(where: { $0.id == nestedParentID }) { nestedParentID = availableParents.first?.id }
+    }
+
+    private var termBuilder: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Взаимодействия и степени").font(.callout.weight(.semibold))
+            ForEach(additionalTerms, id: \.self) { term in
+                HStack {
+                    Text(termName(term)).font(.callout)
+                    Spacer()
+                    Button {
+                        removeModelTerm(term)
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Удалить \(termName(term))")
+                }
+            }
+            Text("Базовый член").font(.callout)
+            Picker("Базовый член", selection: $baseTerm) {
+                ForEach(modelTerms, id: \.self) { term in Text(termName(term)).tag(Optional(term)) }
+            }
+            .labelsHidden()
+            columnPicker("Умножить на", selection: $crossedID, columns: termColumns)
+            Button("Добавить член") {
+                if let proposedTerm { additionalTerms.append(proposedTerm) }
+            }
+            .disabled(proposedTerm == nil)
+        }
+    }
+
+    private var proposedTerm: RegressionTerm? {
+        guard let baseTerm, let crossedID, modelTerms.contains(baseTerm) else { return nil }
+        let inputs = baseTerm.predictorIDs + [crossedID]
+        let sorted = termColumns.flatMap { column in inputs.filter { $0 == column.id } }
+        let term = RegressionTerm(sorted)
+        guard sorted.count == inputs.count, isValidModelTerm(term), !additionalTerms.contains(term) else { return nil }
+        return term
+    }
+
+    private func termName(_ term: RegressionTerm) -> String {
+        term.predictorIDs.compactMap { id -> String? in
+            guard let name = sheet.columns.first(where: { $0.id == id })?.name else { return nil }
+            let parents = method == .glm ? nesting.first(where: { $0.predictorID == id })?.parentIDs ?? [] : []
+            let labels = sheet.columns.filter { parents.contains($0.id) }.map(\.name)
+            return labels.isEmpty ? name : "\(name) (\(labels.joined(separator: ", ")))"
+        }.joined(separator: " × ")
+    }
+
+    private func isValidModelTerm(_ term: RegressionTerm) -> Bool {
+        term.predictorIDs.allSatisfy { id in
+            guard let column = termColumns.first(where: { $0.id == id }) else { return false }
+            let covariate = method == .mixedEffects ? mixedRoles[id] == .covariate
+                : column.kind == .numeric && !categoricalTerms.contains(id)
+            return covariate || term.predictorIDs.filter { $0 == id }.count == 1
+        }
+    }
+
+    private func removeModelTerm(_ term: RegressionTerm) {
+        let multiplicities = Dictionary(grouping: term.predictorIDs, by: { $0 }).mapValues(\.count)
+        additionalTerms.removeAll { candidate in
+            multiplicities.allSatisfy { id, count in candidate.predictorIDs.filter { $0 == id }.count >= count }
+        }
+        updateModelTerms()
+    }
+
+    private func updateModelTerms() {
+        guard method != .binaryLine else { return }
+        updateNestingSelection()
+        additionalTerms = additionalTerms.filter(isValidModelTerm)
+        if !modelTerms.contains(where: { $0 == baseTerm }) { baseTerm = modelTerms.first }
+        if !termColumns.contains(where: { $0.id == crossedID }) { crossedID = termColumns.first?.id }
+    }
+
+    private func selection(_ id: String, in selection: Binding<Set<String>>) -> Binding<Bool> {
+        Binding(get: { selection.wrappedValue.contains(id) }, set: { selected in
+            if selected { selection.wrappedValue.insert(id) } else { selection.wrappedValue.remove(id) }
+        })
+    }
+
+    private var rareEventInput: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Формат данных").font(.callout)
+            if method == .g {
+                Picker("Формат данных", selection: $geometricInput) {
+                    Text("Даты событий").tag(ControlCharts.GeometricInput.dates)
+                    Text("Возможности между событиями").tag(ControlCharts.GeometricInput.between)
+                    Text("Возможности до события включительно").tag(ControlCharts.GeometricInput.until)
+                }
+                .labelsHidden()
+            } else {
+                Picker("Формат данных", selection: $timeInput) {
+                    Text("Дата и время событий").tag(ControlCharts.EventTimeInput.dates)
+                    Text("Продолжительность (ч:мин:с)").tag(ControlCharts.EventTimeInput.elapsedTime)
+                    Text("Интервалы в днях").tag(ControlCharts.EventTimeInput.days)
+                    Text("Интервалы в часах").tag(ControlCharts.EventTimeInput.hours)
+                }
+                .labelsHidden()
+            }
+        }
+    }
+
+    private var rareEventOptions: some View {
+        Group {
+            if method == .t {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Распределение").font(.callout)
+                    Picker("Распределение", selection: $timeDistribution) {
+                        Text("Вейбулла").tag(ControlCharts.EventTimeDistribution.weibull)
+                        Text("Экспоненциальное").tag(ControlCharts.EventTimeDistribution.exponential)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+            }
+            DisclosureGroup("Границы и сигналы") {
+                VStack(alignment: .leading, spacing: 9) {
+                    field("Ширина границ, σ", text: $eventWidth, hint: "3")
+                    if method == .g {
+                        field("Историческая вероятность", text: $eventProbability, hint: "По данным")
+                        Toggle("Тест Benneyan", isOn: $benneyan)
+                        ruleToggles(1...4, selection: $geometricTests)
+                    } else {
+                        if timeDistribution == .weibull {
+                            field("Историческая форма", text: $timeShape, hint: "По данным")
+                        }
+                        field("Исторический масштаб", text: $timeScale, hint: "По данным")
+                        ruleToggles(1...8, selection: $timeTests)
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
+    private var attributeFields: some View {
+        Group {
+            if method != .c {
+                Picker("Размер выборки", selection: $constantSampleSize) {
+                    Text("Из столбца").tag(false)
+                    Text("Постоянный").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Источник размера выборки")
+                if constantSampleSize {
+                    field("Размер каждой выборки", text: $sampleSize, hint: "Введите размер")
+                } else {
+                    columnPicker("Столбец размеров выборки", selection: $sampleSizeID, columns: otherNumeric)
+                }
+            }
+            if method.diagnosticModel == nil {
+                if let model = method.capabilityModel {
+                    field("Цель · \(model.rateLabel)", text: $capabilityTarget, hint: "0")
+                    Toggle("Показать диагностические графики", isOn: $capabilityGraphs)
+                }
+                DisclosureGroup("Границы и сигналы") {
+                    VStack(alignment: .leading, spacing: 9) {
+                        if method.capabilityModel == nil { field("Ширина границ, σ", text: $attributeWidth, hint: "3") }
+                        field(rateLabel, text: $historicalRate, hint: method.usesBinomialInputs ? "От 0 до 1 или по данным" : "По данным")
+                        if method.usesSigmaZ {
+                            field("Историческое σZ", text: $historicalSigmaZ, hint: "По данным")
+                        }
+                        ruleToggles(1...4, selection: $attributeTests)
+                    }
+                    .padding(.top, 8)
+                }
+            }
+        }
+    }
+
+    private var chartFields: some View {
+        Group {
+            if method.isSubgroupChart {
+                Toggle("Подгруппы из столбца", isOn: $useSubgroupColumn)
+                if useSubgroupColumn {
+                    columnPicker("Идентификатор подгруппы", selection: $labelID, columns: labels)
+                } else {
+                    field("Строк в подгруппе", text: $chartSubgroup, hint: "5")
+                }
+            } else {
+                field("Длина скользящего окна", text: $movingSpan, hint: "2")
+            }
+            DisclosureGroup("Границы и сигналы") {
+                VStack(alignment: .leading, spacing: 9) {
+                    field("Ширина границ, σ", text: $limitWidth, hint: "3")
+                    field("Историческое среднее", text: $historicalMean, hint: "По данным")
+                    field("Историческое σ", text: $historicalSigma, hint: "По данным")
+                    ruleToggles(1...8, selection: $chartTests)
+                    Text("Правила 5–8 применяются к I и X̄.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
+    private func ruleToggles(_ rules: ClosedRange<Int>, selection: Binding<Set<Int>>) -> some View {
+        ForEach(rules, id: \.self) { rule in
+            Toggle("\(rule). \(chartRuleNames[rule - 1])", isOn: Binding(
+                get: { selection.wrappedValue.contains(rule) },
+                set: { enabled in
+                    if enabled { selection.wrappedValue.insert(rule) } else { selection.wrappedValue.remove(rule) }
+                }))
+        }
+    }
+
+    private let chartRuleNames = [
+        "Точка за границей", "9 точек по одну сторону", "6 точек подряд растут или падают",
+        "14 точек с чередованием подъёмов и спадов", "2 из 3 дальше 2σ по одну сторону",
+        "4 из 5 дальше 1σ по одну сторону", "15 точек внутри ±1σ", "8 точек за пределами ±1σ"
+    ]
+
+    @ViewBuilder private var gageStudyFields: some View {
+        columnPicker("Измерения", selection: $firstID, columns: numeric)
+        switch method {
+        case .typeOneGage:
+            TypeOneGageFields(form: $typeOneGageForm, columns: numeric)
+        case .gageLinearity:
+            columnPicker("Эталоны", selection: $gageLinearityReferenceID,
+                         columns: numeric.filter { $0.id != firstID }, emptyLabel: "Выберите столбец")
+            columnPicker("Детали", selection: $gagePartID, columns: sheet.columns.filter {
+                $0.id != firstID && $0.id != gageLinearityReferenceID && $0.kind != .dateSerial
+            }, emptyLabel: "Выберите столбец")
+            GageLinearityFields(form: $gageLinearityForm)
+        case .gageRunChart:
+            let factors = sheet.columns.filter { $0.id != firstID && $0.kind != .dateSerial }
+            columnPicker("Детали", selection: $gagePartID, columns: factors, emptyLabel: "Выберите столбец")
+            columnPicker("Операторы", selection: $gageOperatorID, columns: factors.filter { $0.id != gagePartID },
+                         emptyLabel: "Выберите столбец")
+            columnPicker("Номера повторов", selection: $gageTrialID, columns: numeric.filter {
+                $0.id != firstID && $0.id != gagePartID && $0.id != gageOperatorID
+            }, emptyLabel: "По порядку строк")
+            GageRunChartFields(form: $gageRunChartForm)
+        case .expandedGage:
+            let factors = sheet.columns.filter { $0.id != firstID && $0.kind != .dateSerial }
+            columnPicker("Детали", selection: $gagePartID, columns: factors, emptyLabel: "Выберите столбец")
+            columnPicker("Операторы", selection: $gageOperatorID, columns: factors.filter { $0.id != gagePartID },
+                         emptyLabel: "Без операторов")
+            ExpandedGageFields(form: $expandedGageForm, factors: factors, numeric: numeric, partID: gagePartID)
+        case .emp:
+            let factors = sheet.columns.filter { $0.id != firstID && $0.kind != .dateSerial }
+            columnPicker("Детали", selection: $gagePartID, columns: factors, emptyLabel: "Выберите столбец")
+            columnPicker("Операторы", selection: $gageOperatorID, columns: factors.filter { $0.id != gagePartID },
+                         emptyLabel: empForm.options.method == .ranges ? "Выберите столбец" : "Без операторов")
+            EMPFields(form: $empForm, hasOperators: gageOperatorID != nil)
+        default:
+            columnPicker("Детали", selection: $gagePartID, columns: sheet.columns.filter { $0.id != firstID },
+                         emptyLabel: "Выберите столбец")
+            columnPicker("Операторы", selection: $gageOperatorID,
+                         columns: sheet.columns.filter { $0.id != firstID && $0.id != gagePartID },
+                         emptyLabel: method == .nestedGageRR ? "Выберите столбец" : "Без операторов")
+            GageRRFields(form: $gageRRForm, nested: method == .nestedGageRR, columns: numeric)
+        }
+    }
+
+    private func columnPicker(_ title: String, selection: Binding<String?>, columns: [Column], emptyLabel: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout)
+            Picker(title, selection: selection) {
+                if let emptyLabel { Text(emptyLabel).tag(String?.none) }
+                else if columns.isEmpty { Text("Нет подходящих столбцов").tag(String?.none) }
+                ForEach(columns) { column in Text("\(column.id)  \(column.name)").tag(Optional(column.id)) }
+            }
+            .labelsHidden()
+        }
+    }
+
+    private func groupPicker(_ title: String, selection: Binding<Cell?>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout)
+            Picker(title, selection: selection) {
+                if groupValues.isEmpty { Text("Нет групп").tag(Cell?.none) }
+                ForEach(groupValues, id: \.self) { group in
+                    Text(group.text.isEmpty ? "Пустая строка" : group.text).tag(Optional(group))
+                }
+            }
+            .labelsHidden()
+        }
+    }
+
+    private func field(_ title: String, text: Binding<String>, hint: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout)
+            AnalysisTextField(title: title, hint: hint, text: text)
+                .frame(height: 24)
+        }
+    }
+
+    private func updateColumns() {
+        if !inputColumns.contains(where: { $0.id == firstID }) { firstID = inputColumns.first?.id }
+        if !numeric.contains(where: { $0.id == pairSecondID }) {
+            pairSecondID = otherNumeric.first?.id ?? numeric.first?.id
+        }
+        if !sheet.columns.contains(where: { $0.id == differenceOutputID }) { differenceOutputID = nil }
+        if !sheet.columns.contains(where: { $0.id == pairOutputID }) { pairOutputID = nil }
+        if !sheet.columns.contains(where: { $0.id == pairRowIID }) { pairRowIID = nil }
+        if !sheet.columns.contains(where: { $0.id == pairRowJID }) { pairRowJID = nil }
+        if let firstID, method != .binaryLine { regressionTerms.remove(firstID) }
+        mixedRoles = mixedRoles.filter { id, role in
+            sheet.columns.contains { $0.id == id && $0.id != firstID && (role != .covariate || $0.kind == .numeric) }
+        }
+        regressionTerms.formIntersection(sheet.columns.map(\.id))
+        if !numeric.contains(where: { $0.id == regressionWeightID }) { regressionWeightID = nil }
+        if !otherNumeric.contains(where: { $0.id == poissonFrequencyID }) { poissonFrequencyID = nil }
+        if method == .poisson, regressionWeightID == firstID || regressionWeightID == poissonFrequencyID { regressionWeightID = nil }
+        if !otherNumeric.contains(where: { $0.id == logisticTrialsID }) { logisticTrialsID = otherNumeric.first?.id }
+        if !otherNumeric.contains(where: { $0.id == logisticFrequencyID }) { logisticFrequencyID = nil }
+        updateLogisticInputs()
+        pcaColumns.formIntersection(numeric.map(\.id))
+        factorColumns.formIntersection(numeric.map(\.id))
+        clusterColumns.formIntersection(numeric.map(\.id))
+        itemColumns.formIntersection(numeric.map(\.id))
+        nonparametricColumns.formIntersection(numeric.map(\.id))
+        nonnormalColumns.formIntersection(numeric.map(\.id))
+        nonnormalSixpackForm.columns.formIntersection(numeric.map(\.id))
+        distributionForm.columns.formIntersection(numeric.map(\.id))
+        reliabilityDistributionForm.selected.formIntersection(numeric.map(\.id))
+        intervalDistributionForm.warrantyColumns.formIntersection(numeric.map(\.id))
+        intervalOverviewForm.input.warrantyColumns.formIntersection(numeric.map(\.id))
+        reliabilityOverviewForm.input.selected.formIntersection(numeric.map(\.id))
+        reliabilityLifeTestForm.overview.input.selected.formIntersection(numeric.map(\.id))
+        intervalLifeTestForm.overview.input.warrantyColumns.formIntersection(numeric.map(\.id))
+        let warrantyColumns = [\WarrantyPredictionFields.Form.start, \.end, \.frequency, \.estimates, \.production]
+        for key in warrantyColumns where !numeric.contains(where: { $0.id == warrantyPredictionForm[keyPath: key] }) {
+            warrantyPredictionForm[keyPath: key] = nil
+        }
+        automatedCapabilityForm.columns.formIntersection(numeric.map(\.id))
+        normalCapabilityForm.columns.formIntersection(numeric.map(\.id))
+        betweenWithinForm.columns.formIntersection(numeric.map(\.id))
+        sixpackForm.columns.formIntersection(numeric.map(\.id))
+        normalSixpackForm.columns.formIntersection(numeric.map(\.id))
+        johnsonInputs.formIntersection(numeric.map(\.id))
+        if normalCapabilityForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == normalCapabilityForm.identifier }) {
+            normalCapabilityForm.identifier = sheet.columns.first { ($0.kind == .numeric || $0.kind == .text) && $0.id != firstID }?.id
+        }
+        if betweenWithinForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == betweenWithinForm.identifier }) {
+            betweenWithinForm.identifier = normalCapabilityForm.identifier
+        }
+        if sixpackForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == sixpackForm.identifier }) {
+            sixpackForm.identifier = normalCapabilityForm.identifier
+        }
+        if normalSixpackForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == normalSixpackForm.identifier }) {
+            normalSixpackForm.identifier = normalCapabilityForm.identifier
+        }
+        if nonnormalSixpackForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == nonnormalSixpackForm.identifier }) {
+            nonnormalSixpackForm.identifier = normalCapabilityForm.identifier
+        }
+        if distributionForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == distributionForm.identifier }) {
+            distributionForm.identifier = normalCapabilityForm.identifier
+        }
+        if automatedCapabilityForm.identifier == firstID || !sheet.columns.contains(where: { $0.id == automatedCapabilityForm.identifier }) {
+            automatedCapabilityForm.identifier = normalCapabilityForm.identifier
+        }
+        discriminantColumns.formIntersection(numeric.map(\.id))
+        if !sheet.columns.contains(where: { $0.id == discriminantGroupID }) { discriminantGroupID = nil }
+        kMeansColumns.formIntersection(numeric.map(\.id))
+        if !numeric.contains(where: { $0.id == kMeansInitialID }) { kMeansInitialID = nil }
+        initialFactorLoadings.formIntersection(numeric.map(\.id))
+        if !numeric.contains(where: { $0.id == factorPriorID }) { factorPriorID = nil }
+        oneWayColumns.formIntersection(numeric.map(\.id))
+        additionalSamples.formIntersection(numeric.map(\.id))
+        nestedResponses.formIntersection(numeric.map(\.id))
+        orderedNestedFactors.removeAll { id in !sheet.columns.contains(where: { $0.id == id }) || nestedResponses.contains(id) }
+        updateNestedCandidate()
+        if !sheet.columns.contains(where: { $0.id == oneWayGroupID && $0.id != firstID }) {
+            oneWayGroupID = sheet.columns.first(where: { $0.id != firstID })?.id
+        }
+        if secondID == firstID || !numeric.contains(where: { $0.id == secondID }) {
+            secondID = numeric.first(where: { $0.id != firstID })?.id
+        }
+        if !otherNumeric.contains(where: { $0.id == sampleSizeID }) { sampleSizeID = otherNumeric.first?.id }
+        if !labels.contains(where: { $0.id == labelID }) { labelID = labels.first?.id }
+        updateGroups()
+    }
+
+    private func updateLogisticInputs() {
+        if method == .binaryLine, !linePredictors.contains(where: { $0.id == linePredictorID }) {
+            linePredictorID = linePredictors.first?.id
+        }
+        updateModelTerms()
+    }
+
+    private func updateGroups() {
+        let values = groupValues
+        groupA = values.first
+        groupB = values.dropFirst().first
+        if !friedmanBlocks.contains(where: { $0.id == friedmanBlockID }) { friedmanBlockID = friedmanBlocks.first?.id }
+    }
+
+    private var allowsNoInputColumn: Bool {
+        method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
+            || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
+            || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private var variableAcceptanceFields: some View {
+        Group {
+            Picker("Действие", selection: $variableAcceptanceForm.creates) {
+                Text("Рассчитать план").tag(true)
+                Text("Сравнить планы").tag(false)
+            }
+            specificationFields($variableAcceptanceForm)
+            if !variableAcceptanceForm.creates {
+                field("Объёмы выборок", text: $variableAcceptanceForm.sizes, hint: "104 120")
+                field("Критические расстояния k", text: $variableAcceptanceForm.distances, hint: "3,55750")
+            }
+            Picker("Единицы качества", selection: $variableAcceptanceForm.unit) {
+                ForEach(AcceptanceSampling.Unit.allCases, id: \.self) { unit in
+                    Text(unit.title(for: .binomial)).tag(unit)
+                }
+            }
+            let scale = variableAcceptanceForm.unit.scale
+            field("Приемлемый уровень (AQL)", text: $variableAcceptanceForm.aql, hint: (0.0001 * scale).formatted())
+            field("Браковочный уровень (RQL)", text: $variableAcceptanceForm.rql, hint: (0.0003 * scale).formatted())
+            if variableAcceptanceForm.creates {
+                field("Риск поставщика, %", text: $variableAcceptanceForm.alpha, hint: "5")
+                field("Риск потребителя, %", text: $variableAcceptanceForm.beta, hint: "10")
+            }
+            field("Объём партии", text: $variableAcceptanceForm.lot, hint: "Необязательно")
+            field("Дополнительные уровни", text: $variableAcceptanceForm.additional, hint: "Через пробел")
+            Toggle("Кривая приёмки (OC)", isOn: $variableAcceptanceForm.oc)
+            Toggle("Кривая выходного качества (AOQ)", isOn: $variableAcceptanceForm.aoq)
+            Toggle("Кривая объёма контроля (ATI)", isOn: $variableAcceptanceForm.ati)
+            if variableAcceptanceForm.allowsRegion {
+                Toggle("Область приёмки", isOn: $variableAcceptanceForm.region)
+            }
+            Toggle("Кривые в одном отчёте", isOn: $variableAcceptanceForm.oneGraph)
+        }
+    }
+
+    private var acceptanceDecisionFields: some View {
+        Group {
+            columnPicker("Столбец измерений", selection: $firstID, columns: numeric)
+            field("Критическое расстояние k", text: $acceptanceDecisionForm.k, hint: "3,44914")
+            specificationFields($acceptanceDecisionForm)
+        }
+    }
+
+    private func specificationFields(_ form: Binding<VariableAcceptanceForm>) -> some View {
+        Group {
+            field("Нижняя граница допуска", text: form.lower, hint: "Необязательно")
+            field("Верхняя граница допуска", text: form.upper, hint: "Необязательно")
+            field("Историческая сигма", text: form.sigma, hint: "Необязательно")
+            if form.wrappedValue.allowsRegion { Toggle("Метод Уоллиса", isOn: form.wallis) }
+        }
+    }
+
+    private var acceptanceSamplingFields: some View {
+        Group {
+            Picker("Действие", selection: $acceptanceSamplingForm.creates) {
+                Text("Рассчитать план").tag(true)
+                Text("Сравнить планы").tag(false)
+            }
+            Picker("Распределение", selection: $acceptanceSamplingForm.model) {
+                ForEach(AcceptanceSampling.Model.allCases, id: \.self) { model in
+                    Text(model.title).tag(model)
+                }
+            }
+            Picker("Единицы качества", selection: $acceptanceSamplingForm.unit) {
+                ForEach(AcceptanceSampling.Unit.allCases, id: \.self) { unit in
+                    Text(unit.title(for: acceptanceSamplingForm.model)).tag(unit)
+                }
+            }
+            if !acceptanceSamplingForm.creates {
+                field("Объёмы выборок", text: $acceptanceSamplingForm.sizes, hint: "52 25")
+                field("Приёмочные числа", text: $acceptanceSamplingForm.counts, hint: "2 1")
+            }
+            let scale = acceptanceSamplingForm.unit.scale
+            field("Приемлемый уровень (AQL)", text: $acceptanceSamplingForm.aql, hint: (0.015 * scale).formatted())
+            field("Браковочный уровень (RQL)", text: $acceptanceSamplingForm.rql, hint: (0.10 * scale).formatted())
+            if acceptanceSamplingForm.creates {
+                field("Риск поставщика, %", text: $acceptanceSamplingForm.alpha, hint: "5")
+                field("Риск потребителя, %", text: $acceptanceSamplingForm.beta, hint: "10")
+                field("Верхний предел риска поставщика, %", text: $acceptanceSamplingForm.upperAlpha, hint: "Необязательно")
+                field("Верхний предел риска потребителя, %", text: $acceptanceSamplingForm.upperBeta, hint: "Необязательно")
+            }
+            field("Объём партии", text: $acceptanceSamplingForm.lot,
+                  hint: acceptanceSamplingForm.model == .hypergeometric ? "Обязательно" : "5000")
+            field("Дополнительные уровни", text: $acceptanceSamplingForm.levels, hint: "Через пробел")
+            Toggle("Кривая приёмки (OC)", isOn: $acceptanceSamplingForm.oc)
+            Toggle("Кривая выходного качества (AOQ)", isOn: $acceptanceSamplingForm.aoq)
+            Toggle("Кривая объёма контроля (ATI)", isOn: $acceptanceSamplingForm.ati)
+            Toggle("Кривые в одном отчёте", isOn: $acceptanceSamplingForm.oneGraph)
+        }
+    }
+
+    private var acceleratedTestPlanFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Распределение", selection: $acceleratedTestPlanForm.distribution) {
+                ForEach(AcceleratedTestPlan.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Picker("Связь с нагрузкой", selection: $acceleratedTestPlanForm.relationship) {
+                ForEach(AcceleratedTestPlan.Relationship.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Picker("Оценить", selection: $acceleratedTestPlanForm.reliability) {
+                Text("Надёжность к заданному времени").tag(true)
+                Text("Процентиль времени до отказа").tag(false)
+            }
+            let reliability = acceleratedTestPlanForm.reliability
+            field(reliability ? "Время для оценки надёжности" : "Оцениваемый процентиль, %",
+                  text: $acceleratedTestPlanForm.target, hint: reliability ? "360" : "10")
+            Picker("Рассчитать", selection: $acceleratedTestPlanForm.findsSampleSize) {
+                Text("Стандартные ошибки").tag(false)
+                Text("Объёмы выборок").tag(true)
+            }
+            if acceleratedTestPlanForm.findsSampleSize {
+                field(reliability ? "Точность, п. п." : "Точность", text: $acceleratedTestPlanForm.values, hint: reliability ? "10" : "20")
+                Picker("Граница точности", selection: $acceleratedTestPlanForm.bound) {
+                    ForEach(AcceleratedTestPlan.Bound.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                field("Уровень доверия, %", text: $acceleratedTestPlanForm.confidence, hint: "95")
+                Toggle("Двусторонний интервал", isOn: $acceleratedTestPlanForm.twoSided)
+            } else {
+                field("Доступно изделий", text: $acceleratedTestPlanForm.values, hint: "100")
+            }
+            Divider()
+            acceleratedModelFields
+            Divider()
+            acceleratedStressFields
+        }
+    }
+
+    private var acceleratedModelFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if acceleratedTestPlanForm.distribution != .exponential {
+                let shape = acceleratedTestPlanForm.distribution == .weibull
+                field(shape ? "Параметр формы" : "Параметр масштаба", text: $acceleratedTestPlanForm.shape, hint: "3,5")
+                Toggle("Параметр известен", isOn: $acceleratedTestPlanForm.knownShape)
+            }
+            Picker("Коэффициенты модели", selection: $acceleratedTestPlanForm.coefficientInput) {
+                ForEach(AcceleratedTestPlanForm.CoefficientInput.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if acceleratedTestPlanForm.usesIntercept {
+                field("Константа", text: $acceleratedTestPlanForm.intercept, hint: "−2,30114")
+            }
+            if acceleratedTestPlanForm.usesSlope {
+                field("Наклон", text: $acceleratedTestPlanForm.slope, hint: "0,231511")
+            }
+            if acceleratedTestPlanForm.coefficientInput != .coefficients {
+                field("Первый процентиль, %", text: $acceleratedTestPlanForm.firstPercent, hint: "0,5")
+                field("Время первого процентиля", text: $acceleratedTestPlanForm.firstTime, hint: "90")
+                field("Нагрузка первого процентиля", text: $acceleratedTestPlanForm.firstStress, hint: "50")
+            }
+            if acceleratedTestPlanForm.coefficientInput == .twoPoints {
+                field("Второй процентиль, %", text: $acceleratedTestPlanForm.secondPercent, hint: "70")
+                field("Время второго процентиля", text: $acceleratedTestPlanForm.secondTime, hint: "90")
+                field("Нагрузка второго процентиля", text: $acceleratedTestPlanForm.secondStress, hint: "125")
+            }
+        }
+    }
+
+    private var acceleratedStressFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            field("Рабочая нагрузка", text: $acceleratedTestPlanForm.designStress, hint: "45")
+            field("Испытательные нагрузки", text: $acceleratedTestPlanForm.testStresses, hint: "85 105 125")
+            Picker("Доли изделий", selection: $acceleratedTestPlanForm.allocationInput) {
+                ForEach(AcceleratedTestPlanForm.AllocationInput.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if acceleratedTestPlanForm.allocationInput != .search {
+                field("Доли по нагрузкам, %", text: $acceleratedTestPlanForm.allocations, hint: "60 10 30")
+            }
+            if acceleratedTestPlanForm.allocationInput != .fixed {
+                field("Шаг поиска", text: $acceleratedTestPlanForm.step, hint: "0,05")
+                field("Число лучших планов", text: $acceleratedTestPlanForm.bestCount, hint: "3")
+            }
+            Picker("Цензурирование", selection: $acceleratedTestPlanForm.censoring) {
+                ForEach(EstimationTestPlanForm.CensoringMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            let mode = acceleratedTestPlanForm.censoring
+            if mode != .none {
+                if !mode.right {
+                    field("Число инспекций по нагрузкам", text: $acceleratedTestPlanForm.inspectionCounts, hint: "3")
+                }
+                if mode == .equalLogTime {
+                    field("Первые инспекции по нагрузкам", text: $acceleratedTestPlanForm.firstTimes, hint: "30 30 30")
+                }
+                let failures = mode == .rightFailures || mode == .equalFailures
+                field(failures ? "Доли отказов по нагрузкам, %" : "Сроки по нагрузкам",
+                      text: $acceleratedTestPlanForm.censorValues, hint: failures ? "10 30 70" : "90 90 90")
+            }
+        }
+    }
+
+    private var estimationTestPlanFields: some View {
+        Group {
+            Picker("Распределение", selection: $estimationTestPlanForm.distribution) {
+                ForEach(EstimationTestPlan.Distribution.allCases, id: \.self) { distribution in
+                    Text(distribution.title).tag(distribution)
+                }
+            }
+            estimationPlanningFields
+            Picker("Оценить", selection: $estimationTestPlanForm.estimatesReliability) {
+                Text("Процентиль времени до отказа").tag(false)
+                Text("Вероятность безотказной работы").tag(true)
+            }
+            let reliability = estimationTestPlanForm.estimatesReliability
+            field(reliability ? "Контрольное время" : "Оцениваемый процентиль, %",
+                  text: $estimationTestPlanForm.target, hint: reliability ? "1000" : "10")
+            Picker("Граница точности", selection: $estimationTestPlanForm.bound) {
+                ForEach(EstimationTestPlan.Bound.allCases, id: \.self) { bound in
+                    Text(bound.title).tag(bound)
+                }
+            }
+            field(reliability ? "Точность, процентные пункты" : "Точность",
+                  text: $estimationTestPlanForm.precisions, hint: reliability ? "5" : "100 200 300")
+            field("Уровень доверия, %", text: $estimationTestPlanForm.confidence, hint: "95")
+            Toggle("Двусторонний интервал", isOn: $estimationTestPlanForm.twoSided)
+            estimationCensoringFields
+        }
+    }
+
+    private var estimationPlanningFields: some View {
+        Group {
+            if estimationTestPlanForm.distribution == .exponential {
+                Picker("Исходные значения", selection: $estimationTestPlanForm.exponentialPlanningMode) {
+                    Text("Параметр масштаба").tag(EstimationTestPlanForm.PlanningMode.parameters)
+                    Text("Один процентиль").tag(EstimationTestPlanForm.PlanningMode.percentile)
+                }
+            } else {
+                Picker("Исходные значения", selection: $estimationTestPlanForm.planningMode) {
+                    ForEach(EstimationTestPlanForm.PlanningMode.allCases.filter { $0 != .percentile }, id: \.self) { mode in
+                        Text(estimationPlanningTitle(mode)).tag(mode)
+                    }
+                }
+            }
+            if estimationTestPlanForm.usesLocation {
+                field(estimationTestPlanForm.distribution.parameterTitle, text: $estimationTestPlanForm.location, hint: "1000")
+            }
+            if estimationTestPlanForm.usesShape {
+                field(estimationTestPlanForm.distribution == .weibull ? "Параметр формы" : "Параметр масштаба",
+                      text: $estimationTestPlanForm.shape, hint: "1,3")
+                Toggle("Параметр известен", isOn: $estimationTestPlanForm.knownShape)
+            }
+            if estimationTestPlanForm.activePlanning != .parameters {
+                field("Первый процентиль, %", text: $estimationTestPlanForm.firstPercent, hint: "12")
+                field("Время первого процентиля", text: $estimationTestPlanForm.firstTime, hint: "500")
+            }
+            if estimationTestPlanForm.activePlanning == .twoPercentiles {
+                field("Второй процентиль, %", text: $estimationTestPlanForm.secondPercent, hint: "20")
+                field("Время второго процентиля", text: $estimationTestPlanForm.secondTime, hint: "1000")
+            }
+        }
+    }
+
+    private func estimationPlanningTitle(_ mode: EstimationTestPlanForm.PlanningMode) -> String {
+        let distribution = estimationTestPlanForm.distribution
+        if mode == .shapeAndPercentile { return distribution == .weibull ? "Форма и процентиль" : "Масштаб и процентиль" }
+        if mode == .locationAndPercentile { return distribution.parameterTitle + " и процентиль" }
+        return mode.rawValue
+    }
+
+    private var estimationCensoringFields: some View {
+        Group {
+            Picker("Цензурирование", selection: $estimationTestPlanForm.censoring) {
+                ForEach(EstimationTestPlanForm.CensoringMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            let mode = estimationTestPlanForm.censoring
+            if mode.right {
+                Toggle("Группы из столбцов", isOn: $estimationTestPlanForm.usesColumns)
+                if estimationTestPlanForm.usesColumns {
+                    selectVariables("Столбцы цензурирования", in: $estimationTestPlanForm.censorColumns, candidates: numeric)
+                    selectVariables("Столбцы долей групп, %", in: $estimationTestPlanForm.weightColumns, candidates: numeric)
+                } else {
+                    field(mode == .rightTime ? "Время цензурирования" : "Доля отказов, %",
+                          text: $estimationTestPlanForm.rightValues, hint: mode == .rightTime ? "1000" : "20")
+                }
+            } else if mode != .none {
+                field("Число инспекций", text: $estimationTestPlanForm.inspections, hint: "3")
+                if mode == .equalFailures {
+                    field("Всего отказов, %", text: $estimationTestPlanForm.totalFailures, hint: "60")
+                } else {
+                    if mode == .equalLogTime {
+                        field("Первая инспекция", text: $estimationTestPlanForm.firstInspection, hint: "250")
+                    }
+                    field("Последняя инспекция", text: $estimationTestPlanForm.lastInspection, hint: "1000")
+                }
+            }
+        }
+    }
+
+    private var demonstrationTestPlanFields: some View {
+        Group {
+            Picker("Найти", selection: $demonstrationTestPlanForm.hasSampleSizes) {
+                Text("Время испытания").tag(true)
+                Text("Объём выборки").tag(false)
+            }
+            if demonstrationTestPlanForm.hasSampleSizes {
+                field("Объёмы выборок", text: $demonstrationTestPlanForm.sizes, hint: "3 5")
+            } else {
+                field("Время на изделие", text: $demonstrationTestPlanForm.times, hint: "2000")
+            }
+            field("Допустимо отказов", text: $demonstrationTestPlanForm.failures, hint: "0 1")
+            Picker("Распределение", selection: $demonstrationTestPlanForm.distribution) {
+                ForEach(DemonstrationTestPlan.Distribution.allCases, id: \.self) { distribution in
+                    Text(distribution.title).tag(distribution)
+                }
+            }
+            if demonstrationTestPlanForm.distribution != .exponential {
+                field(demonstrationTestPlanForm.distribution == .weibull ? "Параметр формы" : "Параметр масштаба",
+                      text: $demonstrationTestPlanForm.assumed, hint: "1,3")
+            }
+            Picker("Цель испытания", selection: $demonstrationTestPlanForm.criterion) {
+                ForEach(DemonstrationTestPlanForm.Criterion.allCases, id: \.self) { criterion in
+                    Text(criterion.title(for: demonstrationTestPlanForm.distribution)).tag(criterion)
+                }
+            }
+            let criterion = demonstrationTestPlanForm.criterion
+            let goalLabel = criterion == .percentile ? "Процентиль, %" : "Целевое значение"
+            let goalHint = criterion == .percentile ? "1" : criterion == .reliability ? "0,99" : "1000"
+            field(goalLabel, text: $demonstrationTestPlanForm.goal, hint: goalHint)
+            if criterion == .reliability || criterion == .percentile {
+                field("Контрольное время", text: $demonstrationTestPlanForm.goalTime, hint: "2000")
+            }
+            field("Уровень доверия, %", text: $demonstrationTestPlanForm.confidence, hint: "95")
+            Toggle("График вероятности прохождения", isOn: $demonstrationTestPlanForm.showGraph)
+            if demonstrationTestPlanForm.showGraph {
+                Toggle("Совместить кривые для разного числа отказов", isOn: $demonstrationTestPlanForm.overlay)
+                field("Минимум оси улучшения", text: $demonstrationTestPlanForm.xMinimum, hint: "Автоматически")
+                field("Максимум оси улучшения", text: $demonstrationTestPlanForm.xMaximum, hint: "Автоматически")
+            }
+        }
+    }
+
+    private var toleranceSampleSizeFields: some View {
+        Group {
+            Picker("Найти", selection: $toleranceSampleSizeForm.findsSampleSize) {
+                Text("Размер выборки").tag(true)
+                Text("Максимальное покрытие").tag(false)
+            }
+            if toleranceSampleSizeForm.findsSampleSize {
+                field("Макс. покрытие, %", text: $toleranceSampleSizeForm.coverages, hint: "96 97")
+            } else {
+                field("Размеры выборки", text: $toleranceSampleSizeForm.sizes, hint: "50 100")
+            }
+            field("Мин. покрытие, %", text: $toleranceSampleSizeForm.minimum, hint: "95")
+            field("Уровень доверия, %", text: $toleranceSampleSizeForm.confidence, hint: "95")
+            field("Вероятность превышения, %", text: $toleranceSampleSizeForm.errorProbability, hint: "5")
+            Picker("Границы", selection: $toleranceSampleSizeForm.side) {
+                ForEach(ToleranceIntervals.Side.allCases) { side in Text(side.title).tag(side) }
+            }
+        }
+    }
+
+    @ViewBuilder private func toleranceFields(nonnormal: Bool) -> some View {
+        let form = nonnormal ? $nonnormalToleranceForm : $normalToleranceForm
+        Picker("Данные", selection: form.input) {
+            ForEach(ToleranceForm.Input.allCases.filter { !nonnormal || $0 != .summary }) { input in
+                Text(input.rawValue).tag(input)
+            }
+        }
+        switch form.wrappedValue.input {
+        case .one:
+            columnPicker("Столбец измерений", selection: $firstID, columns: numeric)
+        case .many:
+            selectVariables("Столбцы измерений", in: form.columns)
+        case .summary:
+            field("Размер выборки", text: form.sampleSize, hint: "")
+            field("Среднее", text: form.mean, hint: "")
+            field("Стандартное отклонение", text: form.sigma, hint: "")
+        }
+        if nonnormal {
+            Picker("Распределение", selection: form.distribution) {
+                ForEach(ToleranceIntervals.distributions, id: \.self) { distribution in
+                    Text(distribution.title).tag(Optional(distribution))
+                }
+                Text("Непараметрический метод").tag(CapabilityDistribution?.none)
+            }
+        }
+        field("Покрытие, %", text: form.coverage, hint: "95")
+        field("Уровень доверия, %", text: form.confidence, hint: "95")
+        Picker("Границы", selection: form.side) {
+            ForEach(ToleranceIntervals.Side.allCases) { side in Text(side.title).tag(side) }
+        }
+        if form.wrappedValue.input != .summary { Toggle("Показать графики", isOn: form.plot) }
+    }
+
+    private func runTolerance(nonnormal: Bool) {
+        let form = nonnormal ? nonnormalToleranceForm : normalToleranceForm
+        let source = sheet
+        do {
+            let options = try form.options(nonnormal: nonnormal)
+            if form.input == .summary {
+                let input = try form.summary()
+                startAnalysis {
+                    try ToleranceIntervals.fit(count: input.count, mean: input.mean, sigma: input.sigma, options: options,
+                                                cancellation: Task.checkCancellation).report(in: source)
+                }
+                return
+            }
+            let columns = numeric.filter { form.input == .many ? form.columns.contains($0.id) : $0.id == firstID }
+            guard !columns.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один числовой столбец.") }
+            startAnalyses {
+                try columns.map { try ToleranceIntervals.fit($0, options: options, cancellation: Task.checkCancellation).report(in: source) }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private var categoricalChartFields: some View {
+        let categories = sheet.columns.filter { $0.kind != .dateSerial }
+        let heatmap = method == .heatmap
+        return Group {
+            columnPicker(heatmap ? "Столбцы" : "Категории", selection: $chartCategoriesID,
+                         columns: categories.filter { $0.id != chartSeriesID },
+                         emptyLabel: "Выберите столбец")
+            columnPicker(heatmap ? "Строки" : "Ряды", selection: $chartSeriesID,
+                         columns: categories.filter { $0.id != chartCategoriesID },
+                         emptyLabel: heatmap ? "Выберите столбец" : "Без разбиения")
+            Picker("Показатель", selection: $chartStatistic) {
+                ForEach(HeatmapAnalysis.Statistic.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            columnPicker("Измерения", selection: $chartResponseID, columns: chartStatistic.needsNumeric ? numeric : categories,
+                         emptyLabel: chartStatistic == .count ? "Количество строк" : "Выберите столбец")
+            if heatmap {
+                field("Центр шкалы", text: $heatmapCenter, hint: "Автоматически")
+            } else if chartSeriesID != nil {
+                Picker("Расположение рядов", selection: $barChartStacked) {
+                    Text("Рядом").tag(false)
+                    Text("С накоплением").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+    }
+
+    private var usesSummaryChartFields: Bool {
+        method == .heatmap || method == .barChart || method == .pareto || method == .processRunChart || method.timeWeighted != nil || method.multivariateControlChart != nil
+    }
+
+    @ViewBuilder private var summaryChartFields: some View {
+        if method == .pareto { paretoFields }
+        else if method == .processRunChart || method.timeWeighted != nil { processChartFields }
+        else if method.multivariateControlChart != nil { multivariateControlFields }
+        else { categoricalChartFields }
+    }
+
+    private var multivariateControlFields: some View {
+        Group {
+            selectVariables("Переменные", in: $generalizedVarianceColumns,
+                            candidates: numeric.filter { $0.id != generalizedVarianceGroup })
+            columnPicker("Метки подгрупп", selection: $generalizedVarianceGroup,
+                         columns: sheet.columns.filter { !generalizedVarianceColumns.contains($0.id) },
+                         emptyLabel: "Одинаковый размер")
+            if generalizedVarianceGroup == nil {
+                field("Строк в подгруппе", text: $generalizedVarianceSize,
+                      hint: method == .hotellingChart || method == .multivariateEWMAChart
+                          ? "1 для отдельных наблюдений" : "Укажите размер")
+            }
+            if method == .generalizedVarianceChart || method == .multivariateEWMAChart {
+                field("Номер исторической матрицы", text: $generalizedVarianceCovariance, hint: "Оценить по данным")
+            }
+            if method == .multivariateEWMAChart {
+                field("Вес", text: $mewmaWeight, hint: "0,1")
+                field("Средняя длина серии (ARL)", text: $mewmaARL, hint: "200")
+                field("Исторические средние", text: $mewmaMeans, hint: "По порядку переменных")
+            }
+        }
+    }
+
+    private func runMultivariateControlChart(_ chart: MultivariateControlChart.Method) {
+        do {
+            let columns = numeric.filter { generalizedVarianceColumns.contains($0.id) }
+            let grouping: MultivariateControlChart.Grouping
+            if let group = sheet.columns.first(where: { $0.id == generalizedVarianceGroup }) {
+                grouping = .identifiers(group)
+            } else {
+                grouping = .size(try integer(generalizedVarianceSize, name: "Размер подгруппы"))
+            }
+            let raw = generalizedVarianceCovariance.trimmingCharacters(in: .whitespacesAndNewlines)
+            let useMatrix = !raw.isEmpty && (chart == .variance || chart == .mewma)
+            let matrixID = useMatrix ? try integer(raw, name: "Номер исторической матрицы") : nil
+            var options = MultivariateControlChart.EWMAOptions()
+            if chart == .mewma {
+                options.weight = try optionalNumber(mewmaWeight, name: "Вес") ?? options.weight
+                options.averageRunLength = try optionalNumber(mewmaARL, name: "Средняя длина серии") ?? options.averageRunLength
+                let means = mewmaMeans.split(whereSeparator: \.isWhitespace)
+                if !means.isEmpty { options.historicalMeans = try means.map { try number(String($0), name: "Среднее") } }
+            }
+            let source = sheet, configuration = options
+            startAnalysis {
+                try MultivariateControlChart.report(in: source, columns: columns, grouping: grouping, method: chart,
+                                                    historicalCovariance: matrixID, ewma: configuration,
+                                                    cancellation: Task.checkCancellation)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private var processChartFields: some View {
+        Group {
+            subgroupFields(input: $processChartInput, size: $processChartSize, identifier: $processChartIdentifier,
+                           columns: $processChartColumns)
+            if let weighted = method.timeWeighted {
+                field(weighted.usesCusumPlan ? "Цель" : "Историческое среднее", text: $weightedChartTarget,
+                      hint: weighted.usesCusumPlan ? "0" : "Оценить")
+                field("Историческое σ", text: $weightedChartSigma, hint: "Оценить")
+                if weighted.usesCusumPlan {
+                    field("Порог h", text: $cusumWidth, hint: "4")
+                    field(weighted == .vMask ? "Наклон k" : "Поправка k", text: $cusumAllowance, hint: "0,5")
+                    if weighted == .vMask {
+                        field("Центр маски", text: $maskOrigin, hint: "Последняя подгруппа")
+                        field("Условный размер подгруппы", text: $maskSubgroupSize, hint: "Фактический")
+                    }
+                } else if weighted == .zone {
+                    field("Веса зон 1–4", text: $zoneWeights, hint: "0 2 4 8")
+                    Toggle("Сбрасывать сумму после сигнала", isOn: $zoneReset)
+                } else {
+                    if weighted == .ewma {
+                        field("Вес", text: $ewmaWeight, hint: "0,2")
+                    } else {
+                        field("Длина окна", text: $movingAverageChartLength, hint: "3")
+                    }
+                    field("Множитель контрольных границ", text: $weightedChartWidth, hint: "3")
+                }
+            } else {
+                Picker("Показатель подгруппы", selection: $processChartSummary) {
+                    ForEach(ProcessRunChart.Summary.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            }
+        }
+    }
+
+    private func runProcessChart() {
+        do {
+            let input = try capabilityGrouping(processChartInput, size: processChartSize, identifier: processChartIdentifier)
+            let columns = processChartInput == .acrossRows ? numeric.filter { processChartColumns.contains($0.id) }
+                : numeric.filter { $0.id == firstID }
+            let source = sheet
+            if let weighted = method.timeWeighted {
+                var options = TimeWeightedCharts.Options()
+                options.target = try optionalNumber(weightedChartTarget, name: "Цель")
+                options.sigma = try optionalNumber(weightedChartSigma, name: "Историческое σ")
+                if weighted.usesCusumPlan {
+                    options.width = try optionalNumber(cusumWidth, name: "Порог h")
+                    options.allowance = try optionalNumber(cusumAllowance, name: "Параметр k") ?? options.allowance
+                    if weighted == .vMask {
+                        if !maskOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            options.maskOrigin = try integer(maskOrigin, name: "Центр маски")
+                        }
+                        if !maskSubgroupSize.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            options.maskSubgroupSize = try integer(maskSubgroupSize, name: "Условный размер подгруппы")
+                        }
+                    }
+                } else if weighted == .zone {
+                    options.zoneReset = zoneReset
+                    let weights = zoneWeights.split(whereSeparator: \.isWhitespace)
+                    if !weights.isEmpty {
+                        options.zoneWeights = try weights.map { try number(String($0), name: "Вес зоны") }
+                    }
+                } else {
+                    options.width = try optionalNumber(weightedChartWidth, name: "Множитель контрольных границ")
+                    if weighted == .ewma {
+                        options.weight = try optionalNumber(ewmaWeight, name: "Вес") ?? options.weight
+                    } else if !movingAverageChartLength.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        options.length = try integer(movingAverageChartLength, name: "Длина окна")
+                    }
+                }
+                let configuration = options
+                startAnalysis {
+                    try TimeWeightedCharts.report(in: source, columns: columns, grouping: input, method: weighted,
+                                                  options: configuration, cancellation: Task.checkCancellation)
+                }
+                return
+            }
+            let grouping: ProcessRunChart.Subgroups
+            switch input {
+            case .size(let size): grouping = .blocks(size)
+            case .identifiers(let column): grouping = .identifiers(column)
+            case .acrossRows: grouping = .rows
+            }
+            let summary = processChartSummary
+            startAnalysis {
+                try ProcessRunChart.report(in: source, columns: columns, subgroups: grouping, summary: summary,
+                                           cancellation: Task.checkCancellation)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private var paretoFields: some View {
+        let categories = sheet.columns.filter { $0.kind != .dateSerial }
+        return Group {
+            columnPicker("Дефекты", selection: $paretoDefectID, columns: categories, emptyLabel: "Выберите столбец")
+            columnPicker("Частоты", selection: $paretoFrequencyID, columns: numeric.filter { $0.id != paretoDefectID },
+                         emptyLabel: "Подсчитать наблюдения")
+            columnPicker("Группы", selection: $paretoByID, columns: categories.filter {
+                $0.id != paretoDefectID && $0.id != paretoFrequencyID
+            }, emptyLabel: "Без разбиения")
+            if paretoByID != nil {
+                Picker("Размещение", selection: $paretoLayout) {
+                    ForEach(ParetoAnalysis.Layout.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            }
+            field("Объединить после, %", text: $paretoCutoff, hint: "Показать все")
+            Toggle("Накопленная доля", isOn: $paretoShowCumulative)
+            DisclosureGroup("Подписи диаграммы") {
+                field("Заголовок", text: $paretoTitle, hint: "Диаграмма Парето")
+                field("Ось X", text: $paretoXAxis, hint: "Дефект")
+                field("Ось Y", text: $paretoYAxis, hint: "Частота")
+            }
+        }
+    }
+
+    private func run() {
+        if let task = analysisTask { task.cancel(); return }
+        if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
+        if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
+        if method == .pareto {
+            guard let defects = sheet.columns.first(where: { $0.id == paretoDefectID }) else {
+                error = "Выберите столбец дефектов."
+                return
+            }
+            do {
+                let source = sheet
+                let frequencies = numeric.first { $0.id == paretoFrequencyID }
+                let by = sheet.columns.first { $0.id == paretoByID }
+                var options = ParetoAnalysis.Options()
+                options.combineAfter = try optionalNumber(paretoCutoff, name: "Порог объединения")
+                options.layout = paretoLayout
+                options.showCumulative = paretoShowCumulative
+                options.xLabel = paretoXAxis.isEmpty ? nil : paretoXAxis
+                options.yLabel = paretoYAxis.isEmpty ? nil : paretoYAxis
+                options.title = paretoTitle.isEmpty ? nil : paretoTitle
+                let settings = options
+                startAnalysis {
+                    try ParetoAnalysis.report(in: source, defects: defects, frequencies: frequencies, by: by,
+                                              options: settings, cancellation: Task.checkCancellation)
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
+        if method == .heatmap || method == .barChart {
+            guard let categories = sheet.columns.first(where: { $0.id == chartCategoriesID }) else {
+                error = "Выберите столбец категорий."
+                return
+            }
+            let source = sheet, statistic = chartStatistic
+            let series = sheet.columns.first { $0.id == chartSeriesID }
+            let response = sheet.columns.first { $0.id == chartResponseID }
+            if method == .barChart {
+                let stacked = barChartStacked
+                startAnalysis {
+                    try BarChartAnalysis.report(in: source, categories: categories, series: series, response: response,
+                                                 statistic: statistic, stacked: stacked, cancellation: Task.checkCancellation)
+                }
+                return
+            }
+            guard let series else {
+                error = "Выберите столбец для строк тепловой карты."
+                return
+            }
+            do {
+                let center = try optionalNumber(heatmapCenter, name: "Центр шкалы")
+                startAnalysis {
+                    try HeatmapAnalysis.report(in: source, rows: series, columns: categories, response: response,
+                                               statistic: statistic, center: center, cancellation: Task.checkCancellation)
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
+        if method == .twoLevelFactorial || method == .plackettBurman {
+            onCreateFactorial(method == .plackettBurman ? plackettBurmanForm : twoLevelFactorialForm)
+            return
+        }
+        if method == .generalFactorialDesign {
+            onCreateGeneralFactorial(generalFactorialForm)
+            return
+        }
+        if method == .responseSurfaceDesign || method == .definitiveScreeningDesign {
+            onCreateResponseSurface(method == .definitiveScreeningDesign ? screeningDesignForm : responseSurfaceDesignForm)
+            return
+        }
+        if method == .factorialAnalysis {
+            let form = factorialAnalysisForm, source = sheet
+            startAnalysis {
+                try form.outcome(in: source, cancellation: Task.checkCancellation).result.report(in: source)
+            }
+            return
+        }
+        if method == .binaryFactorialAnalysis || method == .binaryDefinitiveScreening {
+            let form = method == .binaryDefinitiveScreening ? binaryScreeningForm : binaryFactorialAnalysisForm
+            let source = sheet
+            startAnalysis {
+                try form.binaryOutcome(in: source, cancellation: Task.checkCancellation).result.report(in: source)
+            }
+            return
+        }
+        if method == .responseSurface || method == .definitiveScreening {
+            let form = method == .definitiveScreening ? screeningForm : responseSurfaceForm, source = sheet
+            startAnalysis { try form.result(in: source, cancellation: Task.checkCancellation) }
+            return
+        }
+        if let study = method.worksheetStudy {
+            onCreateGageWorksheet(study, study == .measurement ? gageWorksheetForm : attributeWorksheetForm)
+            return
+        }
+        if method == .normalTolerance || method == .nonnormalTolerance {
+            runTolerance(nonnormal: method == .nonnormalTolerance)
+            return
+        }
+        if method == .variableAcceptanceSampling {
+            do {
+                let (request, options) = try variableAcceptanceForm.input()
+                let source = sheet
+                startAnalysis {
+                    try VariableAcceptanceSampling.run(request, options: options, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .acceptanceDecision {
+            do {
+                guard let column = numeric.first(where: { $0.id == firstID }) else {
+                    throw SigmaError.invalid("Выберите столбец измерений.")
+                }
+                let source = sheet, form = acceptanceDecisionForm
+                startAnalysis { try form.decision(in: column).report(in: source) }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .acceptanceSampling {
+            do {
+                let (request, options) = try acceptanceSamplingForm.input()
+                let source = sheet
+                startAnalysis {
+                    try AcceptanceSampling.run(request, options: options, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .acceleratedTestPlan {
+            let source = sheet, form = acceleratedTestPlanForm
+            startAnalysis { try form.run(in: source, cancellation: Task.checkCancellation) }
+            return
+        }
+        if method == .estimationTestPlan {
+            do {
+                let source = sheet
+                let (target, precision, censoring, options, inputs) = try estimationTestPlanForm.input(in: source)
+                startAnalysis {
+                    try EstimationTestPlan.run(target: target, precisions: precision, censoring: censoring, options: options,
+                                               inputColumns: inputs, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .demonstrationTestPlan {
+            do {
+                let (goal, failures, request, options) = try demonstrationTestPlanForm.input()
+                let source = sheet
+                startAnalysis {
+                    try DemonstrationTestPlan.run(goal: goal, maxFailures: failures, request: request, options: options,
+                                                  cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .toleranceSampleSize {
+            do {
+                let (request, options) = try toleranceSampleSizeForm.input()
+                let source = sheet
+                startAnalysis {
+                    try ToleranceSampleSize.plan(request, options: options, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if let model = method.capabilityModel { runAttributeCapability(model); return }
+        if method == .attributeAgreement {
+            do {
+                let source = sheet
+                let (input, standard, options) = try attributeAgreementForm.study(in: source)
+                startAnalysis {
+                    try AttributeAgreement.fit(input, standard: standard, options: options,
+                                               cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .attributeGage {
+            do {
+                let source = sheet
+                guard let parts = source.columns.first(where: { $0.id == attributeGageForm.partsID }),
+                      let reference = numeric.first(where: { $0.id == attributeGageForm.referenceID }),
+                      let response = source.columns.first(where: { $0.id == attributeGageForm.responseID }) else {
+                    throw SigmaError.invalid("Выберите столбцы деталей, эталонов и результатов испытаний.")
+                }
+                let options = try attributeGageForm.options(response: response)
+                let trials = try attributeGageForm.trialSource(in: source)
+                startAnalysis {
+                    try AttributeGage.fit(parts: parts, reference: reference, response: response, trials: trials,
+                                          options: options, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .gageRunChart {
+            do {
+                let source = sheet
+                guard let measurements = numeric.first(where: { $0.id == firstID }),
+                      let parts = source.columns.first(where: { $0.id == gagePartID }),
+                      let operators = source.columns.first(where: { $0.id == gageOperatorID }) else {
+                    throw SigmaError.invalid("Выберите столбцы измерений, деталей и операторов.")
+                }
+                let trials = source.columns.first { $0.id == gageTrialID }
+                let options = try gageRunChartForm.options()
+                startAnalysis {
+                    try GageRunChart.fit(parts: parts, operators: operators, measurements: measurements,
+                                          trials: trials, options: options, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .gageLinearity {
+            do {
+                let source = sheet
+                guard let response = numeric.first(where: { $0.id == firstID }),
+                      let reference = numeric.first(where: { $0.id == gageLinearityReferenceID }),
+                      let parts = source.columns.first(where: { $0.id == gagePartID }) else {
+                    throw SigmaError.invalid("Выберите столбцы измерений, эталонов и деталей.")
+                }
+                let options = try gageLinearityForm.options()
+                startAnalysis {
+                    try GageLinearity.fit(parts: parts, reference: reference, response: response, options: options,
+                                          cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .typeOneGage {
+            do {
+                let source = sheet
+                guard let column = numeric.first(where: { $0.id == firstID }) else {
+                    throw SigmaError.invalid("Выберите числовой столбец измерений.")
+                }
+                let options = try typeOneGageForm.options(columns: numeric)
+                startAnalysis {
+                    try TypeOneGage.fit(column, options: options, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .expandedGage {
+            do {
+                let source = sheet
+                guard let response = numeric.first(where: { $0.id == firstID }), let part = gagePartID else {
+                    throw SigmaError.invalid("Выберите столбцы измерений и деталей.")
+                }
+                let form = expandedGageForm, operatorID = gageOperatorID
+                startAnalysis { try form.analysis(in: source, response: response, part: part, operatorID: operatorID) }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .emp {
+            do {
+                let source = sheet
+                guard let measurements = numeric.first(where: { $0.id == firstID }),
+                      let parts = source.columns.first(where: { $0.id == gagePartID }) else {
+                    throw SigmaError.invalid("Выберите столбцы измерений и деталей.")
+                }
+                let operators = source.columns.first { $0.id == gageOperatorID }
+                let options = try empForm.settings()
+                startAnalysis {
+                    try EMP.fit(parts: parts, operators: operators, measurements: measurements, options: options,
+                                cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method.isGageRR {
+            do {
+                let source = sheet
+                guard let measurements = numeric.first(where: { $0.id == firstID }),
+                      let parts = source.columns.first(where: { $0.id == gagePartID }) else {
+                    throw SigmaError.invalid("Выберите столбцы измерений и деталей.")
+                }
+                let operators = source.columns.first { $0.id == gageOperatorID }
+                let options = try gageRRForm.options(nested: method == .nestedGageRR, columns: numeric)
+                startAnalysis {
+                    try GageRR.fit(parts: parts, operators: operators, measurements: measurements, options: options,
+                                   cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .nonparametricCapability { runNonparametricCapability(); return }
+        if method.isMultipleCapability {
+            let form = multipleCapabilityForm, source = sheet, measurement = firstID
+            let nonnormal = method == .multipleNonnormalCapability
+            startAnalyses {
+                try form.run(on: source, measurement: measurement, nonnormal: nonnormal, cancellation: Task.checkCancellation)
+            }
+            return
+        }
+        if [.capability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack].contains(method) {
+            runNormalCapability(betweenWithin: method == .betweenWithinCapability || method == .betweenWithinSixpack,
+                                sixpack: method == .betweenWithinSixpack || method == .normalSixpack)
+            return
+        }
+        if method == .automatedCapability {
+            do {
+                let form = automatedCapabilityForm, source = sheet
+                let grouping = try capabilityGrouping(form.input, size: form.size, identifier: form.identifier)
+                let columns = numeric.filter { form.input == .acrossRows ? form.columns.contains($0.id) : $0.id == firstID }
+                let options = try form.options()
+                startAnalysis {
+                    try AutomatedCapability.fit(columns, grouping: grouping, options: options,
+                                                cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .coxRegression {
+            let source = sheet, form = coxRegressionForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .lifeRegression || method == .acceleratedLife {
+            let source = sheet, form = method == .acceleratedLife ? acceleratedLifeForm : lifeRegressionForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .probit {
+            let source = sheet, form = probitForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .parametricGrowth {
+            let source = sheet, form = parametricGrowthForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .repairableGrowth {
+            let source = sheet, form = repairableGrowthForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .warrantyPrediction {
+            let source = sheet, form = warrantyPredictionForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .intervalLifeTest {
+            let source = sheet, form = intervalLifeTestForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .reliabilityLifeTest {
+            let source = sheet, form = reliabilityLifeTestForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .reliabilityDistributionOverview {
+            let source = sheet, form = reliabilityOverviewForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .intervalDistributionOverview {
+            let source = sheet, form = intervalOverviewForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .intervalDistributionID {
+            let source = sheet, form = intervalDistributionForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .reliabilityDistributionID {
+            let source = sheet, form = reliabilityDistributionForm
+            startAnalysis {
+                try form.result(in: source, cancellation: Task.checkCancellation).report(in: source)
+            }
+            return
+        }
+        if method == .distributionIdentification {
+            do {
+                let form = distributionForm, source = sheet
+                let grouping = try capabilityGrouping(form.input, size: form.size, identifier: form.identifier)
+                let columns = numeric.filter { form.input == .acrossRows ? form.columns.contains($0.id) : $0.id == firstID }
+                let options = try form.options()
+                startAnalysis {
+                    try DistributionIdentification.fit(columns, grouping: grouping, options: options,
+                                                       cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .johnson {
+            do {
+                let source = sheet
+                let columns = numeric.filter { johnsonRows ? johnsonInputs.contains($0.id) : $0.id == firstID }
+                let criterion = try optionalNumber(johnsonCriterion, name: "Порог p") ?? JohnsonTransformation.defaultCriterion
+                startAnalysis {
+                    try JohnsonTransformation.fit(columns, criterion: criterion, cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method == .nonnormalCapability || method == .nonnormalSixpack {
+            do {
+                let sixpack = method == .nonnormalSixpack, source = sheet
+                let form = sixpack ? nonnormalSixpackForm : nonnormalForm
+                let acrossRows = form.input == .acrossRows
+                let multiple = sixpack ? acrossRows : nonnormalPooled
+                let selected = sixpack ? form.columns : nonnormalColumns
+                let columns = numeric.filter { multiple ? selected.contains($0.id) : $0.id == firstID }
+                let grouping = sixpack ? try capabilityGrouping(form.input, size: form.size, identifier: form.identifier) : nil
+                let options = try form.options(sixpack: sixpack)
+                startAnalysis {
+                    try NonnormalCapability.fit(columns, grouping: grouping, options: options,
+                                                cancellation: Task.checkCancellation).report(in: source)
+                }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if method.isSeriesPreparation { runSeriesPreparation(); return }
+        if let series = method.seriesMethod { runSeriesCorrelations(series); return }
+        if let transform = method.pairwise { runPairwise(transform); return }
+        if method == .continuousLine { runContinuousLine(); return }
+        if method == .bestSubsets { runBestSubsets(); return }
+        if method.usesModelInputs { runRegression(); return }
+        if method == .oneWay { runOneWay(); return }
+        if method == .principalComponents { runPrincipalComponents(); return }
+        if method == .factorAnalysis { runFactorAnalysis(); return }
+        if let mode = method.clusterMode { runClustering(mode); return }
+        if method == .kMeans { runKMeans(); return }
+        if method == .multipleCorrespondence {
+            let source = sheet, form = multipleCorrespondenceForm
+            startAnalysis { try form.run(in: source) { try Task.checkCancellation() } }
+            return
+        }
+        if method == .correspondence {
+            let source = sheet, form = correspondenceForm
+            startAnalysis { try form.run(in: source) { try Task.checkCancellation() } }
+            return
+        }
+        if method == .itemAnalysis {
+            let columns = numeric.filter { itemColumns.contains($0.id) }
+            let source = sheet, standardized = itemStandardized, sections = itemSections
+            startAnalysis {
+                try ItemAnalysis.fit(columns, standardized: standardized, sections: sections) { try Task.checkCancellation() }
+                    .report(in: source)
+            }
+            return
+        }
+        if method == .discriminant { runDiscriminant(); return }
+        if method == .fullyNested { runFullyNested(); return }
+        if method == .mixedEffects { runMixedEffects(); return }
+        if method.isOneSampleNonparametric { runOneSampleNonparametric(); return }
+        if method == .friedman || method == .moodMedian { runBlockOrMedianTest(); return }
+        if method.isRankTest { runRankTest(); return }
+        do {
+            onRun(try makeResult())
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runPrincipalComponents() {
+        do {
+            let selected = numeric.filter { pcaColumns.contains($0.id) }
+            let amount = pcaCount.trimmingCharacters(in: .whitespaces).isEmpty ? nil
+                : try integer(pcaCount, name: "Число компонент")
+            let matrix = pcaMatrix, source = sheet
+            startAnalysis {
+                try PrincipalComponents.fit(selected, matrix: matrix, count: amount) { try Task.checkCancellation() }
+                    .report(in: source)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private var seriesPreparationFields: some View {
+        Group {
+            columnPicker("Ряд", selection: $firstID, columns: inputColumns)
+            switch method {
+            case .timeSeriesPlot:
+                TimeSeriesPlotFields(sheet: sheet, primaryID: firstID, form: $timeSeriesPlotForm)
+            case .seriesLag:
+                let others = sheet.columns.filter { $0.id != firstID }
+                if !others.isEmpty {
+                    let selected = others.count(where: { lagOtherColumns.contains($0.id) })
+                    Menu(selected == 0 ? "Добавить ряды" : "Дополнительные ряды: \(selected)") {
+                        ForEach(others) { column in
+                            Toggle(column.name, isOn: Binding(
+                                get: { lagOtherColumns.contains(column.id) },
+                                set: { enabled in
+                                    if enabled { lagOtherColumns.insert(column.id) }
+                                    else { lagOtherColumns.remove(column.id) }
+                                }
+                            ))
+                        }
+                    }
+                }
+                if let firstID { lagField("Лаги", for: firstID) }
+                ForEach(others.filter { lagOtherColumns.contains($0.id) }) { column in
+                    lagField("Лаги · \(column.name)", for: column.id)
+                }
+                Picker("Записать лаги", selection: $lagDestination) {
+                    Text(PairwiseDestination.append.rawValue).tag(PairwiseDestination.append)
+                    Text(PairwiseDestination.newSheet.rawValue).tag(PairwiseDestination.newSheet)
+                }
+                if lagDestination == .newSheet { Toggle("Включить исходные ряды", isOn: $lagIncludeSource) }
+            case .seriesDifferences:
+                field("Лаг разности", text: $differenceLag, hint: "1")
+                Picker("Записать разности", selection: $differenceOutputID) {
+                    Text("Новый столбец").tag(String?.none)
+                    ForEach(sheet.columns) { column in
+                        Text("\(column.id)  \(column.name)").tag(Optional(column.id))
+                    }
+                }
+            case .movingAverage:
+                field("Длина окна", text: $averageLength, hint: "2")
+                Toggle("Центрировать среднее", isOn: $averageCentered)
+                Toggle("Показать среднее на графике", isOn: $averageShowSmoothed)
+                field("Периоды прогноза", text: $averageHorizon, hint: "0")
+                if !averageHorizon.trimmingCharacters(in: .whitespaces).isEmpty {
+                    field("Первый период прогноза", text: $averageOrigin, hint: "После последнего наблюдения")
+                }
+                TimeSeriesAxisFields(sheet: sheet, form: $averageTimeScale)
+                SeriesResidualFields(sheet: sheet, plots: $averageDiagnostics, columns: $averageResidualColumns)
+            case .singleExponential:
+                SingleExponentialFields(sheet: sheet, form: $singleExponential)
+            case .doubleExponential:
+                SingleExponentialFields(sheet: sheet, form: $doubleExponential, double: true)
+            case .holtWinters:
+                HoltWintersFields(sheet: sheet, form: $holtWinters)
+            case .arima:
+                ARIMAFields(sheet: sheet, form: $arima)
+            case .automaticARIMA:
+                AutomaticARIMAFields(sheet: sheet, form: $automaticARIMA)
+            case .dickeyFuller:
+                AugmentedDickeyFullerFields(form: $dickeyFuller)
+            case .boxCoxTimeSeries:
+                TimeSeriesBoxCoxFields(sheet: sheet, form: $boxCoxTimeSeries)
+            case .trendAnalysis:
+                TrendAnalysisFields(sheet: sheet, form: $trend)
+            case .decomposition:
+                SeasonalDecompositionFields(sheet: sheet, form: $decomposition)
+            default: EmptyView()
+            }
+        }
+    }
+
+    private func lagField(_ title: String, for columnID: String) -> some View {
+        field(title, text: Binding(
+            get: { lagSpecifications[columnID, default: "1"] },
+            set: { lagSpecifications[columnID] = $0 }
+        ), hint: "Например, 1 2 5:10")
+    }
+
+    private func runSeriesPreparation() {
+        do {
+            guard let first = inputColumns.first(where: { $0.id == firstID }) else { throw SigmaError.invalid("Выберите ряд.") }
+            let title = method.rawValue
+            switch method {
+            case .timeSeriesPlot:
+                let form = timeSeriesPlotForm, source = sheet
+                startAnalysis { try form.run(primary: first, in: source, cancellation: Task.checkCancellation) }
+            case .seriesLag:
+                let columns = [first] + sheet.columns.filter { $0.id != first.id && lagOtherColumns.contains($0.id) }
+                let specifications = lagSpecifications
+                let destination = lagDestination
+                let includeSource = destination == .newSheet && lagIncludeSource
+                let existing = destination == .append ? sheet.columns.count : 0
+                startWork {
+                    let groups = try columns.map { column in
+                        let lags = specifications[column.id, default: "1"].split(whereSeparator: \.isWhitespace).map(String.init)
+                        return (column, try SeriesTransforms.lagCounts(lags, for: column))
+                    }
+                    return try SeriesTransforms.lagColumns(groups, includeSource: includeSource, existingColumns: existing,
+                                                           cancellation: Task.checkCancellation)
+                } apply: { columns in
+                    onStorePairs(title, columns, destination, [])
+                }
+            case .seriesDifferences:
+                let lag = try integer(differenceLag, name: "Лаг разности")
+                let ids = differenceOutputID.map { [$0] } ?? []
+                let destination: PairwiseDestination = ids.isEmpty ? .append : .replace
+                startWork {
+                    [try SeriesTransforms.differences(first, by: lag, cancellation: Task.checkCancellation)]
+                } apply: { columns in
+                    onStorePairs(title, columns, destination, ids)
+                }
+            case .movingAverage:
+                var settings = MovingAverage.Options(length: try integer(averageLength, name: "Длина окна"))
+                settings.centered = averageCentered
+                settings.plotSmoothed = averageShowSmoothed
+                if !averageHorizon.trimmingCharacters(in: .whitespaces).isEmpty {
+                    settings.horizon = try integer(averageHorizon, name: "Периоды прогноза")
+                }
+                if settings.horizon > 0, !averageOrigin.trimmingCharacters(in: .whitespaces).isEmpty {
+                    let firstForecast = try integer(averageOrigin, name: "Первый период прогноза")
+                    guard firstForecast > 1 else {
+                        throw SigmaError.invalid("Первый период прогноза должен быть больше 1.")
+                    }
+                    settings.origin = firstForecast - 1
+                }
+                try averageTimeScale.apply(to: &settings, in: sheet)
+                let options = settings, source = sheet, diagnostics = averageDiagnostics
+                let variables = sheet.columns.filter { $0.kind != .text && averageResidualColumns.contains($0.id) }
+                startAnalysis {
+                    try MovingAverage.fit(first, options: options, residualPlots: diagnostics,
+                                          residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .singleExponential:
+                let settings = try singleExponential.options(in: sheet), source = sheet, plots = singleExponential.plots
+                let variables = sheet.columns.filter { $0.kind != .text && singleExponential.residualColumns.contains($0.id) }
+                startAnalysis {
+                    try SingleExponential.fit(first, options: settings, residualPlots: plots,
+                                              residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .doubleExponential:
+                let settings = try doubleExponential.doubleOptions(in: sheet), source = sheet, plots = doubleExponential.plots
+                let variables = sheet.columns.filter { $0.kind != .text && doubleExponential.residualColumns.contains($0.id) }
+                startAnalysis {
+                    try DoubleExponential.fit(first, options: settings, residualPlots: plots,
+                                              residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .holtWinters:
+                let settings = try holtWinters.options(in: sheet), source = sheet, plots = holtWinters.report.plots
+                let variables = sheet.columns.filter { $0.kind != .text && holtWinters.report.residualColumns.contains($0.id) }
+                startAnalysis {
+                    try HoltWinters.fit(first, options: settings, residualPlots: plots,
+                                        residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .arima:
+                let settings = try arima.options(in: sheet), source = sheet, plots = arima.plots
+                let variables = sheet.columns.filter { $0.kind != .text && arima.residualColumns.contains($0.id) }
+                startAnalysis {
+                    try ARIMA.fit(first, options: settings, residualPlots: plots,
+                                  residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .automaticARIMA:
+                let settings = try automaticARIMA.options(in: sheet), source = sheet, plots = automaticARIMA.residualPlots
+                let variables = sheet.columns.filter { $0.kind != .text && automaticARIMA.residualVariables.contains($0.id) }
+                startAnalysis {
+                    try AutomaticARIMA.search(first, options: settings, residualPlots: plots,
+                                              residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .dickeyFuller:
+                let settings = try dickeyFuller.options(), source = sheet
+                startAnalysis {
+                    try AugmentedDickeyFuller.test(first, options: settings, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .boxCoxTimeSeries:
+                let (settings, stamp) = try boxCoxTimeSeries.settings(in: sheet)
+                let source = sheet, storage = boxCoxTimeSeries.storage
+                startWork {
+                    try TimeSeriesBoxCox.fit(first, options: settings, stamp: stamp,
+                                             cancellation: Task.checkCancellation).report(in: source)
+                } apply: { report in
+                    onRunBoxCox(report, storage)
+                }
+            case .trendAnalysis:
+                let settings = try trend.options(in: sheet), source = sheet, plots = trend.plots
+                let variables = sheet.columns.filter { $0.kind != .text && trend.residualColumns.contains($0.id) }
+                startAnalysis {
+                    try TrendAnalysis.fit(first, options: settings, residualPlots: plots,
+                                          residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            case .decomposition:
+                let settings = try decomposition.options(in: sheet), source = sheet, plots = decomposition.plots
+                let variables = sheet.columns.filter { $0.kind != .text && decomposition.residualColumns.contains($0.id) }
+                startAnalysis {
+                    try SeasonalDecomposition.fit(first, options: settings, residualPlots: plots,
+                                                    residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                }
+            default: break
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runSeriesCorrelations(_ method: SeriesCorrelations.Method) {
+        do {
+            guard let first = numeric.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите числовой временной ряд.")
+            }
+            let second = method == .cross ? otherNumeric.first(where: { $0.id == secondID }) : nil
+            guard method != .cross || second != nil else {
+                throw SigmaError.invalid("Выберите второй числовой ряд.")
+            }
+            let text = seriesLags.trimmingCharacters(in: .whitespaces)
+            let lags = text.isEmpty ? nil : try integer(text, name: "Число лагов")
+            let title = seriesTitle, source = sheet
+            startAnalysis {
+                try SeriesCorrelations.fit(method, first: first, second: second, lags: lags, title: title) {
+                    try Task.checkCancellation()
+                }.report(in: source)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runDiscriminant() {
+        do {
+            guard let grouping = sheet.columns.first(where: { $0.id == discriminantGroupID }) else {
+                throw SigmaError.invalid("Выберите столбец групп.")
+            }
+            let predictors = discriminantPredictors
+            let weights = try discriminantPriors.split(whereSeparator: { $0.isWhitespace || $0 == ";" })
+                .map { try number(String($0), name: "Априорный вес") }
+            let inputs: [DiscriminantAnalysis.PredictionInput] = try discriminantPredict ? predictors.map { predictor in
+                let value = discriminantInputs[predictor.id, default: ""].trimmingCharacters(in: .whitespaces)
+                if let column = numeric.first(where: { $0.id.caseInsensitiveCompare(value) == .orderedSame }) {
+                    return .column(column.sampleNumbers)
+                }
+                return .constant(try number(value, name: predictor.name))
+            } : []
+            let source = sheet, method = discriminantMethod, validation = discriminantValidation, detail = discriminantDetail
+            startAnalysis {
+                var result = try DiscriminantAnalysis.fit(grouping: grouping, predictors: predictors, method: method,
+                                                          priorWeights: weights.isEmpty ? nil : weights,
+                                                          crossValidation: validation, detail: detail) { try Task.checkCancellation() }
+                if !inputs.isEmpty { try result.addPredictions(inputs) { try Task.checkCancellation() } }
+                return result.report(in: source)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runKMeans() {
+        do {
+            let initial: KMeans.InitialPartition
+            if kMeansUseInitial {
+                guard let column = numeric.first(where: { $0.id == kMeansInitialID }) else {
+                    throw SigmaError.invalid("Выберите столбец начального разбиения.")
+                }
+                initial = .column(column)
+            } else {
+                initial = .count(try integer(kMeansCount, name: "Число кластеров"))
+            }
+            let data = numeric.filter { kMeansColumns.contains($0.id) }
+            let source = sheet, standardized = kMeansStandardized
+            startAnalysis {
+                try KMeans.fit(data, initial: initial, standardized: standardized) { try Task.checkCancellation() }.report(in: source)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runClustering(_ mode: HierarchicalClustering.Mode) {
+        do {
+            let partition: HierarchicalClustering.Partition
+            switch clusterCut {
+            case .all: partition = .all
+            case .count: partition = .count(try integer(clusterCount, name: "Число кластеров"))
+            case .similarity: partition = .similarity(try number(clusterSimilarity, name: "Уровень сходства"))
+            }
+            var display = clusterDisplay
+            let title = clusterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            display.title = title.isEmpty ? nil : title
+            if display.dendrogram, !clusterPerPage.trimmingCharacters(in: .whitespaces).isEmpty {
+                display.perPage = try integer(clusterPerPage, name: "Элементов на странице")
+            }
+            let usingMatrix = clusterFromMatrix
+            let columns: [Column]
+            if usingMatrix {
+                guard let id = activeClusterMatrix else { throw SigmaError.invalid("Выберите матрицу расстояний.") }
+                columns = try sheet.matrixColumns(id)
+            } else {
+                columns = numeric.filter { clusterColumns.contains($0.id) }
+            }
+            let labels = mode == .observations && display.dendrogram ? sheet.columns.first { $0.id == clusterCaseID } : nil
+            let source = sheet, link = clusterLinkage, presentation = display
+            let metric = mode == .observations ? clusterObservationMetric : clusterVariableMetric
+            let standardized = mode == .observations && clusterStandardized
+            startAnalysis {
+                if usingMatrix {
+                    return try HierarchicalClustering.fitMatrix(columns, mode: mode, linkage: link, partition: partition,
+                                                                caseLabels: labels, display: presentation) { try Task.checkCancellation() }.report(in: source)
+                }
+                return try HierarchicalClustering.fit(columns, mode: mode, linkage: link, metric: metric, standardized: standardized,
+                                                      partition: partition, caseLabels: labels, display: presentation) { try Task.checkCancellation() }.report(in: source)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runFactorAnalysis() {
+        do {
+            var options = factorOptions
+            if factorInput != .loadings, !factorCount.trimmingCharacters(in: .whitespaces).isEmpty {
+                options.count = try integer(factorCount, name: "Число факторов")
+            }
+            if options.rotation == .orthomax { options.gamma = try number(factorGamma, name: "Гамма") }
+            if options.extraction == .maximumLikelihood {
+                options.matrix = .correlation
+                if factorInput != .loadings {
+                    options.maxIterations = try integer(factorIterations, name: "Максимум итераций")
+                    options.convergence = try number(factorConvergence, name: "Критерий сходимости")
+                    if let prior = numeric.first(where: { $0.id == factorPriorID }) {
+                        options.priorCommunalities = prior.sampleNumbers.map { $0 ?? .nan }
+                    }
+                }
+            }
+            let selected = numeric.filter { factorColumns.contains($0.id) }
+            guard !selected.isEmpty || factorInput == .loadings else {
+                throw SigmaError.invalid("Выберите исходные столбцы для факторного анализа.")
+            }
+            let weights = factorInput == .loadings ? numeric.filter { initialFactorLoadings.contains($0.id) } : []
+            guard !weights.isEmpty || factorInput != .loadings else {
+                throw SigmaError.invalid("Укажите столбцы начальных нагрузок.")
+            }
+            let matrix = factorInput == .matrix ? selected : []
+            let observations = factorInput == .matrix ? [] : selected
+            let settings = options, source = sheet
+            startAnalysis {
+                try FactorAnalysis.fit(observations, options: settings, matrixColumns: matrix, initialLoadings: weights) {
+                    try Task.checkCancellation()
+                }.report(in: source)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runAttributeCapability(_ model: AttributeCapability.Model) {
+        do {
+            guard let series = numeric.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите столбец числа дефектов.")
+            }
+            let sizes: AttributeCapability.Sizes
+            if constantSampleSize { sizes = .constant(try number(sampleSize, name: "Размер выборки")) }
+            else {
+                guard let column = otherNumeric.first(where: { $0.id == sampleSizeID }) else {
+                    throw SigmaError.invalid("Выберите столбец размеров выборки.")
+                }
+                sizes = .column(column)
+            }
+            let options = AttributeCapability.Options(historicalRate: try optionalNumber(historicalRate, name: rateLabel),
+                                                      target: try optionalNumber(capabilityTarget, name: "Цель") ?? 0,
+                                                      tests: attributeTests, showGraphs: capabilityGraphs)
+            let source = sheet
+            startAnalysis {
+                try AttributeCapability.fit(model, series: series, sizes: sizes, options: options,
+                                            cancellation: Task.checkCancellation).report(in: source)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runNonparametricCapability() {
+        let columns = numeric.filter { nonparametricPooled ? nonparametricColumns.contains($0.id) : $0.id == firstID }
+        do {
+            let title = nonparametricTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let options = NonparametricCapability.Options(
+                lower: try optionalNumber(lower, name: "Нижняя граница"),
+                upper: try optionalNumber(upper, name: "Верхняя граница"),
+                target: try optionalNumber(nonparametricTarget, name: "Цель"),
+                tolerance: try optionalNumber(nonparametricTolerance, name: "Допуск") ?? 6,
+                naming: nonparametricNaming, percent: nonparametricPercent, interval: nonparametricInterval,
+                confidence: (try optionalNumber(nonparametricConfidence, name: "Уровень доверия") ?? 95) / 100,
+                showGraph: nonparametricGraph, graphTitle: title.isEmpty ? nil : title)
+            let source = sheet
+            startAnalysis {
+                try NonparametricCapability.fit(columns, options: options, cancellation: Task.checkCancellation)
+                    .report(in: source)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    @ViewBuilder private func capabilityFields(form: Binding<NormalCapabilityFields.Form>, betweenWithin: Bool,
+                                               sixpack: Bool = false) -> some View {
+        subgroupFields(input: form.input, size: form.size, identifier: form.identifier, columns: form.columns,
+                       defaultSize: betweenWithin ? 2 : 1)
+        NormalCapabilityFields(form: form, betweenWithin: betweenWithin, sixpack: sixpack)
+    }
+
+    @ViewBuilder private func subgroupFields(input: Binding<NormalCapabilityFields.Input>, size: Binding<String>,
+                                             identifier: Binding<String?>, columns: Binding<Set<String>>,
+                                             defaultSize: Int = 1) -> some View {
+        Picker("Подгруппы", selection: input) {
+            ForEach(NormalCapabilityFields.Input.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        if input.wrappedValue == .acrossRows {
+            selectVariables("Столбцы измерений", in: columns)
+        } else {
+            columnPicker("Столбец измерений", selection: $firstID, columns: numeric)
+            if input.wrappedValue == .size {
+                field("Строк в подгруппе", text: size, hint: String(defaultSize))
+            } else {
+                columnPicker("Метки подгрупп", selection: identifier,
+                             columns: sheet.columns.filter { $0.id != firstID })
+            }
+        }
+    }
+
+    private func capabilityGrouping(_ input: NormalCapabilityFields.Input, size rawSize: String, identifier: String?,
+                                    defaultSize: Int = 1) throws -> NormalCapability.Grouping {
+        switch input {
+        case .size:
+            let size = rawSize.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .size(size.isEmpty ? defaultSize : try integer(size, name: "Размер подгруппы"))
+        case .identifiers:
+            guard let column = sheet.columns.first(where: { $0.id == identifier }) else {
+                throw SigmaError.invalid("Выберите метки подгрупп.")
+            }
+            return .identifiers(column)
+        case .acrossRows:
+            return .acrossRows
+        }
+    }
+
+    private func runNormalCapability(betweenWithin: Bool, sixpack: Bool) {
+        do {
+            let form: NormalCapabilityFields.Form
+            switch (betweenWithin, sixpack) {
+            case (true, true): form = sixpackForm
+            case (true, false): form = betweenWithinForm
+            case (false, true): form = normalSixpackForm
+            case (false, false): form = normalCapabilityForm
+            }
+            let source = sheet
+            let grouping = try capabilityGrouping(form.input, size: form.size, identifier: form.identifier,
+                                                  defaultSize: betweenWithin ? 2 : 1)
+            let selected = numeric.filter { form.input == .acrossRows ? form.columns.contains($0.id) : $0.id == firstID }
+            let options = try form.settings(betweenWithin: betweenWithin, sixpack: sixpack)
+            startAnalysis {
+                try NormalCapability.fit(selected, grouping: grouping, options: options,
+                                         cancellation: Task.checkCancellation).report(in: source)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func startAnalysis(_ calculate: @escaping @Sendable () throws -> AnalysisRun) {
+        startAnalyses { [try calculate()] }
+    }
+
+    private func runPairwise(_ transform: PairwiseTransforms.Method) {
+        guard let first = numeric.first(where: { $0.id == firstID }) else {
+            error = "Выберите числовой столбец."
+            return
+        }
+        let second = numeric.first(where: { $0.id == pairSecondID })
+        let includeRows = pairIncludeRows
+        let destination = pairDestination
+        let title = method.rawValue
+        let selected = includeRows ? [pairOutputID, pairRowIID, pairRowJID] : [pairOutputID]
+        let ids = selected.compactMap { $0 }
+        if destination == .replace, ids.count != selected.count || Set(ids).count != ids.count {
+            error = "Укажите разные столбцы для всех результатов."
+            return
+        }
+        startWork {
+            try PairwiseTransforms.calculate(transform, first: first, second: second,
+                                             includeRows: includeRows, cancellation: Task.checkCancellation)
+        } apply: { columns in
+            onStorePairs(title, columns, destination, ids)
+        }
+    }
+
+    private func runOneSampleNonparametric() {
+        do {
+            let columns = numeric.filter { $0.id == firstID || additionalSamples.contains($0.id) }
+            guard !columns.isEmpty else { throw SigmaError.invalid("Выберите числовой столбец.") }
+            let title = method.rawValue
+            let source = sheet
+            let parameters: [String]
+            let inputSummary: String
+            let calculate: @Sendable (Column) throws -> OneSampleNonparametrics.Report
+            if method == .runs {
+                let cutoff = try runsUseMean ? nil : number(runsCutoff, name: "Порог сравнения")
+                inputSummary = cutoff.map { "Порог \($0.formatted())" } ?? "Порог по среднему"
+                parameters = ["H₀ порядок наблюдений случаен", "H₁ порядок наблюдений отличается от случайного"]
+                calculate = { .runs(try OneSampleNonparametrics.runs($0.sampleNumbers, cutoff: cutoff, cancellation: Task.checkCancellation)) }
+            } else {
+                let mode: OneSampleNonparametrics.MedianMode
+                if medianInterval {
+                    let level = try number(medianConfidence, name: "Уровень доверия")
+                    mode = .confidence(level / 100)
+                    inputSummary = "Доверие \(level.formatted())%"
+                    parameters = []
+                } else {
+                    let target = try number(medianNull, name: "Медиана при H₀")
+                    mode = .hypothesis(null: target, alternative: alternative)
+                    inputSummary = "Проверяемая медиана \(target.formatted())"
+                    parameters = ["H₀ η = \(target.formatted())", "H₁ η \(alternative.symbol) \(target.formatted())"]
+                }
+                let kind: OneSampleNonparametrics.MedianMethod = method == .sign ? .sign : .wilcoxon
+                calculate = {
+                    .median(try OneSampleNonparametrics.median($0.sampleNumbers, method: kind, mode: mode,
+                                                              cancellation: Task.checkCancellation))
+                }
+            }
+            startAnalyses {
+                try columns.map { column in
+                    try Task.checkCancellation()
+                    return AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
+                                       worksheetRevision: source.dataRevision, inputs: [column.name, inputSummary],
+                                       parameters: parameters, metrics: [], oneSampleNonparametric: try calculate(column))
+                }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runBlockOrMedianTest() {
+        guard let response = numeric.first(where: { $0.id == firstID }),
+              let factor = labels.first(where: { $0.id == labelID }) else {
+            error = "Укажите числовой отклик и столбец групп."
+            return
+        }
+        let source = sheet
+        let title = method.rawValue
+        if method == .friedman {
+            guard let block = friedmanBlocks.first(where: { $0.id == friedmanBlockID }) else {
+                error = "Выберите отдельный столбец блоков."
+                return
+            }
+            startAnalysis {
+                let result = try FriedmanTest.fit(response: response, treatment: factor, block: block,
+                                                  cancellation: Task.checkCancellation)
+                return AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
+                                   worksheetRevision: source.dataRevision,
+                                   inputs: [response.name, "Воздействие \(factor.name)", "Блок \(block.name)"],
+                                   parameters: ["H₀ все эффекты воздействий равны нулю",
+                                                "H₁ хотя бы один эффект отличается от нуля"],
+                                   metrics: [], friedman: result)
+            }
+        } else {
+            startAnalysis {
+                let result = try MoodMedianTest.fit(response: response, factor: factor, cancellation: Task.checkCancellation)
+                return AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
+                                   worksheetRevision: source.dataRevision, inputs: [response.name, "Группы по \(factor.name)"],
+                                   parameters: ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"],
+                                   metrics: [], moodMedian: result)
+            }
+        }
+    }
+
+    private func runRankTest() {
+        do {
+            guard let first = numeric.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите входной числовой столбец.")
+            }
+            let source = sheet
+            let title = method.rawValue
+            let inputs: [String]
+            let parameters: [String]
+            let calculate: @Sendable () throws -> RankTests.Result
+            if method == .mannWhitney {
+                guard let second = otherNumeric.first(where: { $0.id == secondID }) else {
+                    throw SigmaError.invalid("Выберите второй числовой столбец.")
+                }
+                let level = try number(rankConfidence, name: "Уровень доверия")
+                let direction = alternative
+                inputs = ["\(first.name) − \(second.name)"]
+                parameters = ["H₀ η₁ − η₂ = 0", "H₁ η₁ − η₂ \(direction.symbol) 0", "Доверие \(level.formatted())%"]
+                calculate = { try RankTests.mannWhitney(first, second, confidence: level / 100,
+                                                         alternative: direction, cancellation: Task.checkCancellation) }
+            } else {
+                guard let factor = labels.first(where: { $0.id == labelID }) else {
+                    throw SigmaError.invalid("Укажите столбец групп.")
+                }
+                inputs = [first.name, "Группы по \(factor.name)"]
+                parameters = ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"]
+                calculate = { try RankTests.kruskalWallis(first, factor: factor, cancellation: Task.checkCancellation) }
+            }
+            startAnalysis {
+                AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
+                            worksheetRevision: source.dataRevision, inputs: inputs, parameters: parameters,
+                            metrics: [], rankTest: try calculate())
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func startAnalyses(_ calculate: @escaping @Sendable () throws -> [AnalysisRun]) {
+        startWork(calculate) { results in
+            for result in results { onRun(result) }
+        }
+    }
+
+    private func startWork<Result: Sendable>(_ calculate: @escaping @Sendable () throws -> Result,
+                                             apply: @escaping (Result) -> Void) {
+        error = nil
+        let work = Task.detached(priority: .userInitiated) { try calculate() }
+        analysisTask = Task {
+            defer { analysisTask = nil }
+            do {
+                let results = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                try Task.checkCancellation()
+                apply(results)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func runFullyNested() {
+        let responses = numeric.filter { nestedResponses.contains($0.id) }
+        let factors = orderedNestedFactors.compactMap { id in sheet.columns.first { $0.id == id } }
+        guard (1...FullyNestedANOVA.maximumResponses).contains(responses.count), !factors.isEmpty else {
+            error = "Выберите от 1 до \(FullyNestedANOVA.maximumResponses) откликов и хотя бы один фактор."
+            return
+        }
+        let source = sheet
+        let hierarchy = factors.map(\.name).joined(separator: " → ")
+        startAnalyses {
+            try responses.map { response in
+                let result = try FullyNestedANOVA.fit(response: response, factors: factors, cancellation: { try Task.checkCancellation() })
+                let metrics = [AnalysisMetric("Использовано наблюдений", Double(result.observations)),
+                               AnalysisMetric("Пропущено наблюдений", Double(result.missing))]
+                return AnalysisRun(title: Method.fullyNested.rawValue, worksheet: source.name, worksheetID: source.id,
+                                   worksheetRevision: source.dataRevision, inputs: ["\(response.name) ~ \(hierarchy)"], metrics: metrics,
+                                   fullyNestedANOVA: result)
+            }
+        }
+    }
+
+    private func runOneWay() {
+        do {
+            let input: OneWayANOVA.Input
+            let inputs: [String]
+            if oneWaySeparate {
+                let selected = numeric.filter { oneWayColumns.contains($0.id) }
+                guard selected.count >= 2 else { throw SigmaError.invalid("Выберите минимум два столбца групп.") }
+                input = .separate(selected)
+                inputs = selected.map(\.name)
+            } else {
+                guard let response = numeric.first(where: { $0.id == firstID }),
+                      let factor = sheet.columns.first(where: { $0.id == oneWayGroupID && $0.id != response.id }) else {
+                    throw SigmaError.invalid("Укажите отклик и столбец групп.")
+                }
+                input = .stacked(response: response, factor: factor)
+                inputs = ["\(response.name) ~ \(factor.name)"]
+            }
+            let source = sheet
+            let confidence = try number(oneWayConfidence, name: "Доверие для ANOVA") / 100
+            let varianceMethod = oneWayMethod
+            let comparison = varianceMethod == .pooled ? pooledComparison : welchComparison
+            startAnalysis {
+                let result = try OneWayANOVA.fit(input, method: varianceMethod, comparison: comparison,
+                                               confidence: confidence, cancellation: { try Task.checkCancellation() })
+                let parameters = [varianceMethod == .pooled ? "Равные дисперсии" : "Метод Уэлча",
+                                  "Доверие \(confidence.formatted(.percent))"]
+                let metrics = [AnalysisMetric("Использовано наблюдений", Double(result.observations)),
+                               AnalysisMetric("Пропущено наблюдений", Double(result.missing))]
+                return AnalysisRun(title: Method.oneWay.rawValue, worksheet: source.name, worksheetID: source.id,
+                                   worksheetRevision: source.dataRevision, inputs: inputs, parameters: parameters, metrics: metrics,
+                                   oneWayANOVA: result)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runContinuousLine() {
+        do {
+            guard let response = numeric.first(where: { $0.id == firstID }),
+                  let predictor = otherNumeric.first(where: { $0.id == continuousLinePredictor }) else {
+                throw SigmaError.invalid("Выберите отклик и предиктор.")
+            }
+            var options = continuousLineOptions
+            options.confidence = try number(regressionConfidence, name: "Уровень доверия") / 100
+            let title = continuousLineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            options.graphTitle = title.isEmpty ? nil : title
+            let variables = otherNumeric.filter { continuousLineVariables.contains($0.id) }
+            let source = sheet, settings = options
+            startAnalysis {
+                try FittedLine.fit(response: response, predictor: predictor, options: settings, residualVariables: variables,
+                                   cancellation: Task.checkCancellation).report(in: source)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runBestSubsets() {
+        do {
+            guard let response = numeric.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите числовой отклик.")
+            }
+            let predictors = sheet.columns.filter { subsetPredictors.contains($0.id) && $0.id != response.id && $0.kind != .text }
+            func integer(_ text: String, name: String) throws -> Int? {
+                guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+                guard let result = Int(exactly: try number(text, name: name)) else {
+                    throw SigmaError.invalid("Укажите целое число для поля «\(name)».")
+                }
+                return result
+            }
+            var options = BestSubsetsRegression.Options()
+            options.required = subsetRequired.intersection(predictors.map(\.id))
+            options.minimum = try integer(subsetMinimum, name: "Минимум свободных предикторов")
+            options.maximum = try integer(subsetMaximum, name: "Максимум свободных предикторов")
+            options.best = try integer(subsetBest, name: "Моделей каждого размера") ?? 2
+            options.includeConstant = subsetConstant
+            options.expanded = subsetExpanded
+            let source = sheet, settings = options
+            startAnalysis {
+                try BestSubsetsRegression.fit(response: response, predictors: predictors, options: settings,
+                                              cancellation: Task.checkCancellation).report(in: source)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runRegression() {
+        do {
+            if method.usesBinaryResponse { try runBinaryLogistic(); return }
+            if method == .poisson { try runPoisson(); return }
+            guard let response = numeric.first(where: { $0.id == firstID }) else { throw SigmaError.invalid("Выберите отклик.") }
+            let predictors = selectedPredictors
+            guard !predictors.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один предиктор.") }
+            let confidence = try number(regressionConfidence, name: "Уровень доверия") / 100
+            let categorical = categoricalTerms
+            let glm = method == .glm
+            let extra = additionalTerms
+            let includeConstant = glm || linearConstant
+            let nesting = glm ? self.nesting : []
+            let weights = numeric.first { $0.id == regressionWeightID }
+            let source = sheet
+            let selection = try (!glm ? linearSelectionMethod : nil).map { method in
+                var options = LinearRegression.Selection(method: method)
+                if method == .forward || method == .stepwise, !linearAlphaEnter.trimmingCharacters(in: .whitespaces).isEmpty {
+                    options.alphaEnter = try number(linearAlphaEnter, name: "α для включения")
+                }
+                if method == .backward || method == .stepwise, !linearAlphaRemove.trimmingCharacters(in: .whitespaces).isEmpty {
+                    options.alphaRemove = try number(linearAlphaRemove, name: "α для исключения")
+                }
+                options.hierarchy = linearHierarchy
+                options.categoricalOnly = linearCategoricalHierarchy
+                options.addTogether = linearAddTogether && method != .backward
+                options.useBIC = linearBIC && method == .information
+                options.showDetails = linearSelectionDetails
+                if method == .validation { options.showValidationPlot = linearValidationPlot }
+                if method == .stepwise { options.enter = modelTerms.filter { linearTermRoles[$0] == .start } }
+                options.force = modelTerms.filter { linearTermRoles[$0] == .forced }
+                return options
+            }
+            let validation = selection?.method == .validation ? try linearValidation() : nil
+            startAnalysis {
+                let result = try LinearRegression.fit(response: response, predictors: predictors, categorical: categorical,
+                                                      factorCoding: glm ? .effects : .reference, additionalTerms: extra,
+                                                      nesting: nesting, weights: weights, confidence: confidence,
+                                                      includeConstant: includeConstant, selection: selection, validation: validation,
+                                                      cancellation: { try Task.checkCancellation() })
+                return result.report(in: source, generalLinear: glm)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runPoisson() throws {
+        guard let response = numeric.first(where: { $0.id == firstID }) else { throw SigmaError.invalid("Выберите число событий.") }
+        let predictors = selectedPredictors
+        guard !predictors.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один предиктор.") }
+        let source = sheet
+        let frequency = otherNumeric.first { $0.id == poissonFrequencyID }
+        let weights = otherNumeric.first { $0.id == regressionWeightID }
+        let categorical = categoricalTerms
+        let terms = poissonTerms
+        let confidence = try number(regressionConfidence, name: "Уровень доверия") / 100
+        let link = poissonLink
+        startAnalysis {
+            let result = try PoissonRegression.fit(response: response, predictors: predictors, categorical: categorical,
+                additionalTerms: terms, frequency: frequency, weights: weights, confidence: confidence, link: link,
+                cancellation: { try Task.checkCancellation() })
+            return result.report(in: source, frequency: frequency, weights: weights)
+        }
+    }
+
+    private func runBinaryLogistic() throws {
+        guard let response = inputColumns.first(where: { $0.id == firstID }) else { throw SigmaError.invalid("Выберите отклик.") }
+        let fittedLine = method == .binaryLine
+        let predictors = fittedLine ? linePredictors.filter { $0.id == linePredictorID } : selectedPredictors
+        guard !predictors.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один предиктор.") }
+        let confidence = try number(regressionConfidence, name: "Уровень доверия") / 100
+        let trials = logisticGrouped ? otherNumeric.first { $0.id == logisticTrialsID } : nil
+        guard !logisticGrouped || trials != nil else { throw SigmaError.invalid("Укажите столбец с числом испытаний.") }
+        let frequency = logisticGrouped ? nil : otherNumeric.first { $0.id == logisticFrequencyID }
+        let event = logisticEvent
+        let categorical = fittedLine ? [] : categoricalTerms
+        let terms = fittedLine ? [] : additionalTerms
+        let link = logisticLink
+        let line = fittedLine ? BinaryLogistic.LineOptions(showData: lineShowData, showConfidence: lineConfidence) : nil
+        let label = lineEventName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eventName = fittedLine && trials != nil && !label.isEmpty ? label : nil
+        let source = sheet
+        startAnalysis {
+            let result = try BinaryLogistic.fit(response: response, event: event, trials: trials, frequency: frequency,
+                predictors: predictors, categorical: categorical, additionalTerms: terms,
+                confidence: confidence, link: link, line: line, cancellation: { try Task.checkCancellation() })
+            return result.report(in: source, trials: trials, frequency: frequency, eventName: eventName)
+        }
+    }
+
+    private func runMixedEffects() {
+        do {
+            guard let response = numeric.first(where: { $0.id == firstID }) else { throw SigmaError.invalid("Выберите отклик.") }
+            let fixed = selectedPredictors
+            let categorical = Set(fixed.filter { mixedRoles[$0.id] == .fixed }.map(\.id))
+            let random = sheet.columns.filter { $0.id != response.id && mixedRoles[$0.id] == .random }.map { column in
+                let parents = sheet.columns.filter { $0.id == mixedParents[column.id] && $0.id != response.id }
+                return MixedEffectsModel.RandomIntercept(column, within: parents)
+            }
+            guard !random.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один случайный фактор.") }
+            let randomIDs = Set(random.map { $0.factor.id })
+            let extra = mixedTerms.filter { randomIDs.isDisjoint(with: $0.predictorIDs) }
+            let randomTerms = random.map { RegressionTerm([$0.factor.id]) } + mixedTerms.filter { !randomIDs.isDisjoint(with: $0.predictorIDs) }
+            let meanTerms = modelTerms.filter { mixedMeans.contains($0) }
+            let confidence = try number(mixedConfidence, name: "Уровень доверия") / 100
+            let estimation = mixedEstimation
+            let fixedEffectMethod = mixedFixedEffectMethod
+            let source = sheet
+            let fixedNames = fixed.map(\.name) + extra.map(termName)
+            startAnalysis {
+                let result = try MixedEffectsModel.fit(response: response, fixed: fixed, categorical: categorical, terms: extra,
+                                                       random: random, estimation: estimation, confidence: confidence,
+                                                       fixedEffectMethod: fixedEffectMethod,
+                                                       randomTerms: randomTerms, meanTerms: meanTerms,
+                                                       cancellation: { try Task.checkCancellation() })
+                return result.report(in: source, response: response.name, fixed: fixedNames)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func makeResult() throws -> AnalysisRun {
+        guard let first = inputColumns.first(where: { $0.id == firstID }) else {
+            throw SigmaError.invalid("Выберите входной столбец.")
+        }
+        var metrics: [AnalysisMetric] = []
+        var inputs = [first.name]
+        var parameters: [String] = []
+        var histogram: [HistogramBin] = []
+        var controlCharts: [ControlChartSeries]?
+        var dispersionDiagnostic: AttributeDispersion?
+
+        switch method {
+        case .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+             .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
+             .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
+            throw SigmaError.invalid("Запустите расчёт из формы анализа.")
+        case .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+            throw SigmaError.invalid("Выберите данные диаграммы.")
+        case .describe, .histogram:
+            let summary = try Statistics.describe(first.numbers)
+            metrics = [
+                AnalysisMetric("Наблюдения (N)", Double(summary.count)), AnalysisMetric("Пропуски", Double(summary.missing)),
+                AnalysisMetric("Среднее", summary.mean), AnalysisMetric("Медиана", summary.median),
+                AnalysisMetric("Минимум", summary.min), AnalysisMetric("Максимум", summary.max)
+            ]
+            if let stdev = summary.stdev { metrics.append(AnalysisMetric("Стандартное отклонение", stdev)) }
+            if let se = summary.se { metrics.append(AnalysisMetric("Стандартная ошибка среднего", se)) }
+            if method == .histogram { histogram = try Statistics.histogram(first.numbers) }
+        case .capability:
+            throw SigmaError.invalid("Выберите данные нормальной пригодности.")
+        case .individuals, .range, .deviation:
+            let options = try ControlChartOptions(tests: chartTests, limitWidth: number(limitWidth, name: "Ширина границ"),
+                historicalMean: optionalNumber(historicalMean, name: "Историческое среднее"),
+                historicalSigma: optionalNumber(historicalSigma, name: "Историческое σ"))
+            let result: ControlChartResult
+            parameters = chartParameters(options)
+            if let target = options.historicalMean { parameters.append("Историческое среднее \(target.formatted())") }
+            if let sigma = options.historicalSigma { parameters.append("Историческое σ \(sigma.formatted())") }
+            if method == .individuals {
+                let span = try integer(movingSpan, name: "Длина скользящего окна")
+                result = try ControlCharts.individuals(first.numbers, span: span, options: options)
+                parameters.append("Длина окна \(span)")
+            } else {
+                let grouping: ControlCharts.Grouping
+                if useSubgroupColumn {
+                    guard let label = labels.first(where: { $0.id == labelID }) else {
+                        throw SigmaError.invalid("Выберите столбец идентификаторов подгрупп.")
+                    }
+                    grouping = .identifiers(label.values)
+                    parameters.append("Подгруппы по \(label.name)")
+                } else {
+                    let size = try integer(chartSubgroup, name: "Строк в подгруппе")
+                    grouping = .size(size)
+                    parameters.append("До \(size) строк в подгруппе")
+                }
+                result = try ControlCharts.subgroups(first.numbers, grouping: grouping,
+                    dispersion: method == .range ? .range : .standardDeviation, options: options)
+            }
+            controlCharts = result.series
+            metrics = [AnalysisMetric("Наблюдения (N)", Double(result.observations)),
+                       AnalysisMetric("Пропуски", Double(result.missing)),
+                       AnalysisMetric("Стандартное отклонение процесса (σ)", result.sigma)]
+        case .g:
+            let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))
+            let historical = try optionalNumber(eventProbability, name: "Историческая вероятность")
+            let result = try ControlCharts.geometric(first.numbers, input: geometricInput, probability: historical,
+                                                     benneyan: benneyan, options: options)
+            let input: String = switch geometricInput {
+            case .dates: "Даты событий"
+            case .between: "Возможности между событиями"
+            case .until: "Возможности до события включительно"
+            }
+            parameters = [input] + chartParameters(options)
+            if benneyan { parameters.append("Тест Benneyan") }
+            if let historical { parameters.append("Историческая вероятность \(historical.formatted())") }
+            controlCharts = [result.series]
+            metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
+                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
+                       AnalysisMetric("Вероятность события", result.probability)]
+            if let length = result.benneyanLength { metrics.append(AnalysisMetric("Длина серии нулей для Benneyan", length)) }
+        case .t:
+            let options = try ControlChartOptions(tests: timeTests, limitWidth: number(eventWidth, name: "Ширина границ"))
+            let shape = try timeDistribution == .weibull ? optionalNumber(timeShape, name: "Историческая форма") : nil
+            let scale = try optionalNumber(timeScale, name: "Исторический масштаб")
+            let result = try ControlCharts.eventTime(first.numbers, input: timeInput, distribution: timeDistribution,
+                                                     shape: shape, scale: scale, options: options)
+            let input: String = switch timeInput {
+            case .dates: "Дата и время событий"
+            case .elapsedTime: "Продолжительность"
+            case .days: "Интервалы в днях"
+            case .hours: "Интервалы в часах"
+            }
+            parameters = [input, timeDistribution == .weibull ? "Вейбулл" : "Экспоненциальное"] + chartParameters(options)
+            if let shape { parameters.append("Историческая форма \(shape.formatted())") }
+            if let scale { parameters.append("Исторический масштаб \(scale.formatted())") }
+            controlCharts = [result.series]
+            metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
+                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
+                       AnalysisMetric("Форма", result.shape), AnalysisMetric("Масштаб", result.scale)]
+        case .p, .np, .c, .u, .laneyP, .laneyU:
+            guard let kind = method.attributeKind else { throw SigmaError.invalid("Выберите тип карты.") }
+            let width = try number(attributeWidth, name: "Ширина границ")
+            let target = try optionalNumber(historicalRate, name: rateLabel)
+            let sigmaZ = try method.usesSigmaZ ? optionalNumber(historicalSigmaZ, name: "Историческое σZ") : nil
+            let options = ControlChartOptions(tests: attributeTests, limitWidth: width,
+                                              historicalMean: target, historicalSigma: sigmaZ)
+            parameters = chartParameters(options)
+            if let target { parameters.append("\(rateLabel) \(target.formatted())") }
+            if let sigmaZ { parameters.append("Историческое σZ \(sigmaZ.formatted())") }
+            let data = first.numbers
+            let sizes = try attributeSizes(count: data.count)
+            if let label = sizes.label { parameters.append(label) }
+            let result = try ControlCharts.attributes(kind, counts: data, sizes: sizes.values, options: options)
+            controlCharts = [result.series]
+            let label = method.usesBinomialInputs ? "Доля дефектных изделий" :
+                (method == .c ? "Среднее число дефектов" : "Дефекты на единицу")
+            metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
+                       AnalysisMetric("Пропущено выборок", Double(result.missing)), AnalysisMetric(label, result.center)]
+            if let sigmaZ = result.sigmaZ { metrics.append(AnalysisMetric("Поправка Лейни (σZ)", sigmaZ)) }
+        case .pDiagnostic, .uDiagnostic:
+            let data = first.numbers
+            let sizes = try attributeSizes(count: data.count)
+            guard let model = method.diagnosticModel, let values = sizes.values else {
+                throw SigmaError.invalid("Укажите модель и размеры выборок.")
+            }
+            if let label = sizes.label { parameters = [label] }
+            let result = try ControlCharts.diagnoseDispersion(model, counts: data, sizes: values)
+            dispersionDiagnostic = result
+            metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
+                       AnalysisMetric("Пропущено выборок", Double(result.missing)),
+                       AnalysisMetric("Точек в регрессии", Double(result.fitCount)),
+                       AnalysisMetric(model == .binomial ? "Доля дефектных изделий" : "Дефекты на единицу", result.rate),
+                       AnalysisMetric("Наблюдаемый разброс", result.observed),
+                       AnalysisMetric("Ожидаемый разброс", result.expected)]
+        case .one, .paired, .independent:
+            let target = try number(null, name: "H₀")
+            let level = try number(confidence, name: "Уровень доверия")
+            let hypothesis = method == .one ? "μ" : "Δ"
+            parameters = ["H₀ \(hypothesis) = \(target)", "H₁ \(hypothesis) \(alternative.symbol) \(target)",
+                          "Доверие \(level.formatted())%"]
+            let result: TTestResult
+            if method == .one {
+                result = try Statistics.oneSample(first.numbers, null: target, confidence: level / 100, alternative: alternative)
+            } else if useGroups {
+                guard let label = labels.first(where: { $0.id == labelID }),
+                      let groupA, let groupB, groupA != groupB else {
+                    throw SigmaError.invalid("Укажите две разные группы.")
+                }
+                let observations = zip(first.numbers, label.values)
+                let a = observations.filter { $0.1 == groupA }.map(\.0)
+                let b = observations.filter { $0.1 == groupB }.map(\.0)
+                inputs.append("\(label.name): \(groupA.text) − \(groupB.text)")
+                parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
+                result = try Statistics.twoSample(a, b, null: target, equalVariance: equalVariance,
+                                                  confidence: level / 100, alternative: alternative)
+            } else {
+                guard let second = numeric.first(where: { $0.id == secondID && $0.id != first.id }) else {
+                    throw SigmaError.invalid("Укажите второй числовой столбец.")
+                }
+                inputs = ["\(first.name) − \(second.name)"]
+                if method == .paired {
+                    result = try Statistics.paired(first.numbers, second.numbers, null: target,
+                                                   confidence: level / 100, alternative: alternative)
+                } else {
+                    parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
+                    result = try Statistics.twoSample(first.numbers, second.numbers, null: target,
+                                                      equalVariance: equalVariance, confidence: level / 100, alternative: alternative)
+                }
+            }
+            metrics = [
+                AnalysisMetric(method == .paired ? "Пары (N)" : "Наблюдения (N)", Double(result.estimationCount)),
+                AnalysisMetric("Пропуски", Double(result.missing)), AnalysisMetric("Оценка", result.estimate),
+                AnalysisMetric("Стандартная ошибка", result.standardError), AnalysisMetric("Статистика t", result.statistic),
+                AnalysisMetric("Степени свободы", result.df), AnalysisMetric("p-value", result.p)
+            ]
+            if let lower = result.lower { metrics.append(AnalysisMetric("Нижняя граница ДИ", lower)) }
+            if let upper = result.upper { metrics.append(AnalysisMetric("Верхняя граница ДИ", upper)) }
+        }
+        return AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
+                           worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
+                           metrics: metrics, histogram: histogram, controlCharts: controlCharts,
+                           dispersionDiagnostic: dispersionDiagnostic)
+    }
+
+    private func attributeSizes(count: Int) throws -> (values: [Double?]?, label: String?) {
+        if method == .c { return (nil, nil) }
+        if constantSampleSize {
+            let size = try number(sampleSize, name: "Размер каждой выборки")
+            return (Array(repeating: size, count: count), "Размер каждой выборки \(size.formatted())")
+        }
+        guard let column = otherNumeric.first(where: { $0.id == sampleSizeID }) else {
+            throw SigmaError.invalid("Укажите размер выборки или числовой столбец размеров.")
+        }
+        return (column.numbers, "Размеры из \(column.name)")
+    }
+
+    private func chartParameters(_ options: ControlChartOptions) -> [String] {
+        let rules = options.tests.sorted().map(String.init).joined(separator: ", ")
+        return ["Границы \(options.limitWidth.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила \(rules)"]
+    }
+
+    private func integer(_ input: String, name: String) throws -> Int {
+        guard let value = Int(input.trimmingCharacters(in: .whitespaces)) else {
+            throw SigmaError.invalid("Введите целое число в поле «\(name)».")
+        }
+        return value
+    }
+
+    private func optionalNumber(_ input: String, name: String) throws -> Double? {
+        try input.trimmingCharacters(in: .whitespaces).isEmpty ? nil : number(input, name: name)
+    }
+
+    private func number(_ input: String, name: String) throws -> Double {
+        let token = input.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(token), value.isFinite else {
+            throw SigmaError.invalid("Введите число в поле «\(name)».")
+        }
+        return value
+    }
+}
+
+private struct AnalysisTextField: NSViewRepresentable {
+    let title: String
+    let hint: String
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.bezelStyle = .roundedBezel
+        field.isBezeled = true
+        field.isEditable = true
+        field.isSelectable = true
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.input = self
+        field.setAccessibilityLabel(title)
+        field.placeholderString = hint
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var input: AnalysisTextField
+        init(_ input: AnalysisTextField) { self.input = input }
+
+        func controlTextDidChange(_ notification: Notification) {
+            if let field = notification.object as? NSTextField { input.text = field.stringValue }
+        }
+    }
+}

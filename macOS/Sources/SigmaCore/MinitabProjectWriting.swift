@@ -1,0 +1,344 @@
+import Foundation
+
+public enum MinitabProjectWriting {
+    public static func validateExport(_ project: SigmaProject) throws {
+        if let losses = project.workbook.mpxExportLosses, !losses.isEmpty {
+            throw SigmaError.invalid("Экспорт MPX остановлен. При записи будут потеряны результаты: \(losses.joined(separator: ", ")).")
+        }
+    }
+
+    public static func encode(_ project: SigmaProject) throws -> Data {
+        try validateExport(project)
+        let sheets = project.workbook.sheets
+        guard !sheets.isEmpty else { throw SigmaError.invalid("Добавьте хотя бы один лист для экспорта MPX.") }
+        try Workbook.checkDimensions(sheets)
+
+        var documents: [(String, [String: Any])] = []
+        var members: [(String, Data)] = []
+        var links: [[String: Any]] = []
+        var identifiers: [Int: String] = [:]
+        var sourceColumnIDs: [Int: [String: String]] = [:]
+        let savedCommands = project.runs.compactMap(\.minitabGraphCommand)
+        let prefixes = Set(savedCommands.map(\.prefix))
+        let originalSheets = savedCommands.isEmpty ? [] : sheets.compactMap(\.minitabIdentity)
+        let originalPaths = Set(originalSheets.map(\.uri))
+        let originalIDs = Set(originalSheets.compactMap(\.id))
+        guard prefixes.count == savedCommands.count, originalPaths.count == originalSheets.count,
+              originalIDs.count == originalSheets.compactMap(\.id).count else { throw WorkbookReading.archiveError }
+        var nextSheet = 0
+        var highestSheet = 0
+        for sheet in sheets {
+            let original = savedCommands.isEmpty ? nil : sheet.minitabIdentity
+            let uri: String
+            if let original {
+                guard let path = original.uri.wholeMatch(of: #/\/sheets\/([0-9]+)\/sheet/#),
+                      let index = Int(path.1), index < Int.max else { throw WorkbookReading.archiveError }
+                highestSheet = max(highestSheet, index)
+                uri = original.uri
+            } else {
+                while originalPaths.contains("/sheets/\(nextSheet)/sheet") { nextSheet += 1 }
+                uri = "/sheets/\(nextSheet)/sheet"
+                highestSheet = max(highestSheet, nextSheet)
+                nextSheet += 1
+            }
+            let identifier = original?.id ?? uuid()
+            let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, original?.columns[$0.id] ?? uuid()) })
+            sourceColumnIDs[sheet.id] = columns
+            identifiers[sheet.id] = identifier
+            links.append(MinitabWorksheetWriting.metadataLink(sheet, uri: uri, identifier: identifier))
+            documents.append((uri + ".json", try MinitabWorksheetWriting.document(sheet, identifier: identifier, uri: uri,
+                                                                                   runs: project.runs,
+                                                                                   columnIDs: columns)))
+        }
+        var commands: [[String: Any]] = []
+        var remaining = WorkbookReading.maxCells
+        var index = 1
+        for run in project.runs {
+            if let saved = run.minitabGraphCommand {
+                try saved.validate()
+                guard let info = try JSONSerialization.jsonObject(with: saved.metadata) as? [String: Any],
+                      info["Uri"] as? String == "/" + saved.prefix + "/command"
+                        || info["Uri"] as? String == saved.prefix + "/command" else { throw WorkbookReading.archiveError }
+                let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
+                    + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
+                guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
+                    throw SigmaError.invalid("Восстановите исходные листы сохранённых графиков Minitab перед экспортом MPX.")
+                }
+                for sheet in sheets {
+                    if let original = sheet.minitabIdentity, let id = original.id, dependencies.contains(id),
+                       !sheet.columns.map(\.id).starts(with: original.columnOrder) {
+                        throw SigmaError.invalid("Для экспорта сохранённых графиков Minitab восстановите порядок исходных столбцов листа «\(sheet.name)».")
+                    }
+                }
+                commands.append(info)
+                members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
+                continue
+            }
+            let tables = run.minitabTables ?? (run.metrics.isEmpty ? [] : [
+                MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
+                                    rows: run.metrics.map { [.text($0.name), .number($0.value)] })
+            ])
+            let columnIDs = run.worksheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
+            let function = run.minitabCommandLines?.first { $0.hasPrefix("FUNCTION ") }
+            let responseID = function?.matches(of: #/\bC[0-9]+\b/#).first.flatMap { columnIDs[String($0.output)] }
+            let graphNodes = try (run.minitabGraphs ?? []).compactMap { graph -> [String: Any]? in
+                if let bars = graph.bars {
+                    guard bars.isValid, let bounds = bars.bounds else { throw WorkbookReading.archiveError }
+                    return barChartNode(bars, title: graph.title, bounds: bounds, responseID: responseID)
+                }
+                guard let map = graph.heatmap else { return nil }
+                guard map.isValid else { throw WorkbookReading.archiveError }
+                return heatmapNode(map, title: graph.title)
+            }
+            guard !tables.isEmpty || !graphNodes.isEmpty else { continue }
+            for table in tables {
+                try table.validate()
+                guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
+                remaining -= table.rows.count * table.headers.count
+            }
+            while prefixes.contains("commands/\(index)") { index += 1 }
+            let base = "/commands/\(index)"
+            let command = base + "/command"
+            let group = base + "/groups/\(index + 1)/group"
+            let source: String
+            if let id = run.worksheetID {
+                source = identifiers[id] ?? ""
+            } else {
+                let matching = sheets.filter { $0.name == run.worksheet }
+                source = matching.count == 1 ? identifiers[matching[0].id] ?? "" : ""
+            }
+            let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
+            var seenDependencies = Set<String>()
+            let dependencies = (run.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
+                .filter { seenDependencies.insert($0).inserted }
+            commands.append(commandInfo(run, title: title, uri: command, group: group, source: source,
+                                        dependencies: dependencies, columnIDs: run.minitabSourceColumns == nil ? [:] : columnIDs))
+            documents.append((command + ".json", ["Cmnds": []]))
+            let output = try outputGroup(tables, graphNodes: graphNodes)
+            if graphNodes.isEmpty {
+                documents.append((group + ".json", output))
+            } else {
+                let bytes = try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys, .withoutEscapingSlashes])
+                // Minitab stores automatic divergence centers as a numeric NaN.
+                let native = NSMutableString(string: String(decoding: bytes, as: UTF8.self)
+                    .replacingOccurrences(of: #""DivergingCenterValue":null"#, with: #""DivergingCenterValue":NaN"#))
+                let matrices = try NSRegularExpression(pattern: #""data":\[(?:\[[0-9eE.+,nult\-]*\],?)*\]"#)
+                let serialized = native as String
+                for match in matrices.matches(in: serialized, range: NSRange(location: 0, length: native.length)).reversed() {
+                    let matrix = native.substring(with: match.range)
+                    native.replaceCharacters(in: match.range, with: matrix.replacingOccurrences(of: "null", with: "NaN"))
+                }
+                members.append((group + ".json", Data((native as String).utf8)))
+            }
+            index += 1
+        }
+        let history = (project.workbook.minitabHistory ?? []) + project.sessionHistory.map(\.text)
+        let root: [String: Any] = [
+            "Version": MinitabWorksheetWriting.version,
+            "Worksheets": ["Items": links, "ExtraInformation": [:]],
+            "Commands": ["Items": commands, "ExtraInformation": [:], "PendingUpdates": 0, "Class_Version": [1]],
+            "History": history, "Creator": "", "Date": "", "Comments": "", "Id": uuid(), "NextSheet": highestSheet + 1,
+            "ExtraInformation": [:], "Models": ["Items": modelPlaceholders], "Reports": ["Items": []], "Class_Version": [3]
+        ]
+        return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
+    }
+
+    private static var modelPlaceholders: [[String: Any]] {
+        [
+            "ClassificationTree", "RegressionTree", "ClassificationTreeNet", "RegressionTreeNet",
+            "ClassificationRandomForest", "RegressionRandomForest", "ClassificationMultiModel", "RegressionMultiModel",
+            "BinaryLogisticRegression", "MultipleRegression", "PoissonRegression", "VariabilityFactorial",
+            "BinaryFractionalFactorial", "FractionalFactorial", "SplitPlotFactorial", "GeneralFactorial",
+            "BinaryGeneralFactorial", "ResponseSurfaceRegression", "BinaryResponseSurfaceRegression",
+            "ForecastWithBestArima", "MarsRegression"
+        ].map { ["Type": $0, "Uri": "", "NextTreeId": 1, "Items": [], "Class_Version": [2]] }
+    }
+
+    private static func commandInfo(_ run: AnalysisRun, title: String, uri: String, group: String, source: String,
+                                    dependencies: [String], columnIDs: [String: String]) -> [String: Any] {
+        let lines: [[String: Any]] = (run.minitabCommandLines ?? []).map {
+            let original = $0
+            let verb = String(original.prefix { !$0.isWhitespace })
+            let hasVariables = ["HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
+                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK"].contains(verb)
+            let matches = hasVariables ? original.matches(of: #/\bC[0-9]+\b/#) : []
+            let slots: [[String: Any]] = matches.compactMap { match in
+                guard let identifier = columnIDs[String(match.output)] else { return nil }
+                let range = NSRange(match.range, in: original)
+                return ["Begin": range.location, "Length": range.length, "Variables": [identifier],
+                        "Output": false, "Class_Version": [2]]
+            }
+            return ["Original": original, "Expression": "", "Slots": slots, "TemplateExpression": "", "Class_Version": [2]]
+        }
+        return [
+            "Id": run.id.uuidString.lowercased(), "Uri": uri, "Status": 0, "DependentColumns": dependencies,
+            "CommandLines": lines, "Executed": "", "InputWorksheet": source, "OutputWorksheet": source,
+            "StatGuideId": 0, "ExtraInformation": [:], "Tag": "", "MinVersion": 0,
+            "WorksheetDependencies": source.isEmpty ? [] : [source], "Category": 0, "Context": 0,
+            "OutputGroups": [["Title": title, "Uri": group]], "IsTrackingUpdates": false, "Module": "",
+            "LiveLinkingIdMapping": [], "ParsedCommand": [:], "WorksheetVarsSnapshot": [],
+            "LiveLinkingIdVersion": 2024.0703, "PostAnalysisData": [:], "Class_Version": [17]
+        ]
+    }
+
+    private static func outputGroup(_ tables: [MinitabProjectTable], graphNodes: [[String: Any]]) throws -> [String: Any] {
+        let outputs = try tables.map { table -> [String: Any] in
+            var payload = commonOutput(classID: 406, version: [1, 5, 1, 3])
+            let columns = try table.headers.enumerated().map { index, header in
+                try tableColumn(header, cells: table.rows.map { $0[index] })
+            }
+            payload.merge([
+                "Titles": table.title.map { [textOutput($0)] } ?? [], "Footnotes": [], "DefRowCountSet": false,
+                "DefRowCount": 0, "RowNumber": 0, "ColNumber": 0, "MaxTotemPoleColumnLabel": 0,
+                "RowBreakLines": [], "RowBreaks": [], "StringBreakLabels": [], "TableCol": columns,
+                "IsConstrained": false, "IsGroupedToPreviousTable": false, "IsNextTableGrouped": false, "Interactive": false,
+                "TableRowTree": [], "TableRowTreeClassMetadataCounts": [], "TableRowTreeClassMetadataValues": [],
+                "TableRowTreeClassMetadataFormattedValues": [], "TableRowTreeClassMetadataSources": []
+            ]) { _, new in new }
+            let result = node(payload)
+            guard let section = table.section else { return result }
+            var parent = commonOutput(classID: 1365, version: [1, 3])
+            var title = commonOutput(classID: 397, version: [1, 1, 1, 3])
+            title["Base"] = section
+            title["MakeSubstitutions"] = true
+            title["SentenceValues"] = []
+            parent["Title"] = title
+            return node(parent, children: [result])
+        }
+        return ["Id": uuid(), "Note": "", "InputDecimalSeparator": ".", "OutputDecimalSeparator": ".",
+                "GroupingSymbol": ",", "ListSeparator": ",", "ErrorText": "", "ErrorPosition": -1,
+                "TitleOutput": NSNull(), "ExtraInformation": [:], "Outputs": outputs + graphNodes]
+    }
+
+    private static func categoricalAxis(_ title: String, opposite: Bool = false) -> [String: Any] {
+        ["ClassId": 1389, "Title": title, "CategoricalLevels": [], "Opposite": opposite, "Class_Version": [1, 3]]
+    }
+
+    private static func barChartNode(_ bars: MinitabProjectGraph.Bars, title: String, bounds: ClosedRange<Double>,
+                                     responseID: String?) -> [String: Any] {
+        let matrix = bars.values.map { row in row.map { $0.map { $0 as Any } ?? NSNull() } }
+        let series: [String: Any] = ["ClassId": 1393, "data": matrix, "Labels": bars.labels, "Class_Version": [1, 1]]
+        var extra: [String: Any] = ["stack": bars.stacked, "tickPlacement": "on",
+            "categoricalVariables": ["xAxis": [["label": bars.categoryAxis, "levels": bars.categories] as [String: Any]]]]
+        extra["overlayColumnLabel"] = bars.seriesAxis
+        let formatting: [String: Any] = ["Type": 1, "DecimalPlace": 3, "ThousandsSep": true,
+            "CurrencySymbol": "", "UseParenthesesForNegCurrency": false, "CurrencySymbolAtEnd": false,
+            "ExtraSpaceWithCurrency": false]
+        var yAxis = formatting
+        yAxis.merge(["ClassId": 1387, "Title": bars.valueAxis,
+                     "Range": ["Min": bounds.lowerBound, "Max": bounds.upperBound == 0 && bounds.lowerBound == 0 ? 1 : bounds.upperBound],
+                     "TickPositions": [], "WriteZeroSpanRange": false, "Class_Version": [1, 2]]) { _, new in new }
+        var legend = formatting
+        legend.merge(["ClassId": 1391, "Title": bars.seriesAxis ?? "", "Type": 0, "Class_Version": [1, 1]]) { _, new in new }
+        let liveID = responseID.map { "nbar_chart_" + $0 } ?? "nbar_chart"
+        return chartNode(type: "barchart", title: title, liveID: liveID, xTitle: bars.categoryAxis,
+                         yTitle: bars.valueAxis, fields: [
+            "DisplayLegend": bars.seriesAxis != nil, "ExtraInfo": extra, "Series": series,
+            "XAxis": categoricalAxis(bars.categoryAxis), "YAxis": yAxis, "Legend": legend, "ColorAxis": NSNull()
+        ])
+    }
+
+    private static func heatmapNode(_ map: MinitabProjectGraph.Heatmap, title: String) -> [String: Any] {
+        let tiles: [[String: Any]] = map.tiles.map { ["XMid": Double($0.x), "YMid": Double($0.y), "Statistic": $0.value] }
+        let series: [String: Any] = ["ClassId": 1386, "XBins": ["Start": -0.5, "Interval": 1.0, "Count": map.columns.count],
+            "YBins": ["Start": -0.5, "Interval": 1.0, "Count": map.rows.count], "BinStatistics": tiles, "Class_Version": [1, 4]]
+        let variables = ["xAxis": [["label": map.columnAxis, "levels": map.columns] as [String: Any]],
+                         "yAxis": [["label": map.rowAxis, "levels": map.rows] as [String: Any]]]
+        let extra: [String: Any] = ["categoricalVariables": variables, "xBinCt": Double(map.columns.count),
+            "yBinCt": Double(map.rows.count), "xBinNesting": 1.0, "yBinNesting": 1.0, "tooltipLabel": map.statistic]
+        let formatting: [String: Any] = ["Type": 1, "DecimalPlace": 3, "ThousandsSep": true, "CurrencySymbol": "",
+            "UseParenthesesForNegCurrency": false, "CurrencySymbolAtEnd": false, "ExtraSpaceWithCurrency": false]
+        let center: Any = map.center.map { $0 as Any } ?? NSNull()
+        let ticks = map.low == map.high ? [map.low] : [map.low, map.low * 0.5 + map.high * 0.5, map.high]
+        var legend = formatting
+        legend.merge(["ClassId": 1392, "Title": map.statistic, "Subtitle": "", "GradientType": 0,
+                      "DivergingCenterValue": center, "TickPositions": ticks, "Class_Version": [1, 1]]) { _, new in new }
+        let colorAxis: [String: Any] = ["ClassId": 1398, "GradientType": 0, "DivergingCenterValue": center,
+            "Range": ["Min": map.low, "Max": map.high], "TickPositions": ticks, "Formatting": formatting, "Class_Version": [1, 1]]
+        return chartNode(type: "heatmap", title: title, liveID: "heat_map", xTitle: map.columnAxis,
+                         yTitle: map.rowAxis, fields: [
+                    "DisplayLegend": true, "ExtraInfo": extra, "Series": series,
+                    "XAxis": categoricalAxis(map.columnAxis, opposite: map.upperXAxis), "YAxis": categoricalAxis(map.rowAxis),
+                    "Legend": legend, "ColorAxis": colorAxis])
+    }
+
+    private static func chartNode(type: String, title: String, liveID: String, xTitle: String, yTitle: String,
+                                  fields: [String: Any]) -> [String: Any] {
+        var data = commonOutput(classID: 1384, version: [1, 7, 3])
+        data.merge(["LiveLinkingId": liveID, "Type": type, "Title": title,
+                    "Subtitle": "", "Footnote": "", "BuiltIn": false, "Version": 4,
+                    "ZAxis": NSNull()]) { _, new in new }
+        data.merge(fields) { _, new in new }
+        var result = node(data)
+        result["EditingAttributes"] = ["type": type, "version": uuid(), "can_export": true,
+            "width": "default", "height": "default", "graph_edits": [
+                "title": ["text": title, "visible": !title.isEmpty] as [String: Any],
+                "x_axis": ["text": xTitle, "visible": true] as [String: Any],
+                "y_axis": ["text": yTitle, "visible": true] as [String: Any]
+            ]] as [String: Any]
+        return result
+    }
+
+    private static func tableColumn(_ header: String, cells: [Cell]) throws -> [String: Any] {
+        let text = cells.contains { if case .text = $0 { return true }; return false }
+        let missing = WorkbookReading.minitabMissingNumber
+        var payload = commonOutput(classID: text ? 410 : 412, version: [1, 7, 3])
+        let label: [String: Any] = ["ClassId": 396, "Umbrella": false, "ConvertedToString": false, "MaxWidth": 0,
+                                    "SpanColumnCt": 0, "Label": header, "String": ["Key": 0],
+                                    "SpanLabelAlignment": 2, "Class_Version": [2]]
+        let marker = text ? "" : "*"
+        var format: [String: Any] = ["AutoFormat": true, "MissingValueLabel": marker, "PrevMissingValueLabel": marker,
+                                     "StrToStr": [], "DataToStr": []]
+        if text {
+            let values = try cells.prefix((cells.lastIndex { $0 != .missing } ?? -1) + 1).map { cell -> String in
+                if cell == .missing { return "" }
+                guard case .text(let value) = cell else { throw invalidTable }
+                return value
+            }
+            format.merge(["ClassId": 18, "CharCt": values.map { $0.utf16.count }.max() ?? 0, "Class_Version": [1, 1]]) { _, new in new }
+            payload["StringValues"] = values.map(textOutput)
+        } else {
+            let values = try cells.map { cell -> Double in
+                if cell == .missing { return missing }
+                guard let value = cell.number, value.isFinite, value != missing else { throw invalidTable }
+                return value
+            }
+            let numbers = values.lazy.filter { $0 != missing }
+            format.merge(["ClassId": 17, "Numeric": 0, "NumDecPlaces": 0, "PlacesToLeft": 0,
+                          "MinValue": numbers.min() ?? 0, "MaxValue": numbers.max() ?? 0, "Subtype": 0,
+                          "ShowFullPrecision": false, "Class_Version": [3, 1]]) { _, new in new }
+            payload.merge(["SeparateAutoFormat": false, "SpecialText": [], "Values": values,
+                           "SpecialValueStrings": [], "SeparateAutoFormat_DEP": false]) { _, new in new }
+        }
+        payload.merge([
+            "Align": text ? 1 : 3, "Style": 0, "Truncate": false, "Blocking": false, "CanBreak": true,
+            "Changed": false, "IsRowLabels": text, "LabelChanged": true, "Umbrella": false, "LabelRowCount": 0,
+            "LeftMargin": 0, "RightMargin": 2, "MaxColWidth": 24, "LeftDecoration": "", "RightDecoration": "",
+            "FootnoteMarkers": [], "Format": ["Key": text ? 3 : 1, "Value": format], "SpanningLabelExists": false,
+            "Labels": [], "UnformattedLabels": [label], "LabelLevels": [], "WidthPercentage": 1,
+            "UserEnteredDecimalPlaces": -1, "ValueTags": [], "WrapThreshold": Int32.max, "ClassInfoValues": [],
+            "ClassInfoFormattedValues": [], "ClassInfoSources": [], "CellFormats": []
+        ]) { _, new in new }
+        return ["Key": text ? 27 : 32, "Value": payload]
+    }
+
+    private static var invalidTable: SigmaError { .invalid("Таблица содержит значения, несовместимые с форматом MPX.") }
+
+    private static func commonOutput(classID: Int, version: [Int]) -> [String: Any] {
+        ["ClassId": classID, "NewGroup": true, "Important": true, "IgnoreBriefZero": false, "UniqueId": 0,
+         "DecPt": "", "Tag": "", "Name": "", "GUID": uuid(), "LiveLinkingId": "", "Class_Version": version]
+    }
+
+    private static func textOutput(_ text: String) -> [String: Any] {
+        var value = commonOutput(classID: 402, version: [1, 1, 3])
+        value["Base"] = text
+        return ["Key": 25, "Value": value]
+    }
+
+    private static func node(_ payload: [String: Any], children: [[String: Any]] = []) -> [String: Any] {
+        ["Data": payload, "GraphDoc": "", "Outputs": children, "Visible": true, "Tag": "", "EditingAttributes": [:],
+         "Class_Version": [4]]
+    }
+
+    private static func uuid() -> String { UUID().uuidString.lowercased() }
+}

@@ -1,0 +1,124 @@
+import XCTest
+@testable import SigmaCore
+
+final class TimeSeriesAxisTests: XCTestCase {
+    func testCalendarSpacingAndLeapDayWithMultiLevelLabels() throws {
+        let book = workbook()
+        let monthly = try run("""
+            MA C1 2;
+              M 1:11/2;
+              Y;
+              START 1 1990;
+              FORECASTS 3.
+            """, in: book)
+        let months = try XCTUnwrap(monthly.options.timeScale)
+        XCTAssertEqual(months.titles, ["Месяц", "Год"])
+        XCTAssertEqual((1...7).map { months.labels(for: $0) }, [
+            ["1", "1990"], ["3", "1990"], ["5", "1990"], ["7", "1990"],
+            ["9", "1990"], ["11", "1990"], ["1", "1991"]
+        ])
+
+        let daily = try run("""
+            MA C1 2;
+              DAY;
+              MONTH;
+              YEAR;
+              START 28 2 2024;
+              FORECASTS 1.
+            """, in: book)
+        let dates = try XCTUnwrap(daily.options.timeScale)
+        XCTAssertEqual(dates.labels(for: 2), ["29", "2", "2024"])
+        XCTAssertEqual(dates.labels(for: 3), ["1", "3", "2024"])
+        XCTAssertEqual(dates.labels(for: 5), ["3", "3", "2024"])
+        let quarterly = try run("""
+            MA C1 2;
+              Q;
+              Y;
+              START 4 2024;
+              INCREMENT 2.
+            """, in: book)
+        XCTAssertEqual(quarterly.options.timeScale?.labels(for: 2), ["2", "2025"])
+    }
+
+    func testClockMidnightAndIndexStayAlignedWithPeriods() throws {
+        let book = workbook()
+        let minutes = try run("""
+            MA C1 2;
+              HH;
+              MM;
+              SS;
+              START 23 59 30;
+              INCREMENT 30;
+              FORECASTS 1.
+            """, in: book)
+        let axis = try XCTUnwrap(minutes.options.timeScale)
+        XCTAssertEqual(axis.labels(for: 1), ["23", "59", "30"])
+        XCTAssertEqual(axis.labels(for: 2), ["00", "00", "00"])
+        XCTAssertEqual(axis.labels(for: 5), ["00", "01", "30"])
+        let index = try run("""
+            MA C1 2;
+              I;
+              START -5;
+              INCREMENT 2;
+              FORECASTS 1.
+            """, in: book)
+        XCTAssertNil(index.options.timeScale)
+        XCTAssertEqual(index.index(for: 5), 3)
+        XCTAssertEqual(minutes.forecasts, index.forecasts)
+    }
+
+    func testMixedStampsRetainOriginalRowsAndExtraForecastLabelsAfterSave() throws {
+        func date(_ value: String) -> Cell { WorksheetDates.parse(value).map(Cell.number) ?? .missing }
+        let columns = [
+            Column(id: "C2", name: "Дата", kind: .dateSerial,
+                   values: [date("2024-02-27"), date("2024-02-28"), .missing, date("2024-03-01"), date("2024-03-02")], dateDisplay: .date),
+            Column(id: "C3", name: "Смена", kind: .text, values: ["А", "Б", "В", "А", "Б"].map(Cell.text)),
+            Column(id: "C4", name: "Партия", kind: .numeric, values: [100, 100, 101, 101, 102].map(Cell.number))
+        ]
+        let book = workbook(columns)
+        let result = try SessionCommands.execute("""
+            MA C1 2;
+              STAMP C2-C4;
+              FORECASTS 2;
+              FSTORE C5.
+            """, workbook: book, sheetID: 1)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let reopened = try SigmaProject.decode(project.encode())
+        let axis = try XCTUnwrap(reopened.runs.first?.movingAverage?.options.timeScale)
+        XCTAssertEqual(axis.titles, ["Дата", "Смена", "Партия"])
+        XCTAssertEqual(axis.labels(for: 1), ["2024-02-27", "А", "100"])
+        XCTAssertEqual(axis.labels(for: 3), [nil, "В", "101"])
+        XCTAssertEqual(axis.labels(for: 5), ["2024-03-02", "Б", "102"])
+        XCTAssertEqual(axis.labels(for: 6), [nil, nil, nil])
+        XCTAssertFalse(reopened.isOutdated(reopened.runs[0]))
+        XCTAssertEqual(reopened.workbook.sheets[0].columns[4].sampleNumbers, [9.5, 9.5])
+    }
+
+    func testInvalidCoordinatesLeaveWorksheetIntact() throws {
+        let stamp = Column(id: "C2", name: "Метки", kind: .numeric, values: [1, 2, 3, 4, 5].map(Cell.number))
+        let short = Column(id: "C3", name: "Группа", kind: .text, values: [.text("А"), .text("Б"), .text("А"), .text("Б"), .missing])
+        let book = workbook([stamp, short])
+        for axis in ["STAMP C2;\nSTART 1", "INCREMENT 2;\nSTAMP C2", "STAMP C2-C3",
+                     "STAMP C2 C2", "MONTH;\nSTAMP C2", "DAY;\nMONTH;\nYEAR;\nSTART 29 2 2023",
+                     "QUARTER;\nYEAR;\nSTART 4 4000", "MONTH;\nYEAR;\nSTART 1",
+                     "MONTH;\nQUARTER;\nSTART 1 2", "HOUR;\nSTART 1;\nMINUTE",
+                     "MONTH 1:12/0;\nYEAR", "HOUR;\nINCREMENT 0"] {
+            let result = try SessionCommands.execute("MA C1 2;\nFITS C5;\n\(axis).", workbook: book, sheetID: 1)
+            XCTAssertNotNil(result.issue, axis)
+            XCTAssertEqual(result.workbook, book, axis)
+        }
+    }
+
+    private func run(_ command: String, in book: Workbook) throws -> MovingAverage.Result {
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+        XCTAssertNil(result.issue)
+        return try XCTUnwrap(result.reports.first?.movingAverage)
+    }
+
+    private func workbook(_ stamps: [Column] = []) -> Workbook {
+        let source = Column(id: "C1", name: "Исходный ряд", kind: .numeric,
+                            values: [.number(4), .number(7), .number(9), .number(10), .missing], storedRowCount: 4)
+        return Workbook(name: "Шкалы", sheets: [Worksheet(id: 1, name: "Старт", rowCount: 5, columns: [source] + stamps)])
+    }
+}

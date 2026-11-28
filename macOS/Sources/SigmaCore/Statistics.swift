@@ -1,0 +1,275 @@
+import Foundation
+
+public struct BoxPlotSummary: Codable, Equatable, Sendable {
+    public let low: Double
+    public let lowerQuartile: Double
+    public let median: Double
+    public let upperQuartile: Double
+    public let high: Double
+    public let outliers: [Double]
+
+    var isValid: Bool {
+        [low, lowerQuartile, median, upperQuartile, high].allSatisfy(\.isFinite)
+            && low <= lowerQuartile && lowerQuartile <= median && median <= upperQuartile && upperQuartile <= high
+            && outliers.allSatisfy { $0.isFinite && ($0 < low || $0 > high) }
+    }
+
+    public static func fit(_ values: [Double]) -> Self? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        func quartile(_ probability: Double) -> Double {
+            let index = max(0, min(Double(sorted.count - 1), Double(sorted.count + 1) * probability - 1))
+            let lower = Int(index), fraction = index - Double(lower)
+            return sorted[lower] * (1 - fraction) + sorted[min(lower + 1, sorted.count - 1)] * fraction
+        }
+        let lower = quartile(0.25), upper = quartile(0.75)
+        let step = 1.5 * (upper - lower)
+        let start = sorted.firstIndex { $0 >= lower - step } ?? 0
+        let end = sorted.lastIndex { $0 <= upper + step } ?? sorted.count - 1
+        // Interpolated quartiles can extend past the last observation inside the fence.
+        return Self(low: min(sorted[start], lower), lowerQuartile: lower, median: RankTests.median(sorted),
+                    upperQuartile: upper, high: max(sorted[end], upper),
+                    outliers: Array(sorted[..<start]) + Array(sorted[(end + 1)...]))
+    }
+}
+
+public enum Alternative: String, CaseIterable, Codable, Identifiable, Sendable {
+    case twoSided, less, greater
+
+    public var id: Self { self }
+    public var symbol: String {
+        switch self {
+        case .twoSided: "≠"
+        case .less: "<"
+        case .greater: ">"
+        }
+    }
+}
+
+public struct Summary: Sendable {
+    public let count: Int
+    public let missing: Int
+    public let mean: Double
+    public let stdev: Double?
+    public let median: Double
+    public let min: Double
+    public let max: Double
+    public var se: Double? { stdev.map { $0 / sqrt(Double(count)) } }
+}
+
+public struct TTestResult: Sendable {
+    public let estimate: Double
+    public let standardError: Double
+    public let statistic: Double
+    public let df: Double
+    public let p: Double
+    public let lower: Double?
+    public let upper: Double?
+    public let estimationCount: Int
+    public let missing: Int
+}
+
+public struct CapabilityResult: Sendable {
+    public let count: Int
+    public let missing: Int
+    public let mean: Double
+    public let sigmaWithin: Double
+    public let sigmaOverall: Double
+    public let cp: Double
+    public let cpk: Double
+    public let pp: Double
+    public let ppk: Double
+}
+
+public enum Statistics {
+    public static func describe(_ data: [Double?]) throws -> Summary {
+        let valid = try observations(data)
+        let sorted = valid.sorted()
+        let n = sorted.count
+        guard let first = sorted.first, let last = sorted.last else {
+            throw SigmaError.invalid("В столбце нет числовых наблюдений.")
+        }
+        let average = try center(valid)
+        let deviation = n > 1 ? sqrt(try sampleVariance(valid, center: average)) : nil
+        let midpoint = sorted[(n - 1) / 2] / 2 + sorted[n / 2] / 2
+        return Summary(count: n, missing: data.count - n, mean: average, stdev: deviation,
+                       median: midpoint, min: first, max: last)
+    }
+
+    public static func oneSample(_ data: [Double?], null: Double, confidence: Double = 0.95,
+                                 alternative: Alternative = .twoSided) throws -> TTestResult {
+        let valid = try observations(data)
+        let average = try center(valid)
+        let varEstimate = try sampleVariance(valid, center: average)
+        return try inference(average, se: sqrt(varEstimate / Double(valid.count)),
+                             df: Double(valid.count - 1), count: valid.count, missing: data.count - valid.count,
+                             null: null, confidence: confidence, alternative: alternative)
+    }
+
+    public static func paired(_ first: [Double?], _ second: [Double?], null: Double = 0,
+                              confidence: Double = 0.95, alternative: Alternative = .twoSided) throws -> TTestResult {
+        guard first.count == second.count else { throw SigmaError.invalid("Для парного теста нужны строки одинаковой длины.") }
+        let differences: [Double?] = zip(first, second).map { a, b in
+            guard let a, let b else { return nil }
+            return a - b
+        }
+        return try oneSample(differences, null: null, confidence: confidence, alternative: alternative)
+    }
+
+    public static func twoSample(_ first: [Double?], _ second: [Double?], null: Double = 0,
+                                 equalVariance: Bool = false, confidence: Double = 0.95,
+                                 alternative: Alternative = .twoSided) throws -> TTestResult {
+        let a = try observations(first)
+        let b = try observations(second)
+        let meanA = try center(a), meanB = try center(b)
+        let varA = try sampleVariance(a, center: meanA), varB = try sampleVariance(b, center: meanB)
+        let nA = Double(a.count), nB = Double(b.count)
+        let df: Double
+        let se: Double
+        if equalVariance {
+            df = nA + nB - 2
+            let pooled = ((nA - 1) / df) * varA + ((nB - 1) / df) * varB
+            se = sqrt(pooled * (1 / nA + 1 / nB))
+        } else {
+            let wA = varA / nA, wB = varB / nB
+            let total = wA + wB
+            guard total.isFinite, total > 0 else { throw variationError }
+            se = sqrt(total)
+            df = 1 / (pow(wA / total, 2) / (nA - 1) + pow(wB / total, 2) / (nB - 1))
+        }
+        return try inference(meanA - meanB, se: se, df: df, count: a.count + b.count,
+                             missing: first.count + second.count - a.count - b.count,
+                             null: null, confidence: confidence, alternative: alternative)
+    }
+
+    public static func capability(_ data: [Double?], subgroup: Int, lower: Double, upper: Double) throws -> CapabilityResult {
+        guard subgroup >= 2, !data.isEmpty, data.count.isMultiple(of: subgroup) else {
+            throw SigmaError.invalid("Задайте размер подгруппы от двух строк, который делит число строк без остатка.")
+        }
+        guard lower.isFinite, upper.isFinite, (upper - lower).isFinite, upper > lower else {
+            throw SigmaError.invalid("Нижняя граница спецификации должна быть меньше верхней.")
+        }
+        let valid = try observations(data)
+        let average = try center(valid)
+        let overall = sqrt(try sampleVariance(valid, center: average))
+        var sumSquares = 0.0
+        var df = 0.0
+        for start in stride(from: 0, to: data.count, by: subgroup) {
+            let values = data[start..<start + subgroup].compactMap { $0 }
+            guard values.count > 1 else { continue }
+            let groupDF = Double(values.count - 1)
+            sumSquares += try sampleVariance(values, center: center(values)) * groupDF
+            df += groupDF
+        }
+        guard df > 0 else { throw variationError }
+        let within = sqrt(sumSquares / df) / c4(degreesOfFreedom: df)
+        guard overall > 0, within > 0, within.isFinite else { throw variationError }
+        let spread = (upper - lower) / 6
+        let edge = min(average - lower, upper - average) / 3
+        let cp = spread / within, cpk = edge / within, pp = spread / overall, ppk = edge / overall
+        guard [cp, cpk, pp, ppk].allSatisfy(\.isFinite) else { throw rangeError }
+        return CapabilityResult(count: valid.count, missing: data.count - valid.count, mean: average,
+                                sigmaWithin: within, sigmaOverall: overall, cp: cp, cpk: cpk, pp: pp, ppk: ppk)
+    }
+
+    public static func histogram(_ data: [Double?]) throws -> [HistogramBin] {
+        let values = try observations(data)
+        guard let lo = values.min(), let hi = values.max() else {
+            throw SigmaError.invalid("В столбце нет числовых наблюдений.")
+        }
+        if lo == hi {
+            let radius = max(0.5, lo.ulp * 2)
+            guard (lo + radius).isFinite, (lo - radius).isFinite else { throw rangeError }
+            return [HistogramBin(lower: lo - radius, upper: lo + radius, count: values.count)]
+        }
+        let n = min(30, max(1, Int(ceil(log2(Double(values.count)))) + 1))
+        let width = (hi - lo) / Double(n)
+        guard width.isFinite, width > 0 else { throw rangeError }
+        let edges = [lo] + (1..<n).map { lo + Double($0) * width } + [hi]
+        let limits = edges.reduce(into: [Double]()) { result, edge in
+            if result.last != edge { result.append(edge) }
+        }
+        var counts = Array(repeating: 0, count: limits.count - 1)
+        for value in values {
+            let bound = limits.dropFirst().firstIndex(where: { value < $0 }) ?? (limits.count - 1)
+            counts[bound - 1] += 1
+        }
+        return counts.indices.map { HistogramBin(lower: limits[$0], upper: limits[$0 + 1], count: counts[$0]) }
+    }
+
+    private static let variationError = SigmaError.invalid("Для расчёта требуется ненулевая выборочная вариация.")
+    static func fSurvival(_ statistic: Double, numeratorDF: Double, denominatorDF: Double) throws -> Double {
+        let tail = 1 / (1 + (numeratorDF / denominatorDF) * statistic)
+        return try StudentT.regularizedBeta(tail, a: denominatorDF / 2, b: numeratorDF / 2)
+    }
+
+    public static func normalQuantile(_ probability: Double) -> Double {
+        let tail = min(probability, 1 - probability)
+        var lower = 0.0, upper = 12.0
+        for _ in 0..<48 {
+            let mid = (lower + upper) / 2
+            if erfc(mid / sqrt(2)) / 2 > tail { lower = mid } else { upper = mid }
+        }
+        let magnitude = (lower + upper) / 2
+        return probability < 0.5 ? -magnitude : magnitude
+    }
+
+    static let rangeError = SigmaError.invalid("Значения выходят за числовой диапазон расчёта.")
+
+    static func observations(_ values: [Double?]) throws -> [Double] {
+        let actual = values.compactMap { $0 }
+        guard actual.allSatisfy(\.isFinite) else { throw rangeError }
+        return actual
+    }
+
+    static func center(_ values: [Double]) throws -> Double {
+        guard let anchor = values.first else { throw SigmaError.invalid("Нет числовых наблюдений.") }
+        let n = Double(values.count)
+        let average = anchor + values.reduce(0) { $0 + ($1 - anchor) / n }
+        guard average.isFinite else { throw rangeError }
+        return average
+    }
+
+    static func sampleVariance(_ values: [Double], center average: Double) throws -> Double {
+        guard values.count >= 2 else { throw SigmaError.invalid("Нужно не менее двух наблюдений в выборке.") }
+        let df = Double(values.count - 1)
+        let result = values.reduce(0) { $0 + pow(($1 - average) / sqrt(df), 2) }
+        guard result.isFinite else { throw rangeError }
+        return result
+    }
+
+    static func c4(degreesOfFreedom df: Double) -> Double {
+        df > 100_000 ? 1 - 1 / (4 * df) + 1 / (32 * df * df)
+            : sqrt(2 / df) * exp(lgamma((df + 1) / 2) - lgamma(df / 2))
+    }
+
+    private static func inference(_ estimate: Double, se: Double, df: Double, count: Int, missing: Int,
+                                  null: Double, confidence: Double, alternative: Alternative) throws -> TTestResult {
+        guard confidence > 0, confidence < 1 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
+        guard se.isFinite, se > 0 else { throw variationError }
+        let statistic = (estimate - null) / se
+        guard statistic.isFinite, df.isFinite else { throw rangeError }
+        let alpha = 1 - confidence
+        let p: Double
+        let lower: Double?
+        let upper: Double?
+        switch alternative {
+        case .twoSided:
+            let margin = try StudentT.inverseSurvival(alpha / 2, df: df) * se
+            lower = estimate - margin
+            upper = estimate + margin
+            p = 2 * (try StudentT.survival(abs(statistic), df: df))
+        case .less:
+            lower = nil
+            upper = estimate + (try StudentT.inverseSurvival(alpha, df: df)) * se
+            p = try StudentT.survival(-statistic, df: df)
+        case .greater:
+            lower = estimate - (try StudentT.inverseSurvival(alpha, df: df)) * se
+            upper = nil
+            p = try StudentT.survival(statistic, df: df)
+        }
+        guard (lower?.isFinite ?? true), (upper?.isFinite ?? true), p.isFinite else { throw rangeError }
+        return TTestResult(estimate: estimate, standardError: se, statistic: statistic, df: df, p: p,
+                           lower: lower, upper: upper, estimationCount: count, missing: missing)
+    }
+}

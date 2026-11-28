@@ -1,0 +1,222 @@
+# Craft SigmaTab для macOS
+
+Нативное приложение на SwiftUI и AppKit открывает листы MWX и MTW, табличные данные MPX и MPJ, CSV, TSV и проекты `.sigmatab`. В таблице можно менять ячейки двойным щелчком. Меню «Правка листа» управляет строками, столбцами и листами. Попарные средние, разности и наклоны сохраняются в выбранные столбцы или на отдельный лист. В приложении доступны описательная статистика, гистограмма, три варианта t-теста, критерии Манна–Уитни, Краскела–Уоллиса и Фридмана, медианный тест Муда, критерий знаков, одновыборочный критерий Уилкоксона и критерий серий, однофакторная и полностью вложенная ANOVA, линейная регрессия, общая линейная модель с фиксированными, в том числе вложенными, факторами, смешанная линейная модель с одиночным и пакетным прогнозом, нормальная пригодность процесса, контрольные карты I–MR, X̄–R, X̄–S, P, NP, C, U, карты Лейни P′ и U′, карты редких событий G и T и диагностика разброса для карт P и U. Линейная регрессия и общая линейная модель поддерживают веса наблюдений. В панели «Команды сессии» можно выполнить непараметрические команды и вернуться к их истории. Калькулятор и команда `LET` работают с числами, текстом, датами и временем. Результат можно сохранить в столбце, ячейке или константе активного листа. Формулы столбцов и констант можно сохранять в проекте и пересчитывать автоматически или вручную. Результаты сохраняются вместе с данными и параметрами, а после правки входного листа прежний расчёт получает отметку.
+
+Бинарная регрессия поддерживает связи logit, normit и gompit, двоичный отклик с частотами и числа событий и испытаний. Для одного числового предиктора можно построить линию вероятности и доверительные границы из формы анализа или командой `BFIT`. Поддерживаемые формулы и константы из MWX и MPX можно перенести в `.sigmatab`.
+
+При открытии MPX сохраняются исходная история команд, поддерживаемые таблицы результатов и документы графиков. В приложении отображаются столбчатые диаграммы и тепловые карты с сохранёнными рядами, а также гистограммы частот с сохранёнными интервалами. Исходные документы графиков проходят через `.sigmatab` и возвращаются при экспорте MPX. [Импорт и экспорт MPX](docs/craft-sigmatab-macos.md#экспорт-проекта-minitab)
+
+«Тепловая карта» в меню анализа и команда `HMAP` строят карту по данным листа. Новая карта сохраняется в MPX вместе с командой, значениями ячеек и ссылками на исходные столбцы.
+
+«Столбчатая диаграмма», `NCHART` и поддерживаемые формы `CHART` строят диаграммы по категориям. Ряды располагаются рядом или с накоплением. Новые диаграммы сохраняются в MPX со значениями и ссылками на исходные столбцы.
+
+«Диаграмма Парето» и команда `PARETO` ранжируют дефекты по частоте либо весу и показывают накопленную долю. При наличии столбца группировки результаты доступны по каждой группе.
+
+«Карта последовательности» и `RUNCHART` показывают измерения, средние или медианы подгрупп и четыре теста на неслучайность. MPX сохраняет наблюдения, результаты тестов и команду, из которых Craft SigmaTab восстанавливает карту.
+
+«Карта CUSUM», «Карта EWMA» и «Карта скользящего среднего» отслеживают небольшие сдвиги процесса по индивидуальным измерениям или средним подгрупп. Команды `CUSUM`, `EWMACHART` и `MACHART` поддерживают целевое или историческое среднее и историческое σ. `VMASK` и нативная форма строят двухстороннюю CUSUM с маской на выбранной подгруппе. Экспорт MPX сохраняет команду и таблицы точек с границами и сигналами. [Сверка с примерами Minitab](docs/craft-sigmatab-macos.md#карты-cusum-и-ewma)
+
+«Зонная контрольная карта» и `ZONE` распределяют средние по зонам, накапливают баллы и отмечают сигналы. Доступны четыре настраиваемых веса и сброс после сигнала. [Сверка на SteelBarLength](docs/craft-sigmatab-macos.md#зонная-контрольная-карта)
+
+«Карта обобщённой дисперсии» и `GENVAR` строят карту совместной вариабельности нескольких показателей по подгруппам, в том числе с исторической матрицей ковариаций. [Сверка на PlasticSheets](docs/craft-sigmatab-macos.md#карта-обобщённой-дисперсии)
+
+Карта T² Хотеллинга и `TSQUARED` показывают совместные сдвиги средних у отдельных наблюдений или подгрупп. `TSGV` даёт рядом T² и обобщённую дисперсию подгрупп. [Сверка на SoftwareSales и PlasticSheets](docs/craft-sigmatab-macos.md#карты-t²-хотеллинга)
+
+Многомерная карта EWMA и `MEWMA` отслеживают небольшие совместные сдвиги. Вес и целевой ARL задаются в форме и командах. [Сверка на BowlConsistency](docs/craft-sigmatab-macos.md#многомерная-карта-ewma)
+
+Старые проекты MPJ можно открыть через меню «Файл → Открыть…». Из них переносятся листы с числовыми, текстовыми столбцами и датами, а также доступная история команд. Импорт проверен на 33 публичных проектах. [Примеры MPJ](docs/craft-sigmatab-macos.md#импорт-старых-проектов-mpj)
+
+«Файл → Экспортировать лист Minitab…» записывает активный лист в MWX с типами данных, пропусками, константами и порядком категорий. Формулы экспортируются как рассчитанные значения. [Сверка экспорта ShippingData](docs/craft-sigmatab-macos.md#экспорт-листа-minitab)
+
+«Файл → Экспортировать проект Minitab…» создаёт MPX с листами, константами, историей и поддерживаемыми таблицами. Простой числовой отчёт переносится как таблица показателей. [Сверка проекта с двумя листами](docs/craft-sigmatab-macos.md#экспорт-проекта-minitab)
+
+Регрессия Пуассона поддерживает логарифмическую, корневую и тождественную связи, факторы, взаимодействия и прогноз среднего числа событий. Команда `GZLM` запускает бинарные и пуассоновские модели и может сохранить оценки и остатки в столбцы листа. Команда `PREDICT` применяет сохранённую модель к столбцам или заданным значениям. Для линейной регрессии и поверхности отклика она рассчитывает доверительный и предиктивный интервалы, учитывает вес новых наблюдений и сохраняет границы на лист. В форме прогноза и в `PREDICT` можно выбрать уровень доверия и двусторонний интервал либо одну границу.
+
+При открытии MWX или MPX приложение восстанавливает поддерживаемые сохранённые модели бинарной регрессии (Logit, Normit, Gompit) и Пуассона (Log, Sqrt, Identity). Откройте модель в «Результатах», чтобы рассчитать прогноз по сохранённым коэффициентам и ковариации. Форма подставляет сохранённые уровень доверия и тип интервала. Модель и прогноз можно сохранить в проекте `.sigmatab`. «Прогноз по столбцам» рассчитывает строки исходного листа и записывает выбранные показатели в новые столбцы. Экспорт в MWX и MPX сохраняет исходные модели и поддерживаемые подгонки из Craft SigmaTab. [Проверка переноса модели](docs/craft-sigmatab-macos.md#перенос-бинарной-регрессии-и-регрессии-пуассона-в-mwx-и-mpx)
+
+В разделе «Временные ряды» доступны графики временных рядов с группами и панелями, лаги, разности, скользящее среднее, простое и двойное экспоненциальное сглаживание, анализ тренда с прогнозом по четырём моделям, сезонная декомпозиция, оценка ARIMA с заданными порядками, автоматический подбор модели ARIMA, расширенный тест Дики — Фуллера, преобразование Бокса — Кокса, ACF, PACF и CCF.
+
+В разделе «Планирование экспериментов» создаются и анализируются двухуровневые факторные планы. Поддерживаемые определения плана подставляют факторы и служебные столбцы. Двухуровневые и общие полные планы сохраняются при экспорте MWX и MPX. Команды `FFDESIGN` и `FFACTORIAL` создают план и рассчитывают эффекты, коэффициенты, ANOVA и диагностику для непрерывного отклика. Поддерживаемые подогнанные двухуровневые модели тоже сохраняются в MWX и MPX и доступны для `PREDICT`. Прогноз из проекта `.sigmatab` также поддерживает многоуровневые планы, блоки и двоичный отклик. [Проверка прогнозов](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/stored-general-full-factorial/research.md) [Пример и порядок работы](docs/craft-sigmatab-macos.md#анализ-факторного-плана)
+
+Планы Плакетта — Бермана поддерживают 2–47 факторов, числовые и текстовые уровни, повторы, блоки и центральные точки. Команда `PBDESIGN` даёт доступ ко всем 11 размерам базовой матрицы, от 8 до 48 опытов с шагом 4. Команда `SCREEN` и форма анализа отсеивающего плана подставляют исходные уровни и поддерживают проверку кривизны и отбор членов. Лист с определением плана переносится через MWX и MPX. [Порядок работы и сверка с Minitab](docs/craft-sigmatab-macos.md#план-плакетта--бермана)
+
+Craft SigmaTab создаёт определяющие отсеивающие планы (DSD) для 2–48 непрерывных или двухуровневых категориальных факторов. В форме категориальные уровни можно задавать числами и текстом. Команда `DSDESIGN` принимает текстовые уровни в кавычках. План и уровни факторов переносятся через MWX и MPX. Форма анализа и команда `SCREEN` поддерживают линейные члены, квадраты, взаимодействия, ковариаты, автоматический отбор и графики стандартизованных эффектов. Поддерживаемые модели работают с `PREDICT` и переносятся вместе с планом. [Сверка с Minitab](docs/craft-sigmatab-macos.md#определяющий-отсеивающий-план)
+
+Для двоичного отклика DSD выберите форму анализа числа событий и испытаний или команду `BSCREEN`. Доступны логит, нормит, гомпит, явные члены модели, автоматический отбор и прогноз в исходных единицах. [Сверка Pretzel Color](docs/craft-sigmatab-macos.md#двоичный-отклик-в-отсеивающем-плане)
+
+Форма «Анализ поверхности отклика» и команда `RSREG` оценивают квадратичную модель непрерывного отклика. При импорте поддерживаемых центральных композиционных планов и планов Бокса — Бенкена приложение подставляет факторы и уровни. В отчёте доступны коэффициенты, группированные суммы квадратов, проверка адекватности, графики остатков и прогноз. Из рассчитанной или импортированной модели можно построить контурный график и 3D-поверхность. Поддерживаемые модели с непрерывными факторами можно открыть из файла Minitab, применить для прогноза и экспортировать обратно в MWX или MPX. [Проверка на SealStrength](docs/craft-sigmatab-macos.md#анализ-поверхности-отклика)
+
+Команда `REGRESS` строит линейную регрессию по непрерывным и категориальным предикторам, включая степени и взаимодействия. Она поддерживает веса, подгонку через начало координат и преобразование Бокса — Кокса с заданным λ. В форме линейной регрессии и в командах доступны пошаговый отбор, прямой отбор, обратное исключение и выбор по AICc или BIC. Прямой отбор с проверкой поддерживает тестовую выборку и перекрёстную проверку. Итоговая модель доступна следующей команде `PREDICT`. [Проверка отбора](docs/craft-sigmatab-macos.md#отбор-членов-линейной-регрессии)
+
+«Лучшие подмодели» и команда `BREG` сравнивают лучшие наборы числовых предикторов каждого размера. Можно задать обязательные предикторы и включить расширенные статистики. Таблица сохраняется в проекте и при экспорте в MPX. [Сверка с примером Minitab](docs/craft-sigmatab-macos.md#лучшие-подмодели)
+
+Команда `GLM` подгоняет общую линейную модель с фиксированными факторами, ковариатами, вложением факторов и весами. В сессии можно запросить скорректированные средние и F-тесты, сохранить матрицу плана и применить модель в `PREDICT`. Экспорт MWX и MPX сохраняет поддерживаемые модели GLM для прогнозов и сравнений после повторного открытия. [Сверка на LightOutput](docs/craft-sigmatab-macos.md#перенос-общей-линейной-модели-в-mwx-и-mpx)
+
+Команда `REML` строит смешанную модель со случайными перехватами, наклонами и взаимодействиями факторов. Доступны REML и ML, тесты Кенварда–Роджера и Саттертуэйта, веса, перекрёстные и вложенные группы, тесты BLUP, скорректированные средние и сохранение остатков, матриц плана и ковариаций. `PREDICT` рассчитывает условные и маргинальные прогнозы с границами интервалов и записывает их в лист. [Сверка на Alfalfa](docs/craft-sigmatab-macos.md#смешанная-линейная-модель)
+
+Команда `COMPARE` сравнивает средние уровней в сохранённых общих линейных и смешанных моделях. Доступны попарные сравнения, сравнения с контролем, таблица групп и график интервалов.
+
+«Линия регрессии» и команда `FITLINE` строят линейную, квадратичную или кубическую модель по одному предиктору. Доступны десятичные логарифмы, доверительная и предиктивная полосы, диагностика остатков и экспорт графиков через `GSAVE`. [Сверка на ParticleBoard](docs/craft-sigmatab-macos.md#линия-регрессии)
+
+Поддерживаемые модели линейной регрессии открываются из MWX и MPX и используются для прогнозов и графиков. Сохранённую модель можно перенести между этими форматами вместе с листом. [Сверка на ThermalEnergyTest](docs/craft-sigmatab-macos.md#линейная-регрессия-и-прогноз)
+
+«Оптимизация отклика» подбирает значения факторов для одной или нескольких линейных моделей с одного листа. Для каждого отклика можно выбрать цель и задать границы, вес и важность. В результате доступны прогнозы, интервалы и интерактивный профиль желательности. [Примеры оптимизации](docs/craft-sigmatab-macos.md#оптимизация-отклика)
+
+«План поверхности отклика» создаёт центральные композиционные планы и планы Бокса — Бенкена. Можно настроить блоки, центральные точки, повторения, числовые и текстовые категории и порядок опытов. Для центрального композиционного плана можно задать дробную факторную часть и расположение осевых точек. Те же планы создаются командами `CCDESIGN` и `BBDESIGN`. Экспорт в MWX и MPX сохраняет определение плана вместе с данными. [Примеры создания и экспорта](docs/craft-sigmatab-macos.md#создание-плана-поверхности-отклика)
+
+Для двоичного отклика форма анализа и команда `BFFACTORIAL` оценивают модель по числу событий и испытаний. В отчёте доступны связь logit, normit или gompit, анализ девианса, критерии согласия, эффекты и диагностика. [Пример FoodSpoilage](docs/craft-sigmatab-macos.md#двоичный-отклик-в-факторном-плане)
+
+Форма «Общий полный факторный план» и команда `FDESIGN` создают все комбинации заданных числовых и текстовых уровней. Доступны повторы, блоки на повторах и воспроизводимый случайный порядок опытов. [Пример с тремя факторами по три уровня](docs/craft-sigmatab-macos.md#общий-полный-факторный-план)
+
+Для непрерывного отклика в многоуровневом плане форма анализа и команда `GFACTORIAL` рассчитывают кодированные коэффициенты, скорректированные суммы квадратов, диаграмму Парето и диагностику. [Пример плана 2 × 3 × 5](docs/craft-sigmatab-macos.md#анализ-общего-полного-факторного-плана)
+
+Для двоичного отклика в многоуровневом плане команда `BGFACTORIAL` и нативная форма рассчитывают модель logit, normit или gompit, девианс по членам, критерии согласия, отношения шансов и диагностику. [Пример двоичного отклика](docs/craft-sigmatab-macos.md#двоичный-отклик-в-общем-полном-факторном-плане)
+
+Факторные модели рассчитывают скорректированные средние и вероятности для выбранных уровней и взаимодействий. Значения можно записать на лист через `SMEANS`. [Пример FoodSpoilage](docs/craft-sigmatab-macos.md#скорректированные-средние-факторных-моделей)
+
+Для пригодности процессов по данным о дефектах доступны биномиальный и пуассоновский отчёты, контрольные карты с диагностикой, доверительные интервалы и команды `BCAPA` и `PCAPA`.
+
+Запуск собранного приложения на macOS 14 и новее с Apple Silicon.
+
+```bash
+open 'dist/macOS/Craft SigmaTab.app'
+```
+
+Сборка и тесты из корня репозитория.
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+macOS/build-app.sh
+MINITAB_SAMPLES="$HOME/Documents/REA/Minitab-22" \
+MINITAB_LEGACY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-formats" \
+MINITAB_MTW_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mtw-import" \
+MINITAB_LEGACY_OBJECT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-worksheet-objects" \
+MINITAB_LEGACY_DOE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-factorial-designs/samples" \
+MINITAB_EXERCISES="$HOME/Downloads/Lean 6 Sigma/Упражнения GB" \
+MINITAB_CONTROL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/control-charts" \
+MINITAB_ATTRIBUTE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-charts" \
+MINITAB_RARE_EVENT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/rare-event-charts" \
+MINITAB_REGRESSION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/linear-regression" \
+MINITAB_FITTED_LINE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/fitted-line" \
+MINITAB_LOGISTIC_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-logistic-regression" \
+MINITAB_BINARY_LINE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-fitted-line" \
+MINITAB_POISSON_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/poisson-gzlm" \
+MINITAB_STORED_MODEL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stored-model-import" \
+MINITAB_STORED_LINK_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stored-model-links" \
+MINITAB_STORED_INTERVAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stored-prediction-interval" \
+MINITAB_BATCH_PREDICTION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/generalized-batch-prediction" \
+MINITAB_ANOVA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-way-anova" \
+MINITAB_GLM_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/general-linear-model" \
+MINITAB_NESTED_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nested-fixed-model" \
+MINITAB_MIXED_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mixed-effects-model" \
+MINITAB_RANK_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/rank-tests" \
+MINITAB_BLOCK_MEDIAN_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/block-and-median-tests" \
+MINITAB_ONE_SAMPLE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-nonparametrics" \
+MINITAB_PCA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/principal-components" \
+MINITAB_FACTOR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/factor-analysis" \
+MINITAB_CLUSTER_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/hierarchical-clustering" \
+MINITAB_KMEANS_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/k-means" \
+MINITAB_DISCRIMINANT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/discriminant-analysis" \
+MINITAB_ITEM_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/item-analysis" \
+MINITAB_CORRESPONDENCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/correspondence-analysis" \
+MINITAB_MCA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/multiple-correspondence-analysis" \
+MINITAB_SERIES_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/series-correlations" \
+MINITAB_MOVING_AVERAGE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/moving-average" \
+MINITAB_TSPLOT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot" \
+MINITAB_TREND_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/trend-analysis" \
+MINITAB_SES_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/single-exponential-smoothing" \
+MINITAB_DES_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/double-exponential-smoothing" \
+MINITAB_DECOMP_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/decomposition" \
+MINITAB_WINTERS_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/holt-winters" \
+MINITAB_ARIMA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/arima" \
+MINITAB_AUTO_ARIMA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/automatic-arima" \
+MINITAB_ATTRIBUTE_CAPABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-capability" \
+MINITAB_NONPARAMETRIC_CAPABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nonparametric-capability" \
+MINITAB_NONNORMAL_CAPABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nonnormal-capability" \
+MINITAB_NORMAL_CAPABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/normal-capability" \
+MINITAB_JOHNSON_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/johnson-transformation" \
+MINITAB_BWCAPA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/between-within-capability" \
+MINITAB_BWSIXPAC_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/between-within-sixpack" \
+MINITAB_SIXPACK_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/normal-sixpack" \
+MINITAB_NNSIXPACK_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nonnormal-sixpack" \
+MINITAB_DCAPA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification" \
+MINITAB_ATCAPA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/automated-capability" \
+MINITAB_MULTIPLE_CAPABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/multiple-variable-capability" \
+MINITAB_GAGE_RR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/crossed-gage-rr" \
+MINITAB_NESTED_GAGE_RR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nested-gage-rr" \
+MINITAB_ATTRIBUTE_GAGE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-gage-analytic" \
+MINITAB_ATTRIBUTE_AGREEMENT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-agreement" \
+MINITAB_EXPANDED_GAGE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/expanded-gage-rr" \
+MINITAB_FACTORIAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/factorial-analysis" \
+MINITAB_STORED_FACTORIAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stored-factorial-model-transfer" \
+MINITAB_RESPONSE_SURFACE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-designs" \
+MINITAB_DSD_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/definitive-screening" \
+MINITAB_DSD_SELECTION="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/definitive-screening-selection" \
+MINITAB_SCREEN_EFFECTS="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/screening-effects" \
+MINITAB_PB_SCREENING="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/plackett-burman-analysis" \
+MINITAB_MIXED_DSD_MATRIX="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/definitive-screening-mixed/observed-range.jsonl" \
+MINITAB_BINARY_SCREEN_EFFECTS="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-screening-effects" \
+MINITAB_BINARY_DSD_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-definitive-screening" \
+MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-export" \
+MINITAB_RESPONSE_OPTIMIZER_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/response-optimizer" \
+MINITAB_BINARY_FACTORIAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-factorial-analysis" \
+MINITAB_VARIABLE_ACCEPTANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/variables-acceptance-sampling" \
+MINITAB_MPX_GRAPH_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mpx-graph-transfer" \
+MINITAB_PARETO_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/pareto-chart" \
+MINITAB_MEWMA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/multivariate-ewma-chart" \
+MINITAB_HOTELLING_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/hotelling-control-chart" \
+MINITAB_GENVAR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/generalized-variance-chart" \
+MINITAB_ZONE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/zone-chart" \
+MINITAB_WEIGHTED_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/small-shift-control-charts" \
+MINITAB_RUN_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/run-chart" \
+  swift test --package-path macOS
+```
+
+[Архитектура, оценка интерфейса и границы проверки](docs/craft-sigmatab-macos.md) · [Индекс команд Minitab](docs/minitab-command-index.tsv)
+
+## Эталон на Python
+
+Пакет для локального чтения листов Minitab и расчёта статистики. Его можно вызывать как Python-библиотеку или из командной строки. [Разбор Minitab 22.6 и численные сверки](docs/minitab-22-evidence.md).
+
+## Запуск
+
+Нужны Python 3.11+ и `uv`. Запустите команды из папки проекта.
+
+```bash
+uv sync --locked
+samples="$HOME/Documents/REA/Minitab-22"
+uv run --locked minitab-compatible inspect "$samples/Reports.MPX" --rows 3
+uv run --locked minitab-compatible one "$samples/FamilyEnergyCost.MWX" "Energy Cost" --null 200
+uv run --locked minitab-compatible paired "$samples/RestingHeartRate.MWX" Before After
+uv run --locked minitab-compatible two "$samples/HospitalComparison.MWX" Rating --groups Hospital A B
+uv run --locked minitab-compatible capability "$samples/PistonRingDiameter.MWX" Diameter \
+  --subgroup-size 5 --lsl 73.95 --usl 74.05
+MINITAB_SAMPLES="$samples" uv run --locked python -m unittest discover -s tests -v
+```
+
+На этом Mac можно запустить компонент из исходников с уже установленным SciPy в Anaconda.
+
+```bash
+PYTHONPATH=src /opt/anaconda3/bin/python -m minitab_compatible one \
+  "$HOME/Documents/REA/Minitab-22/FamilyEnergyCost.MWX" "Energy Cost" --null 200
+```
+
+В анализе столбец можно указать по имени или номеру `C1`, `C2` и т. д. Для нескольких листов укажите `--sheet 1`, `--sheet 2` и т. д. Для двух независимых столбцов передайте `--other`, для равных дисперсий — `--equal-variance`. У t-тестов настраиваются `--confidence` и `--alternative`. Вывод — JSON с оценкой, интервалом, t, степенями свободы и p-value без округления.
+
+```python
+from minitab_compatible.analysis import one_sample_t
+from minitab_compatible.worksheet import load_workbook
+
+workbook = load_workbook("FamilyEnergyCost.MWX")
+result = one_sample_t(workbook.sheets[0].numeric("Energy Cost"), null_mean=200)
+print(result["p_value"], result["confidence_interval"])
+```
+
+## Поддержка пакета Python
+
+- Импорт читает числовые и текстовые столбцы и помечает даты отдельным типом. Даты возвращаются как исходные числовые значения Minitab без календарного преобразования. Пропуски в числах и незаполненные позиции возвращаются как `None`. Исходный файл открывается только для чтения.
+- Импорт показывает сохранённые объекты вне текущей поддержки. Анализ работает с данными листа. Оформление, исполнение истории и формул, восстановление DOE, результатов, графиков и сохранение MWX/MPX требуют отдельной реализации.
+- Нормальная оценка пригодности поддерживает две границы спецификации и подгруппы одинакового размера по соседним строкам. Внутригрупповое стандартное отклонение вычисляется объединением дисперсий с поправкой `c4`. Вывод включает `Cp`, `Cpk`, `Pp` и `Ppk`.
+- Ограничения импорта для текущего пакета — 32 МиБ для ZIP, 64 МиБ для объявленного распакованного содержимого, 2 048 элементов и 1 000 000 ячеек. Архивные записи не извлекаются в файловую систему.
+
+Наборы данных поставщика и упражнения в репозиторий не входят. Для тестов с официальными файлами укажите их папку через `MINITAB_SAMPLES`. Ссылки на источники и SHA-256 проверенных файлов находятся в [отчёте и результатах прогонов](docs/minitab-22-evidence.md).

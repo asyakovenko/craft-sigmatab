@@ -1,0 +1,873 @@
+import Foundation
+import ZIPFoundation
+
+public enum SigmaError: LocalizedError {
+    case invalid(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalid(let message): message
+        }
+    }
+}
+
+public enum Cell: Codable, Hashable, Sendable {
+    case number(Double)
+    case text(String)
+    case missing
+
+    public var number: Double? {
+        if case .number(let value) = self { return value }
+        return nil
+    }
+
+    static func levelPrecedes(_ first: Cell, _ second: Cell) -> Bool {
+        if let left = first.number, let right = second.number { return left < right }
+        return first.text < second.text
+    }
+
+    public var text: String {
+        switch self {
+        case .number(let value):
+            value.formatted(.number.grouping(.never).precision(.significantDigits(1...15)))
+        case .text(let value): value
+        case .missing: "—"
+        }
+    }
+}
+
+public struct Column: Codable, Equatable, Identifiable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case numeric, text, dateSerial
+    }
+
+    public enum DateDisplay: String, Codable, Equatable, Sendable {
+        case date, dateTime, time, elapsedMinutes, elapsedHours
+    }
+
+    public var id: String
+    public var name: String
+    public var kind: Kind
+    public var values: [Cell]
+    public var levelOrder: [Cell]? = nil
+    public internal(set) var dateDisplay: DateDisplay?
+    public var numbers: [Double?] { values.map(\.number) }
+    public var sampleNumbers: [Double?] { values.prefix(dataRowCount).map(\.number) }
+    public internal(set) var storedRowCount: Int?
+
+    var dataRowCount: Int {
+        let occupied = values.lastIndex(where: { $0 != .missing }).map { $0 + 1 } ?? 0
+        return max(storedRowCount ?? 0, occupied)
+    }
+
+    public init(id: String, name: String, kind: Kind, values: [Cell], storedRowCount: Int? = nil,
+                dateDisplay: DateDisplay? = nil) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.values = values
+        self.storedRowCount = storedRowCount
+        self.dateDisplay = dateDisplay
+    }
+}
+
+public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
+    struct MinitabIdentity: Codable, Equatable, Sendable {
+        let uri: String
+        let id: String?
+        let columns: [String: String]
+        let columnOrder: [String]
+    }
+
+    struct StoredConstant: Codable, Equatable, Sendable {
+        let value: Double?
+        var text: String? = nil
+        var name: String? = nil
+
+        var kind: Column.Kind { text == nil ? .numeric : .text }
+        var cell: Cell {
+            if let text { return text.isEmpty ? .missing : .text(text) }
+            return value.map(Cell.number) ?? .missing
+        }
+    }
+
+    public struct Formula: Codable, Equatable, Sendable {
+        public let expression: String
+        let dependencies: [String]
+        public internal(set) var stale: Bool?
+    }
+
+    public var id: Int
+    public var name: String
+    public var rowCount: Int
+    public var columns: [Column]
+    public internal(set) var dataRevision: UUID?
+    var constants: [Int: StoredConstant]?
+    var matrices: [Int: [[Double?]]]?
+    public internal(set) var formulas: [String: Formula]?
+    public internal(set) var factorialLayout: FactorialAnalysis.Layout?
+    public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
+    var minitabIdentity: MinitabIdentity?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity
+        case constants = "numericConstants"
+    }
+
+    public init(id: Int, name: String, rowCount: Int, columns: [Column]) {
+        self.id = id
+        self.name = name
+        self.rowCount = rowCount
+        self.columns = columns
+    }
+}
+
+public struct Workbook: Codable, Equatable, Sendable {
+    public var name: String
+    public var sheets: [Worksheet]
+    public var savedCommands: Int
+    public var historyEntries: Int
+    public var minitabHistory: [String]?
+    public internal(set) var mpxExportLosses: [String]?
+    public var unhandled: [String]
+    var nextSheetID: Int?
+    var manualFormulaCalculation: Bool?
+    public var usesManualFormulas: Bool { manualFormulaCalculation == true }
+
+    public init(name: String, sheets: [Worksheet], savedCommands: Int = 0,
+                historyEntries: Int = 0, unhandled: [String] = []) {
+        self.name = name
+        self.sheets = sheets
+        self.savedCommands = savedCommands
+        self.historyEntries = historyEntries
+        self.unhandled = unhandled
+    }
+}
+
+public enum WorkbookReading {
+    static let maxFile = 32 * 1024 * 1024
+    static let maxInflated = 64 * 1024 * 1024
+    static let maxCells = 1_000_000
+    static let maxArchiveEntries = 2_048
+    static let minitabMissingNumber = 1.23456e30
+    static let archiveError = SigmaError.invalid("Повреждённый или неподдерживаемый ZIP-архив Minitab.")
+
+    public static func fileData(_ url: URL) throws -> Data {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let data = try file.read(upToCount: maxFile + 1) ?? Data()
+        guard data.count <= maxFile else { throw SigmaError.invalid("Файл превышает 32 МиБ.") }
+        return data
+    }
+
+    public static func read(_ url: URL) throws -> Workbook {
+        let ext = url.pathExtension.lowercased()
+        let name = url.deletingPathExtension().lastPathComponent
+        switch ext {
+        case "mwx", "mpx":
+            return try readMinitab(fileData(url), isProject: ext == "mpx", name: name)
+        case "mtw":
+            return try LegacyMinitabWorksheet.read(fileData(url), name: name)
+        case "mpj":
+            return try LegacyMinitabProject.read(fileData(url), name: name)
+        case "csv", "tsv":
+            return try DelimitedWorkbook.read(fileData(url), name: name, tabSeparated: ext == "tsv")
+        default:
+            throw SigmaError.invalid("Выберите файл MWX, MTW, MPX, MPJ, CSV или TSV.")
+        }
+    }
+
+    public static func openProject(_ url: URL) throws -> SigmaProject {
+        let ext = url.pathExtension.lowercased()
+        switch ext {
+        case "sigmatab":
+            return try SigmaProject.decode(fileData(url))
+        case "mwx", "mpx":
+            return try parseMinitab(fileData(url), isProject: ext == "mpx",
+                                    name: url.deletingPathExtension().lastPathComponent, restoreModels: true)
+        default:
+            return try SigmaProject(workbook: read(url))
+        }
+    }
+
+    public static func readMinitab(_ data: Data, isProject: Bool, name: String = "Minitab") throws -> Workbook {
+        try parseMinitab(data, isProject: isProject, name: name, restoreModels: false).workbook
+    }
+
+    private static func parseMinitab(_ data: Data, isProject: Bool, name: String, restoreModels: Bool) throws -> SigmaProject {
+        guard data.count <= maxFile, let expected = zipEntryCount(data), expected <= maxArchiveEntries else {
+            throw archiveError
+        }
+        let archive: Archive
+        do { archive = try Archive(data: data, accessMode: .read) }
+        catch { throw archiveError }
+        var entries: [String: Entry] = [:]
+        var seen = Set<String>()
+        var expanded: UInt64 = 0
+        for entry in archive {
+            let key = entry.path == "/" && entry.type == .directory ? "" : try archiveKey(entry.path)
+            guard seen.insert(key).inserted, entry.type != .symlink,
+                  entry.uncompressedSize <= UInt64(maxInflated) - expanded else {
+                throw archiveError
+            }
+            expanded += entry.uncompressedSize
+            if entry.type == .file { entries[key] = entry }
+        }
+        // ZIPFoundation stops iteration on an invalid or encrypted central-directory entry.
+        guard seen.count == expected else { throw archiveError }
+        var used = Set<String>()
+        func contents(at path: String, expectedSize: Int? = nil) throws -> Data {
+            guard let entry = entries[path] else { throw archiveError }
+            let limit = Int(entry.uncompressedSize)
+            if let expectedSize, limit != expectedSize { throw archiveError }
+            var contents = Data()
+            do {
+                let checksum = try archive.extract(entry) { chunk in
+                    guard chunk.count <= limit - contents.count else { throw archiveError }
+                    contents.append(chunk)
+                }
+                guard checksum == entry.checksum, contents.count == limit else { throw archiveError }
+            } catch { throw archiveError }
+            used.insert(path)
+            return contents
+        }
+
+        func decode<T: Decodable>(_ type: T.Type, at path: String) throws -> T {
+            let data = try contents(at: path)
+            do { return try JSONDecoder().decode(type, from: data) }
+            catch { throw SigmaError.invalid("Неподдерживаемая структура Minitab: \(path).") }
+        }
+
+        func numericBlob(_ link: String, _ count: Int) throws -> [Double] {
+            let fields = link.split(separator: "?", omittingEmptySubsequences: false)
+            guard fields.count == 2, fields[1].hasPrefix("size="),
+                  Int(fields[1].dropFirst(5)) == count,
+                  (0...maxCells).contains(count) else { throw archiveError }
+            let path = try archiveKey(String(fields[0]))
+            guard path.range(of: #"^blobs/blob[0-9]+$"#, options: .regularExpression) != nil else { throw archiveError }
+            let stride = MemoryLayout<UInt64>.stride
+            let bytes = try contents(at: path, expectedSize: count * stride)
+            return bytes.withUnsafeBytes { buffer in
+                (0..<count).map { index in
+                    let bits = buffer.loadUnaligned(fromByteOffset: index * stride, as: UInt64.self)
+                    return Double(bitPattern: UInt64(littleEndian: bits))
+                }
+            }
+        }
+
+        let stem = isProject ? "project" : "sheet"
+        let metadataPaths = ["\(stem)_metadata.json", "\(stem)_metadata_20.json"].filter { entries[$0] != nil }
+        guard let metadataPath = metadataPaths.first, metadataPaths.count == 1 else { throw archiveError }
+        let metadata = try contents(at: metadataPath)
+        let meta: Metadata
+        do { meta = try JSONDecoder().decode(Metadata.self, from: metadata) }
+        catch { throw SigmaError.invalid("Неподдерживаемая структура Minitab: \(metadataPath).") }
+        let definitions = isProject ? meta.Worksheets?.Items : meta.Worksheet.map { [$0] }
+        guard let definitions, !definitions.isEmpty else { throw SigmaError.invalid("В файле нет листов.") }
+        var worksheetList: [Worksheet] = []
+        var runs: [AnalysisRun] = []
+        var modelBudget = 128
+        var unhandled: [String] = []
+        var formulaModes = Set<Bool>()
+        var budget = maxCells
+        for (index, link) in definitions.enumerated() {
+            let path = try archiveKey(link.Uri + ".json")
+            guard path.range(of: #"^sheets/[0-9]+/sheet\.json$"#, options: .regularExpression) != nil,
+                  !used.contains(path) else { throw archiveError }
+            let sheetData = try contents(at: path)
+            let sheet: Sheet
+            do { sheet = try JSONDecoder().decode(Sheet.self, from: sheetData) }
+            catch { throw SigmaError.invalid("Неподдерживаемая структура Minitab: \(path).") }
+            let rowCount = sheet.MaxRows_DEP
+            let rawColumns = sheet.Data.Columns
+            guard rowCount >= 0, rawColumns.count <= 2_048,
+                  rowCount <= budget / max(1, rawColumns.count) else {
+                throw SigmaError.invalid("Лист превышает лимит размера.")
+            }
+            budget -= rowCount * max(1, rawColumns.count)
+            let nativeIDs = rawColumns.compactMap { $0.VarId?.number(for: 3, limit: 2_048) }
+            let ids = nativeIDs.count == rawColumns.count && Set(nativeIDs).count == nativeIDs.count
+                ? nativeIDs : Array(1..<(rawColumns.count + 1))
+            let columns = try zip(rawColumns, ids).map {
+                try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount, numericBlob: numericBlob)
+            }
+            var worksheet = Worksheet(id: index, name: link.Name, rowCount: rowCount, columns: columns)
+            if isProject && restoreModels {
+                let nativeColumnIDs = zip(columns, rawColumns).compactMap { column, record in
+                    record.Id.map { (column.id, $0) }
+                }
+                worksheet.minitabIdentity = .init(uri: "/" + String(path.dropLast(".json".count)), id: link.Id,
+                                                  columns: Dictionary(uniqueKeysWithValues: nativeColumnIDs),
+                                                  columnOrder: columns.map(\.id))
+            }
+            worksheet.factorialLayout = sheet.Data.DOE?.layout(for: columns)
+            worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
+            let sheetURI = String(path.dropLast(".json".count))
+            var references = Dictionary(uniqueKeysWithValues: columns.enumerated().map {
+                ("/\(sheetURI)/Data/Columns/\($0.offset)", $0.element.id)
+            })
+            let constants = sheet.Data.Constants ?? []
+            let constantIDs = constants.compactMap { $0.variable?.VarId?.number(for: 2, limit: 1_000) }
+            let uniqueIDs = Dictionary(grouping: constantIDs, by: { $0 }).filter { $0.value.count == 1 }.keys
+            var stored: [Int: Worksheet.StoredConstant] = [:]
+            for (offset, record) in constants.enumerated() {
+                guard let variable = record.variable, let number = variable.VarId?.number(for: 2, limit: 1_000),
+                      uniqueIDs.contains(number), let constant = try? convertConstant(variable.WorksheetVarBody, id: number, numericBlob: numericBlob) else { continue }
+                stored[number] = constant
+                references["/\(sheetURI)/Data/Constants/\(offset)"] = "K\(number)"
+            }
+            worksheet.constants = stored.isEmpty ? nil : stored
+            if stored.count != constants.count { unhandled.append("\(link.Name): константы без импорта (\(constants.count - stored.count))") }
+            var modelObjects: [MinitabStoredModel.Entry] = []
+            if let manager = sheet.Data.FormulaManager {
+                if let automatic = manager.UpdateAutomatically { formulaModes.insert(automatic) }
+                let imported = manager.importFormulas(into: &worksheet, references: references)
+                unhandled += imported.warnings.map { "\(link.Name): \($0)" }
+                modelObjects = imported.models
+            }
+            let binary = sheet.Data.BinaryLogisticModel?.entries ?? []
+            let poisson = sheet.Data.PoissonRegressionModel?.entries ?? []
+            let surfaces = sheet.Data.ResponseSurfaceModel?.entries ?? []
+            let regressions = sheet.Data.RegressionModel?.entries ?? []
+            let generalLinear = sheet.Data.GeneralLinearModel?.entries ?? []
+            let factorials = sheet.Data.FactorialModel?.entries ?? []
+            let screenings = sheet.Data.DefinitiveScreeningModel?.entries ?? []
+            let families = [(binary, 7), (poisson, 9), (surfaces, 2), (regressions, 5), (generalLinear, 8), (factorials, 1), (screenings, 11)]
+            let savedModelCount = families.reduce(0) { $0 + $1.0.count }
+            if restoreModels, ids == nativeIDs, Set(nativeIDs).count == nativeIDs.count, modelBudget > 0 {
+                var declarations: [(MinitabStoredModel.Entry, Int)] = []
+                for (entries, family) in families {
+                    declarations += entries.prefix(modelBudget).map { ($0, family) }
+                    modelBudget -= min(modelBudget, entries.count)
+                }
+                let archive = declarations.isEmpty ? nil : try? JSONSerialization.jsonObject(with: sheetData)
+                let imported = MinitabStoredModel.restore(declarations, objects: modelObjects, sheetURI: sheetURI,
+                                                          worksheet: worksheet, archive: archive)
+                runs += imported
+                if imported.count != savedModelCount {
+                    unhandled.append("\(link.Name): сохранённые модели без импорта (\(savedModelCount - imported.count))")
+                }
+            } else if savedModelCount > 0 {
+                unhandled.append("\(link.Name): сохранённые модели без импорта (\(savedModelCount))")
+            }
+            worksheetList.append(worksheet)
+            if sheet.Data.HasDOE == true, worksheet.factorialLayout == nil, worksheet.responseSurfacePlan == nil { unhandled.append("\(link.Name): план эксперимента (DOE)") }
+            unhandled += sheet.Data.unsupportedFeatures.map { "\(link.Name): \($0)" }
+        }
+        let commands = meta.Commands?.Items ?? []
+        let saved = commands.count
+        let history = meta.History?.count ?? 0
+        var incomplete = saved
+        var mpxExportLosses: [String] = []
+        if isProject && restoreModels {
+            var tableBudget = maxCells
+            var runIDs = Set(runs.map(\.id))
+            let metadataObject = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any]
+            let nativeCommands = (metadataObject?["Commands"] as? [String: Any])?["Items"] as? [Any]
+            incomplete = 0
+            for (index, command) in commands.enumerated() {
+                guard let uri = command.Uri, let path = try? archiveKey(uri),
+                      path.range(of: #"^commands/[0-9]+/command$"#, options: .regularExpression) != nil,
+                      let groups = command.OutputGroups, !groups.isEmpty else {
+                    if let groups = command.OutputGroups, !groups.isEmpty {
+                        mpxExportLosses += groups.map { $0.Title ?? $0.Uri ?? "Результат Minitab" }
+                    }
+                    incomplete += 1
+                    continue
+                }
+                // Only an output group declared by its own command belongs to this report.
+                let base = String(path.dropLast("/command".count))
+                let prefix = base + "/groups/"
+                let id = definitions.firstIndex { $0.Id != nil && $0.Id == command.InputWorksheet }
+                let source = id.map { worksheetList[$0] }
+                let content = try? decode(MinitabProjectOutput.CommandDocument.self, at: path + ".json")
+                var complete = content?.Cmnds.isEmpty == true
+                var output: [AnalysisRun] = []
+                var checkedLinks = true
+                var recode = false
+                var unpreservedGroups: [String] = []
+                for group in groups {
+                    guard let uri = group.Uri, let member = try? archiveKey(uri + ".json"), member.hasPrefix(prefix),
+                          member.dropFirst(prefix.count).range(of: #"^[0-9]+/group\.json$"#, options: .regularExpression) != nil,
+                          !used.contains(member), let bytes = try? contents(at: member),
+                          let content = try? MinitabProjectOutput.decode(bytes) else {
+                        complete = false
+                        checkedLinks = false
+                        unpreservedGroups.append(group.Title ?? group.Uri ?? "Результат Minitab")
+                        continue
+                    }
+                    let selection = content.results(budget: &tableBudget) { uri in
+                        let graph = MinitabProjectOutput.linkedGraph(uri, in: base) { try? contents(at: $0) }
+                        if graph == nil { checkedLinks = false }
+                        return graph
+                    }
+                    if !selection.tables.isEmpty || !selection.graphs.isEmpty {
+                        var run = AnalysisRun(title: group.Title ?? "Результаты Minitab", worksheet: source?.name ?? name, worksheetID: source?.id,
+                                              worksheetRevision: source?.dataRevision, inputs: [], metrics: [])
+                        if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
+                           !runIDs.contains(identifier) { run.id = identifier }
+                        runIDs.insert(run.id)
+                        if !selection.tables.isEmpty { run.minitabTables = selection.tables }
+                        if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
+                        let lines = command.CommandLines?.compactMap(\.Original) ?? []
+                        if !lines.isEmpty { run.minitabCommandLines = lines }
+                        run.pareto = ParetoAnalysis.restore(tables: selection.tables, lines: lines)
+                        run.processRunChart = ProcessRunChart.restore(tables: selection.tables, lines: lines)
+                        run.controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
+                        output.append(run)
+                    }
+                    if selection.recode && selection.complete { recode = true }
+                    if !selection.complete || selection.tables.isEmpty { complete = false }
+                    if !selection.complete || selection.tables.isEmpty && selection.graphs.isEmpty {
+                        unpreservedGroups.append(group.Title ?? uri)
+                    }
+                }
+                let containsGraphs = output.contains { $0.minitabGraphs != nil }
+                if (containsGraphs || recode), checkedLinks, content != nil,
+                   let nativeCommands, nativeCommands.indices.contains(index),
+                   let item = nativeCommands[index] as? [String: Any],
+                   let record = try? JSONSerialization.data(withJSONObject: item,
+                                                            options: [.sortedKeys, .withoutEscapingSlashes]),
+                   let members = try? Dictionary(uniqueKeysWithValues: entries.keys.filter { $0.hasPrefix(base + "/") }
+                    .map { ($0, try contents(at: $0)) }) {
+                    var run = output[0]
+                    if groups.count > 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
+                       runIDs.insert(identifier).inserted { run.id = identifier }
+                    run.minitabTables = output.contains { $0.minitabTables != nil }
+                        ? output.flatMap { $0.minitabTables ?? [] } : nil
+                    run.minitabGraphs = containsGraphs ? output.flatMap { $0.minitabGraphs ?? [] } : nil
+                    run.minitabGraphCommand = .init(prefix: base, metadata: record, members: members,
+                                                    previewVersion: MinitabGraphCommand.currentPreviewVersion)
+                    output = [run]
+                    complete = true
+                    unpreservedGroups.removeAll()
+                } else if containsGraphs || recode {
+                    for index in output.indices { output[index].minitabGraphs = nil }
+                    output.removeAll { $0.minitabTables == nil }
+                    unpreservedGroups += groups.map { $0.Title ?? $0.Uri ?? "Результат Minitab" }
+                    complete = false
+                }
+                mpxExportLosses += unpreservedGroups
+                runs += output
+                if !complete { incomplete += 1 }
+            }
+        }
+        if !runs.contains(where: { $0.minitabGraphCommand != nil }) {
+            for index in worksheetList.indices { worksheetList[index].minitabIdentity = nil }
+        }
+        if incomplete != 0 { unhandled.append("Сохранённые результаты Minitab без полного импорта: \(incomplete)") }
+        if meta.Models?.Items.contains(where: { !$0.Items.isEmpty }) == true {
+            unhandled.append("Сохранённые модели Minitab")
+        }
+        if meta.Reports?.Items.isEmpty == false { unhandled.append("Отчёты Minitab") }
+        unhandled += entries.keys.filter { !used.contains($0) }.sorted()
+        if formulaModes.count > 1 { unhandled.append("Листы используют разные режимы пересчёта. Проект открыт в ручном режиме.") }
+        var workbook = Workbook(name: name, sheets: worksheetList, savedCommands: saved,
+                                historyEntries: history, unhandled: unhandled)
+        if !mpxExportLosses.isEmpty { workbook.mpxExportLosses = Array(Set(mpxExportLosses)).sorted() }
+        if isProject, history > 0 {
+            workbook.minitabHistory = meta.History
+        } else if history > 0 {
+            workbook.unhandled.append("Записи истории Minitab: \(history)")
+        }
+        if formulaModes.contains(false) { workbook.manualFormulaCalculation = true }
+        return SigmaProject(workbook: workbook, runs: runs)
+    }
+
+    static func archiveKey(_ name: String) throws -> String {
+        var key = name
+        if key.hasPrefix("/") { key.removeFirst() }
+        if key.hasSuffix("/") { key.removeLast() }
+        guard !name.contains("\\"), !name.contains(":"), !name.contains("\0"),
+              key.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
+                !$0.isEmpty && $0 != "." && $0 != ".."
+              }) else { throw archiveError }
+        return key
+    }
+
+    private static func zipEntryCount(_ data: Data) -> Int? {
+        let bytes = data.suffix(min(data.count, 65_557))
+        guard data.count >= 22 else { return nil }
+        func integer(at offset: Int) -> Int {
+            Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+        }
+        for i in stride(from: bytes.endIndex - 22, through: bytes.startIndex, by: -1) {
+            if bytes[i] == 0x50, bytes[i + 1] == 0x4b, bytes[i + 2] == 5, bytes[i + 3] == 6,
+               i + 22 + integer(at: i + 20) == bytes.endIndex {
+                let total = integer(at: i + 10)
+                guard integer(at: i + 4) == 0, integer(at: i + 6) == 0,
+                      integer(at: i + 8) == total else { return nil }
+                return total
+            }
+        }
+        return nil
+    }
+
+    private static func convertConstant(_ raw: RawColumn, id: Int,
+                                        numericBlob: (String, Int) throws -> [Double]) throws -> Worksheet.StoredConstant {
+        let column = try convert(raw, id: "K\(id)", rowCount: 1, numericBlob: numericBlob)
+        let name = raw.Name.isEmpty ? nil : raw.Name
+        if column.kind == .text {
+            return Worksheet.StoredConstant(value: nil, text: column.values[0].editingText, name: name)
+        }
+        return Worksheet.StoredConstant(value: column.values[0].number, name: name)
+    }
+
+    private static func convert(_ raw: RawColumn, id: String, rowCount: Int,
+                                numericBlob: (String, Int) throws -> [Double]) throws -> Column {
+        let error = SigmaError.invalid("Неподдерживаемый формат или размер столбца \(id).")
+        let storage = raw.VarData.VarDataBody
+        let name = raw.Name.isEmpty ? id : raw.Name
+        if raw.Format.Key == 0, raw.VarData.Data == 0, storage.ColCt == 0, storage.CellCt == 0,
+           !storage.HasNumericData, !storage.HasTextData, storage.NumericData == nil, storage.TextData == nil, id.hasPrefix("C") {
+            return Column(id: id, name: name, kind: .numeric, values: Array(repeating: .missing, count: rowCount), storedRowCount: 0)
+        }
+        guard storage.ColCt == 1, storage.CellCt >= 0, storage.CellCt <= rowCount else { throw error }
+        let kind: Column.Kind
+        var values: [Cell]
+        switch (raw.Format.Key, raw.VarData.Data, storage.HasNumericData, storage.HasTextData) {
+        case (1, 1, true, false), (2, 1, true, false):
+            let numbers: [Double]
+            switch storage.NumericData {
+            case .inline(let values): numbers = values
+            case .blob(let link): numbers = try numericBlob(link, storage.CellCt)
+            case nil: numbers = []
+            }
+            guard numbers.allSatisfy(\.isFinite) else { throw error }
+            kind = raw.Format.Key == 1 ? .numeric : .dateSerial
+            values = numbers.map { $0 == minitabMissingNumber ? .missing : .number($0) }
+        case (3, 2, false, true):
+            kind = .text
+            values = (storage.TextData ?? []).map { $0.isEmpty ? .missing : .text($0) }
+        default: throw error
+        }
+        guard values.count == storage.CellCt else { throw error }
+        values += Array(repeating: .missing, count: rowCount - values.count)
+        var display: Column.DateDisplay?
+        if kind == .dateSerial {
+            display = WorksheetDates.importedDisplay(raw.Format.timeFormat)
+            if display == nil {
+                display = values.contains { cell in cell.number.map { $0 != floor($0) } == true } ? .dateTime : .date
+            }
+        }
+        var column = Column(id: id, name: name, kind: kind,
+                            values: values, storedRowCount: storage.CellCt, dateDisplay: display)
+        if kind == .text, let order = raw.Ordering?.TextOrder, !order.isEmpty {
+            column.levelOrder = order.map(Cell.text)
+        }
+        if kind != .text, let order = raw.Ordering?.NumericOrder, !order.isEmpty, order.allSatisfy(\.isFinite) {
+            column.levelOrder = order.map(Cell.number)
+        }
+        return column
+    }
+}
+
+private struct Metadata: Decodable {
+    struct Link: Decodable { let Name: String; let Uri: String; let Id: String? }
+    struct Items<T: Decodable>: Decodable { let Items: [T] }
+    let Worksheet: Link?
+    let Worksheets: Items<Link>?
+    let Commands: Items<MinitabProjectOutput.Command>?
+    let History: [String]?
+    let Models: Items<Items<IgnoredObject>>?
+    let Reports: Items<IgnoredObject>?
+}
+
+private struct IgnoredObject: Decodable {
+    init(from decoder: any Decoder) throws {}
+}
+
+private struct Sheet: Decodable {
+    struct Payload: Decodable {
+        let Columns: [RawWorksheetVariable]
+        let HasDOE: Bool?
+        let DOE: RawFactorialLayout?
+        let FormulaManager: MinitabFormulaManager?
+        let Constants: [RawConstant]?
+        let Matrices: [IgnoredObject]?
+        let RegressionModel: MinitabStoredModel.Collection?
+        let ResponseSurfaceModel: MinitabStoredModel.Collection?
+        let FactorialModel: MinitabStoredModel.Collection?
+        let BinaryLogisticModel: MinitabStoredModel.Collection?
+        let PoissonRegressionModel: MinitabStoredModel.Collection?
+        let GeneralLinearModel: MinitabStoredModel.Collection?
+        let StabilityStudyModel: [IgnoredObject]?
+        let DefinitiveScreeningModel: MinitabStoredModel.Collection?
+        let REMLModel: [IgnoredObject]?
+
+        var unsupportedFeatures: [String] {
+            var names: [String] = []
+            if Matrices?.isEmpty == false { names.append("матрицы") }
+            let models = [StabilityStudyModel, REMLModel]
+            if models.contains(where: { $0?.isEmpty == false }) { names.append("модели") }
+            return names
+        }
+    }
+    let MaxRows_DEP: Int
+    let Data: Payload
+}
+
+private struct RawFactorialLayout: Decodable {
+    private struct Base: Decodable {
+        let DesignType: Int
+        let FactorsColumns: [Int]
+        let BlockCol: Int?
+        let CtPtCol: Int?
+        let StdOrdrCol: Int?
+        let RunOrdrCol: Int?
+        let UncodedDesign: Bool?
+        let CFactors: [Int]?
+    }
+
+    private struct Created: Decodable {
+        struct Level: Decodable {
+            let kind: Int?
+            let LevelCt: Int?
+            let LowLevelDouble: Double?
+            let HighLevelDouble: Double?
+            let LowLevelString: String?
+            let HighLevelString: String?
+            let Name: String?
+            let IsRSCatFactor: Bool?
+
+            private enum CodingKeys: String, CodingKey {
+                case kind = "Type"
+                case LevelCt, LowLevelDouble, HighLevelDouble, LowLevelString, HighLevelString, Name, IsRSCatFactor
+            }
+
+            func values(general: Bool) -> [Cell]? {
+                guard let kind, (0...1).contains(kind) else { return nil }
+                if general, let count = LevelCt, count >= 2, let text = HighLevelString {
+                    return MinitabFactorialDesignFormat.levels(text, count: count, isText: kind == 1)
+                }
+                let pair: [Cell]
+                if kind == 1, let low = LowLevelString, let high = HighLevelString {
+                    pair = [.text(low), .text(high)]
+                } else if kind == 0, let low = LowLevelDouble, let high = HighLevelDouble {
+                    pair = [.number(low), .number(high)]
+                } else {
+                    return nil
+                }
+                return MinitabFactorialDesignFormat.valid(pair, isText: kind == 1) ? pair : nil
+            }
+        }
+        let TypeOfDesign: Int?
+        let DOEDesign: Int?
+        let Runs: Int?
+        let FactorCt: Int?
+        let Alpha: Double?
+        let Factors: [Level]?
+        let CFactors: [Level]?
+    }
+
+    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign }
+    private let base: Base?
+    private let created: Created?
+
+    init(from decoder: any Decoder) throws {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        base = (try? container?.decode(Bool.self, forKey: .HasCustomDesign)) == true
+            ? try? container?.decode(Base.self, forKey: .CustomDesign) : nil
+        if let custom = try? container?.decode(Created.self, forKey: .CDesign) {
+            created = custom
+        } else if (try? container?.decode(Bool.self, forKey: .HasDesign)) == true {
+            created = try? container?.decode(Created.self, forKey: .Design)
+        } else {
+            created = nil
+        }
+    }
+
+    func responseSurface(for columns: [Column]) -> ResponseSurfaceAnalysis.Layout? {
+        guard let base, let created, let type = created.DOEDesign, let kind = ResponseSurfaceAnalysis.Kind(rawValue: type),
+              var roles = layout(for: columns, surface: true) else { return nil }
+        let categoryIDs = (base.CFactors ?? []).filter { $0 > 0 }.map { "C\($0)" }
+        let categorical = Set(categoryIDs)
+        guard categorical.count == categoryIDs.count, categorical.isSubset(of: Set(roles.factors)) else { return nil }
+        var categories = categorical
+        if categoryIDs.isEmpty {
+            for (id, factor) in zip(roles.factors, created.Factors ?? []) where factor.kind == 1 || factor.IsRSCatFactor == true {
+                categories.insert(id)
+            }
+        } else {
+            for (id, factor) in zip(categoryIDs, created.CFactors ?? []) {
+                roles.levels[id] = factor.values(general: true)
+            }
+        }
+        let alpha = kind == .centralComposite ? created.Alpha.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } : nil
+        return ResponseSurfaceAnalysis.Layout(kind: kind, alpha: alpha, columns: roles, categorical: categories)
+    }
+
+    func layout(for columns: [Column], surface: Bool = false) -> FactorialAnalysis.Layout? {
+        guard let created, created.TypeOfDesign == 0 else { return nil }
+        let type = created.DOEDesign ?? 0
+        guard let base else {
+            return type == MinitabFactorialDesignFormat.plackettBurmanType && !surface
+                ? stockPlackettBurmanLayout(created, columns: columns) : nil
+        }
+        let screening = type == ResponseSurfaceAnalysis.Kind.definitiveScreening.rawValue
+        guard base.DesignType == (surface ? (screening ? 4 : 1) : 0) else { return nil }
+        let general = type == MinitabFactorialDesignFormat.generalType
+        let plackettBurman = type == MinitabFactorialDesignFormat.plackettBurmanType
+        guard surface || type == 0 || general || plackettBurman else { return nil }
+        let columnByID = Dictionary(uniqueKeysWithValues: columns.map { ($0.id, $0) })
+        func id(_ number: Int?) -> String? {
+            guard let number, number > 0 else { return nil }
+            let value = "C\(number)"
+            return columnByID[value] == nil ? nil : value
+        }
+        let indices = base.FactorsColumns.filter { $0 > 0 }
+        let factors = indices.compactMap { id($0) }
+        guard (2...50).contains(factors.count), factors.count == indices.count, Set(factors).count == factors.count else { return nil }
+        var levels: [String: [Cell]] = [:]
+        if let raw = created.Factors {
+            let categoryIDs = Set((surface ? base.CFactors ?? [] : []).filter { $0 > 0 }.map { "C\($0)" })
+            for (key, level) in zip(factors.filter { !categoryIDs.contains($0) }, raw) where columnByID[key]?.name == level.Name {
+                levels[key] = level.values(general: general || (surface && level.IsRSCatFactor == true))
+            }
+        }
+        let block = id(base.BlockCol), center = id(base.CtPtCol), runOrder = id(base.RunOrdrCol)
+        let standardOrder = id(base.StdOrdrCol)
+        let roles = factors + [block, center, runOrder, standardOrder].compactMap { $0 }
+        guard Set(roles).count == roles.count else { return nil }
+        let pbRuns = plackettBurman ? created.Runs : nil
+        if plackettBurman {
+            guard let pbRuns, PlackettBurman.runChoices(factors: factors.count).contains(pbRuns) else { return nil }
+        }
+        return FactorialAnalysis.Layout(factors: factors, block: block, center: center, runOrder: runOrder,
+                                        coded: base.UncodedDesign == false, levels: levels,
+                                        isGeneralFull: general ? true : nil, standardOrder: standardOrder, plackettBurmanRuns: pbRuns)
+    }
+    private func stockPlackettBurmanLayout(_ design: Created, columns: [Column]) -> FactorialAnalysis.Layout? {
+        guard let runs = design.Runs, let count = design.FactorCt,
+              PlackettBurman.runChoices(factors: count).contains(runs),
+              let definitions = design.Factors, definitions.count >= count else { return nil }
+        let byName = Dictionary(grouping: columns, by: \.name)
+        func column(_ names: [String]) -> Column? {
+            let matches = names.flatMap { byName[$0] ?? [] }
+            return matches.count == 1 ? matches.first : nil
+        }
+        guard let block = column(["Blocks"]), let center = column(["PtType", "CenterPt"]),
+              let standard = column(["StdOrder"]), let runOrder = column(["RunOrder"]),
+              [block, center, standard, runOrder].allSatisfy({ $0.kind == .numeric }) else { return nil }
+        var factors: [String] = []
+        var levels: [String: [Cell]] = [:]
+        var coded = false
+        for definition in definitions.prefix(count) {
+            guard let name = definition.Name, let factor = column([name]),
+                  let pair = definition.values(general: false), definition.kind == (factor.kind == .text ? 1 : 0),
+                  levels[factor.id] == nil else { return nil }
+            if factor.kind == .numeric {
+                let observed = Set(zip(factor.values, center.values).compactMap {
+                    $0.0 == .missing || $0.1 != .number(1) ? nil : $0.0
+                })
+                if observed == Set([Cell.number(-1), .number(1)]), observed != Set(pair) { coded = true }
+            }
+            factors.append(factor.id)
+            levels[factor.id] = pair
+        }
+        guard Set(factors + [block.id, center.id, standard.id, runOrder.id]).count == count + 4 else { return nil }
+        return .init(factors: factors, block: block.id, center: center.id, runOrder: runOrder.id,
+                     coded: coded, levels: levels, standardOrder: standard.id, plackettBurmanRuns: runs)
+    }
+
+}
+
+private struct RawWorksheetVariable: Decodable {
+    struct Identifier: Decodable {
+        let Variable: Int
+        let VarId: Int
+
+        func number(for type: Int, limit: Int) -> Int? {
+            Variable == type && (1...limit).contains(VarId) ? VarId : nil
+        }
+    }
+
+    let WorksheetVarBody: RawColumn
+    let VarId: Identifier?
+    let Id: String?
+}
+
+private struct RawConstant: Decodable {
+    let variable: RawWorksheetVariable?
+
+    init(from decoder: any Decoder) throws {
+        variable = try? RawWorksheetVariable(from: decoder)
+    }
+}
+
+private struct RawColumn: Decodable {
+    struct ValueOrdering: Decodable {
+        private struct Ranked<Element: Decodable>: Decodable {
+            let Key: Element
+            let Value: Double
+        }
+
+        let TextOrder: [String]?
+        let NumericOrder: [Double]?
+
+        private enum CodingKeys: String, CodingKey { case TextOrder, NumericOrder }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            func order<Element: Decodable>(_ key: CodingKeys, as type: Element.Type) -> [Element]? {
+                if let elements = try? fields.decode([Element].self, forKey: key) { return elements }
+                guard let ranked = try? fields.decode([Ranked<Element>].self, forKey: key),
+                      ranked.allSatisfy({ $0.Value.isFinite }),
+                      Set(ranked.map(\.Value)).count == ranked.count else { return nil }
+                return ranked.sorted { $0.Value < $1.Value }.map(\.Key)
+            }
+            TextOrder = order(.TextOrder, as: String.self)
+            NumericOrder = order(.NumericOrder, as: Double.self)
+        }
+    }
+    struct Formatting: Decodable {
+        struct Detail: Decodable { let TimeFmt: [UInt32]? }
+        let Key: Int
+        let timeFormat: [UInt32]?
+
+        private enum CodingKeys: String, CodingKey { case Key, Value }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            Key = try fields.decode(Int.self, forKey: .Key)
+            timeFormat = Key == 2 ? (try? fields.decode(Detail.self, forKey: .Value))?.TimeFmt : nil
+        }
+    }
+    struct Variable: Decodable {
+        struct Body: Decodable {
+            enum NumericPayload: Decodable {
+                case inline([Double])
+                case blob(String)
+
+                init(from decoder: any Decoder) throws {
+                    let value = try decoder.singleValueContainer()
+                    if let link = try? value.decode(String.self) { self = .blob(link) }
+                    else { self = .inline(try value.decode([Double].self)) }
+                }
+            }
+
+            let CellCt: Int
+            let ColCt: Int
+            let HasNumericData: Bool
+            let HasTextData: Bool
+            let NumericData: NumericPayload?
+            let TextData: [String]?
+        }
+        let Data: Int
+        let VarDataBody: Body
+    }
+    let Name: String
+    let Format: Formatting
+    let VarData: Variable
+    let Ordering: ValueOrdering?
+
+    private enum CodingKeys: String, CodingKey { case Name, Format, VarData, Ordering }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        Name = try fields.decode(String.self, forKey: .Name)
+        Format = try fields.decode(Formatting.self, forKey: .Format)
+        VarData = try fields.decode(Variable.self, forKey: .VarData)
+        Ordering = try? fields.decode(ValueOrdering.self, forKey: .Ordering)
+    }
+}

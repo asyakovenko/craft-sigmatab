@@ -1,0 +1,9047 @@
+import Foundation
+
+public enum SessionCommands {
+    public struct Record: Codable, Equatable, Identifiable, Sendable {
+        public var id = UUID()
+        public let text: String
+        public let worksheet: String
+    }
+
+    public struct GraphExport: Sendable {
+        public let path: String
+        public enum Plot: Sendable {
+            case correlations(SeriesCorrelations.Result)
+            case timeSeries(TimeSeriesPlot.Result)
+            case attributeCapability([AttributeCapability.Result], dpi: Double?)
+            case nonparametricCapability(NonparametricCapability.Result, format: RasterFormat, dpi: Double?)
+            case nonnormalCapability([NonnormalCapability.Result], format: RasterFormat, dpi: Double?)
+            case normalCapability([NormalCapability.Result], format: RasterFormat, dpi: Double?)
+            case automatedCapability(AutomatedCapability.Result, format: RasterFormat, dpi: Double?)
+            case fittedLine(FittedLine.Result, format: RasterFormat, dpi: Double?)
+        }
+
+        public enum RasterFormat: String, CaseIterable, Sendable {
+            case png = "PNGC", grayPNG = "PNGB", jpeg = "JPEG", tiff = "TIF", grayTIFF = "TIFB"
+            case bmp = "BMPC", grayBMP = "BMPB", gif = "GIF"
+
+            public var fileExtension: String {
+                switch self {
+                case .png, .grayPNG: "png"
+                case .jpeg: "jpg"
+                case .tiff, .grayTIFF: "tif"
+                case .bmp, .grayBMP: "bmp"
+                case .gif: "gif"
+                }
+            }
+
+            func matches(_ pathExtension: String) -> Bool {
+                pathExtension == fileExtension || (self == .jpeg && pathExtension == "jpeg")
+                    || ((self == .tiff || self == .grayTIFF) && pathExtension == "tiff")
+            }
+        }
+
+        public let plot: Plot
+
+        public var correlations: SeriesCorrelations.Result? {
+            if case .correlations(let result) = plot { return result }
+            return nil
+        }
+    }
+
+    public struct Result: Sendable {
+        public let workbook: Workbook
+        public let worksheet: Worksheet
+        public let reports: [AnalysisRun]
+        public let history: [Record]
+        public let graphExports: [GraphExport]
+        public let lastColumnID: String?
+        public let issue: String?
+        public let updatesFormulaModeOrAllSheets: Bool
+    }
+
+    private typealias Command = SessionSyntax.Command
+    private typealias Token = SessionSyntax.Token
+
+    private enum Verb: String, CaseIterable {
+        case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
+        case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
+        case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
+        case friedman = "FRIEDMAN", mood = "MOOD"
+        case binaryFittedLine = "BFIT", generalizedLinear = "GZLM", prediction = "PREDICT"
+        case regression = "REGRESS", generalLinearModel = "GLM", bestSubsets = "BREG"
+        case mixedEffects = "REML"
+        case meanComparisons = "COMPARE"
+        case fittedLine = "FITLINE"
+        case regressionConstant = "CONSTANT", noRegressionConstant = "NOCONSTANT"
+        case clusterObservations = "CLUOBS", clusterVariables = "CLUVARS", kMeans = "KMEANS"
+        case discriminant = "DISCRIMINANT", itemAnalysis = "ITEMANALYSIS", correspondence = "CA"
+        case multipleCorrespondence = "MCA"
+        case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
+        case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
+        case heatmap = "HMAP"
+        case barChart = "NCHART", classicBarChart = "CHART"
+        case pareto = "PARETO"
+        case processRunChart = "RUNCHART"
+        case cusum = "CUSUM"
+        case vMask = "VMASK"
+        case ewma = "EWMACHART"
+        case movingAverageChart = "MACHART"
+        case zoneChart = "ZONE"
+        case generalizedVarianceChart = "GENVAR"
+        case hotellingChart = "TSQUARED"
+        case combinedMultivariateChart = "TSGV"
+        case multivariateEWMAChart = "MEWMA"
+        case decomposition = "DECOMP", holtWinters = "TSWINT", arima = "ARIMA"
+        case automaticARIMA = "ATARIMA", alternativeARIMA = "AAMODEL"
+        case autocorrelation = "ACF", partialAutocorrelation = "PACF", crossCorrelation = "CCF"
+        case dickeyFuller = "ADF"
+        case boxCoxTimeSeries = "TBOXCOX"
+        case binomialCapability = "BCAPA", poissonCapability = "PCAPA"
+        case nonparametricCapability = "NPCAPA"
+        case nonnormalCapability = "NNCAPA"
+        case multipleNonnormalCapability = "MNCAPA"
+        case nonnormalSixpack = "NNSIXPACK"
+        case normalCapability = "CAPA"
+        case multipleNormalCapability = "MCAPA"
+        case betweenWithinCapability = "BWCAPA"
+        case betweenWithinSixpack = "BWSIXPAC"
+        case normalSixpack = "SIXPACK"
+        case johnson = "JOHNSON"
+        case distributionIdentification = "DCAPA"
+        case reliabilityDistributionID = "RDIDENTIFICATION"
+        case intervalDistributionID = "IDIDENTIFICATION"
+        case intervalDistributionOverview = "IDOVIEW"
+        case warrantyData = "TWARRANTY"
+        case reliabilityDistributionOverview = "RDOVIEW"
+        case reliabilityLifeTest = "LTEST"
+        case intervalLifeTest = "LTABLE"
+        case warrantyPrediction = "WPREDICTIONS"
+        case nonparametricGrowth = "NGROWTH"
+        case parametricGrowth = "PGROWTH"
+        case probit = "PROBIT"
+        case lifeRegression = "LREGRESSION"
+        case coxRegression = "COXREGRESSION"
+        case automatedCapability = "ATCAPA"
+        case toleranceIntervals = "TOLINTERVALS", nonnormalToleranceIntervals = "NNTINTERVALS"
+        case toleranceSampleSize = "SSTI"
+        case demonstrationTestPlan = "DTESTPLAN"
+        case estimationTestPlan = "ETESTPLAN"
+        case acceleratedTestPlan = "ALTTESTPLAN"
+        case acceptanceSampling = "AASA"
+        case variableAcceptanceSampling = "VASAMPLING"
+        case acceptanceDecision = "ARDECISION"
+        case gageWorksheet = "GAWORKSHEET"
+        case twoLevelFactorial = "FFDESIGN"
+        case plackettBurman = "PBDESIGN"
+        case generalFactorialDesign = "FDESIGN"
+        case boxBehnkenDesign = "BBDESIGN"
+        case definitiveScreeningDesign = "DSDESIGN"
+        case centralCompositeDesign = "CCDESIGN"
+        case factorialAnalysis = "FFACTORIAL"
+        case responseSurface = "RSREG"
+        case definitiveScreening = "SCREEN"
+        case binaryDefinitiveScreening = "BSCREEN"
+        case generalFactorialAnalysis = "GFACTORIAL"
+        case binaryFactorialAnalysis = "BFFACTORIAL"
+        case generalBinaryFactorialAnalysis = "BGFACTORIAL"
+        case gageRR = "GAGERR"
+        case emp = "WHEELER"
+        case expandedGage = "MGAGE"
+        case typeOneGage = "TOGAGE"
+        case gageLinearity = "LNGAGE"
+        case gageRunChart = "RNGAGE"
+        case attributeGage = "LONGMETHOD"
+        case attributeAgreement = "ATGAGE"
+        case nestedGageRR = "NTGAGE"
+
+        var seriesMethod: SeriesCorrelations.Method? {
+            switch self {
+            case .autocorrelation: .autocorrelation
+            case .partialAutocorrelation: .partial
+            case .crossCorrelation: .cross
+            default: nil
+            }
+        }
+        case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
+        case formula = "FORMULA", removeFormula = "RFORMULA"
+        case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
+
+        init?(_ input: String) {
+            if let full = Self(rawValue: input) { self = full }
+            else if let short = Self.allCases.first(where: { $0.rawValue.prefix(4) == input }) { self = short }
+            else { return nil }
+        }
+    }
+
+    private struct AtLine: LocalizedError {
+        let number: Int
+        let detail: String
+        var errorDescription: String? { "Строка \(number). \(detail)" }
+    }
+
+    public static func execute(_ source: String, workbook: Workbook, sheetID initialSheetID: Int,
+                               availableModels: [AnalysisRun] = [], precedingHistory: [Record] = [],
+                               cancellation: () throws -> Void = {}) throws -> Result {
+        var sheetID = initialSheetID
+        guard var sheet = workbook.sheets.first(where: { $0.id == sheetID }) else {
+            throw SigmaError.invalid("Выберите активный лист.")
+        }
+        var working = workbook
+        var reports: [AnalysisRun] = []
+        var history: [Record] = []
+        var graphExports: [GraphExport] = []
+        var lastColumnID: String?
+        var updatesFormulaModeOrAllSheets = false
+        var pending: Command?
+        var currentLine = 0
+        let historyTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
+        let lastConstantMode = precedingHistory.reversed().lazy.compactMap { record in
+            Verb(record.text.trimmingCharacters(in: historyTrim).uppercased())
+        }.first { $0 == .regressionConstant || $0 == .noRegressionConstant }
+        var includeRegressionConstant = lastConstantMode != .noRegressionConstant
+        func apply(_ command: Command) throws {
+            currentLine = command.main.number
+            let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if let verb, verb == .regressionConstant || verb == .noRegressionConstant {
+                guard command.main.tokens.count == 1, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                    throw SigmaError.invalid("Команда \(verb.rawValue) выполняется без аргументов.")
+                }
+                includeRegressionConstant = verb == .regressionConstant
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .fittedLine {
+                let source = sheet
+                var draft = source
+                let (report, export, stored) = try fittedLine(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(report)
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let verb, [.automaticFormulas, .manualFormulas, .formulasNow].contains(verb) {
+                guard command.main.tokens.count == 1, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                    throw SigmaError.invalid("Команда \(verb.rawValue) выполняется без аргументов.")
+                }
+                if verb == .formulasNow {
+                    guard working.usesManualFormulas else {
+                        throw SigmaError.invalid("Команда CFNOW доступна в режиме ручного пересчёта формул.")
+                    }
+                    try working.recalculateFormulas(cancellation: cancellation)
+                } else {
+                    try working.setFormulaCalculation(manual: verb == .manualFormulas, cancellation: cancellation)
+                }
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                updatesFormulaModeOrAllSheets = true
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .multipleLags {
+                let lags = try multipleLags(command, source: sheet, cancellation: cancellation)
+                if lags.newSheet {
+                    let existing = Set(working.sheets.map(\.name))
+                    let name = "Лаги"
+                    var candidate = name, suffix = 2
+                    while existing.contains(candidate) {
+                        candidate = "\(name) (\(suffix))"
+                        suffix += 1
+                    }
+                    _ = try working.addSheet(name: candidate, columns: lags.columns)
+                    updatesFormulaModeOrAllSheets = true
+                } else {
+                    var draft = sheet
+                    try draft.storeAnalysisColumns(lags.columns)
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = sheet.columns.last?.id
+                }
+                if let report = lags.report { reports.append(report) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .heatmap {
+                reports.append(try heatmap(command, sheet: sheet, cancellation: cancellation))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .barChart || verb == .classicBarChart {
+                reports += try barCharts(command, classic: verb == .classicBarChart, sheet: sheet, cancellation: cancellation)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .pareto {
+                reports.append(try pareto(command, sheet: sheet, cancellation: cancellation))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, let method = TimeWeightedCharts.Method(rawValue: verb.rawValue) {
+                reports.append(try timeWeightedChart(command, method: method, sheet: sheet, cancellation: cancellation))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, let method = MultivariateControlChart.Method(rawValue: verb.rawValue) {
+                reports.append(try multivariateControlChart(command, method: method, sheet: sheet, cancellation: cancellation))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .processRunChart {
+                reports += try processRunCharts(command, sheet: sheet, cancellation: cancellation)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .timeSeriesPlot {
+                let source = sheet
+                var draft = sheet
+                let (result, path, column) = try timeSeriesPlot(command, in: &draft, cancellation: cancellation)
+                if draft != sheet {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = column
+                }
+                reports.append(result.report(in: source))
+                if let path { graphExports.append(GraphExport(path: path, plot: .timeSeries(result))) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .binomialCapability || verb == .poissonCapability {
+                let source = sheet
+                var draft = source
+                let model = verb == .binomialCapability ? AttributeCapability.Model.binomial : .poisson
+                let (results, export, stored) = try attributeCapability(command, model: model, sheet: &draft,
+                                                                        cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += results.map { $0.report(in: source) }
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .nonparametricCapability {
+                let source = sheet
+                var draft = source
+                let (result, export, stored) = try nonparametricCapability(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let verb, [.nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack].contains(verb) {
+                let source = sheet
+                var draft = source
+                let (results, export, stored) = try nonnormalCapability(command, sheet: &draft, verb: verb, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += results.map { $0.report(in: source) }
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .typeOneGage {
+                reports.append(try typeOneStudy(command, sheet: sheet, cancellation: cancellation).report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .gageLinearity {
+                reports.append(try linearityStudy(command, sheet: sheet, cancellation: cancellation).report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .gageRunChart {
+                reports.append(try gageChart(command, sheet: sheet, cancellation: cancellation).report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .attributeGage {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try attributeGageStudy(command, sheet: &draft, cancellation: cancellation)
+                if let stored {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .attributeAgreement {
+                let result = try agreementStudy(command, sheet: sheet, cancellation: cancellation)
+                if result.options.brief > 0 || result.options.withinGraph || result.options.standardGraph {
+                    reports.append(result.report(in: sheet))
+                }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .estimationTestPlan {
+                let result = try estimationTestPlan(command, sheet: sheet, cancellation: cancellation)
+                reports.append(result.report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .acceleratedTestPlan {
+                let result = try acceleratedTestPlan(command, sheet: sheet, cancellation: cancellation)
+                reports.append(result.report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .demonstrationTestPlan {
+                let result = try demonstrationTestPlan(command, sheet: sheet, cancellation: cancellation)
+                reports.append(result.report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .toleranceSampleSize {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try toleranceSampleSize(command, sheet: &draft, cancellation: cancellation)
+                if let stored {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
+                                             preservingRevisionWhenPadding: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .acceptanceDecision {
+                let result = try acceptanceDecision(command, sheet: sheet)
+                reports.append(result.report(in: sheet))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, verb == .acceptanceSampling || verb == .variableAcceptanceSampling {
+                let source = sheet
+                var draft = source
+                let (report, stored): (AnalysisRun, String?)
+                if verb == .acceptanceSampling {
+                    let (result, id) = try acceptanceSampling(command, sheet: &draft, cancellation: cancellation)
+                    (report, stored) = (result.report(in: source), id)
+                } else {
+                    let (result, id) = try variableAcceptanceSampling(command, sheet: &draft, cancellation: cancellation)
+                    (report, stored) = (result.report(in: source), id)
+                }
+                if let stored {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
+                                             preservingRevisionWhenPadding: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let verb, verb == .toleranceIntervals || verb == .nonnormalToleranceIntervals {
+                let source = sheet
+                var draft = source
+                let (intervals, stored) = try toleranceIntervals(command, nonnormal: verb == .nonnormalToleranceIntervals,
+                                                                 sheet: &draft, cancellation: cancellation)
+                if let stored {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
+                                             preservingRevisionWhenPadding: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += intervals.map { $0.report(in: source) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .gageWorksheet {
+                let source = sheet
+                var draft = source
+                let (plan, stored, summary) = try gageWorksheet(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
+                                             preservingRevisionWhenPadding: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if summary { reports.append(plan.report(in: sheet)) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .twoLevelFactorial || verb == .plackettBurman {
+                let (plan, save, brief) = try twoLevelFactorial(command, sheet: sheet, plackettBurman: verb == .plackettBurman,
+                                                                cancellation: cancellation)
+                if save {
+                    sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                    if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                    updatesFormulaModeOrAllSheets = true
+                    lastColumnID = nil
+                }
+                if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .generalFactorialDesign {
+                let (plan, save, brief) = try generalFactorialDesign(command, sheet: sheet, cancellation: cancellation)
+                if save {
+                    sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                    if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                    updatesFormulaModeOrAllSheets = true
+                    lastColumnID = nil
+                }
+                if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .definitiveScreeningDesign {
+                let (plan, brief) = try definitiveScreeningDesign(command, sheet: sheet, cancellation: cancellation)
+                sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                updatesFormulaModeOrAllSheets = true
+                lastColumnID = nil
+                if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: true)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, verb == .boxBehnkenDesign || verb == .centralCompositeDesign {
+                let kind: ResponseSurfaceAnalysis.Kind = verb == .boxBehnkenDesign ? .boxBehnken : .centralComposite
+                let (plan, save, brief) = try responseSurfaceDesign(command, kind: kind, sheet: sheet, cancellation: cancellation)
+                if save {
+                    sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                    if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                    updatesFormulaModeOrAllSheets = true
+                    lastColumnID = nil
+                }
+                if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .factorialAnalysis || verb == .binaryFactorialAnalysis || verb == .binaryDefinitiveScreening
+                || verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis {
+                let source = sheet
+                var draft = source
+                let screening = verb == .binaryDefinitiveScreening
+                let binary = verb == .binaryFactorialAnalysis || verb == .generalBinaryFactorialAnalysis || screening
+                let general = verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis
+                let (results, stored) = try factorialAnalysis(command, binary: binary, general: general, screening: screening, sheet: &draft,
+                                                              cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
+                                             preservingRevisionWhenPadding: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += results
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .expandedGage {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try expandedGageStudy(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .emp {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try empStudy(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if !result.sections.isEmpty { reports.append(result.report(in: source)) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let verb, verb == .gageRR || verb == .nestedGageRR {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try gageStudy(command, verb: verb, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .automatedCapability {
+                let source = sheet
+                var draft = source
+                let (result, export, stored) = try automatedCapability(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .reliabilityLifeTest || verb == .intervalLifeTest {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try reliabilityLifeTest(command, sheet: &draft, interval: verb == .intervalLifeTest, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if !result.tables.isEmpty || !result.plots.isEmpty { reports.append(result.report(in: source)) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .coxRegression {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try coxRegression(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if !result.options.tables.isEmpty || result.options.survivalPlot || result.options.deviancePlot || result.options.andersenPlot
+                    || !result.diagnosticPlots.isEmpty {
+                    reports.append(result.report(in: source))
+                }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .lifeRegression {
+                let source = sheet
+                var draft = source
+                let (results, stored) = try lifeRegression(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             preservingRevisionWhenAddingConstants: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += results.filter {
+                    $0.options.brief > 0 || !$0.graphs.isEmpty || $0.accelerationPlots?.isEmpty == false
+                }.map { $0.report(in: source) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .probit {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try probit(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             preservingRevisionWhenAddingConstants: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if result.options.brief > 0 || !result.options.graphs.isEmpty { reports.append(result.report(in: source)) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .parametricGrowth {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try parametricGrowth(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .nonparametricGrowth {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try nonparametricGrowth(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .warrantyPrediction {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try warrantyPrediction(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .warrantyData {
+                let source = sheet
+                var draft = source
+                let stored = try warrantyData(command, sheet: &draft)
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                         cancellation: cancellation)
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                lastColumnID = stored
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .intervalDistributionID || verb == .intervalDistributionOverview {
+                let source = sheet
+                let request = try intervalDistributionRequest(command, sheet: sheet, overview: verb == .intervalDistributionOverview)
+                let report: AnalysisRun
+                if let mode = request.mode {
+                    report = try ReliabilityDistributionOverview.runIntervals(request.inputs, by: request.group, mode: mode,
+                        options: request.options, cancellation: cancellation).report(in: source)
+                } else {
+                    report = try IntervalReliability.run(request.inputs, by: request.group, options: request.options,
+                        cancellation: cancellation).report(in: source)
+                }
+                if let columns = request.warrantyStorage {
+                    var draft = source
+                    try draft.storeAnalysisColumns(columns)
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = draft.columns.last?.id
+                }
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .reliabilityDistributionID || verb == .reliabilityDistributionOverview {
+                let request = try reliabilityDistributionRequest(command, sheet: sheet, overview: verb == .reliabilityDistributionOverview)
+                let report: AnalysisRun
+                if let mode = request.mode {
+                    report = try ReliabilityDistributionOverview.run(request.inputs, by: request.group, mode: mode,
+                                                                      options: request.options, cancellation: cancellation).report(in: sheet)
+                } else {
+                    report = try ReliabilityDistributionID.run(request.inputs, by: request.group, options: request.options,
+                                                                cancellation: cancellation).report(in: sheet)
+                }
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .distributionIdentification {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try distributionIdentification(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let verb, [.normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack].contains(verb) {
+                let source = sheet
+                var draft = source
+                let (results, export, stored) = try normalCapability(command, sheet: &draft, verb: verb, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += results.map { $0.report(in: source) }
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .johnson {
+                let source = sheet
+                var draft = source
+                let (result, stored) = try johnson(command, sheet: &draft, cancellation: cancellation)
+                if draft != source {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports.append(result.report(in: source))
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .alternativeARIMA {
+                guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                    throw SigmaError.invalid("Для AAMODEL укажите ID подбора и номер альтернативной модели.")
+                }
+                let object = try seriesInteger(command.main.tokens[1], sheet: sheet)
+                let rank = try seriesInteger(command.main.tokens[2], sheet: sheet)
+                guard let report = (availableModels + reports).first(where: { $0.automaticARIMA?.objectID == object }),
+                      let selection = report.automaticARIMA, let model = report.arima,
+                      var original = working.sheets.first(where: { $0.id == report.worksheetID }) else {
+                    throw SigmaError.invalid("В проекте нет указанного подбора ARIMA, сохранённого через SMODEL.")
+                }
+                let result = try AutomaticARIMA.select(rank: rank, result: selection, model: model, cancellation: cancellation)
+                let followup = result.report(in: original)
+                let outputs = result.alternativeColumns(selection.destinations, in: original)
+                if !outputs.isEmpty {
+                    try original.storeNumericColumns(outputs)
+                    try working.replaceSheet(original, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if original.id == sheetID {
+                        if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                        lastColumnID = original.columns.last?.id
+                    } else { updatesFormulaModeOrAllSheets = true }
+                }
+                reports.append(followup)
+                history.append(Record(text: command.text, worksheet: original.name))
+                return
+            }
+            let previous = sheet
+            var draft = sheet
+            let models = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons ? availableModels + reports : []
+            let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
+                                      cancellation: cancellation)
+            if draft != sheet {
+                let preserve = verb.map {
+                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                } ?? false
+                let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
+                    || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
+                    || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries,
+                                         preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries,
+                                         preservingRevisionWhenAddingConstants: verb == .regression, cancellation: cancellation)
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                if let column = effect.column { lastColumnID = column }
+            }
+            if let boxCox = effect.reports.first?.boxCoxTimeSeries, boxCox.inputsAreUnchanged(from: previous, to: sheet) {
+                reports.append(boxCox.report(in: sheet))
+            } else {
+                reports += effect.reports
+            }
+            if verb == .crossCorrelation, let correlations = effect.reports.first?.seriesCorrelations,
+               let clause = command.subcommands.first(where: { $0.verb == "GSAVE" || $0.verb == "GSAV" }) {
+                graphExports.append(GraphExport(path: clause.tokens[1].value, plot: .correlations(correlations)))
+            }
+            history.append(Record(text: command.text, worksheet: sheet.name))
+        }
+        do {
+            let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            for (offset, raw) in lines.enumerated() {
+                try cancellation()
+                currentLine = offset + 1
+                let line = try SessionSyntax.read(raw, number: currentLine)
+                if line.tokens.isEmpty, line.ending == .newline { continue }
+                if var open = pending {
+                    if !line.tokens.isEmpty, open.subcommands.last?.ending == .newline {
+                        throw SigmaError.invalid("Завершите предыдущую подкоманду точкой или точкой с запятой.")
+                    }
+                    open.subcommands.append(line)
+                    if line.ending == .period {
+                        try apply(open)
+                        pending = nil
+                    } else {
+                        pending = open
+                    }
+                } else if !line.tokens.isEmpty {
+                    let command = Command(main: line)
+                    if line.ending == .subcommand { pending = command }
+                    else { try apply(command) }
+                } else {
+                    throw SigmaError.invalid("Нет команды перед знаком окончания.")
+                }
+            }
+            if let pending {
+                throw AtLine(number: pending.main.number, detail: "Завершите последнюю подкоманду точкой.")
+            }
+            return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
+                          issue: nil, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let issue = (error as? AtLine)?.localizedDescription
+                ?? AtLine(number: currentLine, detail: error.localizedDescription).localizedDescription
+            return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
+                          issue: issue, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets)
+        }
+    }
+
+    private static func evaluate(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                 includeRegressionConstant: Bool,
+                                 cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        guard command.main.tokens.first?.quoted == false, let verb = Verb(command.main.verb) else {
+            throw SigmaError.invalid("Команда \(command.main.verb) пока недоступна.")
+        }
+        var arguments = Array(command.main.tokens.dropFirst())
+        if let method = verb.seriesMethod {
+            return try seriesCorrelation(command, method: method, sheet: &sheet, cancellation: cancellation)
+        }
+        if verb == .movingAverage || verb == .singleExponential || verb == .doubleExponential || verb == .holtWinters {
+            return try smoothSeries(command, method: verb, sheet: &sheet, cancellation: cancellation)
+        }
+        if verb == .trend { return try trend(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .responseSurface || verb == .definitiveScreening {
+            return try responseSurface(command, sheet: &sheet, screening: verb == .definitiveScreening, cancellation: cancellation)
+        }
+        if verb == .regression || verb == .generalLinearModel {
+            return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
+                                  generalLinear: verb == .generalLinearModel, cancellation: cancellation)
+        }
+        if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
+        if verb == .bestSubsets {
+            return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
+        }
+        if verb == .decomposition { return try decomposition(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .arima { return try arima(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .automaticARIMA { return try automaticARIMA(command, sheet: &sheet, models: models, cancellation: cancellation) }
+        if verb == .dickeyFuller { return ([try dickeyFuller(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .boxCoxTimeSeries { return try boxCoxTimeSeries(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .lag || verb == .differences {
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }), (2...3).contains(arguments.count) else {
+                throw SigmaError.invalid("Для \(verb.rawValue) укажите исходный и выходной столбцы. Лаг перед столбцами необязателен.")
+            }
+            let count = arguments.count == 3 ? try seriesInteger(arguments.removeFirst(), sheet: sheet) : 1
+            let source = try column(arguments[0], in: sheet)
+            let column = try verb == .lag ? SeriesTransforms.lag(source, by: count) : SeriesTransforms.differences(source, by: count, cancellation: cancellation)
+            let id = try destination(arguments[1], in: &sheet)
+            try sheet.storeAnalysisColumns([column], replacing: [id])
+            return ([], id)
+        }
+        let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
+                           .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+            : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
+        var scalar: Double?
+        if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
+           let first = arguments.first, let number = try scalarArgument(first, sheet: sheet) {
+            scalar = number
+            arguments.removeFirst()
+        }
+        let tokens = try expandColumns(arguments)
+        let original = sheet
+        func run(_ title: String, _ inputs: [String], _ parameters: [String] = [],
+                 revision: UUID? = nil, median: OneSampleNonparametrics.Report? = nil,
+                 ranks: RankTests.Result? = nil, friedman: FriedmanTest.Result? = nil,
+                 mood: MoodMedianTest.Result? = nil) -> AnalysisRun {
+            AnalysisRun(title: title, worksheet: original.name, worksheetID: original.id,
+                        worksheetRevision: revision ?? original.dataRevision, inputs: inputs, parameters: parameters,
+                        metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
+        }
+        switch verb {
+        case .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
+            throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
+        case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+            throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
+        case .binaryFittedLine, .generalizedLinear:
+            return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
+        case .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis,
+             .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
+            throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
+        case .prediction:
+            return try predict(command, sheet: &sheet, models: models, cancellation: cancellation)
+        case .multipleCorrespondence:
+            return try multipleCorrespondence(command, variables: tokens, sheet: &sheet, cancellation: cancellation)
+        case .correspondence:
+            return try correspondence(command, variables: tokens, sheet: &sheet, cancellation: cancellation)
+        case .itemAnalysis:
+            return try itemAnalysis(command, variables: tokens, sheet: sheet, cancellation: cancellation)
+        case .discriminant:
+            return try discriminant(command, variables: tokens, sheet: &sheet, cancellation: cancellation)
+        case .kMeans:
+            return try kMeans(command, variables: tokens, sheet: &sheet, cancellation: cancellation)
+        case .clusterObservations, .clusterVariables:
+            return try cluster(command, variables: tokens, mode: verb == .clusterObservations ? .observations : .variables,
+                               sheet: &sheet, cancellation: cancellation)
+        case .factorAnalysis:
+            return try factorAnalysis(command, variables: tokens, sheet: &sheet, cancellation: cancellation)
+        case .principalComponents:
+            return try principalComponents(command, variables: tokens, sheet: &sheet, cancellation: cancellation)
+        case .automaticFormulas, .manualFormulas, .formulasNow:
+            throw SigmaError.invalid("Команда \(verb.rawValue) относится ко всему проекту.")
+        case .formula:
+            let (token, expression) = try SessionCalculator.formulaAssignment(command.main.assignment ?? "")
+            if let id = try SessionCalculator.constantID(token) {
+                var constants = sheet.constants ?? [:]
+                if constants[id] == nil { constants[id] = Worksheet.StoredConstant(value: nil) }
+                sheet.constants = constants
+                try sheet.assignFormula(expression, to: "K\(id)", cancellation: cancellation)
+                return ([], nil)
+            }
+            let id = try destination(token, in: &sheet, allowBareName: true)
+            try sheet.assignFormula(expression, to: id, cancellation: cancellation)
+            return ([], id)
+        case .removeFormula:
+            guard !tokens.isEmpty else { throw SigmaError.invalid("Укажите столбцы или константы с формулами.") }
+            let ids = try tokens.flatMap { token -> [String] in
+                if let id = try SessionCalculator.constantID(token) { return ["K\(id)"] }
+                if !token.quoted {
+                    let endpoints = token.value.split(separator: "-", omittingEmptySubsequences: false)
+                    if endpoints.count == 2,
+                       let start = try SessionCalculator.constantID(Token(value: String(endpoints[0]))),
+                       let end = try SessionCalculator.constantID(Token(value: String(endpoints[1]))) {
+                        return stride(from: start, through: end, by: start <= end ? 1 : -1).map { "K\($0)" }
+                    }
+                }
+                return [try column(token, in: sheet).id]
+            }
+            sheet.removeFormulas(for: ids)
+            return ([], nil)
+        case .copy:
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                throw SigmaError.invalid("Копирование матриц выполняется без подкоманд.")
+            }
+            return ([], try copyMatrix(tokens, in: &sheet))
+        case .calculate:
+            guard let body = command.main.assignment else {
+                throw SigmaError.invalid("Введите присваивание, например LET K1 = MEAN(C1).")
+            }
+            let assignment = try SessionCalculator.evaluate(body, in: sheet, cancellation: cancellation)
+            return ([], try storeCalculation(assignment, in: &sheet))
+        case .walsh, .difference, .slope:
+            let count = verb == .walsh ? 1 : 2
+            try require(verb, tokens.count, allowed: [count + 1, count + 3])
+            let first = try column(tokens[0], in: sheet)
+            let second = try count == 2 ? column(tokens[1], in: sheet) : nil
+            let method: PairwiseTransforms.Method = verb == .walsh ? .averages : (verb == .difference ? .differences : .slopes)
+            let output = try PairwiseTransforms.calculate(method, first: first, second: second,
+                                                          includeRows: tokens.count == count + 3, cancellation: cancellation)
+            return ([], try store(output, in: &sheet, at: tokens.dropFirst(count)).last)
+        case .sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs:
+            guard !tokens.isEmpty else { throw SigmaError.invalid("Укажите хотя бы один столбец.") }
+            let inputs = try tokens.map { try column($0, in: original) }
+            let result = try inputs.map { input in
+                try cancellation()
+                guard input.kind == .numeric else {
+                    throw SigmaError.invalid("Столбец «\(input.name)» должен быть числовым.")
+                }
+                if verb == .runs {
+                    let result = try OneSampleNonparametrics.runs(input.sampleNumbers, cutoff: scalar, cancellation: cancellation)
+                    let group = scalar.map { "Порог \($0.formatted())" } ?? "Порог по среднему"
+                    return run("Критерий серий", [input.name, group],
+                               ["H₀ порядок наблюдений случаен", "H₁ порядок наблюдений отличается от случайного"],
+                               median: .runs(result))
+                }
+                let isSign = verb == .sign || verb == .signInterval
+                let interval = verb == .signInterval || verb == .wilcoxonInterval
+                let level = confidence(scalar)
+                let null = scalar ?? 0
+                let mode: OneSampleNonparametrics.MedianMode = interval
+                    ? .confidence(level) : .hypothesis(null: null, alternative: alternative)
+                let result = try OneSampleNonparametrics.median(input.sampleNumbers, method: isSign ? .sign : .wilcoxon,
+                                                               mode: mode, cancellation: cancellation)
+                let description = interval ? "Доверие \(level.formatted(.percent))" : "Проверяемая медиана \(null.formatted())"
+                let parameters = interval ? [] : ["H₀ η = \(null.formatted())", "H₁ η \(alternative.symbol) \(null.formatted())"]
+                let title = isSign ? "Критерий знаков" : "Критерий знаковых рангов Уилкоксона"
+                return run(title, [input.name, description], parameters, median: .median(result))
+            }
+            return (result, nil)
+        case .mannWhitney, .kruskalWallis:
+            try require(verb, tokens.count, allowed: [2])
+            let first = try column(tokens[0], in: sheet)
+            let second = try column(tokens[1], in: sheet)
+            if verb == .mannWhitney {
+                let level = confidence(scalar)
+                let result = try RankTests.mannWhitney(first, second, confidence: level,
+                                                       alternative: alternative, cancellation: cancellation)
+                return ([run("Критерий Манна–Уитни", ["\(first.name) − \(second.name)"],
+                             ["H₀ η₁ − η₂ = 0", "H₁ η₁ − η₂ \(alternative.symbol) 0", "Доверие \(level.formatted(.percent))"],
+                             ranks: result)], nil)
+            }
+            let result = try RankTests.kruskalWallis(first, factor: second, cancellation: cancellation)
+            return ([run("Критерий Краскела–Уоллиса", [first.name, "Группы по \(second.name)"],
+                         ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"], ranks: result)], nil)
+        case .friedman, .mood:
+            let count = verb == .friedman ? 3 : 2
+            try require(verb, tokens.count, allowed: [count, count + 1, count + 2])
+            let first = try column(tokens[0], in: sheet)
+            let second = try column(tokens[1], in: sheet)
+            let destinations = tokens.dropFirst(count)
+            if verb == .mood {
+                let result = try MoodMedianTest.fit(response: first, factor: second, cancellation: cancellation)
+                let ids = try storeDiagnostics(result.diagnostics, in: &sheet, at: destinations)
+                let revision = ids.contains(first.id) || ids.contains(second.id) ? original.dataRevision : sheet.dataRevision
+                return ([run("Медианный тест Муда", [first.name, "Группы по \(second.name)"],
+                             ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"],
+                             revision: revision, mood: result)], ids.last)
+            }
+            let block = try column(tokens[2], in: sheet)
+            let result = try FriedmanTest.fit(response: first, treatment: second, block: block, cancellation: cancellation)
+            let ids = try storeDiagnostics(result.diagnostics, in: &sheet, at: destinations)
+            let revision = [first.id, second.id, block.id].contains(where: ids.contains)
+                ? original.dataRevision : sheet.dataRevision
+            return ([run("Критерий Фридмана", [first.name, "Воздействие \(second.name)", "Блок \(block.name)"],
+                         ["H₀ все эффекты воздействий равны нулю", "H₁ хотя бы один эффект отличается от нуля"],
+                         revision: revision, friedman: result)], ids.last)
+        }
+    }
+
+    private static func seriesInteger(_ token: Token, sheet: Worksheet) throws -> Int {
+        guard let number = try scalarArgument(token, sheet: sheet), let value = Int(exactly: number) else {
+            throw SigmaError.invalid("Введите целое число или числовую константу.")
+        }
+        return value
+    }
+
+    private static func dickeyFuller(_ command: Command, sheet: Worksheet,
+                                    cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Для ADF укажите один числовой ряд.") }
+        let source = try column(command.main.tokens[1], in: sheet)
+        var settings = AugmentedDickeyFuller.Options()
+        var used = Set<String>()
+        let keys = ["MAXLAG", "AUTOLAG", "ATERMS", "SLEVEL", "TMETHOD", "TTEST", "GPLOT", "GDPLOT"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ADF.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            let args = clause.tokens.dropFirst()
+            if ["TMETHOD", "TTEST", "GPLOT", "GDPLOT"].contains(key) {
+                guard args.isEmpty else { throw error }
+                continue
+            }
+            guard args.count == 1, let arg = args.first else { throw error }
+            switch key {
+            case "MAXLAG": settings.maximumLag = try seriesInteger(arg, sheet: sheet)
+            case "AUTOLAG":
+                guard let criterion = AugmentedDickeyFuller.Criterion(rawValue: try seriesInteger(arg, sheet: sheet)) else { throw error }
+                settings.criterion = criterion
+            case "ATERMS":
+                guard let terms = AugmentedDickeyFuller.Terms(rawValue: try seriesInteger(arg, sheet: sheet)) else { throw error }
+                settings.terms = terms
+            case "SLEVEL":
+                guard let alpha = try scalarArgument(arg, sheet: sheet) else { throw error }
+                settings.significance = alpha
+            default: throw error
+            }
+        }
+        if used.contains("TMETHOD") || used.contains("TTEST") {
+            settings.showMethod = used.contains("TMETHOD")
+            settings.showTest = used.contains("TTEST")
+        }
+        if used.contains("GPLOT") || used.contains("GDPLOT") {
+            settings.plots.removeAll()
+            if used.contains("GPLOT") { settings.plots.insert(.original) }
+            if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
+        }
+        return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func attributeCapability(_ command: Command, model: AttributeCapability.Model, sheet: inout Worksheet,
+                                            cancellation: () throws -> Void)
+        throws -> ([AttributeCapability.Result], GraphExport?, String?) {
+        let arguments = command.main.tokens.dropFirst()
+        guard arguments.count >= 2, let sizeToken = arguments.last else {
+            throw SigmaError.invalid("Для \(model.rawValue) укажите столбцы количества и размер выборки.")
+        }
+        let counts = try expandColumns(Array(arguments.dropLast())).map { try column($0, in: sheet) }
+        let sizes: AttributeCapability.Sizes
+        if let constant = try scalarArgument(sizeToken, sheet: sheet) { sizes = .constant(constant) }
+        else { sizes = .column(try column(sizeToken, in: sheet)) }
+        let outputs = AttributeCapability.Output.available(for: model)
+        let historicalKey = model == .binomial ? "P" : "MU"
+        let keywords = [historicalKey, "TARGET", "TEST", "NOCHART", "TITLE", "WTITLE", "GSAVE", "PNGC", "RESOLUTION"]
+            + outputs.map(\.rawValue)
+        var writes: [(AttributeCapability.Output, Token)] = []
+        var options = AttributeCapability.Options()
+        var historical: [Double]?, targets: [Double]?, file: String?, dpi: Double?
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(model.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case historicalKey, "TARGET":
+                let values: [Double]
+                if args.count == 1, let candidate = args.first, let list = try find(candidate, in: sheet) {
+                    values = list.sampleNumbers.compactMap { $0 }
+                    guard values.count == list.sampleNumbers.count else { throw error }
+                } else {
+                    values = try args.map { token in
+                        guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return value
+                    }
+                }
+                guard values.count == counts.count else { throw error }
+                if key == "TARGET" { targets = values }
+                else { historical = model == .binomial ? values.map { $0 > 1 ? $0 / 100 : $0 } : values }
+            case "TEST":
+                let tests = try args.map { try seriesInteger($0, sheet: sheet) }
+                guard !tests.isEmpty, tests.allSatisfy({ (1...4).contains($0) }) else { throw error }
+                options.tests = Set(tests)
+            case "NOCHART", "PNGC":
+                guard args.isEmpty else { throw error }
+                if key == "NOCHART" { options.showGraphs = false }
+            case "TITLE", "WTITLE", "GSAVE":
+                guard args.count == 1, let token = args.first, token.quoted || key == "GSAVE" else { throw error }
+                if key == "TITLE" { options.graphTitle = token.value }
+                else if key == "WTITLE" { options.windowTitle = token.value }
+                else {
+                    let name: String
+                    if token.quoted { name = token.value }
+                    else {
+                        guard let id = try SessionCalculator.constantID(token), let text = sheet.constants?[id]?.text else { throw error }
+                        name = text
+                    }
+                    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          ["", "png"].contains((name as NSString).pathExtension.lowercased()) else { throw error }
+                    file = name
+                }
+            case "RESOLUTION":
+                guard args.count == 1, let resolution = try scalarArgument(args[0], sheet: sheet),
+                      (36...600).contains(resolution) else { throw error }
+                dpi = resolution
+            default:
+                guard args.count == 1, let output = AttributeCapability.Output(rawValue: key) else { throw error }
+                writes.append((output, args[0]))
+            }
+        }
+        if let file, !options.showGraphs || counts.count > 300 {
+            throw SigmaError.invalid("Для GSAVE «\(file)» включите графики и укажите до 300 переменных.")
+        }
+        let results = try counts.enumerated().map { index, column in
+            var config = options
+            config.historicalRate = historical?[index]
+            config.target = targets?[index] ?? 0
+            return try AttributeCapability.fit(model, series: column, sizes: sizes, options: config, cancellation: cancellation)
+        }
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(writes.map { $0.0.column(results) }, replacing: ids) }
+        let export = file.map { GraphExport(path: $0, plot: .attributeCapability(results, dpi: dpi)) }
+        return (results, export, ids.last)
+    }
+
+    private static func nonparametricCapability(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (NonparametricCapability.Result, GraphExport?, String?) {
+        typealias Output = NonparametricCapability.Output
+        typealias Format = GraphExport.RasterFormat
+        let input = Array(command.main.tokens.dropFirst())
+        var columns = input
+        let keys = ["RSUBS", "LSPEC", "USPEC", "TARGET", "TOLER", "CSIXSIGMA", "CAIAGVDA", "PPERFORMANCE",
+                    "PCAPABILITY", "MPERFORMANCE", "PERCENT", "PPM", "ONECI", "TWOCI", "NOCI", "CONFIDENCE",
+                    "NOCHART", "TITLE", "WTITLE", "GSAVE", "RESOLUTION"]
+            + Output.allCases.map(\.rawValue) + Format.allCases.map(\.rawValue)
+        var options = NonparametricCapability.Options()
+        var writes: [(Output, [Token])] = []
+        var used = Set<String>()
+        var file: String?, dpi: Double?, format: Format?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для NPCAPA.")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if let output = Output(rawValue: key) {
+                guard args.count == 1 || (output.isPerformance && (2...3).contains(args.count)) else { throw error }
+                writes.append((output, args))
+                continue
+            }
+            if let imageFormat = Format(rawValue: key) {
+                guard args.isEmpty, format == nil else { throw error }
+                format = imageFormat
+                continue
+            }
+            switch key {
+            case "RSUBS":
+                guard input.isEmpty, !args.isEmpty else { throw error }
+                columns = try expandColumns(args)
+            case "LSPEC", "USPEC", "TARGET", "TOLER", "CONFIDENCE", "RESOLUTION":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                switch key {
+                case "LSPEC": options.lower = value
+                case "USPEC": options.upper = value
+                case "TARGET": options.target = value
+                case "TOLER": options.tolerance = value
+                case "CONFIDENCE": options.confidence = value / 100
+                default:
+                    guard (36...600).contains(value) else { throw error }
+                    dpi = value
+                }
+            case "NOCHART", "CSIXSIGMA", "CAIAGVDA", "PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE",
+                "PERCENT", "PPM", "ONECI", "TWOCI", "NOCI":
+                guard args.isEmpty else { throw error }
+                if key == "NOCHART" { options.showGraph = false }
+                if key == "PERCENT" { options.percent = true }
+                if key == "ONECI" { options.interval = .upper }
+                if key == "TWOCI" { options.interval = .twoSided }
+            case "TITLE", "WTITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                if key == "TITLE" { options.graphTitle = args[0].value }
+                else { options.windowTitle = args[0].value }
+            case "GSAVE":
+                if args.isEmpty { file = "Minitab" }
+                else {
+                    guard args.count == 1 else { throw error }
+                    let token = args[0]
+                    if token.quoted { file = token.value }
+                    else if let id = try SessionCalculator.constantID(token) { file = sheet.constants?[id]?.text }
+                    guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                }
+            default: throw error
+            }
+        }
+        let stages = used.intersection(["PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE"])
+        guard input.count <= 1, !columns.isEmpty, stages.count <= 1,
+              !used.isSuperset(of: ["CSIXSIGMA", "CAIAGVDA"]), !(used.contains("CSIXSIGMA") && !stages.isEmpty),
+              !used.isSuperset(of: ["PERCENT", "PPM"]), used.intersection(["ONECI", "TWOCI", "NOCI"]).count <= 1
+        else { throw SigmaError.invalid("Проверьте столбцы и взаимоисключающие настройки NPCAPA.") }
+        if used.contains("CAIAGVDA") || !stages.isEmpty {
+            options.naming = stages.contains("PCAPABILITY") ? .capability : stages.contains("MPERFORMANCE") ? .machine : .performance
+        }
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            guard options.showGraph, suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Для GSAVE включите гистограмму и согласуйте расширение с форматом файла.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Укажите GSAVE для формата или разрешения графика.")
+        }
+        let source = try columns.map { try column($0, in: sheet) }
+        let result = try NonparametricCapability.fit(source, options: options, cancellation: cancellation)
+        var output: [Column] = [], ids: [String] = []
+        for (kind, destinations) in writes {
+            let values = kind.columns(for: result)
+            guard destinations.count == 1 || destinations.count == values.count else {
+                throw SigmaError.invalid("Число столбцов для \(kind.rawValue) должно соответствовать типу доверительного интервала.")
+            }
+            ids += try destinations.map { try destination($0, in: &sheet) }
+            output += values.prefix(destinations.count)
+        }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(output, replacing: ids) }
+        let export = file.map { GraphExport(path: $0, plot: .nonparametricCapability(result, format: format ?? .png, dpi: dpi)) }
+        return (result, export, ids.last)
+    }
+
+    private static func nonnormalCapability(_ command: Command, sheet: inout Worksheet, verb: Verb,
+                                            cancellation: () throws -> Void)
+        throws -> ([NonnormalCapability.Result], GraphExport?, String?) {
+        typealias Output = NonnormalCapability.Output
+        typealias Format = GraphExport.RasterFormat
+        let sixpack = verb == .nonnormalSixpack, name = verb.rawValue
+        let multiple = verb == .multipleNonnormalCapability
+        var input = Array(command.main.tokens.dropFirst())
+        var grouping: NormalCapability.Grouping?
+        var by: [Column] = []
+        if sixpack, input.count > 1, let token = input.popLast() {
+            if let raw = try scalarArgument(token, sheet: sheet) {
+                guard let size = Int(exactly: raw), size > 0 else {
+                    throw SigmaError.invalid("Укажите положительный целый размер подгруппы.")
+                }
+                grouping = .size(size)
+            } else {
+                grouping = .identifiers(try column(token, in: sheet))
+            }
+        }
+        var groups = try expandColumns(input).map { [$0] }
+        let numericKeys = ["LSPEC", "USPEC", "TOLER", "SETS", "SETTHRESHOLD"] + (sixpack ? [] : ["LBOUND", "UBOUND", "TARGET"])
+            + (multiple ? ["MINIMUM", "MAXIMUM"] : [])
+        let commonKeys = ["RSUBS", "HPARAMETERS", "MTBINDEX", "ISOINDEX", "CSIXSIGMA", "CAIAGVDA",
+                          "PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE", "ZBENCH", "CSTAT", "TITLE", "WTITLE", "GSAVE", "RESOLUTION"]
+        let chartMethods = [["CCRBAR", "CCSSBAR", "CCSPOOLED"], ["CCSBAR", "CCPOOLED"], ["CCAMR", "CCMMR"], ["BIASED", "UNBIASED"]]
+        let analysisKeys = sixpack
+            ? chartMethods.flatMap { $0 } + ["BREAKOUT", "RSPAN"]
+            : ["NOCHART", "PERCENT", "PPM"] + Output.allCases.map(\.rawValue)
+        let keys = numericKeys + commonKeys + analysisKeys + CapabilityDistribution.allCases.map(\.rawValue) + Format.allCases.map(\.rawValue)
+            + (multiple ? ["BY", "GHISTOGRAM", "GPPLOT", "DSCALING"] : [])
+        var options = NonnormalCapability.Options()
+        var diagnostics = NonnormalCapability.SixpackOptions()
+        var lists: [String: [Double?]] = [:]
+        var historical: [Token]?
+        var writes: [(Output, Token)] = []
+        var used = Set<String>()
+        var file: String?, dpi: Double?, format: Format?, family: CapabilityDistribution?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(name).")
+            var args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if let output = Output(rawValue: key) {
+                guard args.count == 1 else { throw error }
+                writes.append((output, args[0]))
+            } else if let selected = CapabilityDistribution(rawValue: key) {
+                guard args.isEmpty, family == nil else { throw error }
+                family = selected
+            } else if let selected = Format(rawValue: key) {
+                guard args.isEmpty, format == nil else { throw error }
+                format = selected
+            } else if numericKeys.contains(key) {
+                lists[key] = try capabilityValues(args, sheet: sheet, missing: true)
+            } else {
+                switch key {
+                case "BY":
+                    guard !args.isEmpty else { throw error }
+                    by = try expandColumns(args).map { try column($0, in: sheet) }
+                case "RSUBS":
+                    guard input.isEmpty, !args.isEmpty else { throw error }
+                    var amount = 1
+                    if let token = args.last, let number = try scalarArgument(token, sheet: sheet) {
+                        guard let count = Int(exactly: number), count > 0 else { throw error }
+                        amount = count
+                        args.removeLast()
+                    }
+                    let columns = try expandColumns(args)
+                    guard !columns.isEmpty, columns.count.isMultiple(of: amount) else { throw error }
+                    let width = columns.count / amount
+                    groups = stride(from: 0, to: columns.count, by: width).map { Array(columns[$0..<($0 + width)]) }
+                    if sixpack { grouping = .acrossRows }
+                case "BREAKOUT", "RSPAN":
+                    guard args.count == 1, let raw = try scalarArgument(args[0], sheet: sheet),
+                          let value = Int(exactly: raw) else { throw error }
+                    if key == "BREAKOUT" {
+                        guard (1...WorkbookReading.maxCells).contains(value) else { throw error }
+                        diagnostics.charts.breakout = value
+                    } else {
+                        guard (2...100).contains(value) else { throw error }
+                        diagnostics.span = value
+                    }
+                case "HPARAMETERS":
+                    guard !args.isEmpty else { throw error }
+                    historical = args
+                case "TITLE", "WTITLE":
+                    guard args.count == 1, args[0].quoted else { throw error }
+                    if key == "TITLE" { options.graphTitle = args[0].value }
+                    else { options.windowTitle = args[0].value }
+                case "GSAVE":
+                    if args.isEmpty { file = "Minitab" }
+                    else {
+                        guard args.count == 1 else { throw error }
+                        if args[0].quoted { file = args[0].value }
+                        else if let id = try SessionCalculator.constantID(args[0]) { file = sheet.constants?[id]?.text }
+                        guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                    }
+                case "RESOLUTION":
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), (36...600).contains(value) else { throw error }
+                    dpi = value
+                default:
+                    guard args.isEmpty else { throw error }
+                }
+            }
+        }
+        let cases = multiple ? try CapabilityCase.split(expandColumns(input).map { try column($0, in: sheet) },
+                                                       by: by, cancellation: cancellation) : nil
+        let count = cases?.count ?? groups.count
+        let stages = used.intersection(["PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE"])
+        guard count > 0, lists.values.allSatisfy({ $0.count == 1 || $0.count == count }),
+              stages.count <= 1, !used.isSuperset(of: ["CSIXSIGMA", "CAIAGVDA"]),
+              !(used.contains("CSIXSIGMA") && !stages.isEmpty), !used.isSuperset(of: ["MTBINDEX", "ISOINDEX"]),
+              !used.isSuperset(of: ["CSTAT", "ZBENCH"]), !used.isSuperset(of: ["PERCENT", "PPM"]),
+              chartMethods.allSatisfy({ used.intersection($0).count <= 1 })
+        else { throw SigmaError.invalid("Проверьте длину списков параметров и взаимоисключающие настройки \(name).") }
+        options.distribution = family ?? .weibull
+        if sixpack {
+            diagnostics.withinCorrection = !used.contains("BIASED")
+            if used.contains("CCMMR") { diagnostics.charts.movingRange = .medianMovingRange }
+            if used.contains("CCSSBAR") { diagnostics.charts.smallSubgroups = .deviations }
+            if used.contains("CCSPOOLED") { diagnostics.charts.smallSubgroups = .pooled }
+            if used.contains("CCPOOLED") { diagnostics.charts.largeSubgroups = .pooled }
+            let range = used.contains("CCRBAR"), deviations = !used.isDisjoint(with: ["CCSBAR", "CCSSBAR"])
+            if range != deviations { diagnostics.charts.dispersion = range ? .range : .standardDeviation }
+            options.sixpack = diagnostics
+        }
+        options.showGraph = !used.contains("NOCHART")
+        options.percent = used.contains("PERCENT")
+        options.benchmark = used.contains("ZBENCH")
+        options.method = used.contains("ISOINDEX") ? .iso : .zScore
+        if used.contains("CAIAGVDA") || !stages.isEmpty {
+            options.naming = stages.contains("PCAPABILITY") ? .capability : stages.contains("MPERFORMANCE") ? .machine : .performance
+        }
+        var parameters: [[Double]] = []
+        if let historical {
+            let columns = try historical.map { try find($0, in: sheet) }
+            if historical.count > 1, columns.allSatisfy({ $0 != nil }) {
+                parameters = try historical.map { try capabilityValues([$0], sheet: sheet, missing: false).compactMap { $0 } }
+            } else {
+                parameters = [try capabilityValues(historical, sheet: sheet, missing: false).compactMap { $0 }]
+            }
+            guard parameters.count == 1 || parameters.count == count else {
+                throw SigmaError.invalid("Для HPARAMETERS укажите один набор параметров или по столбцу на набор данных.")
+            }
+        }
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            guard options.showGraph, count <= 300, suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Для GSAVE включите графики, согласуйте формат файла и укажите до 300 наборов данных.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Укажите GSAVE для формата или разрешения графика.")
+        }
+        var results = try (0..<count).map { index in
+            func value(_ key: String) -> Double? {
+                guard let list = lists[key] else { return nil }
+                return list[list.count == 1 ? 0 : index]
+            }
+            var settings = options
+            settings.lower = value("LSPEC")
+            settings.upper = value("USPEC")
+            let boundaries = [value("LBOUND") ?? 0, value("UBOUND") ?? 0]
+            guard boundaries.allSatisfy({ $0 == 0 || $0 == 1 }) else {
+                throw SigmaError.invalid("Укажите 0 или 1 для LBOUND и UBOUND.")
+            }
+            settings.lowerBoundary = boundaries[0] == 1
+            settings.upperBoundary = boundaries[1] == 1
+            settings.target = value("TARGET")
+            settings.tolerance = value("TOLER") ?? 6
+            settings.fixed = value("SETS")
+            settings.threshold = value("SETTHRESHOLD")
+            if !parameters.isEmpty { settings.historical = parameters[parameters.count == 1 ? 0 : index] }
+            let columns: [Column]
+            if let cases {
+                let process = cases[index]
+                columns = [process.column]
+                settings.windowTitle = (settings.windowTitle ?? NonnormalCapability.title) + " · " + process.label
+            } else {
+                columns = try groups[index].map { try column($0, in: sheet) }
+            }
+            guard Set(columns.map(\.dataRowCount)).count == 1 else {
+                throw SigmaError.invalid("Столбцы одного набора RSUBS должны быть одинаковой длины.")
+            }
+            return try NonnormalCapability.fit(columns, grouping: grouping, options: settings,
+                                               probabilityPlot: used.contains("GPPLOT"), cancellation: cancellation)
+        }
+        if multiple, options.showGraph {
+            let scales = try CapabilityHistogramScale.scales(for: results.map {
+                CapabilityHistogramScale(bins: $0.bins, references: [$0.options.lower, $0.options.upper, $0.options.target])
+            }, independent: used.contains("DSCALING"), minimum: lists["MINIMUM"], maximum: lists["MAXIMUM"])
+            for index in results.indices { results[index].histogramScale = scales[index] }
+        }
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(writes.map { $0.0.column(for: results) }, replacing: ids) }
+        let export = file.map { GraphExport(path: $0, plot: .nonnormalCapability(results, format: format ?? .png, dpi: dpi)) }
+        return (results, export, ids.last)
+    }
+
+    private static func normalCapability(_ command: Command, sheet: inout Worksheet, verb: Verb,
+                                         cancellation: () throws -> Void)
+        throws -> ([NormalCapability.Result], GraphExport?, String?) {
+        typealias Output = NormalCapability.Output
+        typealias Format = GraphExport.RasterFormat
+        typealias Estimator = NormalCapability.Estimator
+        var input = Array(command.main.tokens.dropFirst())
+        let name = verb.rawValue
+        let multiple = verb == .multipleNormalCapability
+        let betweenWithin = verb == .betweenWithinCapability || verb == .betweenWithinSixpack
+            || (multiple && command.subcommands.contains { ["BETWEEN", "BETW"].contains($0.verb) })
+        let sixpack = verb == .normalSixpack || verb == .betweenWithinSixpack
+        if betweenWithin, !multiple, input.count == 1 { throw SigmaError.invalid("Для \(name) укажите размер или метки подгрупп.") }
+        var grouping = NormalCapability.Grouping.size(1)
+        var by: [Column] = []
+        var sizes: [NormalCapability.Grouping] = []
+        var display = true
+        if !multiple, input.count > 1, let token = input.popLast() {
+            if let raw = try scalarArgument(token, sheet: sheet) {
+                guard let size = Int(exactly: raw), size > 0 else { throw SigmaError.invalid("Укажите положительный целый размер подгруппы.") }
+                grouping = .size(size)
+            } else { grouping = .identifiers(try column(token, in: sheet)) }
+        }
+        var groups = try expandColumns(input).map { [$0] }
+        let sigmaKey = (multiple || betweenWithin) ? "WSIGMA" : "SIGMA"
+        let numericKeys = ["LSPEC", "USPEC", "LBOUND", "UBOUND", "TARGET", "MU", "TOLER", "BOXCOX", sigmaKey]
+            + (betweenWithin ? ["BSIGMA"] : ["PVALUE"])
+            + (multiple ? ["MINIMUM", "MAXIMUM"] : [])
+        let flags = ["MTBINDEX", "ISOINDEX", "CSIXSIGMA", "CAIAGVDA", "PPERFORMANCE", "PCAPABILITY",
+                     "MPERFORMANCE", "ZBENCH", "CSTAT", "BIASED", "UNBIASED", "OBIASED", "OUNBIASED"]
+            + (sixpack ? [] : ["PPM", "PERCENT", "NOCHART", "WITHIN", "OVERALL", "ONECI", "TWOCI", "NOCI", "CONFIDENCE"])
+        let methods = Estimator.allCases.filter { $0 != .automatic }.map(\.rawValue)
+        let betweenMethods = [Estimator.averageMovingRange, .medianMovingRange, .successive].map(\.rawValue)
+        let withinMethods = betweenWithin ? methods.filter { !betweenMethods.contains($0) } : methods
+        let smallChart = ["CCRBAR", "CCSSBAR", "CCSPOOLED"], largeChart = ["CCSBAR", "CCPOOLED"]
+        let movingChart = ["CCAMR", "CCMMR"]
+        let chartFlags = smallChart + largeChart + movingChart
+        let outputs = Output.allCases.filter { betweenWithin || !$0.betweenWithinOnly }.map(\.rawValue)
+        let commonKeys = ["RSUBS", "RSPAN", "TITLE", "WTITLE", "GSAVE", "RESOLUTION"]
+        let transformationKeys = betweenWithin ? [] : ["JOHNSON"]
+        let breakoutKeys = verb == .normalSixpack ? ["BREAKOUT"] : []
+        let resultKeys = sixpack ? chartFlags + ["TEST"] : outputs
+        let exportKeys = Format.allCases.map(\.rawValue)
+        let keys = numericKeys + flags + methods + commonKeys + transformationKeys + breakoutKeys + resultKeys + exportKeys
+            + (multiple ? ["BY", "SIZE", "BETWEEN", "BRIEF", "GHISTOGRAM", "GNORMAL", "DSCALING"] : [])
+        var options = NormalCapability.Options()
+        var chart = CapabilitySixpack.Options()
+        var lists: [String: [Double?]] = [:], writes: [(Output, Token)] = []
+        var used = Set<String>()
+        var file: String?, dpi: Double?, format: Format?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(name).")
+            var args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if let output = Output(rawValue: key) {
+                guard args.count == 1 else { throw error }
+                writes.append((output, args[0]))
+            } else if let selected = Format(rawValue: key) {
+                guard args.isEmpty, format == nil else { throw error }
+                format = selected
+            } else if numericKeys.contains(key) {
+                if key == "BOXCOX" && args.isEmpty { continue }
+                lists[key] = try capabilityValues(args, sheet: sheet, missing: true)
+            } else {
+                switch key {
+                case "BY":
+                    guard !args.isEmpty else { throw error }
+                    by = try expandColumns(args).map { try column($0, in: sheet) }
+                case "SIZE":
+                    guard !args.isEmpty else { throw error }
+                    sizes = try expandColumns(args).map { token in
+                        if let raw = try scalarArgument(token, sheet: sheet) {
+                            guard let size = Int(exactly: raw), size > 0 else { throw error }
+                            return .size(size)
+                        }
+                        return .identifiers(try column(token, in: sheet))
+                    }
+                case "BRIEF":
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value == 0 || value == 2 else { throw error }
+                    display = value == 2
+                case "RSUBS":
+                    guard input.isEmpty, !args.isEmpty else { throw error }
+                    var amount = 1
+                    if let token = args.last, let number = try scalarArgument(token, sheet: sheet) {
+                        guard let n = Int(exactly: number), n > 0 else { throw error }
+                        amount = n
+                        args.removeLast()
+                    }
+                    let columns = try expandColumns(args)
+                    guard !columns.isEmpty, columns.count.isMultiple(of: amount) else { throw error }
+                    let width = columns.count / amount
+                    grouping = .acrossRows
+                    groups = stride(from: 0, to: columns.count, by: width).map { Array(columns[$0..<($0 + width)]) }
+                case "TITLE", "WTITLE":
+                    guard args.count == 1, args[0].quoted else { throw error }
+                    if key == "TITLE" { options.graphTitle = args[0].value } else { options.windowTitle = args[0].value }
+                case "GSAVE":
+                    if args.isEmpty { file = "Minitab" }
+                    else {
+                        guard args.count == 1 else { throw error }
+                        if args[0].quoted { file = args[0].value }
+                        else if let id = try SessionCalculator.constantID(args[0]) { file = sheet.constants?[id]?.text }
+                        guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                    }
+                case "CONFIDENCE", "RESOLUTION", "RSPAN":
+                    if betweenWithin && key == "CONFIDENCE" && args.isEmpty { continue }
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                    if key == "CONFIDENCE" { options.confidenceLevel = value / 100 }
+                    else if key == "RSPAN" {
+                        guard let length = Int(exactly: value) else { throw error }
+                        options.span = length
+                    } else {
+                        guard (36...600).contains(value) else { throw error }
+                        dpi = value
+                    }
+                case "TEST":
+                    guard !args.isEmpty else { throw error }
+                    chart.tests = try args.map {
+                        guard let scalar = try scalarArgument($0, sheet: sheet), let test = Int(exactly: scalar),
+                              (1...8).contains(test) else { throw error }
+                        return test
+                    }.sorted()
+                case "BREAKOUT":
+                    guard args.count == 1, let raw = try scalarArgument(args[0], sheet: sheet), let count = Int(exactly: raw),
+                          (1...WorkbookReading.maxCells).contains(count) else { throw error }
+                    chart.breakout = count
+                default:
+                    guard args.isEmpty else { throw error }
+                }
+            }
+        }
+        let cases = multiple ? try CapabilityCase.split(expandColumns(input).map { try column($0, in: sheet) },
+                                                       by: by, cancellation: cancellation) : nil
+        let count = cases?.count ?? groups.count
+        let stages = used.intersection(["PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE"])
+        let johnson = used.contains("JOHNSON")
+        let exclusive: [[String]] = [
+            withinMethods, ["WITHIN", "OVERALL"], ["ZBENCH", "CSTAT"], ["CSIXSIGMA", "CAIAGVDA"],
+            ["MTBINDEX", "ISOINDEX"], ["PPM", "PERCENT"], ["ONECI", "TWOCI", "NOCI"],
+            ["BIASED", "UNBIASED"], ["OBIASED", "OUNBIASED"]
+        ] + (betweenWithin ? [betweenMethods] : []) + (sixpack ? [smallChart, largeChart, movingChart] : [])
+            + (verb == .normalSixpack ? [["CCRBAR", "CCSBAR"]] : [])
+        guard count > 0, lists.values.allSatisfy({ $0.count == 1 || $0.count == count }),
+              sizes.isEmpty || sizes.count == 1 || sizes.count == count,
+              exclusive.allSatisfy({ used.intersection($0).count <= 1 }), stages.count <= 1,
+              !(used.contains("CSIXSIGMA") && !stages.isEmpty), johnson || !used.contains("PVALUE"),
+              !johnson || used.isDisjoint(with: methods + ["WITHIN", "RSPAN", "BIASED", "UNBIASED", "MU", sigmaKey, "BOXCOX"])
+        else { throw SigmaError.invalid("Проверьте число наборов, параметры и взаимоисключающие настройки \(name).") }
+        options.estimator = withinMethods.first(where: used.contains).flatMap(Estimator.init(rawValue:)) ?? .automatic
+        options.scope = used.contains("WITHIN") ? .within : (used.contains("OVERALL") || johnson) ? .overall : .both
+        options.confidence = used.contains("ONECI") ? .one : used.contains("TWOCI") ? .two : .none
+        options.withinCorrection = !used.contains("BIASED")
+        options.overallCorrection = used.contains("OUNBIASED")
+        options.boxCox = used.contains("BOXCOX")
+        options.showGraph = !used.contains("NOCHART")
+        options.percent = used.contains("PERCENT")
+        options.benchmark = used.contains("ZBENCH")
+        options.method = used.contains("ISOINDEX") ? .iso : .zScore
+        if sixpack {
+            if used.contains("CCSSBAR") { chart.smallSubgroups = .deviations }
+            if used.contains("CCSPOOLED") { chart.smallSubgroups = .pooled }
+            if used.contains("CCPOOLED") { chart.largeSubgroups = .pooled }
+            if used.contains("CCMMR") { chart.movingRange = .medianMovingRange }
+            if verb == .normalSixpack {
+                if used.contains("CCRBAR") { chart.dispersion = .range }
+                if used.contains("CCSBAR") { chart.dispersion = .standardDeviation }
+            }
+            options.sixpack = chart
+        }
+        if used.contains("CAIAGVDA") || !stages.isEmpty {
+            options.naming = stages.contains("PCAPABILITY") ? .capability : stages.contains("MPERFORMANCE") ? .machine : .performance
+        }
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            guard options.showGraph, count <= 300, suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Для GSAVE включите графики, согласуйте формат файла и укажите до 300 наборов данных.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Укажите GSAVE для формата или разрешения графика.")
+        }
+        var results = try (0..<count).map { index in
+            func value(_ key: String) -> Double? {
+                guard let list = lists[key] else { return nil }
+                return list[list.count == 1 ? 0 : index]
+            }
+            var settings = options
+            settings.lower = value("LSPEC")
+            settings.upper = value("USPEC")
+            settings.target = value("TARGET")
+            let bounds = [value("LBOUND") ?? 0, value("UBOUND") ?? 0]
+            guard bounds.allSatisfy({ $0 == 0 || $0 == 1 }) else {
+                throw SigmaError.invalid("Укажите 0 или 1 для LBOUND и UBOUND.")
+            }
+            settings.lowerBoundary = bounds[0] == 1
+            settings.upperBoundary = bounds[1] == 1
+            settings.tolerance = value("TOLER") ?? 6
+            settings.historicalMean = value("MU")
+            settings.historicalSigma = value(sigmaKey)
+            if betweenWithin {
+                var variation = BetweenWithinCapability.Options(historicalBetween: value("BSIGMA"))
+                if let method = betweenMethods.first(where: used.contains).flatMap(Estimator.init(rawValue:)) {
+                    variation.estimator = method
+                }
+                settings.betweenWithin = variation
+            }
+            settings.lambda = value("BOXCOX")
+            settings.johnsonCriterion = johnson ? value("PVALUE") ?? JohnsonTransformation.defaultCriterion : nil
+            if let cases {
+                let process = cases[index]
+                let subgroup = sizes.isEmpty ? grouping : sizes[sizes.count == 1 ? 0 : index]
+                let label = betweenWithin ? BetweenWithinCapability.title : NormalCapability.title
+                settings.windowTitle = (settings.windowTitle ?? label) + " · " + process.label
+                return try NormalCapability.fit([process.column], grouping: process.grouping(subgroup),
+                                                options: settings, probabilityPlot: used.contains("GNORMAL"),
+                                                cancellation: cancellation)
+            }
+            let columns = try groups[index].map { try column($0, in: sheet) }
+            return try NormalCapability.fit(columns, grouping: grouping, options: settings, cancellation: cancellation)
+        }
+        if multiple, options.showGraph {
+            let scales = try CapabilityHistogramScale.scales(for: results.map {
+                CapabilityHistogramScale(bins: $0.bins, references: [$0.plotLower, $0.plotUpper, $0.plotTarget])
+            }, independent: used.contains("DSCALING"), minimum: lists["MINIMUM"], maximum: lists["MAXIMUM"])
+            for index in results.indices { results[index].histogramScale = scales[index] }
+        }
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(writes.map { $0.0.column(for: results) }, replacing: ids) }
+        let export = file.map { GraphExport(path: $0, plot: .normalCapability(results, format: format ?? .png, dpi: dpi)) }
+        return (display ? results : [], export, ids.last)
+    }
+
+    private static func agreementStudy(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> AttributeAgreement.Result {
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Для ATGAGE задайте столбцы подкомандами.") }
+        let keys = ["SAMPLES", "APPRAISERS", "RESPONSE", "UNSTACK", "NAMES", "ATTRIBUTE", "ORDINAL", "COHEN",
+                    "CONFIDENCE", "GAPPRAISER", "GATTRIBUTE", "ONEDOC", "DISAGREEMENT", "BRIEF", "DATE", "USER", "PRODUCT", "MISC"]
+        var options = AttributeAgreement.Options()
+        options.withinGraph = false
+        options.standardGraph = false
+        options.together = false
+        var columns: [String: Column] = [:]
+        var responses: [Column] = []
+        var layout: [Int] = []
+        var names: [Token] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ATGAGE.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case "SAMPLES", "APPRAISERS", "ATTRIBUTE":
+                guard args.count == 1 else { throw error }
+                columns[key] = try column(args[0], in: sheet)
+            case "RESPONSE":
+                guard !args.isEmpty else { throw error }
+                responses = try expandColumns(args).map { try column($0, in: sheet) }
+            case "NAMES":
+                guard !args.isEmpty else { throw error }
+                names = args
+            case "UNSTACK":
+                guard args.count == 2 else { throw error }
+                layout = try args.map {
+                    guard let value = try scalarArgument($0, sheet: sheet), let number = Int(exactly: value), number > 0 else { throw error }
+                    return number
+                }
+            case "CONFIDENCE", "BRIEF":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                if key == "CONFIDENCE" { options.confidence = value > 1 ? value / 100 : value }
+                else {
+                    guard let level = Int(exactly: value), (0...2).contains(level) else { throw error }
+                    options.brief = level
+                }
+            case "DATE", "USER", "PRODUCT", "MISC":
+                guard args.count == 1 else { throw error }
+                let token = args[0]
+                if token.quoted { options.notes[key] = token.value }
+                else if let id = try SessionCalculator.constantID(token), let text = sheet.constants?[id]?.text {
+                    options.notes[key] = text
+                } else { throw error }
+            default:
+                guard args.isEmpty else { throw error }
+                switch key {
+                case "ORDINAL": options.ordinal = true
+                case "COHEN": options.cohen = true
+                case "DISAGREEMENT": options.disagreement = true
+                case "GAPPRAISER": options.withinGraph = true
+                case "GATTRIBUTE": options.standardGraph = true
+                case "ONEDOC": options.together = true
+                default: throw error
+                }
+            }
+        }
+        let input: AttributeAgreement.Input
+        if layout.isEmpty {
+            guard let samples = columns["SAMPLES"], let appraisers = columns["APPRAISERS"], responses.count == 1 else {
+                throw SigmaError.invalid("Для длинного формата ATGAGE нужны SAMPLES, APPRAISERS и один RESPONSE.")
+            }
+            input = .stacked(samples: samples, appraisers: appraisers, response: responses[0])
+        } else {
+            guard columns["SAMPLES"] == nil, columns["APPRAISERS"] == nil else {
+                throw SigmaError.invalid("UNSTACK задают без SAMPLES и APPRAISERS.")
+            }
+            let labels: [Cell]?
+            if names.isEmpty { labels = nil }
+            else if names.count == 1, let labelColumn = try find(names[0], in: sheet) {
+                labels = Array(labelColumn.values.prefix(labelColumn.dataRowCount))
+            } else {
+                labels = try names.map { token in
+                    if token.quoted { return .text(token.value) }
+                    if let id = try SessionCalculator.constantID(token), let cell = sheet.constants?[id]?.cell { return cell }
+                    if let number = token.number, number.isFinite { return .number(number) }
+                    throw SigmaError.invalid("Для NAMES укажите столбец имён, константы или текст в кавычках.")
+                }
+            }
+            input = .wide(responses: responses, appraisers: layout[0], trials: layout[1], names: labels)
+        }
+        return try AttributeAgreement.fit(input, standard: columns["ATTRIBUTE"], options: options, cancellation: cancellation)
+    }
+
+    private static func attributeGageStudy(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (AttributeGage.Result, String?) {
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Для LONGMETHOD задайте столбцы подкомандами.") }
+        let keys = ["PARTS", "REFERENCE", "RESPONSE", "ATTRIBUTE", "USELOW", "USEHIGH", "TOLERANCE", "REGTEST",
+                    "GAGE", "DATE", "USER", "GTOL", "MISC", "TITLE", "STORE"]
+        var options = AttributeGage.Options()
+        var columns: [String: Column] = [:]
+        var trials = AttributeGage.Trials.binary
+        var limits: [Double] = []
+        var used = Set<String>()
+        var destinationToken: Token?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для LONGMETHOD.")
+            let verb = clause.verb == "GTOLERANCE" ? "GTOL" : clause.verb
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == verb }) ?? keys.first(where: { $0.prefix(4) == verb }),
+                  used.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case "PARTS", "REFERENCE", "RESPONSE":
+                guard args.count == 1 || (key == "RESPONSE" && args.count == 2) else { throw error }
+                columns[key] = try column(args[0], in: sheet)
+                if args.count == 2 {
+                    if let value = try scalarArgument(args[1], sheet: sheet) {
+                        guard let count = Int(exactly: value) else { throw error }
+                        trials = .count(count)
+                    } else {
+                        trials = .column(try column(args[1], in: sheet))
+                    }
+                }
+            case "USELOW", "USEHIGH", "REGTEST":
+                guard args.isEmpty else { throw error }
+                if key == "USEHIGH" { options.useUpper = true }
+                if key == "REGTEST" { options.regressionTest = true }
+            case "TOLERANCE":
+                guard (1...2).contains(args.count) else { throw error }
+                limits = try args.map {
+                    guard let number = try scalarArgument($0, sheet: sheet) else { throw error }
+                    return number
+                }
+            case "ATTRIBUTE":
+                guard let token = args.first, args.count == 1 else { throw error }
+                if let id = try SessionCalculator.constantID(token), let value = sheet.constants?[id]?.cell {
+                    options.attribute = value
+                } else if let number = token.number {
+                    options.attribute = .number(number)
+                } else if token.quoted { options.attribute = .text(token.value) }
+                else { throw error }
+            case "STORE":
+                guard args.count == 1 else { throw error }
+                destinationToken = args[0]
+            default:
+                guard let token = args.first, args.count == 1 else { throw error }
+                let value: String
+                if token.quoted { value = token.value }
+                else if key == "DATE", let id = try SessionCalculator.constantID(token), let date = sheet.constants?[id]?.text {
+                    value = date
+                } else { throw error }
+                if key == "TITLE" { options.title = value }
+                else { options.notes[key] = value }
+            }
+        }
+        guard let parts = columns["PARTS"], let reference = columns["REFERENCE"], let response = columns["RESPONSE"],
+              used.contains("USELOW") != used.contains("USEHIGH"), let first = limits.first else {
+            throw SigmaError.invalid("Для LONGMETHOD нужны PARTS, REFERENCE, RESPONSE, USELOW или USEHIGH и TOLERANCE.")
+        }
+        if !options.useUpper || limits.count == 2 { options.lower = first }
+        if options.useUpper || limits.count == 2 { options.upper = limits.last }
+        let result = try AttributeGage.fit(parts: parts, reference: reference, response: response, trials: trials,
+                                           options: options, cancellation: cancellation)
+        let stored = try destinationToken.map { try destination($0, in: &sheet) }
+        if let stored { try sheet.storeNumericColumns([result.storageColumn], replacing: [stored]) }
+        return (result, stored)
+    }
+
+    private static func gageChart(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> GageRunChart.Result {
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Для RNGAGE задайте столбцы подкомандами.") }
+        let keys = ["PARTS", "OPERS", "RESPONSE", "TRIAL", "MU", "GAGE", "DATE", "USER", "GTOL", "MISC", "TITLE"]
+        var options = GageRunChart.Options()
+        var columns: [String: Column] = [:]
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для RNGAGE.")
+            let verb = clause.verb == "TRIALS" ? "TRIAL" : clause.verb
+            guard !clause.tokens[0].quoted, clause.tokens.count == 2,
+                  let key = keys.first(where: { $0 == verb }) ?? keys.first(where: { $0.prefix(4) == verb }),
+                  used.insert(key).inserted else { throw error }
+            let value = clause.tokens[1]
+            switch key {
+            case "PARTS", "OPERS", "RESPONSE", "TRIAL":
+                columns[key] = try column(value, in: sheet)
+            case "MU":
+                guard let number = try scalarArgument(value, sheet: sheet) else { throw error }
+                options.historicalMean = number
+            default:
+                let text: String
+                if value.quoted { text = value.value }
+                else if key == "DATE", let id = try SessionCalculator.constantID(value), let date = sheet.constants?[id]?.text {
+                    text = date
+                } else { throw error }
+                if key == "TITLE" { options.graphTitle = text }
+                else { options.notes[key] = text }
+            }
+        }
+        guard let parts = columns["PARTS"], let operators = columns["OPERS"], let measurements = columns["RESPONSE"] else {
+            throw SigmaError.invalid("Для RNGAGE нужны PARTS, OPERS и RESPONSE.")
+        }
+        return try GageRunChart.fit(parts: parts, operators: operators, measurements: measurements, trials: columns["TRIAL"],
+                                    options: options, cancellation: cancellation)
+    }
+
+    private static func linearityStudy(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> GageLinearity.Result {
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Для LNGAGE задайте столбцы подкомандами.") }
+        let keys = ["PARTS", "REFERENCE", "RESPONSE", "SIGMA", "STDEV", "GAGE", "DATE", "USER", "GTOL", "MISC", "TITLE"]
+        var options = GageLinearity.Options()
+        var columns: [String: Column] = [:]
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для LNGAGE.")
+            let args = clause.tokens.dropFirst()
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if key == "STDEV" {
+                guard args.isEmpty else { throw error }
+                options.method = .standardDeviation
+                continue
+            }
+            guard args.count == 1, let value = args.first else { throw error }
+            switch key {
+            case "PARTS", "REFERENCE", "RESPONSE":
+                columns[key] = try column(value, in: sheet)
+            case "SIGMA":
+                guard let number = try scalarArgument(value, sheet: sheet) else { throw error }
+                options.processVariation = number
+            default:
+                let text: String
+                if value.quoted { text = value.value }
+                else if key == "DATE", let id = try SessionCalculator.constantID(value), let date = sheet.constants?[id]?.text {
+                    text = date
+                } else { throw error }
+                if key == "TITLE" { options.graphTitle = text }
+                else { options.notes[key] = text }
+            }
+        }
+        guard let parts = columns["PARTS"], let reference = columns["REFERENCE"], let response = columns["RESPONSE"] else {
+            throw SigmaError.invalid("Для LNGAGE нужны PARTS, REFERENCE и RESPONSE.")
+        }
+        return try GageLinearity.fit(parts: parts, reference: reference, response: response,
+                                     options: options, cancellation: cancellation)
+    }
+
+    private static func typeOneStudy(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> TypeOneGage.Result {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Для TOGAGE укажите столбец измерений.") }
+        let measurements = try column(command.main.tokens[1], in: sheet)
+        let limits = ["TOLERANCE", "LSL", "USL"]
+        let texts = ["GAGE", "DATE", "USER", "MISC", "TITLE"]
+        let keys = limits + texts + ["REFERENCE", "CGCONSTANT", "STUDYVAR", "RESOLUTION", "NOBIASTEST",
+                                     "VDA5", "CALIBRATION", "LINEARITY", "REST"]
+        var values: [String: Double] = [:]
+        var notes: [String: String] = [:]
+        var tolerance: TypeOneGage.Tolerance?
+        var uncertainty = TypeOneGage.Uncertainty()
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TOGAGE.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            switch key {
+            case "VDA5", "NOBIASTEST":
+                guard args.isEmpty else { throw error }
+            case "REST":
+                guard used.contains("VDA5") else { throw error }
+                uncertainty.otherFactors = try gageFactors(args, sheet: sheet, error: error)
+            case "GAGE", "DATE", "USER", "MISC", "TITLE":
+                guard args.count == 1 else { throw error }
+                if args[0].quoted { notes[key] = args[0].value }
+                else if key == "DATE", let id = try SessionCalculator.constantID(args[0]), let text = sheet.constants?[id]?.text {
+                    notes[key] = text
+                } else { throw error }
+            default:
+                guard (1...(key == "TOLERANCE" ? 2 : 1)).contains(args.count),
+                      let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                if limits.contains(key) {
+                    guard tolerance == nil else { throw error }
+                    // The trailing constant in the legacy TOLERANCE syntax does not change the width.
+                    if args.count == 2, try scalarArgument(args[1], sheet: sheet) == nil { throw error }
+                    switch key {
+                    case "LSL": tolerance = .lower(value)
+                    case "USL": tolerance = .upper(value)
+                    default: tolerance = .width(value)
+                    }
+                } else if key == "CALIBRATION" || key == "LINEARITY" {
+                    guard used.contains("VDA5") else { throw error }
+                    if key == "CALIBRATION" { uncertainty.calibration = value }
+                    else { uncertainty.linearity = value }
+                } else {
+                    values[key] = value
+                }
+            }
+        }
+        guard let reference = values["REFERENCE"], let tolerance else {
+            throw SigmaError.invalid("Для TOGAGE задайте REFERENCE и одну из подкоманд TOLERANCE, LSL или USL.")
+        }
+        var options = TypeOneGage.Options(reference: reference, tolerance: tolerance)
+        options.multiplier = values["STUDYVAR"] ?? 6
+        options.tolerancePercent = values["CGCONSTANT"] ?? 20
+        options.resolution = values["RESOLUTION"]
+        options.testBias = !used.contains("NOBIASTEST")
+        options.graphTitle = notes.removeValue(forKey: "TITLE")
+        options.notes = notes
+        if used.contains("VDA5") { options.vda5 = uncertainty }
+        return try TypeOneGage.fit(measurements, options: options, cancellation: cancellation)
+    }
+
+    private static func gageFactors(_ args: [Token], sheet: Worksheet, error: AtLine) throws -> [Double] {
+        guard (1...100).contains(args.count) else { throw error }
+        if args.count == 1, let input = try find(args[0], in: sheet) { return try GageVDA5.factors(in: input) }
+        return try args.map {
+            guard let value = try scalarArgument($0, sheet: sheet) else { throw error }
+            return value
+        }
+    }
+
+    private static func acceptanceSampling(_ command: Command, sheet: inout Worksheet,
+                                           cancellation: () throws -> Void) throws -> (AcceptanceSampling.Result, String?) {
+        let main = Array(command.main.tokens.dropFirst())
+        guard main.count == 1, let model = try scalarArgument(main[0], sheet: sheet), model == 1 || model == 2 else {
+            throw SigmaError.invalid("Укажите AASA 1 для несоответствующих изделий или AASA 2 для числа дефектов.")
+        }
+        var options = AcceptanceSampling.Options()
+        options.model = model == 1 ? .binomial : .poisson
+        var action: String?
+        var unit: AcceptanceSampling.Unit?
+        var sizes: [Int] = [], counts: [Int] = []
+        var curves: Set<AcceptanceSampling.Curve> = []
+        var seen: Set<String> = []
+        var writes: [(String, Token)] = []
+        let store = ["SSIZE", "SANUMBER", "SDEFECTIVES", "SPACCEPT", "SPREJECT", "SAOQ", "SATI"]
+        let keys = ["CREATE", "COMPARE", "ALPHA", "BETA", "UBALPHA", "UBBETA", "SIZE", "ANUMBER", "AQL", "RQL",
+                    "LOTSIZE", "HYPERGEOMETRIC", "ONEGRAPH", "DEFECTIVES"]
+            + AcceptanceSampling.Unit.allCases.map(\.rawValue) + AcceptanceSampling.Curve.allCases.map(\.rawValue) + store
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для AASA.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                return value
+            }
+            func numbers() throws -> [Double] {
+                guard args.allSatisfy({ !$0.quoted }) else { throw error }
+                return try ToleranceSampleSize.expandList(args.map(\.value)) { try number(Token(value: $0)) }
+            }
+            switch key {
+            case "CREATE", "COMPARE":
+                guard args.isEmpty, action == nil else { throw error }
+                action = key
+            case "ALPHA", "BETA", "UBALPHA", "UBBETA", "AQL", "RQL", "LOTSIZE":
+                guard args.count == 1 else { throw error }
+                let value = try number(args[0])
+                switch key {
+                case "ALPHA": options.alpha = value
+                case "BETA": options.beta = value
+                case "UBALPHA": options.upperAlpha = value
+                case "UBBETA": options.upperBeta = value
+                case "AQL": options.aql = value
+                case "RQL": options.rql = value
+                default:
+                    guard let lot = Int(exactly: value) else { throw error }
+                    options.lotSize = lot
+                }
+            case "SIZE", "ANUMBER":
+                let values = try numbers()
+                let integers = values.compactMap(Int.init(exactly:))
+                guard integers.count == values.count else { throw error }
+                if key == "SIZE" { sizes = integers } else { counts = integers }
+            case "DEFECTIVES":
+                options.additionalLevels = try numbers()
+            case "HYPERGEOMETRIC":
+                guard args.isEmpty, model == 1 else { throw error }
+                options.model = .hypergeometric
+            case "ONEGRAPH":
+                guard args.isEmpty else { throw error }
+                options.oneGraph = true
+            default:
+                if let selected = AcceptanceSampling.Unit(rawValue: key) {
+                    guard args.isEmpty, unit == nil else { throw error }
+                    unit = selected
+                } else if let curve = AcceptanceSampling.Curve(rawValue: key) {
+                    guard args.isEmpty else { throw error }
+                    curves.insert(curve)
+                } else {
+                    guard args.count == 1 else { throw error }
+                    writes.append((key, args[0]))
+                }
+            }
+        }
+        if let unit { options.unit = unit }
+        if !curves.isEmpty { options.curves = curves }
+        let request: AcceptanceSampling.Request
+        switch action {
+        case "CREATE":
+            guard sizes.isEmpty, counts.isEmpty else {
+                throw SigmaError.invalid("Подкоманды SIZE и ANUMBER задаются при сравнении планов.")
+            }
+            request = .create
+        case "COMPARE":
+            guard seen.isDisjoint(with: ["ALPHA", "BETA", "UBALPHA", "UBBETA"]) else {
+                throw SigmaError.invalid("Пределы рисков задаются при создании плана.")
+            }
+            request = .compare(sampleSizes: sizes, acceptanceNumbers: counts)
+        default:
+            throw SigmaError.invalid("Выберите CREATE или COMPARE.")
+        }
+        let result = try AcceptanceSampling.run(request, options: options, cancellation: cancellation)
+        let points = result.evaluations.flatMap(\.points)
+        let id = try storeSamplingOutputs(writes, sheet: &sheet) { key in
+            switch key {
+            case "SSIZE": result.evaluations.map { Double($0.plan.sampleSize) }
+            case "SANUMBER": result.evaluations.map { Double($0.plan.acceptanceNumber) }
+            case "SDEFECTIVES": points.map(\.quality)
+            case "SPACCEPT": points.map(\.accepting)
+            case "SPREJECT": points.map(\.rejecting)
+            case "SAOQ": points.map(\.outgoingQuality)
+            default: points.map(\.totalInspection)
+            }
+        }
+        return (result, id)
+    }
+
+    private static func variableAcceptanceSampling(_ command: Command, sheet: inout Worksheet,
+                                                   cancellation: () throws -> Void) throws -> (VariableAcceptanceSampling.Result, String?) {
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("Параметры VASAMPLING задаются в подкомандах.")
+        }
+        var options = VariableAcceptanceSampling.Options()
+        var action: String?, unit: AcceptanceSampling.Unit?
+        var sizes: [Int] = [], distances: [Double] = []
+        var curves: Set<AcceptanceSampling.Curve> = []
+        var seen: Set<String> = []
+        var writes: [(String, Token)] = []
+        let stored = ["SSIZE", "SANUMBER", "SDEFECTIVES", "SPACCEPT", "SPREJECT", "SAOQ", "SATI"]
+        let keys = ["CREATE", "COMPARE", "ALPHA", "BETA", "SIZE", "CDISTANCE", "LSPEC", "USPEC", "SIGMA",
+                    "AQL", "RQL", "LOTSIZE", "WALLIS", "ONEGRAPH", "GAREGION", "DEFECTIVES"]
+            + AcceptanceSampling.Unit.allCases.map(\.rawValue) + AcceptanceSampling.Curve.allCases.map(\.rawValue) + stored
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для VASAMPLING.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                return value
+            }
+            switch key {
+            case "CREATE", "COMPARE":
+                guard args.isEmpty, action == nil else { throw error }
+                action = key
+            case "SIZE", "CDISTANCE", "DEFECTIVES":
+                guard args.allSatisfy({ !$0.quoted }) else { throw error }
+                let values = try ToleranceSampleSize.expandList(args.map(\.value)) { try number(Token(value: $0)) }
+                if key == "CDISTANCE" { distances = values }
+                else if key == "DEFECTIVES" { options.additionalLevels = values }
+                else {
+                    sizes = values.compactMap(Int.init(exactly:))
+                    guard sizes.count == values.count else { throw error }
+                }
+            case "AQL", "RQL", "ALPHA", "BETA", "LSPEC", "USPEC", "SIGMA", "LOTSIZE":
+                guard args.count == 1 else { throw error }
+                let value = try number(args[0])
+                switch key {
+                case "AQL": options.aql = value
+                case "RQL": options.rql = value
+                case "ALPHA": options.alpha = value
+                case "BETA": options.beta = value
+                case "LSPEC": options.specifications.lower = value
+                case "USPEC": options.specifications.upper = value
+                case "SIGMA": options.specifications.sigma = value
+                default:
+                    guard let lot = Int(exactly: value) else { throw error }
+                    options.lotSize = lot
+                }
+            case "WALLIS", "ONEGRAPH", "GAREGION":
+                guard args.isEmpty else { throw error }
+                if key == "WALLIS" { options.specifications.wallis = true }
+                else if key == "ONEGRAPH" { options.oneGraph = true }
+                else { options.acceptanceRegion = true }
+            default:
+                if let selected = AcceptanceSampling.Unit(rawValue: key) {
+                    guard args.isEmpty, unit == nil else { throw error }
+                    unit = selected
+                } else if let curve = AcceptanceSampling.Curve(rawValue: key) {
+                    guard args.isEmpty else { throw error }
+                    curves.insert(curve)
+                } else {
+                    guard args.count == 1 else { throw error }
+                    writes.append((key, args[0]))
+                }
+            }
+        }
+        if let unit { options.unit = unit }
+        if !curves.isEmpty || options.acceptanceRegion { options.curves = curves }
+        let request: VariableAcceptanceSampling.Request
+        switch action {
+        case "CREATE":
+            guard sizes.isEmpty, distances.isEmpty else {
+                throw SigmaError.invalid("Подкоманды SIZE и CDISTANCE задаются при сравнении планов.")
+            }
+            request = .create
+        case "COMPARE":
+            guard seen.isDisjoint(with: ["ALPHA", "BETA"]) else {
+                throw SigmaError.invalid("Подкоманды ALPHA и BETA задаются при создании плана.")
+            }
+            request = .compare(sampleSizes: sizes, criticalDistances: distances)
+        default:
+            throw SigmaError.invalid("Выберите CREATE или COMPARE.")
+        }
+        let result = try VariableAcceptanceSampling.run(request, options: options, cancellation: cancellation)
+        let points = result.evaluations.flatMap(\.points)
+        let id = try storeSamplingOutputs(writes, sheet: &sheet) { key in
+            switch key {
+            case "SSIZE": result.evaluations.map { Double($0.plan.sampleSize) }
+            case "SANUMBER": result.evaluations.map(\.plan.criticalDistance)
+            case "SDEFECTIVES": points.map(\.quality)
+            case "SPACCEPT": points.map(\.accepting)
+            case "SPREJECT": points.map(\.rejecting)
+            case "SAOQ": points.map(\.outgoingQuality)
+            default: points.map(\.totalInspection)
+            }
+        }
+        return (result, id)
+    }
+
+    private static func acceptanceDecision(_ command: Command, sheet: Worksheet) throws -> VariableAcceptanceSampling.Decision {
+        let main = Array(command.main.tokens.dropFirst())
+        guard main.count == 1 else { throw SigmaError.invalid("Укажите столбец измерений после ARDECISION.") }
+        let input = try column(main[0], in: sheet)
+        var specifications = VariableAcceptanceSampling.Specifications()
+        var distance: Double?, seen: Set<String> = []
+        let keys = ["LSPEC", "USPEC", "SIGMA", "CDISTANCE", "WALLIS"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ARDECISION.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            if key == "WALLIS" {
+                guard args.isEmpty else { throw error }
+                specifications.wallis = true
+                continue
+            }
+            guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+            switch key {
+            case "LSPEC": specifications.lower = value
+            case "USPEC": specifications.upper = value
+            case "SIGMA": specifications.sigma = value
+            default: distance = value
+            }
+        }
+        guard let distance else { throw SigmaError.invalid("Укажите критическое расстояние CDISTANCE.") }
+        return try VariableAcceptanceSampling.decide(input, specifications: specifications, criticalDistance: distance)
+    }
+
+    private static func storeSamplingOutputs(_ writes: [(String, Token)], sheet: inout Worksheet,
+                                             values: (String) -> [Double?]) throws -> String? {
+        guard !writes.isEmpty else { return nil }
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        let outputs = writes.map { values($0.0) }
+        let rows = outputs.map(\.count).max() ?? 0
+        let columns = zip(writes, outputs).map { write, output in
+            let cells = output.map { $0.map(Cell.number) ?? .missing }
+            return Column(id: "", name: write.0, kind: .numeric,
+                          values: cells + Array(repeating: .missing, count: rows - cells.count),
+                          storedRowCount: cells.count)
+        }
+        try sheet.storeAnalysisColumns(columns, replacing: ids)
+        return ids.last
+    }
+
+    private static func estimationTestPlan(_ command: Command, sheet: Worksheet,
+                                           cancellation: () throws -> Void) throws -> EstimationTestPlan.Result {
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("Параметры ETESTPLAN задаются в подкомандах.")
+        }
+        var options = EstimationTestPlan.Options()
+        var distribution: EstimationTestPlan.Distribution?, target: EstimationTestPlan.Target?
+        var precision: [Double]?, percentiles: [Double] = [], times: [Double] = []
+        var right: (key: String, args: [Token], error: AtLine)?
+        var weights: [Token] = []
+        var inspection: (scheme: String, values: [Double])?
+        var count: Int?
+        var seen: Set<String> = []
+        let words = ["EPTILE", "ERELIABILITY", "DLOWER", "DUPPER", "SCLOCATION", "SHSCALE", "SETSHSCALE", "PTILE",
+                     "TIME", "UPTIME", "UPFAIL", "PRPGROUP", "NINSPECTIONS", "ESITIMES", "EPITIMES", "ESILTIMES",
+                     "CONFIDENCE", "TWOSIDED"] + EstimationTestPlan.Distribution.allCases.map(\.rawValue)
+        func number(_ token: Token, _ error: AtLine) throws -> Double {
+            guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+            return value
+        }
+        func list(_ tokens: [Token], _ error: AtLine) throws -> [Double] {
+            guard tokens.allSatisfy({ !$0.quoted }) else { throw error }
+            return try ToleranceSampleSize.expandList(tokens.map(\.value)) {
+                try number(Token(value: $0), error)
+            }
+        }
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ETESTPLAN.")
+            let alias = clause.verb == "PRPBROUP" ? "PRPGROUP" : clause.verb
+            guard !clause.tokens[0].quoted,
+                  let key = words.first(where: { $0 == alias || $0.prefix(4) == alias }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "EPTILE", "ERELIABILITY":
+                guard args.count == 1, target == nil else { throw error }
+                let value = try number(args[0], error)
+                target = key == "EPTILE" ? .percentile(value / 100) : .reliability(time: value)
+            case "DLOWER", "DUPPER":
+                guard precision == nil else { throw error }
+                options.bound = key == "DLOWER" ? .lower : .upper
+                precision = try list(args, error)
+            case "SCLOCATION", "SHSCALE", "SETSHSCALE", "CONFIDENCE", "NINSPECTIONS":
+                guard args.count == 1 else { throw error }
+                let value = try number(args[0], error)
+                switch key {
+                case "SCLOCATION": options.planning.location = value
+                case "CONFIDENCE": options.confidence = value < 1 ? value : value / 100
+                case "NINSPECTIONS":
+                    guard let integer = Int(exactly: value) else { throw error }
+                    count = integer
+                default:
+                    guard options.planning.shapeOrScale == nil else { throw error }
+                    options.planning.shapeOrScale = value
+                    options.planning.knownShapeOrScale = key == "SETSHSCALE"
+                }
+            case "PTILE", "TIME":
+                let values = try list(args, error)
+                guard (1...2).contains(values.count) else { throw error }
+                if key == "PTILE" { percentiles = values } else { times = values }
+            case "UPTIME", "UPFAIL":
+                guard right == nil, !args.isEmpty else { throw error }
+                right = (key, args, error)
+            case "PRPGROUP":
+                guard !args.isEmpty else { throw error }
+                weights = args
+            case "ESITIMES", "EPITIMES", "ESILTIMES":
+                let numberOfArgs = key == "ESILTIMES" ? 2 : 1
+                guard inspection == nil, args.count == numberOfArgs else { throw error }
+                inspection = (key, try args.map { try number($0, error) })
+            case "TWOSIDED":
+                guard args.isEmpty else { throw error }
+                options.twoSided = true
+            default:
+                guard args.isEmpty, distribution == nil,
+                      let selected = EstimationTestPlan.Distribution(rawValue: key) else { throw error }
+                distribution = selected
+            }
+        }
+        if let distribution { options.distribution = distribution }
+        guard percentiles.count == times.count else { throw SigmaError.invalid("Сопоставьте значения PTILE и TIME.") }
+        options.planning.percentiles = zip(percentiles, times).map { .init(probability: $0 / 100, time: $1) }
+        guard let target, let precision else {
+            throw SigmaError.invalid("Укажите оцениваемый параметр и точность для одной из границ.")
+        }
+
+        var censoring: [EstimationTestPlan.Censoring] = [.none]
+        var inputs: [String] = []
+        if let right {
+            guard inspection == nil, count == nil else {
+                throw SigmaError.invalid("Выберите одну схему цензурирования.")
+            }
+            let byTime = right.key == "UPTIME"
+            let reference = try expandColumns(right.args)
+            let columns = try reference.map { try find($0, in: sheet) }
+            if columns.contains(where: { $0 != nil }) {
+                let values = columns.compactMap { $0 }
+                guard values.count == columns.count else { throw right.error }
+                let allocations = try expandColumns(weights).map { try column($0, in: sheet) }
+                censoring = try EstimationTestPlan.rightCensoring(values: values, percentages: allocations, byTime: byTime)
+                inputs = (values + allocations).map(\.name)
+            } else {
+                guard weights.isEmpty else { throw right.error }
+                censoring = try list(right.args, right.error).map { value in
+                    if byTime { return .rightTime([.init(value: value, fraction: 1)]) }
+                    return .rightFailures([.init(value: value / 100, fraction: 1)])
+                }
+            }
+        } else {
+            guard weights.isEmpty, (inspection != nil) == (count != nil) else {
+                throw SigmaError.invalid("Сопоставьте схему инспекций и число проверок. Доли групп задаются со столбцами цензурирования.")
+            }
+            if let inspection, let count {
+                let values = inspection.values
+                switch inspection.scheme {
+                case "ESITIMES": censoring = [.equalTime(count: count, last: values[0])]
+                case "EPITIMES": censoring = [.equalFailures(count: count, total: values[0] / 100)]
+                default: censoring = [.equalLogTime(count: count, first: values[0], last: values[1])]
+                }
+            }
+        }
+        return try EstimationTestPlan.run(target: target, precisions: precision, censoring: censoring,
+                                         options: options, inputColumns: inputs, cancellation: cancellation)
+    }
+
+    private static func acceleratedTestPlan(_ command: Command, sheet: Worksheet,
+                                            cancellation: () throws -> Void) throws -> AcceleratedTestPlan.Result {
+        typealias Plan = AcceleratedTestPlan
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("Параметры ALTTESTPLAN задаются в подкомандах.")
+        }
+        var options = Plan.Options(), distribution: Plan.Distribution?, relationship: Plan.Relationship?
+        var target: Plan.Target?, calculation: Plan.Calculation?
+        var designStress: Double?, step: Double?, bestCount: Int?
+        var percentiles: [Double] = [], times: [Double] = [], pointStresses: [Double] = []
+        var stresses: [[Double]] = [], allocations: [[Double]] = [], inputColumns: [String] = []
+        var censoring: (key: String, values: [Double], error: AtLine)?
+        var inspectionCounts: [Int]?
+        var seen: Set<String> = []
+        let words = ["EPTILE", "ERELIABILITY", "SAMPLE", "DLOWER", "DUPPER", "SHSCALE", "SETSHSCALE",
+                     "PTILE", "TIME", "STRESSES", "INTERCEPT", "SLOPE", "DSTRESS", "TSTRESSES", "ALLOCATIONS",
+                     "INCRANGES", "NBESTPLANS", "UPTIME", "UPFAIL", "NINSPECTIONS", "ESITIMES", "EPITIMES",
+                     "ESILTIMES", "CONFIDENCE", "TWOSIDED"]
+            + Plan.Distribution.allCases.map(\.rawValue) + Plan.Relationship.allCases.map(\.rawValue)
+        func number(_ token: Token, _ error: AtLine) throws -> Double {
+            guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+            return value
+        }
+        func list(_ tokens: [Token], _ error: AtLine) throws -> [Double] {
+            guard !tokens.isEmpty, tokens.allSatisfy({ !$0.quoted }) else { throw error }
+            return try ToleranceSampleSize.expandList(tokens.map(\.value)) {
+                try number(Token(value: $0), error)
+            }
+        }
+        func vectors(_ args: [Token], _ error: AtLine) throws -> [[Double]] {
+            let refs = try expandColumns(args)
+            let columns = try refs.map { try find($0, in: sheet) }
+            guard columns.contains(where: { $0 != nil }) else { return [try list(args, error)] }
+            return try columns.map { column in
+                guard let column, column.kind == .numeric, !column.sampleNumbers.isEmpty,
+                      column.sampleNumbers.allSatisfy({ $0 != nil }) else { throw error }
+                if !inputColumns.contains(column.name) { inputColumns.append(column.name) }
+                return column.sampleNumbers.compactMap { $0 }
+            }
+        }
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ALTTESTPLAN.")
+            let alias = ["STRESS": "STRESSES", "POWER": "LOGE"][clause.verb] ?? clause.verb
+            guard !clause.tokens[0].quoted,
+                  let key = words.first(where: { $0 == alias || $0.prefix(4) == alias }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "EPTILE", "ERELIABILITY":
+                guard target == nil, args.count == 1 else { throw error }
+                let value = try number(args[0], error)
+                target = key == "EPTILE" ? .percentile(value / 100) : .reliability(time: value)
+            case "SAMPLE", "DLOWER", "DUPPER":
+                guard calculation == nil else { throw error }
+                let values = try list(args, error)
+                if key == "SAMPLE" {
+                    let sizes = values.compactMap { Int(exactly: $0) }
+                    guard sizes.count == values.count else { throw error }
+                    calculation = .standardErrors(sizes)
+                } else {
+                    calculation = .sampleSizes(precisions: values, bound: key == "DLOWER" ? .lower : .upper)
+                }
+            case "SHSCALE", "SETSHSCALE", "INTERCEPT", "SLOPE", "DSTRESS", "CONFIDENCE", "NBESTPLANS":
+                guard args.count == 1 else { throw error }
+                let value = try number(args[0], error)
+                switch key {
+                case "INTERCEPT": options.planning.intercept = value
+                case "SLOPE": options.planning.slope = value
+                case "DSTRESS": designStress = value
+                case "CONFIDENCE": options.confidence = value / 100
+                case "NBESTPLANS":
+                    guard let count = Int(exactly: value) else { throw error }
+                    bestCount = count
+                default:
+                    guard options.planning.shapeOrScale == nil else { throw error }
+                    options.planning.shapeOrScale = value
+                    options.planning.knownShapeOrScale = key == "SETSHSCALE"
+                }
+            case "INCRANGES":
+                guard args.count <= 1 else { throw error }
+                step = try args.first.map { try number($0, error) } ?? 0.05
+            case "PTILE", "TIME", "STRESSES":
+                let values = try list(args, error)
+                guard (1...2).contains(values.count) else { throw error }
+                if key == "PTILE" { percentiles = values }
+                else if key == "TIME" { times = values }
+                else { pointStresses = values }
+            case "TSTRESSES": stresses = try vectors(args, error)
+            case "ALLOCATIONS": allocations = try vectors(args, error).map { $0.map { $0 / 100 } }
+            case "UPTIME", "UPFAIL", "ESITIMES", "EPITIMES", "ESILTIMES":
+                guard censoring == nil else { throw error }
+                censoring = (key, try list(args, error), error)
+            case "NINSPECTIONS":
+                let values = try list(args, error)
+                let counts = values.compactMap { Int(exactly: $0) }
+                guard counts.count == values.count else { throw error }
+                inspectionCounts = counts
+            case "TWOSIDED":
+                guard args.isEmpty else { throw error }
+                options.twoSided = true
+            default:
+                guard args.isEmpty else { throw error }
+                if let dist = Plan.Distribution(rawValue: key), distribution == nil { distribution = dist }
+                else if let mode = Plan.Relationship(rawValue: key), relationship == nil { relationship = mode }
+                else { throw error }
+            }
+        }
+        if let distribution { options.distribution = distribution }
+        if let relationship { options.relationship = relationship }
+        guard percentiles.count == times.count, times.count == pointStresses.count,
+              let target, let calculation, let designStress, !stresses.isEmpty else {
+            throw SigmaError.invalid("Укажите нагрузку нормального режима, испытательные нагрузки, параметр и тип расчёта. Сопоставьте PTILE, TIME и STRESS.")
+        }
+        options.planning.points = zip(percentiles.indices, percentiles).map {
+            .init(probability: $1 / 100, time: times[$0], stress: pointStresses[$0])
+        }
+        guard allocations.count <= 1 || stresses.count == 1 || allocations.count == stresses.count,
+              inspectionCounts == nil || (censoring?.key.hasPrefix("E") ?? false) else {
+            throw SigmaError.invalid("Сопоставьте планы нагрузок, доли и цензурирование.")
+        }
+        let planCount = max(stresses.count, allocations.count)
+        let designs = try (0..<planCount).map { index in
+            let levels = stresses[stresses.count == 1 ? 0 : index]
+            let fractions = allocations.isEmpty ? nil : allocations[allocations.count == 1 ? 0 : index]
+            let schemes: [Plan.Censoring] = try censoring.map { inputs in
+                let count = levels.count
+                let values = inputs.values
+                if inputs.key == "UPTIME" || inputs.key == "UPFAIL" {
+                    guard values.count == count else { throw inputs.error }
+                    return values.map {
+                        inputs.key == "UPTIME" ? .rightTime([.init(value: $0, fraction: 1)])
+                            : .rightFailures([.init(value: $0 / 100, fraction: 1)])
+                    }
+                }
+                guard let inspections = inspectionCounts, inspections.count == 1 || inspections.count == count,
+                      values.count == count * (inputs.key == "ESILTIMES" ? 2 : 1) else { throw inputs.error }
+                return levels.indices.map { i in
+                    let n = inspections[inspections.count == 1 ? 0 : i]
+                    switch inputs.key {
+                    case "ESITIMES": return .equalTime(count: n, last: values[i])
+                    case "EPITIMES": return .equalFailures(count: n, total: values[i] / 100)
+                    default: return .equalLogTime(count: n, first: values[i], last: values[i + count])
+                    }
+                }
+            } ?? []
+            return Plan.Design(stresses: levels, censoring: schemes, allocations: fractions)
+        }
+        let search = (step != nil || bestCount != nil)
+            ? Plan.Search(step: step ?? 0.05, bestCount: bestCount ?? 3) : nil
+        return try Plan.run(target: target, calculation: calculation, designStress: designStress, designs: designs,
+                            search: search,
+                            options: options, inputColumns: inputColumns, cancellation: cancellation)
+    }
+
+    private static func demonstrationTestPlan(_ command: Command, sheet: Worksheet,
+                                              cancellation: () throws -> Void) throws -> DemonstrationTestPlan.Result {
+        var options = DemonstrationTestPlan.Options()
+        var distribution: DemonstrationTestPlan.Distribution?
+        var assumed: Double?, goal: (kind: String, value: Double)?, goalTime: Double?
+        var request: DemonstrationTestPlan.Request?
+        var seen: Set<String> = []
+        let words = ["SCLOCATION", "PTILE", "RELIABILITY", "TIME", "MTTF", "SAMPLE", "TTIME", "SHSCALE",
+                     "CONFIDENCE", "GPOPGRAPH", "OVMAXFAILURES", "XMINIMUM", "XMAXIMUM"]
+            + DemonstrationTestPlan.Distribution.allCases.map(\.rawValue)
+
+        func number(_ token: Token, error: AtLine) throws -> Double {
+            guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+            return value
+        }
+        func list(_ tokens: [Token], error: AtLine) throws -> [Double] {
+            guard tokens.allSatisfy({ !$0.quoted }) else { throw error }
+            return try ToleranceSampleSize.expandList(tokens.map(\.value)) {
+                try number(Token(value: $0), error: error)
+            }
+        }
+        func counts(_ values: [Double], error: AtLine) throws -> [Int] {
+            let counts = values.compactMap(Int.init(exactly:))
+            guard counts.count == values.count else { throw error }
+            return counts
+        }
+        let mainError = AtLine(number: command.main.number, detail: "Укажите целые числа допустимых отказов после DTESTPLAN.")
+        let failures = try counts(list(Array(command.main.tokens.dropFirst()), error: mainError), error: mainError)
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let arguments = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DTESTPLAN.")
+            guard !clause.tokens[0].quoted,
+                  let key = words.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "SCLOCATION", "PTILE", "RELIABILITY", "MTTF":
+                guard goal == nil, arguments.count == 1 else { throw error }
+                goal = (key, try number(arguments[0], error: error))
+            case "TIME", "SHSCALE", "CONFIDENCE", "XMINIMUM", "XMAXIMUM":
+                guard arguments.count == 1 else { throw error }
+                let value = try number(arguments[0], error: error)
+                switch key {
+                case "TIME": goalTime = value
+                case "SHSCALE": assumed = value
+                case "CONFIDENCE": options.confidence = value < 1 ? value : value / 100
+                case "XMINIMUM": options.xMinimum = value
+                default: options.xMaximum = value
+                }
+            case "SAMPLE", "TTIME":
+                guard request == nil else { throw error }
+                let values = try list(arguments, error: error)
+                request = key == "SAMPLE" ? .sampleSizes(try counts(values, error: error)) : .testingTimes(values)
+            case "GPOPGRAPH", "OVMAXFAILURES":
+                guard arguments.isEmpty else { throw error }
+                if key == "GPOPGRAPH" { options.showGraph = true }
+                else { options.overlayFailures = true }
+            default:
+                guard arguments.isEmpty, distribution == nil,
+                      let selected = DemonstrationTestPlan.Distribution(rawValue: key) else { throw error }
+                distribution = selected
+            }
+        }
+        if let distribution { options.distribution = distribution }
+        if options.distribution == .exponential {
+            guard assumed == nil else {
+                throw SigmaError.invalid("Для EXPONENTIAL параметр SHSCALE не задаётся.")
+            }
+        } else {
+            guard let assumed else { throw SigmaError.invalid("Укажите параметр распределения SHSCALE.") }
+            options.assumedParameter = assumed
+        }
+        guard let goal, let request else {
+            throw SigmaError.invalid("Укажите цель испытания и список SAMPLE или TTIME.")
+        }
+        guard options.showGraph || (!options.overlayFailures && options.xMinimum == nil && options.xMaximum == nil) else {
+            throw SigmaError.invalid("Для параметров графика укажите GPOPGRAPH.")
+        }
+        let target: DemonstrationTestPlan.Goal
+        switch goal.kind {
+        case "PTILE", "RELIABILITY":
+            guard let goalTime else { throw SigmaError.invalid("Для PTILE и RELIABILITY укажите TIME.") }
+            target = goal.kind == "PTILE" ? .percentile(probability: goal.value / 100, time: goalTime)
+                : .reliability(probability: goal.value, time: goalTime)
+        default:
+            guard goalTime == nil else { throw SigmaError.invalid("TIME задаётся с PTILE или RELIABILITY.") }
+            target = goal.kind == "MTTF" ? .meanTime(goal.value) : .parameter(goal.value)
+        }
+        return try DemonstrationTestPlan.run(goal: target, maxFailures: failures, request: request,
+                                             options: options, cancellation: cancellation)
+    }
+
+    private static func toleranceSampleSize(_ command: Command, sheet: inout Worksheet,
+                                            cancellation: () throws -> Void) throws -> (ToleranceSampleSize.Result, String?) {
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("Укажите параметры SSTI в подкомандах.")
+        }
+        var options = ToleranceSampleSize.Options()
+        var sections: Set<ToleranceSampleSize.Section> = [], used: Set<String> = []
+        var input: (kind: String, values: [Double])?
+        var writes: [(String, Token)] = []
+        let keywords = ["SAMPLE", "MERROR", "MPPERCENT", "CONFIDENCE", "PPERCENT", "MEPROB", "ITYPE",
+                        "TMETHOD", "TRESULTS", "SMERROR", "SNPMERROR", "SSAMPLE", "SNPSAMPLE"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для SSTI.")
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            switch key {
+            case "SAMPLE", "MERROR", "MPPERCENT":
+                guard input == nil, args.allSatisfy({ !$0.quoted }) else { throw error }
+                let values = try ToleranceSampleSize.expandList(args.map(\.value)) { literal in
+                    guard let value = try scalarArgument(Token(value: literal), sheet: sheet) else { throw error }
+                    return value
+                }
+                input = (key, values)
+            case "CONFIDENCE", "PPERCENT", "MEPROB", "ITYPE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                if key == "CONFIDENCE" { options.confidence = confidence(value) }
+                else if key == "PPERCENT" { options.coverage = confidence(value) }
+                else if key == "MEPROB" { options.errorProbability = value }
+                else {
+                    guard let raw = Int(exactly: value), let side = ToleranceIntervals.Side(rawValue: raw) else { throw error }
+                    options.side = side
+                }
+            case "TMETHOD", "TRESULTS":
+                guard args.isEmpty, let section = ToleranceSampleSize.Section(rawValue: key) else { throw error }
+                sections.insert(section)
+            default:
+                guard args.count == 1 else { throw error }
+                writes.append((key, args[0]))
+            }
+        }
+        guard let input else { throw SigmaError.invalid("Укажите SAMPLE, MERROR или MPPERCENT.") }
+        if !sections.isEmpty { options.sections = sections }
+        let request: ToleranceSampleSize.Request
+        if input.kind == "SAMPLE" {
+            let counts = input.values.compactMap(Int.init(exactly:))
+            guard counts.count == input.values.count else { throw SigmaError.invalid("Размеры выборки должны быть целыми.") }
+            request = .sampleSizes(counts)
+        } else {
+            request = .maximumCoverages(input.values.map { $0 / 100 + (input.kind == "MERROR" ? options.coverage : 0) })
+        }
+        let result = try ToleranceSampleSize.plan(request, options: options, cancellation: cancellation)
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty {
+            let columns = writes.map { key, _ in
+                let sizes = key == "SSAMPLE" || key == "SNPSAMPLE"
+                let normal = key == "SSAMPLE" || key == "SMERROR"
+                let values = result.rows.map { row -> Cell in
+                    let estimate = normal ? row.normal : row.nonparametric
+                    if sizes { return estimate.sampleSize.map { .number(Double($0)) } ?? .missing }
+                    return estimate.maximumCoverage.map { .number(($0 - options.coverage) * 100) } ?? .missing
+                }
+                return Column(id: "", name: key, kind: .numeric, values: values)
+            }
+            try sheet.storeAnalysisColumns(columns, replacing: ids)
+        }
+        return (result, ids.last)
+    }
+
+    private static func toleranceIntervals(_ command: Command, nonnormal: Bool, sheet: inout Worksheet,
+                                           cancellation: () throws -> Void) throws -> ([ToleranceIntervals.Result], String?) {
+        var options = ToleranceIntervals.Options()
+        options.distribution = nonnormal ? .weibull : nil
+        let main = Array(command.main.tokens.dropFirst())
+        let keys = ["CONFIDENCE", "PPERCENT", "ITYPE", "GTIPLOT", "SPTLIMITS", "SNPTLIMITS", "STFACTOR"]
+            + ToleranceIntervals.Section.allCases.filter { nonnormal || $0 != .estimates }.map(\.rawValue)
+            + (nonnormal ? ToleranceIntervals.distributions.map(\.rawValue) + ["NOPARA"] : [])
+        var used = Set<String>(), sections = Set<ToleranceIntervals.Section>()
+        var distributionSpecified = false
+        var outputs: [(String, [Token])] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(command.main.verb).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            switch key {
+            case "CONFIDENCE", "PPERCENT", "ITYPE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                if key == "CONFIDENCE" { options.confidence = value / 100 }
+                else if key == "PPERCENT" { options.coverage = value < 0.999999 ? value : value / 100 }
+                else {
+                    guard let raw = Int(exactly: value), let side = ToleranceIntervals.Side(rawValue: raw) else { throw error }
+                    options.side = side
+                }
+            case "SPTLIMITS", "SNPTLIMITS", "STFACTOR":
+                outputs.append((key, args))
+            case "GTIPLOT":
+                guard args.isEmpty else { throw error }
+            default:
+                guard args.isEmpty else { throw error }
+                if let section = ToleranceIntervals.Section(rawValue: key) {
+                    sections.insert(section)
+                } else {
+                    guard !distributionSpecified else { throw error }
+                    distributionSpecified = true
+                    options.distribution = CapabilityDistribution(rawValue: key)
+                    options.distributionFreeOnly = key == "NOPARA"
+                }
+            }
+        }
+        if !sections.isEmpty { options.sections = sections }
+        options.plot = sections.isEmpty || used.contains("GTIPLOT")
+        let summary = !nonnormal && main.count == 3 ? try main.compactMap { try scalarArgument($0, sheet: sheet) } : []
+        let results: [ToleranceIntervals.Result]
+        if summary.count == 3 {
+            let count = try seriesInteger(main[0], sheet: sheet)
+            results = [try ToleranceIntervals.fit(count: count, mean: summary[1], sigma: summary[2], options: options,
+                                                 cancellation: cancellation)]
+        } else {
+            let args = try expandColumns(main)
+            guard !args.isEmpty else { throw SigmaError.invalid("Укажите один или несколько числовых столбцов.") }
+            results = try args.map { try ToleranceIntervals.fit(column($0, in: sheet), options: options, cancellation: cancellation) }
+        }
+        var ids: [String] = [], columns: [Column] = []
+        func store(_ name: String, _ values: [Double?], _ token: Token) throws {
+            ids.append(try destination(token, in: &sheet))
+            columns.append(Column(id: "", name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing }))
+        }
+        for (key, args) in outputs {
+            if key == "STFACTOR" {
+                guard args.count == 1, !options.distributionFreeOnly else {
+                    throw SigmaError.invalid("Для STFACTOR укажите один столбец и параметрический метод.")
+                }
+                try store("Коэффициент k", results.map { $0.lowerFactor ?? $0.upperFactor }, args[0])
+            } else {
+                let intervals = key == "SPTLIMITS" ? results.compactMap(\.parametric) : results.compactMap(\.nonparametric)
+                guard intervals.count == results.count, args.count == (options.side == .both ? 2 : 1) else {
+                    throw SigmaError.invalid("Проверьте число столбцов и наличие границ для \(key).")
+                }
+                if options.side != .upper { try store("\(key) · нижняя граница", intervals.map(\.lower), args[0]) }
+                if options.side != .lower { try store("\(key) · верхняя граница", intervals.map(\.upper), args[args.count - 1]) }
+            }
+        }
+        if !columns.isEmpty { try sheet.storeAnalysisColumns(columns, replacing: ids) }
+        return (results, ids.last)
+    }
+
+    private static func definitiveScreeningDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (ResponseSurfaceDesign.Plan, Int) {
+        func integer(_ token: Token) throws -> Int? {
+            try scalarArgument(token, sheet: sheet).flatMap { Int(exactly: $0) }
+        }
+        let syntax = AtLine(number: command.main.number, detail: "Для DSDESIGN укажите от 2 до 48 факторов.")
+        guard command.main.tokens.count == 2, let count = try integer(command.main.tokens[1]),
+              (2...48).contains(count) else { throw syntax }
+        var options = ResponseSurfaceDesign.Options(kind: .definitiveScreening, factors: [])
+        var names = Array(DefinitiveScreeningDesign.factorNames.prefix(count))
+        var levels = Array(repeating: [Cell.number(-1), .number(1)], count: count).flatMap { $0 }
+        var brief = 2
+        let keys = ["BLOCKS", "BRIEF", "FNAME", "LEVELS", "RANDOMIZE", "REPLICATES"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DSDESIGN.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == clause.verb || (clause.verb.count == 4 && $0.hasPrefix(clause.verb)) })
+            else { throw error }
+            func whole() throws -> Int {
+                guard args.count == 1, let value = try integer(args[0]) else { throw error }
+                return value
+            }
+            switch key {
+            case "BLOCKS": options.blocks = try whole()
+            case "REPLICATES": options.replicates = try whole()
+            case "BRIEF":
+                brief = try whole()
+                guard (0...3).contains(brief) else { throw error }
+            case "FNAME":
+                guard args.count == count, args.allSatisfy(\.quoted) else { throw error }
+                names = args.map(\.value)
+            case "LEVELS":
+                guard args.count == 2 * count else { throw error }
+                levels = try args.map { token in
+                    if token.quoted { return .text(token.value) }
+                    guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return .number(value)
+                }
+            case "RANDOMIZE":
+                options.seed = args.isEmpty ? nil : try whole()
+                guard options.seed.map({ $0 > 0 }) ?? true else { throw error }
+                options.randomize = true
+            default: throw error
+            }
+        }
+        options.factors = names.enumerated().map { index, name in
+            .init(name, low: levels[2 * index], high: levels[2 * index + 1])
+        }
+        return (try ResponseSurfaceDesign.make(options, cancellation: cancellation), brief)
+    }
+
+    private static func responseSurfaceDesign(_ command: Command, kind: ResponseSurfaceAnalysis.Kind, sheet: Worksheet,
+                                              cancellation: () throws -> Void) throws -> (ResponseSurfaceDesign.Plan, Bool, Int) {
+        let syntax = AtLine(number: command.main.number, detail: "Укажите число непрерывных и, при необходимости, категориальных факторов.")
+        let main = Array(command.main.tokens.dropFirst())
+        func integer(_ token: Token) throws -> Int? {
+            try scalarArgument(token, sheet: sheet).flatMap { Int(exactly: $0) }
+        }
+        guard (1...2).contains(main.count), let count = try integer(main[0]), (2...10).contains(count) else { throw syntax }
+        let categories = try main.count == 2 ? integer(main[1]) : 0
+        guard let categories, categories >= 0, categories <= 15 - count else { throw syntax }
+        var options = ResponseSurfaceDesign.Options(kind: kind, factors: [])
+        var categoricalCounts = Array(repeating: 2, count: categories)
+        var names = Array(TwoLevelFactorial.letters.prefix(count + categories))
+        var levels: [Cell]?, categoricalLevels: [Cell]?
+        var brief = 2, save = false
+        var seen = Set<String>()
+        let keys = ["ALPHA", "BLOCKS", "BRIEF", "CENTER", "CLEVELS", "CNUM", "DESIGN", "EIGHTH",
+                    "HALF", "INSCRIBE", "LEVELS", "NAMES", "QUARTER", "RANDOMIZE", "RBLOCK", "REPS"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let word = clause.verb == "CLEVEL" ? "CLEVELS" : clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(command.main.verb).")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }),
+                  seen.insert(key).inserted else { throw error }
+            func argument() throws -> Token {
+                guard args.count == 1, let token = args.first else { throw error }
+                return token
+            }
+            func whole() throws -> Int {
+                guard let value = try integer(argument()) else { throw error }
+                return value
+            }
+            func inputs(expected: Int?, text: Bool) throws -> [Cell] {
+                if args.count == 1 {
+                    let source = try column(args[0], in: sheet)
+                    let values = Array(source.values.prefix(source.dataRowCount))
+                    guard (text || source.kind == .numeric), expected.map({ $0 == values.count }) ?? true else { throw error }
+                    return values
+                }
+                guard !args.isEmpty, expected.map({ $0 == args.count }) ?? true else { throw error }
+                return try args.map { token in
+                    if token.quoted && text { return .text(token.value) }
+                    guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return .number(number)
+                }
+            }
+            switch key {
+            case "HALF", "QUARTER", "EIGHTH":
+                guard args.isEmpty, options.fraction == nil, kind == .centralComposite else { throw error }
+                options.fraction = key == "HALF" ? 2 : key == "QUARTER" ? 4 : 8
+            case "CENTER":
+                let allowed = kind == .boxBehnken ? 1 : 2
+                guard (1...allowed).contains(args.count), let first = try integer(args[0]) else { throw error }
+                options.centerPoints = first
+                if args.count == 2 {
+                    guard let second = try integer(args[1]) else { throw error }
+                    options.axialCenterPoints = second
+                }
+            case "ALPHA":
+                guard kind == .centralComposite, let value = try scalarArgument(argument(), sheet: sheet) else { throw error }
+                options.alpha = value
+            case "BLOCKS": options.blocks = try whole()
+            case "REPS": options.replicates = try whole()
+            case "BRIEF":
+                brief = try whole()
+                guard (0...3).contains(brief) else { throw error }
+            case "DESIGN", "RBLOCK", "INSCRIBE":
+                guard args.isEmpty else { throw error }
+                if key == "DESIGN" { save = true }
+                if key == "RBLOCK" { options.blockOnReplicates = true }
+                if key == "INSCRIBE" { options.inscribed = true }
+            case "RANDOMIZE":
+                guard args.count <= 1 else { throw error }
+                if let token = args.first {
+                    guard let seed = try integer(token) else { throw error }
+                    options.seed = seed
+                }
+                options.randomize = true
+            case "NAMES":
+                guard save, args.count == names.count, args.allSatisfy(\.quoted) else { throw error }
+                names = args.map(\.value)
+            case "LEVELS": levels = try inputs(expected: 2 * count, text: false)
+            case "CNUM":
+                guard categories > 0, args.count == categories else { throw error }
+                categoricalCounts = try args.map { token in
+                    guard let size = try integer(token), (2...100).contains(size) else { throw error }
+                    return size
+                }
+            case "CLEVELS":
+                guard categories > 0 else { throw error }
+                categoricalLevels = try inputs(expected: nil, text: true)
+            default: throw error
+            }
+        }
+        if kind == .centralComposite, options.blocks > 1, options.centerPoints != nil, options.axialCenterPoints == nil {
+            throw AtLine(number: command.main.number, detail: "Для плана с блоками укажите в CENTER число точек в кубе и осевом блоке.")
+        }
+        guard categoricalLevels.map({ $0.count == categoricalCounts.reduce(0, +) }) ?? true else { throw syntax }
+        options.factors = (0..<count).map { index in
+            .init(names[index], low: levels?[index * 2] ?? .number(-1), high: levels?[index * 2 + 1] ?? .number(1))
+        }
+        var offset = 0
+        for (index, size) in categoricalCounts.enumerated() {
+            let cells = categoricalLevels.map { Array($0[offset..<(offset + size)]) } ?? (1...size).map { .text(String($0)) }
+            options.categorical.append(.init(names[count + index], levels: cells))
+            offset += size
+        }
+        return (try ResponseSurfaceDesign.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func fittedLine(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (AnalysisRun, GraphExport?, String?) {
+        typealias Format = GraphExport.RasterFormat
+        let syntax = AtLine(number: command.main.number, detail: "Для FITLINE укажите столбцы отклика и одного предиктора.")
+        guard command.main.tokens.count == 3 else { throw syntax }
+        let source = sheet
+        let response = try column(command.main.tokens[1], in: sheet)
+        let predictor = try column(command.main.tokens[2], in: sheet)
+        var options = FittedLine.Options()
+        var variables: [Column] = []
+        var outputs: [(String, Token)] = []
+        let outputKeys = ["FITS", "BFITS", "RESIDUALS", "BRESIDUALS", "COEFFICIENTS"]
+        let flags = ["LOGX", "LOGY", "XSCALE", "YSCALE", "CI", "PI", "GFOURPACK"]
+        let keys = flags + outputKeys + FittedLine.Diagnostic.allCases.map(\.rawValue) + Format.allCases.map(\.rawValue)
+            + ["POLY", "RTYPE", "CONFIDENCE", "GVARIABLE", "GSAVE", "RESOLUTION", "TITLE", "WTITLE"]
+        var seen = Set<String>()
+        var file: String?, format: Format?, dpi: Double?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для FITLINE.")
+            let args = Array(clause.tokens.dropFirst())
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            if flags.contains(key), !args.isEmpty { throw error }
+            if outputKeys.contains(key) {
+                guard args.count == 1 else { throw error }
+                outputs.append((key, args[0]))
+                continue
+            }
+            if let diagnostic = FittedLine.Diagnostic(rawValue: key) {
+                guard args.isEmpty else { throw error }
+                options.diagnostics.insert(diagnostic)
+                continue
+            }
+            if let raster = Format(rawValue: key) {
+                guard args.isEmpty, format == nil else { throw error }
+                format = raster
+                continue
+            }
+            switch key {
+            case "LOGX": options.logX = true
+            case "LOGY": options.logY = true
+            case "XSCALE": options.logXScale = true
+            case "YSCALE": options.logYScale = true
+            case "CI": options.showConfidence = true
+            case "PI": options.showPrediction = true
+            case "GFOURPACK": options.fourPack = true
+            case "GVARIABLE":
+                variables = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !variables.isEmpty else { throw error }
+            case "POLY", "RTYPE", "CONFIDENCE", "RESOLUTION":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                switch key {
+                case "POLY":
+                    guard let degree = Int(exactly: value).flatMap(FittedLine.Degree.init(rawValue:)) else { throw error }
+                    options.degree = degree
+                case "RTYPE":
+                    guard let residual = Int(exactly: value).flatMap(FittedLine.Residual.init(rawValue:)) else { throw error }
+                    options.residual = residual
+                case "CONFIDENCE":
+                    guard value > 0, value < 100 else { throw error }
+                    options.confidence = value / 100
+                default:
+                    guard (36...600).contains(value) else { throw error }
+                    dpi = value
+                }
+            case "TITLE", "WTITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                if key == "TITLE" { options.graphTitle = args[0].value }
+                else { options.windowTitle = args[0].value }
+            case "GSAVE":
+                if args.isEmpty { file = "Minitab" }
+                else {
+                    guard args.count == 1 else { throw error }
+                    if args[0].quoted { file = args[0].value }
+                    else if let id = try SessionCalculator.constantID(args[0]) { file = sheet.constants?[id]?.text }
+                    guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                }
+            default: throw error
+            }
+        }
+        if !options.logY, outputs.contains(where: { $0.0 == "BFITS" || $0.0 == "BRESIDUALS" }) {
+            throw SigmaError.invalid("Для BFITS или BRESIDUALS укажите LOGY.")
+        }
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            guard suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Согласуйте расширение файла GSAVE с форматом графика.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Для формата или разрешения графика укажите GSAVE.")
+        }
+        let result = try FittedLine.fit(response: response, predictor: predictor, options: options, residualVariables: variables,
+                                        cancellation: cancellation)
+        let destinations = try outputs.map { try destination($0.1, in: &sheet) }
+        guard Set(destinations).count == destinations.count else {
+            throw SigmaError.invalid("Выберите разные выходные столбцы.")
+        }
+        let columns = try outputs.map { key, _ in
+            var values = Array(repeating: Cell.missing, count: sheet.rowCount)
+            if key == "COEFFICIENTS" {
+                values.replaceSubrange(0..<result.coefficients.count, with: result.coefficients.map(Cell.number))
+            } else {
+                for observation in result.fit.observations {
+                    if observation.row.isMultiple(of: 2048) { try cancellation() }
+                    let index = observation.row - 1
+                    let value: Double
+                    switch key {
+                    case "FITS": value = observation.fitted
+                    case "RESIDUALS": value = observation.residual
+                    case "BFITS": value = try FittedLine.backTransform(observation.fitted, logarithm: true)
+                    default:
+                        let fitted = try FittedLine.backTransform(observation.fitted, logarithm: true)
+                        value = (response.values[index].number ?? 0) - fitted
+                    }
+                    guard value.isFinite else { throw Statistics.rangeError }
+                    values[index] = .number(value)
+                }
+            }
+            return Column(id: key, name: key, kind: .numeric, values: values,
+                          storedRowCount: key == "COEFFICIENTS" ? result.coefficients.count : nil)
+        }
+        if !columns.isEmpty { try sheet.storeNumericColumns(columns, replacing: destinations) }
+        let export = file.map { GraphExport(path: $0, plot: .fittedLine(result, format: format ?? .png, dpi: dpi)) }
+        var report = result.report(in: source)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return (report, export, destinations.last)
+    }
+
+    private static func bestSubsets(_ command: Command, sheet: Worksheet, defaultConstant: Bool,
+                                    cancellation: () throws -> Void) throws -> AnalysisRun {
+        let syntax = AtLine(number: command.main.number, detail: "Для BREG укажите C отклика и столбцы предикторов.")
+        let arguments = command.main.tokens.dropFirst()
+        guard let responseToken = arguments.first, arguments.count >= 2 else { throw syntax }
+        let response = try column(responseToken, in: sheet)
+        let predictors = try expandColumns(Array(arguments.dropFirst())).map { try column($0, in: sheet) }
+        var options = BestSubsetsRegression.Options()
+        options.includeConstant = defaultConstant
+        var seen = Set<String>()
+        let allowed = ["INCLUDE", "NVARS", "BEST", "CONSTANT", "NOCONSTANT", "NOWARN", "TEXPAND"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для BREG.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = allowed.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case "INCLUDE":
+                let included = try expandColumns(args).map { try column($0, in: sheet).id }
+                guard !included.isEmpty, Set(included).count == included.count else { throw error }
+                options.required = Set(included)
+            case "NVARS", "BEST":
+                guard !args.isEmpty, args.count <= (key == "BEST" ? 1 : 2) else { throw error }
+                let numbers = try args.map { token in
+                    guard let value = try scalarArgument(token, sheet: sheet), let exact = Int(exactly: value) else { throw error }
+                    return exact
+                }
+                if key == "BEST" {
+                    options.best = numbers[0]
+                } else {
+                    options.minimum = numbers[0]
+                    options.maximum = numbers.last
+                }
+            case "CONSTANT", "NOCONSTANT":
+                guard args.isEmpty, !seen.isSuperset(of: ["CONSTANT", "NOCONSTANT"]) else { throw error }
+                options.includeConstant = key == "CONSTANT"
+            case "TEXPAND", "NOWARN":
+                guard args.isEmpty else { throw error }
+                if key == "TEXPAND" { options.expanded = true }
+            default: throw error
+            }
+        }
+        var report = try BestSubsetsRegression.fit(response: response, predictors: predictors, options: options,
+                                                  cancellation: cancellation).report(in: sheet)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return report
+    }
+
+    private static func glmNesting(_ tokens: [Token], in sheet: Worksheet, error: AtLine) throws -> [RegressionNesting] {
+        var nested: [RegressionNesting] = []
+        var position = 0
+        func matches(_ symbol: String) -> Bool {
+            position < tokens.count && !tokens[position].quoted && tokens[position].value == symbol
+        }
+        while position < tokens.count {
+            let child = try column(tokens[position], in: sheet)
+            position += 1
+            guard matches("(") else { throw error }
+            position += 1
+            var parents: [String] = []
+            while position < tokens.count, !matches(")") {
+                guard !matches("(") else { throw error }
+                parents.append(try column(tokens[position], in: sheet).id)
+                position += 1
+            }
+            guard matches(")"), !parents.isEmpty else { throw error }
+            position += 1
+            nested.append(RegressionNesting(child.id, within: parents))
+        }
+        guard !nested.isEmpty else { throw error }
+        return nested
+    }
+
+    private static func mixedEffects(_ command: Command, sheet: inout Worksheet,
+                                     cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let syntax = AtLine(number: command.main.number, detail: "Для REML укажите RESPONSE, RANDOM, CATEGORICAL и TERMS.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        var response: Column?, weights: Column?
+        var continuous: [Column] = [], categorical: [Column] = [], random: [Column] = []
+        var terms: [RegressionTerm]?, nesting: [RegressionNesting] = []
+        var means: [RegressionTerm] = []
+        var confidence = 0.95, interval = PredictionIntervalKind.twoSided
+        var seen = Set<String>(), diagnostics: [String: Int] = [:]
+        var outputs: [(String, Token)] = [], matrices: [(String, Int)] = []
+        let columnOutputs = ["FITS", "RESIDUALS", "SRESIDUALS", "CFITS", "CRESIDUALS", "CSRESIDUALS",
+                             "VARCOMP", "COEFFICIENTS", "BLUP", "SMEANS"]
+        let tableOptions = ["TMETHOD", "TFACTOR", "TVARIANCE", "TFIXEDEFFECT", "TSUMMARY", "TCOEFFICIENTS", "TRANDOM", "TCOVARIANCE", "TMEANS", "NODEFAULT"]
+        let options = columnOutputs + tableOptions + ["RESPONSE", "CONTINUOUS", "CATEGORICAL", "TERMS", "NESTED", "RANDOM",
+                        "WEIGHT", "REML", "MLE", "SATTERTHWAITE", "KENWARDROGER", "CONFIDENCE", "ITYPE", "TDIAGNOSTICS", "TCONDITIONAL",
+                        "XMATRIX", "ZMATRIX", "COVARIANCE", "FIXCOV", "MEANS"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для REML.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = options.first(where: { $0 == clause.verb }) ?? options.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func one() throws -> Token {
+                guard args.count == 1 else { throw error }
+                return args[0]
+            }
+            switch key {
+            case "RESPONSE", "WEIGHT":
+                let input = try column(one(), in: sheet)
+                if key == "RESPONSE" {
+                    response = input.kind == .dateSerial ? Column(id: input.id, name: input.name, kind: .numeric, values: input.values) : input
+                } else { weights = input }
+            case "CONTINUOUS", "CATEGORICAL", "RANDOM":
+                let columns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else { throw error }
+                if key == "RANDOM" { random = columns }
+                if key == "CATEGORICAL" { categorical = columns }
+                if key == "CONTINUOUS" {
+                    guard columns.allSatisfy({ $0.kind != .text }) else { throw error }
+                    continuous = columns.map { Column(id: $0.id, name: $0.name, kind: .numeric, values: $0.values) }
+                }
+            case "TERMS": terms = try modelTerms(args, sheet: sheet, error: error)
+            case "MEANS":
+                means = try modelTerms(args, sheet: sheet, error: error)
+                guard !means.isEmpty else { throw error }
+            case "NESTED": nesting = try glmNesting(args, in: sheet, error: error)
+            case "CONFIDENCE":
+                guard let level = try scalarArgument(one(), sheet: sheet), level > 0, level < 100 else { throw error }
+                confidence = level / 100
+            case "ITYPE":
+                guard let value = try scalarArgument(one(), sheet: sheet), let id = Int(exactly: value),
+                      let type = PredictionIntervalKind(rawValue: id) else { throw error }
+                interval = type
+            case "TDIAGNOSTICS", "TCONDITIONAL":
+                guard let flag = try scalarArgument(one(), sheet: sheet), flag == 0 || flag == 1 else { throw error }
+                diagnostics[key] = Int(flag)
+            case "XMATRIX", "ZMATRIX", "COVARIANCE", "FIXCOV":
+                guard let id = try matrixNumber(one()), !matrices.contains(where: { $0.1 == id }) else { throw error }
+                matrices.append((key, id))
+            case "REML", "MLE", "SATTERTHWAITE", "KENWARDROGER":
+                guard args.isEmpty, !seen.isSuperset(of: ["REML", "MLE"]),
+                      !seen.isSuperset(of: ["SATTERTHWAITE", "KENWARDROGER"]) else { throw error }
+            default:
+                if columnOutputs.contains(key) { outputs.append((key, try one())) }
+                else if !args.isEmpty { throw error }
+            }
+        }
+        guard let response, let terms, !random.isEmpty else { throw syntax }
+        if means.isEmpty, seen.contains("SMEANS") || seen.contains("TMEANS") {
+            throw SigmaError.invalid("Укажите члены модели в MEANS перед использованием TMEANS или SMEANS.")
+        }
+        let factors = Set(categorical.map(\.id)), randomIDs = Set(random.map(\.id)), continuousIDs = Set(continuous.map(\.id))
+        guard randomIDs.isSubset(of: factors), continuousIDs.isDisjoint(with: factors),
+              !factors.union(continuousIDs).contains(response.id), Set(nesting.map(\.predictorID)).count == nesting.count,
+              nesting.allSatisfy({ factors.contains($0.predictorID) && Set($0.parentIDs).isSubset(of: factors) }),
+              terms.allSatisfy({ Set($0.predictorIDs).isSubset(of: factors.union(continuousIDs)) }) else {
+            throw AtLine(number: command.main.number, detail: "В TERMS и NESTED используйте объявленные факторы и ковариаты.")
+        }
+        let parents = Dictionary(uniqueKeysWithValues: nesting.map { ($0.predictorID, $0.parentIDs) })
+        let categoricalByID = Dictionary(uniqueKeysWithValues: categorical.map { ($0.id, $0) })
+        let effects = random.map { MixedEffectsModel.RandomIntercept($0, within: (parents[$0.id] ?? []).compactMap { categoricalByID[$0] }) }
+        let fixedNesting = nesting.filter { !randomIDs.contains($0.predictorID) }
+        var fixedTerms = terms.filter { Set($0.predictorIDs).isDisjoint(with: randomIDs) }
+        var randomTerms = terms.filter { !Set($0.predictorIDs).isDisjoint(with: randomIDs) }
+        for item in fixedNesting where !fixedTerms.contains(RegressionTerm([item.predictorID])) {
+            fixedTerms.append(RegressionTerm([item.predictorID]))
+        }
+        for column in random where parents[column.id] != nil && !randomTerms.contains(RegressionTerm([column.id])) {
+            randomTerms.append(RegressionTerm([column.id]))
+        }
+        // Preserve session scripts that listed the random intercepts only in RANDOM.
+        if randomTerms.isEmpty { randomTerms = random.map { RegressionTerm([$0.id]) } }
+        let used = Set((fixedTerms + randomTerms).flatMap(\.predictorIDs) + nesting.flatMap(\.parentIDs))
+        let fixed = (categorical + continuous).filter { used.contains($0.id) && !randomIDs.contains($0.id) }
+        let result = try MixedEffectsModel.fit(response: response, fixed: fixed, categorical: factors, random: effects,
+                                              estimation: seen.contains("MLE") ? .ml : .reml, confidence: confidence,
+                                              explicitTerms: fixedTerms, fixedNesting: fixedNesting, weights: weights,
+                                              interval: interval, fixedEffectMethod: seen.contains("SATTERTHWAITE") ? .satterthwaite : .kenwardRoger,
+                                              randomTerms: randomTerms, meanTerms: means, cancellation: cancellation)
+        let source = sheet
+        let model = result.predictionModel
+        let columns: [Column] = outputs.map { key, _ in
+            var values: [Cell]
+            switch key {
+            case "VARCOMP": values = result.variances.map { .number($0.variance) }
+            case "COEFFICIENTS": values = result.coefficients.map { .number($0.value) }
+            case "BLUP": values = model?.randomPredictions.map { .number($0.estimate) } ?? []
+            case "SMEANS": values = (result.fittedMeans ?? []).map { .number($0.value) }
+            default:
+                values = Array(repeating: .missing, count: source.rowCount)
+                for row in result.observations {
+                    let value: Double? = switch key {
+                    case "FITS": row.marginalFit
+                    case "CFITS": row.conditionalFit
+                    case "RESIDUALS": row.observed - row.marginalFit
+                    case "CRESIDUALS": row.observed - row.conditionalFit
+                    case "SRESIDUALS": row.marginalStandardized
+                    default: row.conditionalStandardized
+                    }
+                    values[row.row - 1] = value.map(Cell.number) ?? .missing
+                }
+            }
+            return Column(id: key, name: key, kind: .numeric, values: values, storedRowCount: values.count)
+        }
+        var stored: [String] = []
+        if let length = columns.map({ $0.values.count }).max() {
+            let padded = columns.map { column in
+                var result = column
+                result.values += Array(repeating: .missing, count: length - column.values.count)
+                return result
+            }
+            stored = try store(padded, in: &sheet, at: outputs.map(\.1)[...])
+        }
+        for (key, id) in matrices {
+            guard let model else { throw Statistics.rangeError }
+            let columns: [Column]
+            switch key {
+            case "COVARIANCE": columns = model.componentCovarianceColumns(names: result.variances.map(\.name))
+            case "FIXCOV": columns = try model.fixedCovarianceColumns(names: result.coefficients.map(\.name))
+            default: columns = try model.designColumns(random: key == "ZMATRIX", names: result.coefficients.map(\.name))
+            }
+            try sheet.storeMatrix(columns, id: id)
+        }
+        let names = Dictionary(uniqueKeysWithValues: fixed.map { ($0.id, $0.name) })
+        let fixedNames = fixedTerms.map { $0.predictorIDs.compactMap { names[$0] }.joined(separator: " × ") }
+        var report = result.report(in: source, response: response.name, fixed: fixedNames, shown: seen, diagnostics: diagnostics)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return ([report], stored.last)
+    }
+
+    private static func regression(_ command: Command, sheet: inout Worksheet, defaultConstant: Bool, generalLinear: Bool,
+                                   cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let name = generalLinear ? "GLM" : "REGRESS"
+        let syntax = AtLine(number: command.main.number, detail: "Для \(name) укажите RESPONSE и предикторы CONTINUOUS или CATEGORICAL.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        var response: Column?, weights: Column?
+        var continuous: [Column] = [], categorical: [Column] = []
+        var terms: [RegressionTerm]?
+        var references: [String: Cell] = [:]
+        var includeConstant = generalLinear || defaultConstant, sequentialSS = false
+        var factorCoding: RegressionFactorCoding = generalLinear ? .effects : .reference
+        var interval = PredictionIntervalKind.twoSided
+        var confidence = 0.95
+        var power: Double?
+        var outputs: [(String, Token)] = []
+        var mseDestination: Int?
+        var nesting: [RegressionNesting] = []
+        var means: [RegressionTerm] = []
+        var tests: [GLMTermTest] = []
+        var designDestination: Int?
+        var diagnostics: Int?
+        var selection = LinearRegression.Selection(method: .forward)
+        var selectionMethod: LinearRegression.Selection.Method?
+        var validation: LinearRegression.Validation?
+        var seen = Set<String>()
+        let selectionFlags = ["AICCORRECTED", "BICRITERION", "HIERARCHICAL", "NOHIERARCHICAL", "CATONLY", "ALLTERMS",
+                              "ATEND", "ALWAYS", "SINGLE", "MULTIPLE", "TMSDETAILS", "FULL", "NOFULL", "GRSQUARE"]
+        let selectionOptions = selectionFlags + LinearRegression.Selection.Method.allCases.map(\.rawValue)
+            + ["AENTER", "AREMOVE", "ENTER", "FORCE"] + (generalLinear ? [] : ["TEST", "CVTEST"])
+        let glmTables = ["NODEFAULT", "TMETHOD", "TFACTOR", "TSUMMARY", "TANOVA", "TMEANS", "TTEST",
+                         "TCOEFFICIENTS", "TEQUATION", "TEXPAND", "TSIMPLE", "TDW"]
+        let glmOptions = glmTables + ["NESTED", "MEANS", "TEST", "XMATRIX", "SMEANS", "BSMEANS", "TDIAGNOSTICS"]
+        let options = ["RESPONSE", "CONTINUOUS", "CATEGORICAL", "TERMS", "WEIGHT", "WEIGHTS", "CONFIDENCE",
+                       "ITYPE", "BINARY", "EFFECT", "REFERENCE", "CONSTANT", "NOCONSTANT", "UNSTANDARDIZED",
+                       "SSQUARES", "BOXCOX", "BOX-COX", "FITS", "BFITS", "BCRESP", "RESIDUALS", "SRESIDUALS", "TRESIDUALS",
+                       "HI", "COOK", "DFITS", "COEFFICIENTS", "SPVALUE", "SVIF", "SS", "SPRESS", "MSE"] + selectionOptions
+            + (generalLinear ? glmOptions : [])
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(name).")
+            guard clause.tokens.first?.quoted == false,
+                  let option = options.first(where: { $0 == clause.verb }) ?? options.first(where: { $0.prefix(4) == clause.verb })
+            else { throw error }
+            let key = option == "WEIGHTS" ? "WEIGHT" : (option == "BOX-COX" ? "BOXCOX" : option)
+            guard seen.insert(key).inserted || (generalLinear && key == "TEST") else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func one() throws -> Token {
+                guard args.count == 1, let input = args.first else { throw error }
+                return input
+            }
+            if let method = LinearRegression.Selection.Method(rawValue: key) {
+                guard args.isEmpty, selectionMethod == nil else { throw error }
+                selectionMethod = method
+                continue
+            }
+            if selectionFlags.contains(key), !args.isEmpty { throw error }
+            if generalLinear, glmTables.contains(key) {
+                guard args.isEmpty else { throw error }
+                continue
+            }
+            switch key {
+            case "RESPONSE": response = try column(one(), in: sheet)
+            case "CONTINUOUS": continuous = try expandColumns(args).map { try column($0, in: sheet) }
+            case "CATEGORICAL": categorical = try expandColumns(args).map { try column($0, in: sheet) }
+            case "TERMS": terms = try modelTerms(args, sheet: sheet, error: error)
+            case "NESTED": nesting = try glmNesting(args, in: sheet, error: error)
+            case "MEANS":
+                means = try modelTerms(args, sheet: sheet, error: error)
+                guard !means.isEmpty else { throw error }
+            case "TEST" where generalLinear:
+                guard let slash = args.firstIndex(where: { !$0.quoted && $0.value == "/" }),
+                      slash > 0, args.count > slash + 1 else { throw error }
+                let tested = try modelTerms(Array(args[..<slash]), sheet: sheet, error: error)
+                let denominator = Array(args.dropFirst(slash + 1))
+                let useError = denominator.count == 1 && !denominator[0].quoted && denominator[0].value.uppercased() == "ERROR"
+                let errorTerms = useError ? [] : try modelTerms(denominator, sheet: sheet, error: error)
+                guard useError || errorTerms.count == 1 else { throw error }
+                tests.append(GLMTermTest(numerators: tested, denominator: errorTerms.first))
+            case "XMATRIX":
+                guard let id = matrixNumber(try one()) else { throw error }
+                designDestination = id
+            case "TDIAGNOSTICS":
+                guard let value = try scalarArgument(one(), sheet: sheet), value == 0 || value == 1 else { throw error }
+                diagnostics = Int(value)
+            case "ENTER": selection.enter = try modelTerms(args, sheet: sheet, error: error)
+            case "FORCE": selection.force = try modelTerms(args, sheet: sheet, error: error)
+            case "TEST", "CVTEST":
+                guard validation == nil, let first = args.first, args.count <= 2 else { throw error }
+                if let value = try scalarArgument(first, sheet: sheet) {
+                    let seed: Int?
+                    if args.count == 2 {
+                        guard let base = try scalarArgument(args[1], sheet: sheet), let integer = Int(exactly: base),
+                              (0...Int(Int32.max)).contains(integer) else { throw error }
+                        seed = integer
+                    } else {
+                        seed = nil
+                    }
+                    if key == "TEST" {
+                        guard value > 0, value < 1 else { throw error }
+                        validation = .testRandom(fraction: value, seed: seed)
+                    } else {
+                        guard let count = Int(exactly: value), count > 1 else { throw error }
+                        validation = .foldsRandom(count: count, seed: seed)
+                    }
+                } else {
+                    let source = try column(first, in: sheet)
+                    if key == "TEST" {
+                        guard args.count == 2 else { throw error }
+                        let token = args[1]
+                        let value: Cell
+                        if source.kind == .text, token.quoted { value = .text(token.value) }
+                        else if let number = try scalarArgument(token, sheet: sheet), source.kind != .text { value = .number(number) }
+                        else { throw error }
+                        validation = .testColumn(source, testLevel: value)
+                    } else {
+                        guard args.count == 1 else { throw error }
+                        validation = .foldsColumn(source)
+                    }
+                }
+            case "GRSQUARE": selection.showValidationPlot = true
+            case "AENTER", "AREMOVE":
+                guard let value = try scalarArgument(one(), sheet: sheet), value > 0, value < 1 else { throw error }
+                if key == "AENTER" { selection.alphaEnter = value } else { selection.alphaRemove = value }
+            case "AICCORRECTED", "BICRITERION":
+                guard !seen.isSuperset(of: ["AICCORRECTED", "BICRITERION"]) else { throw error }
+                selection.useBIC = key == "BICRITERION"
+            case "HIERARCHICAL", "ALWAYS": selection.hierarchy = .always
+            case "ATEND": selection.hierarchy = .atEnd
+            case "NOHIERARCHICAL": selection.hierarchy = .none
+            case "CATONLY", "ALLTERMS": selection.categoricalOnly = key == "CATONLY"
+            case "MULTIPLE", "SINGLE": selection.addTogether = key == "MULTIPLE"
+            case "TMSDETAILS": break
+            case "FULL", "NOFULL":
+                guard seen.contains("TMSDETAILS"), !seen.isSuperset(of: ["FULL", "NOFULL"]) else { throw error }
+                selection.showDetails = key == "FULL"
+            case "WEIGHT": weights = try column(one(), in: sheet)
+            case "CONFIDENCE":
+                guard let value = try scalarArgument(one(), sheet: sheet), value > 0, value < 100 else { throw error }
+                confidence = value / 100
+            case "ITYPE":
+                guard let value = try scalarArgument(one(), sheet: sheet),
+                      let code = Int(exactly: value), let side = PredictionIntervalKind(rawValue: code) else { throw error }
+                interval = side
+            case "BOXCOX":
+                guard let value = try scalarArgument(one(), sheet: sheet), (-5...5).contains(value) else { throw error }
+                power = value
+            case "BINARY", "EFFECT":
+                guard args.isEmpty, !seen.isSuperset(of: ["BINARY", "EFFECT"]) else { throw error }
+                factorCoding = key == "EFFECT" ? .effects : .reference
+            case "CONSTANT", "NOCONSTANT":
+                guard args.isEmpty, !generalLinear || key == "CONSTANT",
+                      !seen.isSuperset(of: ["CONSTANT", "NOCONSTANT"]) else { throw error }
+                includeConstant = key == "CONSTANT"
+            case "SSQUARES", "UNSTANDARDIZED":
+                guard args.isEmpty else { throw error }
+                sequentialSS = key == "SSQUARES" || sequentialSS
+            case "REFERENCE":
+                guard !args.isEmpty, args.count.isMultiple(of: 2) else { throw error }
+                for index in stride(from: 0, to: args.count, by: 2) {
+                    let factor = try column(args[index], in: sheet)
+                    let token = args[index + 1]
+                    let value: Cell
+                    if factor.kind == .dateSerial, token.quoted,
+                       let date = WorksheetDates.editedSerial(token.value, display: factor.dateDisplay ?? .dateTime) { value = .number(date) }
+                    else if token.quoted { value = .text(token.value) }
+                    else if let number = try scalarArgument(token, sheet: sheet), number.isFinite { value = .number(number) }
+                    else { throw error }
+                    guard references.updateValue(value, forKey: factor.id) == nil else { throw error }
+                }
+            case "MSE":
+                guard let id = try SessionCalculator.constantID(one()) else { throw error }
+                mseDestination = id
+            default: outputs.append((key, try one()))
+            }
+        }
+        if let selectionMethod {
+            selection.method = selectionMethod
+            if selectionMethod == .validation {
+                guard validation != nil else { throw SigmaError.invalid("Для FVALIDATION укажите TEST или CVTEST.") }
+                selection.showValidationPlot = seen.contains("GRSQUARE")
+            } else if validation != nil || seen.contains("GRSQUARE") {
+                throw SigmaError.invalid("Для отбора по тестовым данным или блокам укажите FVALIDATION.")
+            }
+            if seen.contains("AENTER"), selectionMethod != .forward, selectionMethod != .stepwise { throw syntax }
+            if seen.contains("AREMOVE"), selectionMethod != .backward, selectionMethod != .stepwise { throw syntax }
+            if !seen.isDisjoint(with: ["AICCORRECTED", "BICRITERION"]), selectionMethod != .information { throw syntax }
+        } else if !seen.isDisjoint(with: selectionOptions) {
+            throw SigmaError.invalid("Для параметров отбора укажите STEPWISE, FORWARD, BACKWARD, FINFORMATION или FVALIDATION.")
+        }
+        let predictors = continuous + categorical
+        let factorIDs = Set(categorical.map(\.id))
+        let selected = Set(predictors.map(\.id))
+        guard let response, response.kind != .text, !predictors.isEmpty, selected.count == predictors.count,
+              continuous.allSatisfy({ $0.kind != .text }),
+              Set(references.keys).isSubset(of: factorIDs), references.isEmpty || factorCoding == .reference else { throw syntax }
+        if let explicit = terms, !nesting.isEmpty {
+            let nestedTerms = nesting.map { RegressionTerm([$0.predictorID]) }.filter { !explicit.contains($0) }
+            terms = explicit + nestedTerms
+        }
+        let specified = terms ?? predictors.map { RegressionTerm([$0.id]) }
+        let knownTerms = Set(specified.map { $0.predictorIDs.sorted() })
+        guard Set(means.map { $0.predictorIDs.sorted() }).count == means.count,
+              means.allSatisfy({ knownTerms.contains($0.predictorIDs.sorted()) }),
+              nesting.allSatisfy({ factorIDs.contains($0.predictorID) && Set($0.parentIDs).isSubset(of: factorIDs) }) else { throw syntax }
+        let termIDs = Set(specified.flatMap(\.predictorIDs)).union(nesting.flatMap(\.parentIDs))
+        guard termIDs.isSubset(of: selected), Set(references.keys).isSubset(of: termIDs) else { throw syntax }
+        let active = predictors.filter { termIDs.contains($0.id) }.map { column in
+            var input = column
+            if !factorIDs.contains(column.id), input.kind == .dateSerial { input.kind = .numeric }
+            return input
+        }
+        var modeledResponse = response
+        modeledResponse.kind = .numeric
+        if let power {
+            modeledResponse.values = try response.values.map { input in
+                if input == .missing { return .missing }
+                guard let value = input.number, value.isFinite, value > 0 else {
+                    throw SigmaError.invalid("Преобразование Бокса — Кокса требует положительного отклика.")
+                }
+                let transformed = power == 0 ? log(value) : pow(value, power) * (power < 0 ? -1 : 1)
+                guard transformed.isFinite else { throw Statistics.rangeError }
+                return .number(transformed)
+            }
+        }
+        if power == nil, outputs.contains(where: { ["BFITS", "BCRESP", "BSMEANS"].contains($0.0) }) {
+            throw SigmaError.invalid("Для обратного преобразования или сохранения преобразованного отклика укажите BOXCOX.")
+        }
+        if outputs.contains(where: { ["SMEANS", "BSMEANS"].contains($0.0) }), means.isEmpty {
+            throw SigmaError.invalid("Укажите члены в MEANS, чтобы сохранить скорректированные средние.")
+        }
+        var result = try LinearRegression.fit(response: modeledResponse, predictors: active, categorical: factorIDs,
+            factorCoding: factorCoding, nesting: nesting, weights: weights, confidence: confidence, explicitTerms: terms,
+            includeConstant: includeConstant, interval: interval, sequentialSS: sequentialSS, referenceLevels: references,
+            selection: selectionMethod == nil ? nil : selection, validation: validation, means: generalLinear ? means : nil,
+            cancellation: cancellation)
+        result.model.responsePower = power == 1 ? nil : power
+        let source = sheet
+        let destinations = try outputs.map { try destination($0.1, in: &sheet) }
+        guard Set(destinations).count == destinations.count else {
+            throw SigmaError.invalid("Выберите разные выходные столбцы.")
+        }
+        let columns = try outputs.map { kind, _ in
+            let values: [Cell]
+            switch kind {
+            case "COEFFICIENTS": values = result.coefficients.map { .number($0.estimate) }
+            case "SPVALUE": values = result.coefficients.dropFirst(includeConstant ? 1 : 0).map { $0.p.map(Cell.number) ?? .missing }
+            case "SVIF": values = result.coefficients.dropFirst(includeConstant ? 1 : 0).map { $0.vif.map(Cell.number) ?? .missing }
+            case "SS": values = [.number(result.s)]
+            case "SPRESS": values = [result.press.map(Cell.number) ?? .missing]
+            case "BCRESP": values = modeledResponse.values
+            case "SMEANS", "BSMEANS":
+                guard let means = result.marginalMeans else {
+                    throw SigmaError.invalid("В итоговой модели нет рассчитанных средних для сохранения.")
+                }
+                values = try means.map { mean in
+                    .number(kind == "SMEANS" ? mean.prediction.value : try result.model.originalResponse(mean.prediction.value))
+                }
+            default:
+                var rows = Array(repeating: Cell.missing, count: sheet.rowCount)
+                for row in result.observations {
+                    if row.row.isMultiple(of: 256) { try cancellation() }
+                    let standardized = row.standardizedResidual
+                    let deleted = standardized.flatMap { value -> Double? in
+                        let remaining = Double(result.errorDF) - value * value
+                        guard result.errorDF > 1, remaining > 0 else { return nil }
+                        return value * sqrt(Double(result.errorDF - 1) / remaining)
+                    }
+                    let value: Double? = switch kind {
+                    case "FITS": row.fitted
+                    case "BFITS": try? result.model.originalResponse(row.fitted)
+                    case "RESIDUALS": row.residual
+                    case "SRESIDUALS": standardized
+                    case "TRESIDUALS": deleted
+                    case "HI": row.leverage
+                    case "COOK": row.cooksDistance
+                    default: deleted.map { $0 * sqrt(row.leverage / (1 - row.leverage)) }
+                    }
+                    rows[row.row - 1] = value.flatMap { $0.isFinite ? .number($0) : nil } ?? .missing
+                }
+                values = rows
+            }
+            return Column(id: kind, name: kind, kind: .numeric, values: values)
+        }
+        if let length = columns.map({ $0.values.count }).max() {
+            let padded = columns.map { column in
+                var result = column
+                result.storedRowCount = column.values.count
+                result.values += Array(repeating: .missing, count: length - column.values.count)
+                return result
+            }
+            try sheet.storeNumericColumns(padded, replacing: destinations)
+        }
+        if let mseDestination { try sheet.storeValue(.scalar(result.s * result.s), at: "K\(mseDestination)") }
+        if let designDestination {
+            let design = try result.designColumns(in: source, cancellation: cancellation)
+            let columns = zip(result.coefficients, design).enumerated().map { index, item in
+                Column(id: "C\(index + 1)", name: item.0.term, kind: .numeric, values: item.1.map(Cell.number))
+            }
+            try sheet.storeMatrix(columns, id: designDestination)
+        }
+        var report = result.report(in: source, sequentialSS: sequentialSS, generalLinear: generalLinear)
+        if generalLinear {
+            report.generalLinearTablesOnly = seen.contains("NODEFAULT")
+            let tables = try result.glmTables(in: source, requested: seen, diagnostics: diagnostics, tests: tests, means: means)
+            report.minitabTables = tables.isEmpty ? nil : tables
+            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        }
+        return ([report], destinations.last)
+    }
+
+    private static func responseSurface(_ command: Command, sheet: inout Worksheet, screening: Bool,
+                                        cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let name = screening ? "SCREEN" : "RSREG"
+        let syntax = AtLine(number: command.main.number, detail: "Используйте \(name) с подкомандами RESPONSE и FACTOR.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let layout = ResponseSurfaceAnalysis.designColumns(for: sheet, screening: screening)
+        let plackettBurman = layout?.plackettBurmanRuns != nil
+        var options = ResponseSurfaceAnalysis.Options()
+        options.screening = screening
+        options.coded = layout?.coded ?? false
+        options.plackettBurman = plackettBurman
+        let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        let inferred = screening ? (layout?.factors.compactMap { byID[$0] } ?? []) : []
+        let categoryIDs = plackettBurman ? Set<String>() : sheet.responseSurfacePlan?.categorical ?? []
+        let center = plackettBurman ? layout?.center.flatMap { byID[$0] } : nil
+        var requestedOrder = inferred
+        var response: Column?, block: Column?, weight: Column?
+        var continuous = inferred.filter { $0.kind != .text && !categoryIDs.contains($0.id) }
+        var categorical = inferred.filter { $0.kind == .text || categoryIDs.contains($0.id) }
+        var covariates: [Column] = []
+        var levelTokens: [Token]?
+        var seen = Set<String>()
+        var effectGraphs = Set<FactorialAnalysis.Graph>()
+        var output: [(String, Token)] = []
+        var selection = RegressionSelection(method: .information)
+        var selectionMethod: RegressionSelection.Method?
+        let optionalSelectionKeys: Set<String> = ["AICCORRECTED", "BICRITERION", "AENTER", "AREMOVE", "ENTER", "FORCE",
+                                                  "HIERARCHICAL", "NOHIERARCHICAL", "CATONLY", "ALLTERMS", "ATEND",
+                                                  "ALWAYS", "SINGLE", "MULTIPLE", "TMSDETAILS", "FULL", "NOFULL"]
+        let methods = RegressionSelection.Method.allCases.filter { $0 != .validation }
+        let selectionKeys = optionalSelectionKeys.union(methods.map(\.rawValue))
+        let effectKeys = Set(FactorialAnalysis.Graph.effects.map(\.rawValue)).union(["GALLEFFECTS", "GMODEL"])
+        let commandKeys = screening ? selectionKeys.union(effectKeys) : selectionKeys
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let word = clause.verb == "BLOCKS" ? "BLOCK" : clause.verb == "WEIGHTS" ? "WEIGHT" : clause.verb
+            let matching = screening && word.count >= 4 ? commandKeys.filter { $0.hasPrefix(word) } : []
+            let key = commandKeys.contains(word) || matching.count != 1 ? word : matching.first!
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(name).")
+            guard clause.tokens.first?.quoted == false, seen.insert(key).inserted else { throw error }
+            func one() throws -> Token {
+                guard args.count == 1, let value = args.first else { throw error }
+                return value
+            }
+            if screening, let method = methods.first(where: { $0.rawValue == key }) {
+                guard args.isEmpty, selectionMethod == nil else { throw error }
+                selectionMethod = method
+                continue
+            }
+            if screening, optionalSelectionKeys.contains(key) {
+                switch key {
+                case "AENTER", "AREMOVE":
+                    guard let value = try scalarArgument(one(), sheet: sheet), value > 0, value < 1 else { throw error }
+                    if key == "AENTER" { selection.alphaEnter = value } else { selection.alphaRemove = value }
+                case "ENTER", "FORCE":
+                    let terms = try modelTerms(args, sheet: sheet, error: error)
+                    if key == "ENTER" { selection.enter = terms } else { selection.force = terms }
+                default:
+                    guard args.isEmpty else { throw error }
+                    switch key {
+                    case "BICRITERION": selection.useBIC = true
+                    case "NOHIERARCHICAL": selection.hierarchy = .none
+                    case "ATEND": selection.hierarchy = .atEnd
+                    case "CATONLY": selection.categoricalOnly = true
+                    case "MULTIPLE": selection.addTogether = true
+                    case "FULL": selection.showDetails = true
+                    default: break
+                    }
+                }
+                continue
+            }
+            if screening && effectKeys.contains(key) {
+                if let graph = FactorialAnalysis.Graph(rawValue: key) {
+                    guard args.isEmpty else { throw error }
+                    effectGraphs.insert(graph)
+                } else if key == "GMODEL" {
+                    guard args.isEmpty, !seen.contains("GALLEFFECTS") else { throw error }
+                } else {
+                    guard !seen.contains("GMODEL"), let order = try scalarArgument(one(), sheet: sheet),
+                          order == 1 || order == 2 else { throw error }
+                    options.allEffectTerms = Int(order)
+                }
+                continue
+            }
+            guard !args.isEmpty else { throw error }
+            switch key {
+            case "RESPONSE": response = try column(one(), in: sheet)
+            case "FACTOR":
+                let selected = try expandColumns(args).map { try column($0, in: sheet) }
+                requestedOrder = selected
+                if screening {
+                    continuous = selected.filter { $0.kind != .text && !categoryIDs.contains($0.id) }
+                    if !seen.contains("CFACTOR") {
+                        categorical = selected.filter { $0.kind == .text || categoryIDs.contains($0.id) }
+                    }
+                } else {
+                    continuous = selected
+                }
+            case "CFACTOR": categorical = try expandColumns(args).map { try column($0, in: sheet) }
+            case "COVARIATES" where screening: covariates = try expandColumns(args).map { try column($0, in: sheet) }
+            case "BLOCK": block = try column(one(), in: sheet)
+            case "WEIGHT": weight = try column(one(), in: sheet)
+            case "TERMS": options.terms = try modelTerms(args, sheet: sheet, error: error)
+            case "LEVELS": levelTokens = args
+            case "INUNIT":
+                guard let value = try scalarArgument(one(), sheet: sheet), value == 0 || value == 1 else { throw error }
+                options.coded = value == 0
+            case "CONFIDENCE":
+                guard let value = try scalarArgument(one(), sheet: sheet), value > 0, value < 100 else { throw error }
+                options.confidence = value / 100
+            case "ITYPE" where screening:
+                guard let value = try scalarArgument(one(), sheet: sheet), let code = Int(exactly: value),
+                      let interval = PredictionIntervalKind(rawValue: code) else { throw error }
+                options.interval = interval
+            case "FITS", "RESIDUALS", "SRESIDUALS", "HI", "COOK":
+                output.append((key, try one()))
+            case "TRESIDUALS" where plackettBurman, "DFITS" where plackettBurman, "COEFFICIENTS" where plackettBurman:
+                output.append((key, try one()))
+            default: throw error
+            }
+        }
+        guard let response, !continuous.isEmpty || (screening && !categorical.isEmpty),
+              continuous.allSatisfy({ $0.kind != .text }) else { throw syntax }
+        if let selectionMethod {
+            let exclusive: [Set<String>] = [["AICCORRECTED", "BICRITERION"], ["HIERARCHICAL", "NOHIERARCHICAL"],
+                                            ["CATONLY", "ALLTERMS"], ["ATEND", "ALWAYS"], ["SINGLE", "MULTIPLE"],
+                                            ["FULL", "NOFULL"]]
+            guard exclusive.allSatisfy({ seen.intersection($0).count <= 1 }),
+                  selectionMethod == .information || seen.isDisjoint(with: exclusive[0]),
+                  selection.alphaEnter == nil || selectionMethod == .forward || selectionMethod == .stepwise,
+                  selection.alphaRemove == nil || selectionMethod == .backward || selectionMethod == .stepwise,
+                  seen.contains("TMSDETAILS") || seen.isDisjoint(with: ["FULL", "NOFULL"]) else { throw syntax }
+            selection.method = selectionMethod
+            options.selection = selection
+        } else if !seen.isDisjoint(with: optionalSelectionKeys) { throw syntax }
+        if !effectGraphs.isEmpty { options.effectPlots = effectGraphs }
+        options.categorical = Set(categorical.map(\.id))
+        let selected = continuous + categorical
+        let selectedIDs = Set(selected.map(\.id))
+        let requestedIDs = Set(requestedOrder.map(\.id))
+        let factors = screening
+            ? requestedOrder.filter { selectedIDs.contains($0.id) } + selected.filter { !requestedIDs.contains($0.id) }
+            : selected
+        let factorLevels = plackettBurman ? factors : continuous
+        let levelIDs = Set(factorLevels.map(\.id))
+        options.levels = layout?.levels.filter { levelIDs.contains($0.key) } ?? [:]
+        if let levelTokens {
+            let error = SigmaError.invalid("В LEVELS укажите два допустимых уровня для каждого фактора.")
+            let values: [Cell]
+            if levelTokens.count == 1 {
+                let source = try column(levelTokens[0], in: sheet)
+                values = plackettBurman ? Array(source.values.prefix(source.dataRowCount))
+                    : source.sampleNumbers.compactMap { $0 }.map(Cell.number)
+            } else {
+                values = try levelTokens.map { token in
+                    if plackettBurman && token.quoted { return .text(token.value) }
+                    guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return .number(value)
+                }
+            }
+            guard values.count == 2 * factorLevels.count else { throw error }
+            for (index, factor) in factorLevels.enumerated() {
+                let pair = Array(values[(2 * index)...(2 * index + 1)])
+                guard MinitabFactorialDesignFormat.valid(pair, isText: factor.kind == .text) else { throw error }
+                options.levels[factor.id] = pair
+            }
+        }
+        let fit = try ResponseSurfaceAnalysis.fit(response: response, factors: factors, covariates: covariates, block: block, center: center,
+                                                  weights: weight, options: options, cancellation: cancellation)
+        let report = ResponseSurfaceAnalysis.report(fit, in: sheet, screening: screening)
+        let sources = Set(([response] + factors + covariates + [block, center, weight].compactMap { $0 }).map(\.id))
+        let ids = try output.map { try destination($0.1, in: &sheet) }
+        guard sources.isDisjoint(with: ids), Set(ids).count == ids.count else {
+            throw SigmaError.invalid("Выберите разные выходные столбцы вне исходных данных.")
+        }
+        let coefficientCount = output.contains { $0.0 == "COEFFICIENTS" } ? fit.coefficients.count : 0
+        let outputRows = max(sheet.rowCount, coefficientCount)
+        let columns = zip(output, ids).map { item, id in
+            if item.0 == "COEFFICIENTS" {
+                let values = fit.coefficients.map { Cell.number($0.estimate) }
+                    + Array(repeating: Cell.missing, count: outputRows - coefficientCount)
+                return Column(id: id, name: id, kind: .numeric, values: values, storedRowCount: coefficientCount)
+            }
+            var values = Array(repeating: Cell.missing, count: outputRows)
+            for row in fit.observations {
+                let value: Double?
+                switch item.0 {
+                case "FITS": value = row.fitted
+                case "RESIDUALS": value = row.residual
+                case "SRESIDUALS": value = row.standardizedResidual
+                case "HI": value = row.leverage
+                case "TRESIDUALS", "DFITS":
+                    if let standardized = row.standardizedResidual, fit.errorDF > 1, row.leverage < 1,
+                       Double(fit.errorDF) > standardized * standardized {
+                        let deleted = standardized * sqrt(Double(fit.errorDF - 1) / (Double(fit.errorDF) - standardized * standardized))
+                        value = item.0 == "DFITS" ? deleted * sqrt(row.leverage / (1 - row.leverage)) : deleted
+                    } else { value = nil }
+                default: value = row.cooksDistance
+                }
+                values[row.row - 1] = value.map(Cell.number) ?? .missing
+            }
+            return Column(id: id, name: id, kind: .numeric, values: values)
+        }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(columns, replacing: ids) }
+        return ([report], ids.last)
+    }
+
+    private static func factorialAnalysis(_ command: Command, binary: Bool, general: Bool, screening: Bool,
+                                          sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], String?) {
+        let name = screening ? "BSCREEN" : binary ? (general ? "BGFACTORIAL" : "BFFACTORIAL") : (general ? "GFACTORIAL" : "FFACTORIAL")
+        let syntax = AtLine(number: command.main.number, detail: "Укажите \(name) с подкомандами RESPONSE и FACTOR.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let binaryOutputs = Dictionary(uniqueKeysWithValues: BinaryFactorialAnalysis.Output.allCases.map { ($0.rawValue, $0.title) })
+        let linearOutputs = Dictionary(uniqueKeysWithValues: FactorialAnalysis.Output.allCases.map { ($0.rawValue, $0.title) })
+        var storage = binary ? binaryOutputs : linearOutputs
+        if general { storage.removeValue(forKey: FactorialAnalysis.Output.effects.rawValue) }
+        let links = Dictionary(uniqueKeysWithValues: BinaryLogistic.Link.allCases.map { ($0.rawValue.uppercased(), $0) })
+        var keys: Set<String> = ["RESPONSE", "FACTOR", "COVARIATES", "BLOCKS", "TERMS", "LEVELS", "MEANS", "TMEANS",
+                                 "CONFIDENCE", "ITYPE", "TOLERANCE", "GFOURPACK", "RTYPE", "GMODEL", "XMATRIX"]
+        keys.formUnion(FactorialAnalysis.Graph.allCases.map(\.rawValue))
+        keys.formUnion(storage.keys)
+        keys.formUnion(general ? ["NLEVELS"] : ["CTPT", "INUNIT"])
+        if binary {
+            keys.formUnion(["EVNAME", "WEIGHT", "SEQDEVIANCE", "PEARSON", "HGROUP", "ITERATION", "CTOLERANCE",
+                            "START", "XPWXINVERSE", "THOSMER"])
+            keys.formUnion(links.keys)
+            if general || screening { keys.formUnion(["TODDS", "INCREMENT"]) }
+            if screening {
+                keys.formUnion(["AICCORRECTED", "BICRITERION", "AENTER", "AREMOVE", "ENTER", "FORCE", "HIERARCHICAL",
+                                "ALLTERMS", "CATEGORICAL", "ALWAYS", "ATEND", "SINGLE", "MULTIPLE", "NOHIERARCHICAL", "GALLEFFECTS"])
+                keys.formUnion(RegressionSelection.Method.allCases.filter { $0 != .validation }.map(\.rawValue))
+                keys.remove("CTPT")
+            }
+        } else {
+            keys.formUnion(general ? ["WEIGHTS", "WEIGHT", "TOLER"] : ["WEIGHTS"])
+        }
+        var options = FactorialAnalysis.Options()
+        options.generalFull = general
+        var binaryOptions = BinaryFactorialAnalysis.Options()
+        let screeningLayout = screening ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true) : nil
+        if screening {
+            binaryOptions.plackettBurman = screeningLayout?.plackettBurmanRuns != nil
+            options.screeningCategories = binaryOptions.plackettBurman ? [] : sheet.responseSurfacePlan?.categorical ?? []
+            options.coded = screeningLayout?.coded ?? false
+            if binaryOptions.plackettBurman { options.curvature = false }
+        }
+        var selection = RegressionSelection(method: .information)
+        var selectionMethod: RegressionSelection.Method?
+        let selectionKeys: Set<String> = ["AICCORRECTED", "BICRITERION", "AENTER", "AREMOVE", "ENTER", "FORCE",
+                                          "HIERARCHICAL", "NOHIERARCHICAL", "ALLTERMS", "CATEGORICAL", "ALWAYS",
+                                          "ATEND", "SINGLE", "MULTIPLE"]
+        var responses: [Column] = []
+        var trials: Column?, block: Column?, center: Column?, weight: Column?, order: Column?
+        var factors: [Column] = [], covariates: [Column] = [], levels: [Cell]?
+        var levelCounts: [Int]?
+        var seen: Set<String> = [], graphs: Set<FactorialAnalysis.Graph> = []
+        var output: [(String, [Token])] = []
+        var matrixID: Int?, covarianceID: Int?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst()), verb = clause.verb
+            let choices = keys.filter { verb.count >= 4 && $0.hasPrefix(verb) }
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(verb) для \(name).")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.contains(verb) ? verb : choices.count == 1 ? choices.first : nil,
+                  seen.insert(key).inserted else { throw error }
+            func one() throws -> Token {
+                guard args.count == 1 else { throw error }
+                return args[0]
+            }
+            func scalar() throws -> Double {
+                guard let number = try scalarArgument(one(), sheet: sheet) else { throw error }
+                return number
+            }
+            func integer() throws -> Int {
+                guard let number = Int(exactly: try scalar()) else { throw error }
+                return number
+            }
+            if let graph = FactorialAnalysis.Graph(rawValue: key) {
+                guard !general || graph == .pareto || FactorialAnalysis.Graph.residuals.contains(graph) else { throw error }
+                graphs.insert(graph)
+                if graph == .orderResidual, args.count == 1 { order = try column(args[0], in: sheet) }
+                else if !args.isEmpty { throw error }
+            } else if storage[key] != nil {
+                output.append((key, general ? try expandColumns(args) : [try one()]))
+            } else if binary, let link = links[key] {
+                guard args.isEmpty, seen.intersection(links.keys).count == 1 else { throw error }
+                binaryOptions.link = link
+            } else if screening, let method = RegressionSelection.Method(rawValue: key) {
+                guard args.isEmpty, selectionMethod == nil else { throw error }
+                selectionMethod = method
+            } else {
+                switch key {
+                case "RESPONSE":
+                    let fields = try expandColumns(args)
+                    guard binary ? fields.count == 2 : general ? (1...25).contains(fields.count) : fields.count == 1 else { throw error }
+                    responses = try fields.prefix(binary ? 1 : fields.count).map { try column($0, in: sheet) }
+                    if binary { trials = try column(fields[1], in: sheet) }
+                case "FACTOR": factors = try expandColumns(args).map { try column($0, in: sheet) }
+                case "COVARIATES": covariates = try expandColumns(args).map { try column($0, in: sheet) }
+                case "BLOCKS": block = try column(one(), in: sheet)
+                case "CTPT": center = try column(one(), in: sheet)
+                case "WEIGHTS", "WEIGHT": weight = try column(one(), in: sheet)
+                case "TERMS":
+                    options.terms = try modelTerms(args, sheet: sheet, error: error)
+                case "MEANS":
+                    options.meanTerms = try modelTerms(args, sheet: sheet, error: error)
+                case "TMEANS":
+                    guard args.isEmpty else { throw error }
+                case "INUNIT":
+                    let unit = try integer()
+                    guard unit == 0 || unit == 1 else { throw error }
+                    options.coded = unit == 0
+                case "LEVELS":
+                    if args.count == 1, let source = try find(args[0], in: sheet) {
+                        levels = Array(source.values.prefix(source.dataRowCount))
+                    } else {
+                        levels = try args.map { value in
+                            if value.quoted { return .text(value.value) }
+                            guard let number = try scalarArgument(value, sheet: sheet) else { throw error }
+                            return .number(number)
+                        }
+                    }
+                case "NLEVELS":
+                    levelCounts = try args.map { token in
+                        guard let number = try scalarArgument(token, sheet: sheet), let count = Int(exactly: number),
+                              (2...100).contains(count) else { throw error }
+                        return count
+                    }
+                case "CONFIDENCE": options.confidence = try scalar() / 100
+                case "ITYPE": options.intervalType = try integer()
+                case "TOLERANCE", "TOLER": options.tolerance = try scalar()
+                case "GFOURPACK":
+                    guard args.count <= 1 else { throw error }
+                    graphs.formUnion(FactorialAnalysis.Graph.residuals)
+                    if let argument = args.first { order = try column(argument, in: sheet) }
+                case "RTYPE":
+                    guard let type = FactorialAnalysis.Residual(rawValue: try integer()) else { throw error }
+                    options.residual = type
+                case "GMODEL":
+                    guard args.isEmpty, !seen.contains("GALLEFFECTS") else { throw error }
+                case "GALLEFFECTS":
+                    let order = try integer()
+                    guard (1...2).contains(order), !seen.contains("GMODEL") else { throw error }
+                    binaryOptions.allEffectTerms = order
+                case "THOSMER", "TODDS":
+                    guard args.isEmpty else { throw error }
+                case "INCREMENT":
+                    binaryOptions.oddsIncrements = try args.map { token in
+                        guard let value = try scalarArgument(token, sheet: sheet), value.isFinite, value != 0 else { throw error }
+                        return value
+                    }
+                case "XMATRIX":
+                    guard let id = matrixNumber(try one()) else { throw error }
+                    matrixID = id
+                case "XPWXINVERSE":
+                    guard let id = matrixNumber(try one()) else { throw error }
+                    covarianceID = id
+                case "EVNAME":
+                    let event = try one()
+                    guard event.quoted else { throw error }
+                    binaryOptions.eventName = event.value
+                case "SEQDEVIANCE", "PEARSON":
+                    guard args.isEmpty else { throw error }
+                    if key == "SEQDEVIANCE" { binaryOptions.sequential = true }
+                    else { binaryOptions.pearson = true }
+                case "HGROUP": binaryOptions.hosmerGroups = try integer()
+                case "ITERATION": binaryOptions.iterations = try integer()
+                case "CTOLERANCE": binaryOptions.convergence = try scalar()
+                case "START":
+                    let source = try column(one(), in: sheet)
+                    let values = source.sampleNumbers
+                    guard source.kind == .numeric, !values.isEmpty, values.allSatisfy({ $0 != nil }) else { throw error }
+                    binaryOptions.start = values.compactMap { $0 }
+                case "AENTER": selection.alphaEnter = try scalar()
+                case "AREMOVE": selection.alphaRemove = try scalar()
+                case "ENTER": selection.enter = try modelTerms(args, sheet: sheet, error: error)
+                case "FORCE": selection.force = try modelTerms(args, sheet: sheet, error: error)
+                case "AICCORRECTED", "BICRITERION", "HIERARCHICAL", "NOHIERARCHICAL",
+                     "ALLTERMS", "CATEGORICAL", "ALWAYS", "ATEND", "SINGLE", "MULTIPLE":
+                    guard args.isEmpty else { throw error }
+                    switch key {
+                    case "BICRITERION": selection.useBIC = true
+                    case "NOHIERARCHICAL": selection.hierarchy = .none
+                    case "ATEND": selection.hierarchy = .atEnd
+                    case "CATEGORICAL": selection.categoricalOnly = true
+                    case "MULTIPLE": selection.addTogether = true
+                    default: break
+                    }
+                default: throw error
+                }
+            }
+        }
+        if screening {
+            if factors.isEmpty, let screeningLayout {
+                factors = screeningLayout.factors.compactMap { id in sheet.columns.first { $0.id == id } }
+            }
+            if binaryOptions.plackettBurman, let point = screeningLayout?.center {
+                center = sheet.columns.first { $0.id == point && $0.values.contains(.number(0)) }
+            }
+            let ids = Set(factors.map(\.id))
+            options.screeningCategories = options.screeningCategories?.intersection(ids)
+            options.levels = screeningLayout?.levels.filter { ids.contains($0.key) } ?? [:]
+            if let selectionMethod {
+                selection.method = selectionMethod
+                binaryOptions.selection = selection
+            } else if !seen.isDisjoint(with: selectionKeys) { throw syntax }
+        }
+        guard !responses.isEmpty, !factors.isEmpty, Set(responses.map(\.id)).count == responses.count,
+              output.allSatisfy({ $0.1.count == responses.count }) else { throw syntax }
+        if (seen.contains("SMEANS") || seen.contains("TMEANS")) && options.meanTerms.isEmpty {
+            throw SigmaError.invalid("Укажите члены модели в MEANS перед использованием TMEANS или SMEANS.")
+        }
+        if general && ((levels == nil) != (levelCounts == nil)) { throw syntax }
+        if let levels {
+            let counts = levelCounts ?? Array(repeating: 2, count: factors.count)
+            guard counts.count == factors.count, levels.count == counts.reduce(0, +),
+                  Set(factors.map(\.id)).count == factors.count else { throw syntax }
+            var offset = 0
+            for (factor, count) in zip(factors, counts) {
+                options.levels[factor.id] = Array(levels[offset..<(offset + count)])
+                offset += count
+            }
+            if general { options.coded = true }
+        }
+        if !graphs.isEmpty { options.graphs = graphs }
+        var matrix: [Column] = [], covariance: [Column] = []
+        var reports: [AnalysisRun] = [], requested: [(String, Token, [Cell])] = []
+        for (index, response) in responses.enumerated() {
+            if let trials {
+                binaryOptions.model = options
+                let outcome = try BinaryFactorialAnalysis.fit(response: response, trials: trials, factors: factors, covariates: covariates,
+                                                              block: block, center: center, weight: weight, order: order,
+                                                              options: binaryOptions, cancellation: cancellation)
+                reports.append(outcome.result.report(in: sheet))
+                matrix = outcome.matrix
+                covariance = covarianceID == nil ? [] : try outcome.covarianceColumns()
+                requested += output.map { ($0.0, $0.1[index], outcome.result.values(for: BinaryFactorialAnalysis.Output(rawValue: $0.0)!)) }
+            } else {
+                let outcome = try FactorialAnalysis.fit(response: response, factors: factors, covariates: covariates,
+                                                        block: block, center: center, weight: weight, order: order, options: options,
+                                                        cancellation: cancellation)
+                reports.append(outcome.result.report(in: sheet))
+                matrix = outcome.matrix
+                requested += output.map { ($0.0, $0.1[index], outcome.result.values(for: FactorialAnalysis.Output(rawValue: $0.0)!)) }
+            }
+        }
+        var destinations: [String] = []
+        if !requested.isEmpty {
+            destinations = try requested.map { try destination($0.1, in: &sheet) }
+            let sourceIDs = Set((responses + factors + covariates + [trials, block, center, weight, order].compactMap { $0 }).map(\.id))
+            guard Set(destinations).count == destinations.count, sourceIDs.isDisjoint(with: destinations) else {
+                throw SigmaError.invalid("Выберите отдельные выходные столбцы для факторного анализа.")
+            }
+            let rows = requested.map { $0.2.count }.max() ?? 0
+            let values = requested.map { key, _, cells in
+                Column(id: key, name: storage[key]!, kind: .numeric,
+                       values: cells + Array(repeating: .missing, count: rows - cells.count), storedRowCount: cells.count)
+            }
+            try sheet.storeAnalysisColumns(values, replacing: destinations)
+        }
+        if let matrixID { try sheet.storeMatrix(matrix, id: matrixID) }
+        if let covarianceID {
+            guard covarianceID != matrixID else { throw syntax }
+            try sheet.storeMatrix(covariance, id: covarianceID)
+        }
+        return (reports, destinations.last)
+    }
+
+    private static func generalFactorialDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (GeneralFactorialDesign.Plan, Bool, Int) {
+        let invalid = SigmaError.invalid("Укажите для FDESIGN от 2 до 15 факторов с числом уровней от 2 до 100.")
+        func integer(_ token: Token) throws -> Int? {
+            try scalarArgument(token, sheet: sheet).flatMap { Int(exactly: $0) }
+        }
+        let counts = try command.main.tokens.dropFirst().map { token in
+            guard let value = try integer(token), (2...100).contains(value) else { throw invalid }
+            return value
+        }
+        guard (2...15).contains(counts.count) else { throw invalid }
+        let keys = ["REPS", "REPLICATES", "REPLICATE", "RBLOCK", "BLOCK", "LEVELS", "RANDOMIZE", "RANDOM",
+                    "DESIGN", "NAMES", "BRIEF"]
+        var replicates = 1, brief = 2
+        var blocked = false, randomize = false, save = false
+        var names: [String]?, levels: [Cell]?, seed: Int?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let tokens = Array(clause.tokens.dropFirst()), word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для FDESIGN.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }) else { throw error }
+            switch key {
+            case "REPS", "REPLICATES", "REPLICATE":
+                guard tokens.count == 1, let count = try integer(tokens[0]), (1...50).contains(count) else { throw error }
+                replicates = count
+            case "BRIEF":
+                guard tokens.count == 1, let count = try integer(tokens[0]), (0...3).contains(count) else { throw error }
+                brief = count
+            case "RBLOCK", "BLOCK":
+                guard tokens.isEmpty || (key == "BLOCK" && tokens.count == 1 && (tokens[0].quoted || columnNumber(tokens[0].value) != nil)) else { throw error }
+                blocked = true
+            case "RANDOMIZE", "RANDOM":
+                guard tokens.count <= 1 else { throw error }
+                seed = nil
+                if let token = tokens.first {
+                    guard let value = try integer(token) else { throw error }
+                    seed = value
+                }
+                randomize = true
+            case "DESIGN":
+                guard tokens.isEmpty else { throw error }
+                save = true
+            case "NAMES":
+                guard save, tokens.count == counts.count, tokens.allSatisfy(\.quoted) else { throw error }
+                names = tokens.map(\.value)
+            case "LEVELS":
+                if tokens.count == 1, let source = try find(tokens[0], in: sheet), source.kind == .numeric {
+                    levels = Array(source.values.prefix(source.dataRowCount))
+                } else {
+                    levels = try tokens.map { token in
+                        if token.quoted { return .text(token.value) }
+                        guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return .number(number)
+                    }
+                }
+                guard levels?.count == counts.reduce(0, +) else { throw error }
+            default: throw error
+            }
+        }
+        let factorNames = names ?? Array(TwoLevelFactorial.letters.prefix(counts.count))
+        var offset = 0
+        let factors = counts.enumerated().map { index, count in
+            let observed = levels.map { Array($0[offset..<(offset + count)]) } ?? (1...count).map { .number(Double($0)) }
+            offset += count
+            return GeneralFactorialDesign.Factor(factorNames[index], levels: observed)
+        }
+        var options = GeneralFactorialDesign.Options(factors: factors)
+        options.replicates = replicates
+        options.blockOnReplicates = blocked
+        options.randomize = randomize
+        options.seed = seed
+        return (try GeneralFactorialDesign.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func twoLevelFactorial(_ command: Command, sheet: Worksheet, plackettBurman: Bool,
+                                          cancellation: () throws -> Void)
+        throws -> (TwoLevelFactorial.Plan, Bool, Int) {
+        let args = Array(command.main.tokens.dropFirst())
+        func integer(_ argument: Token) throws -> Int? {
+            try scalarArgument(argument, sheet: sheet).flatMap { Int(exactly: $0) }
+        }
+        let verb = plackettBurman ? "PBDESIGN" : "FFDESIGN"
+        let maxFactors = plackettBurman ? 47 : 15
+        guard (1...2).contains(args.count), let count = try integer(args[0]), (2...maxFactors).contains(count) else {
+            throw SigmaError.invalid("Укажите для \(verb) число факторов от 2 до \(maxFactors) и число опытов из каталога.")
+        }
+        let runs = try args.count == 2 ? integer(args[1]) : nil
+        guard args.count == 1 || runs != nil else { throw SigmaError.invalid("Укажите целое число опытов.") }
+        let common = ["REPS", "LEVELS", "RANDOMIZE", "DESIGN", "NAMES", "BRIEF"]
+        let keys = common + (plackettBurman ? ["CENTER", "RBLOCK"] : ["BLOCKS", "CPBLOCK", "FOLD", "FRACTION", "ALIAS", "ADD"])
+        var options = TwoLevelFactorial.Options(factors: [], runs: runs)
+        var names: [String]?, levels: [Cell]?
+        options.plackettBurman = plackettBurman
+        var save = false, brief = 2, blockReplicates = false
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let tokens = Array(clause.tokens.dropFirst()), word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для \(verb).")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }) else { throw error }
+            func whole() throws -> Int {
+                guard tokens.count == 1, let value = try integer(tokens[0]) else { throw error }
+                return value
+            }
+            switch key {
+            case "REPS": options.replicates = try whole()
+            case "CPBLOCK", "CENTER":
+                options.centerPoints = try whole()
+                if plackettBurman, !(0...50).contains(options.centerPoints) { throw error }
+            case "RBLOCK":
+                guard tokens.isEmpty else { throw error }
+                blockReplicates = true
+            case "FRACTION": options.fraction = try whole()
+            case "ALIAS": options.aliasOrder = try whole()
+            case "BRIEF":
+                brief = try whole()
+                guard (0...(plackettBurman ? 3 : 4)).contains(brief) else { throw error }
+            case "BLOCKS":
+                guard !tokens.isEmpty, tokens.allSatisfy({ !$0.quoted }) else { throw error }
+                if tokens.count == 1, let number = try integer(tokens[0]) {
+                    options.blockCount = number
+                    options.blockGenerators = []
+                } else {
+                    options.blockCount = 1
+                    options.blockGenerators = tokens.map { $0.value.uppercased() }
+                }
+            case "FOLD":
+                guard tokens.allSatisfy({ !$0.quoted }) else { throw error }
+                options.fold = tokens.map { $0.value.uppercased() }
+            case "RANDOMIZE":
+                guard tokens.count <= 1 else { throw error }
+                options.randomize = true
+                options.seed = nil
+                if let token = tokens.first {
+                    if plackettBurman {
+                        guard let seed = try integer(token) else { throw error }
+                        options.seed = seed == 0 ? nil : UInt64(seed.magnitude)
+                    } else {
+                        guard let value = try scalarArgument(token, sheet: sheet), let seed = UInt64(exactly: value),
+                              seed > 0 else { throw error }
+                        options.seed = seed
+                    }
+                }
+            case "DESIGN":
+                guard tokens.isEmpty else { throw error }
+                save = true
+            case "NAMES":
+                guard save, !tokens.isEmpty, tokens.allSatisfy(\.quoted) else { throw error }
+                names = tokens.map(\.value)
+            case "LEVELS":
+                if tokens.count == 1, let source = try find(tokens[0], in: sheet), source.kind == .numeric {
+                    levels = Array(source.values.prefix(source.dataRowCount))
+                } else {
+                    levels = try tokens.map { token in
+                        if token.quoted { return .text(token.value) }
+                        guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return .number(number)
+                    }
+                }
+            case "ADD":
+                guard !tokens.isEmpty, tokens.allSatisfy({ !$0.quoted }) else { throw error }
+                do { options.extraGenerators = try TwoLevelFactorial.additionalGenerators(tokens.map(\.value).joined(separator: " "), baseFactors: count) }
+                catch { throw AtLine(number: clause.number, detail: error.localizedDescription) }
+            default: throw error
+            }
+        }
+        if blockReplicates { options.blockCount = options.replicates }
+        let n = count + options.extraGenerators.count
+        let letters = plackettBurman ? DefinitiveScreeningDesign.factorNames : TwoLevelFactorial.letters
+        let factorNames = names ?? Array(letters.prefix(n))
+        let factorLevels = levels ?? Array(repeating: [Cell.number(-1), .number(1)], count: n).flatMap { $0 }
+        guard factorNames.count == n, factorLevels.count == 2 * n else {
+            throw SigmaError.invalid("Укажите имя и два уровня для каждого фактора, включая добавленные.")
+        }
+        options.factors = factorNames.enumerated().map {
+            TwoLevelFactorial.Factor($1, low: factorLevels[2 * $0], high: factorLevels[2 * $0 + 1])
+        }
+        return (try TwoLevelFactorial.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func gageWorksheet(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (GageWorksheet.Plan, String?, Bool) {
+        let dimensions = command.main.tokens.dropFirst()
+        guard dimensions.count == 3 else {
+            throw SigmaError.invalid("Укажите для GAWORKSHEET число деталей, операторов и повторений.")
+        }
+        let counts = try dimensions.map { try seriesInteger($0, sheet: sheet) }
+        var options = GageWorksheet.Options()
+        options.partCount = counts[0]
+        options.operatorCount = counts[1]
+        options.replicateCount = counts[2]
+        options.order = .standard
+        let keys = ["PARTS", "OPERATORS", "NSTANDARD", "TSTANDARD", "REFERENCE", "RANDOMIZE",
+                    "WRANDOMIZE", "RSOPERATOR", "SORDER", "RORDER", "XMATRIX", "RTABLE"]
+        var seen = Set<String>()
+        var writes: [(GageWorksheet.Field, Token)] = []
+        var prior: String?
+        func cell(_ token: Token, in sheet: Worksheet) throws -> Cell? {
+            if token.quoted { return .text(token.value) }
+            if let key = try SessionCalculator.constantID(token), let value = sheet.constants?[key] { return value.cell }
+            return (try scalarArgument(token, sheet: sheet)).map(Cell.number)
+        }
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let failure = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для GAWORKSHEET.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw failure }
+            switch key {
+            case "PARTS", "OPERATORS", "NSTANDARD", "TSTANDARD":
+                let input: [Cell]
+                if key != "OPERATORS", args.count == 1, let source = try find(args[0], in: sheet) {
+                    input = try GageWorksheet.sourceValues(source)
+                    if key == "NSTANDARD" || key == "TSTANDARD" { options.standardLevels = source.levelOrder }
+                } else {
+                    input = try args.map { token in
+                        guard let value = try cell(token, in: sheet), value != .missing else { throw failure }
+                        return value
+                    }
+                }
+                guard !input.isEmpty else { throw failure }
+                switch key {
+                case "PARTS": options.partNames = input.map(GageWorksheet.identifier)
+                case "OPERATORS": options.operatorNames = input.map(GageWorksheet.identifier)
+                default:
+                    guard options.standards == nil, input.allSatisfy({ ($0.number != nil) == (key == "NSTANDARD") }) else { throw failure }
+                    options.study = .attribute
+                    options.standards = input
+                }
+            case "REFERENCE":
+                guard prior == "NSTANDARD" || prior == "TSTANDARD", args.count == 1,
+                      let reference = try cell(args[0], in: sheet), reference != .missing,
+                      (reference.number != nil) == (prior == "NSTANDARD") else { throw failure }
+                options.reference = reference
+            case "RANDOMIZE", "WRANDOMIZE":
+                guard options.order == .standard, args.count <= 1 else { throw failure }
+                options.order = key == "RANDOMIZE" ? .all : .within
+                if let seed = args.first {
+                    guard let value = try scalarArgument(seed, sheet: sheet) else { throw failure }
+                    options.base = value == 0 ? nil : abs(value)
+                }
+            case "RSOPERATOR":
+                guard prior == "WRANDOMIZE", args.isEmpty else { throw failure }
+                options.order = .withinRandomOperators
+            case "SORDER", "RORDER":
+                guard args.count == 1 else { throw failure }
+                writes.append((key == "SORDER" ? .standardOrder : .run, args[0]))
+            case "XMATRIX":
+                guard (2...3).contains(args.count) else { throw failure }
+                writes += Array(zip([.part, .appraiser, .reference], args))
+            default:
+                guard args.isEmpty else { throw failure }
+            }
+            prior = key
+        }
+        guard !writes.contains(where: { $0.0 == .reference }) || options.standards != nil else {
+            throw SigmaError.invalid("Для третьего столбца XMATRIX задайте NSTANDARD или TSTANDARD.")
+        }
+        let plan = try GageWorksheet.make(options, cancellation: cancellation)
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty {
+            let columns = zip(writes, ids).map { plan.column($0.0.0, id: $0.1) }
+            try sheet.storeAnalysisColumns(columns, replacing: ids)
+        }
+        return (plan, ids.last, seen.contains("RTABLE"))
+    }
+
+    private static func expandedGageStudy(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (ExpandedGage.Result, String?) {
+        let main = command.main.tokens
+        guard main.count >= 4, !main[2].quoted, main[2].value == "=" else {
+            throw SigmaError.invalid("Задайте формулу MGAGE, например MGAGE C4 = C1 | C2 | C3.")
+        }
+        let response = try column(main[1], in: sheet)
+        var parts: String?, operators: String?, fixed = Set<String>(), partTerms: [Token] = []
+        var options = ExpandedGage.Options()
+        var uncertainty = GageVDA5.Options()
+        var marked = Set<String>()
+        var requested = Set<ExpandedGage.Section>()
+        var writes: [(ExpandedGage.Statistic, Token)] = []
+        let numeric = ["STUDYVAR", "SIGMA", "TOLER", "LSL", "USL", "PVALUE"]
+        let notes = ["GAGE", "DATE", "USER", "MISC", "TITLE"]
+        let vda = ["RESOLUTION", "CALIBRATION", "LINEARITY", "REST", "REPEATABILITY", "BIAS"]
+        let storage: [String: [ExpandedGage.Statistic]] = [
+            "SVARCOMP": [.variance, .contribution], "SSTDDEV": [.sd], "SSTUDYVAR": [.study, .percentStudy],
+            "SPROCESS": [.percentProcess], "STOLERANCE": [.percentTolerance]
+        ]
+        let factorKeys = ["PARTS", "OPERATORS", "FIXED", "GXBARR", "GFMAIN", "GFINT"]
+        let switches = ["VHIST", "VSTUDY", "NOPCONTRIBUTION", "NOPSTUDYVAR", "VDA5", "SEPARATE"]
+        let keys = factorKeys + numeric + notes + vda + Array(storage.keys) + switches + ["VARPART"]
+            + ExpandedGage.Section.allCases.map(\.rawValue)
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для MGAGE.")
+            guard !line.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == line.verb }) ?? keys.first(where: { $0.prefix(4) == line.verb }),
+                  marked.insert(key).inserted else { throw invalid }
+            if factorKeys.contains(key) {
+                guard !args.isEmpty else { throw invalid }
+                let ids = try args.map { try column($0, in: sheet).id }
+                guard Set(ids).count == ids.count else { throw invalid }
+                switch key {
+                case "PARTS":
+                    guard ids.count == 1 else { throw invalid }
+                    parts = ids[0]
+                case "OPERATORS":
+                    guard ids.count == 1 else { throw invalid }
+                    operators = ids[0]
+                case "FIXED": fixed = Set(ids)
+                case "GXBARR":
+                    guard ids.count <= 2 else { throw invalid }
+                    options.chartFactors = ids
+                case "GFMAIN": options.mainEffects = ids
+                default:
+                    guard ids.count >= 2 else { throw invalid }
+                    options.interactions = ids
+                }
+            } else if key == "VARPART" {
+                guard !args.isEmpty else { throw invalid }
+                partTerms = args
+            } else if let statistics = storage[key] {
+                guard args.count == statistics.count else { throw invalid }
+                writes += Array(zip(statistics, args))
+            } else if numeric.contains(key) {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw invalid }
+                switch key {
+                case "STUDYVAR": options.gage.multiplier = value
+                case "SIGMA": options.gage.historicalSigma = value
+                case "TOLER": options.gage.tolerance = value
+                case "LSL": options.gage.lowerSpec = value
+                case "USL": options.gage.upperSpec = value
+                default: options.gage.alpha = value > 0.999999 ? value / 100 : value
+                }
+            } else if notes.contains(key) {
+                guard args.count == 1 else { throw invalid }
+                let text: String?
+                if args[0].quoted { text = args[0].value }
+                else if key == "DATE", let id = try SessionCalculator.constantID(args[0]) { text = sheet.constants?[id]?.text }
+                else { text = nil }
+                guard let text else { throw invalid }
+                if key == "TITLE" { options.gage.graphTitle = text }
+                else { options.gage.notes[key] = text }
+            } else if vda.contains(key) {
+                guard marked.contains("VDA5") else { throw invalid }
+                if key == "REST" { uncertainty.otherFactors = try gageFactors(args, sheet: sheet, error: invalid) }
+                else {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw invalid }
+                    switch key {
+                    case "RESOLUTION": uncertainty.resolution = value
+                    case "CALIBRATION": uncertainty.calibration = value
+                    case "LINEARITY": uncertainty.linearity = value
+                    case "REPEATABILITY": uncertainty.referenceRepeatability = value
+                    default: uncertainty.bias = value
+                    }
+                }
+            } else {
+                guard args.isEmpty else { throw invalid }
+                switch key {
+                case "VSTUDY": options.gage.useStudyVariation = true
+                case "VHIST": options.gage.useStudyVariation = false
+                case "NOPCONTRIBUTION": options.gage.showContribution = false
+                case "NOPSTUDYVAR": options.gage.showStudyPercent = false
+                case "SEPARATE": options.gage.separateCharts = true
+                default:
+                    if let section = ExpandedGage.Section(rawValue: key) { requested.insert(section) }
+                }
+            }
+        }
+        guard let parts, !marked.contains("VSTUDY") || !marked.contains("VHIST") else {
+            throw SigmaError.invalid("Укажите PARTS и не сочетайте VSTUDY с VHIST.")
+        }
+        if marked.contains("VDA5") { options.gage.vda5 = uncertainty }
+        if !requested.isEmpty {
+            let graph = options.sections.intersection([.variation])
+            options.sections = requested.union(graph)
+        }
+        let (factors, model) = try ExpandedGage.worksheetModel(Array(main.dropFirst(3)), in: sheet, fixed: fixed,
+                                                             partVariation: partTerms)
+        let result = try ExpandedGage.fit(response: response, factors: factors, partID: parts, operatorID: operators,
+                                          model: model, options: options, cancellation: cancellation)
+        let targets = writes.filter { statistic, _ in
+            if statistic == .percentProcess { return options.gage.historicalSigma != nil }
+            if statistic == .percentTolerance {
+                return options.gage.tolerance != nil || options.gage.lowerSpec != nil || options.gage.upperSpec != nil
+            }
+            return true
+        }
+        let ids = try targets.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeNumericColumns(targets.map { result.storageColumn($0.0) }, replacing: ids) }
+        return (result, ids.last)
+    }
+
+    private static func empStudy(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (EMP.Result, String?) {
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("Для WHEELER задайте PARTS и RESPONSE подкомандами.")
+        }
+        let columnKeys = ["PARTS", "OPERATORS", "RESPONSE"]
+        let numericKeys = ["LSL", "USL", "SIGMA", "ALPHA", "INCREMENT"]
+        let outputKeys = EMP.Storage.allCases.map(\.rawValue)
+        let keys = columnKeys + numericKeys + outputKeys + ["ANOVA", "XBAR", "NODEFAULT"] + EMP.Section.allCases.map(\.rawValue)
+        var options = EMP.Options()
+        var columns: [String: Column] = [:]
+        var requested = Set<EMP.Section>()
+        var used = Set<String>()
+        var outputs: [(EMP.Storage, Token)] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для WHEELER.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if columnKeys.contains(key) {
+                guard args.count == 1, let token = args.first else { throw error }
+                columns[key] = try column(token, in: sheet)
+            } else if numericKeys.contains(key) {
+                guard args.count == 1, let token = args.first, let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                switch key {
+                case "LSL": options.lowerSpec = value
+                case "USL": options.upperSpec = value
+                case "SIGMA": options.historicalSigma = value
+                case "ALPHA": options.decisionAlpha = value
+                default: options.increment = value
+                }
+            } else if let statistic = EMP.Storage(rawValue: key) {
+                guard args.count == 1, let token = args.first else { throw error }
+                outputs.append((statistic, token))
+            } else {
+                guard args.isEmpty else { throw error }
+                if let section = EMP.Section(rawValue: key) { requested.insert(section) }
+            }
+        }
+        guard let parts = columns["PARTS"], let measurements = columns["RESPONSE"],
+              !used.contains("ANOVA") || !used.contains("XBAR") else {
+            throw SigmaError.invalid("Укажите PARTS и RESPONSE и выберите один метод WHEELER.")
+        }
+        if used.contains("XBAR") { options.method = .ranges }
+        options.sections = used.contains("NODEFAULT") ? requested : EMP.Options.defaultSections.union(requested)
+        let result = try EMP.fit(parts: parts, operators: columns["OPERATORS"], measurements: measurements,
+                                 options: options, cancellation: cancellation)
+        let values = outputs.map { result.storageColumn($0.0) }
+        let ids = try outputs.map { try destination($0.1, in: &sheet) }
+        if !values.isEmpty { try sheet.storeNumericColumns(values, replacing: ids) }
+        return (result, ids.last)
+    }
+
+    private static func gageStudy(_ command: Command, verb: Verb, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (GageRR.Result, String?) {
+        let nested = verb == .nestedGageRR
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("Для \(verb.rawValue) задайте PARTS и RESPONSE подкомандами.")
+        }
+        let columnKeys = ["PARTS", "OPERS", "RESPONSE"]
+        let settings = ["STUDYVAR", "SIGMA", "TOLER", "LSL", "USL"] + (nested ? [] : ["PVALUE"])
+        let display = ["VHIST", "VSTUDY", "SEPARATE", "NOPCONTRIBUTION", "NOPSTUDYVAR", "RISK", "VDA5"]
+            + (nested ? [] : ["XBAR", "ANOVA"])
+        let uncertainty = ["RESOLUTION", "CALIBRATION", "LINEARITY", "REST", "REPEATABILITY", "BIAS"]
+        let notes = ["GAGE", "DATE", "USER", "GTOL", "MISC", "TITLE"]
+        let storage = ["SVARCOMP", "SSTDEV", "SSTUDYVAR", "STOLERANCE", "SPROCESS", "SDISTINCT"]
+        let keys = columnKeys + settings + display + uncertainty + notes + storage
+        var columns: [String: Column] = [:]
+        var options = GageRR.Options()
+        var vda5 = GageVDA5.Options()
+        if nested { options.design = .nested }
+        var destinations: [(key: String, args: [Token])] = []
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if columnKeys.contains(key) {
+                guard args.count == 1 else { throw error }
+                columns[key] = try column(args[0], in: sheet)
+            } else if settings.contains(key) {
+                guard args.count == 1, let values = try? capabilityValues(args, sheet: sheet, missing: false),
+                      values.count == 1, let value = values[0] else { throw error }
+                switch key {
+                case "STUDYVAR": options.multiplier = value
+                case "SIGMA": options.historicalSigma = value
+                case "TOLER": options.tolerance = value
+                case "LSL": options.lowerSpec = value
+                case "USL": options.upperSpec = value
+                default: options.alpha = value
+                }
+            } else if uncertainty.contains(key) {
+                guard used.contains("VDA5") else { throw error }
+                if key == "REST" {
+                    vda5.otherFactors = try gageFactors(args, sheet: sheet, error: error)
+                } else {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                    switch key {
+                    case "RESOLUTION": vda5.resolution = value
+                    case "CALIBRATION": vda5.calibration = value
+                    case "LINEARITY": vda5.linearity = value
+                    case "REPEATABILITY": vda5.referenceRepeatability = value
+                    default: vda5.bias = value
+                    }
+                }
+            } else if notes.contains(key) {
+                guard args.count == 1 else { throw error }
+                let text: String?
+                if args[0].quoted { text = args[0].value }
+                else if key == "DATE", let id = try SessionCalculator.constantID(args[0]) {
+                    text = sheet.constants?[id]?.text
+                }
+                else { text = nil }
+                guard let text else { throw error }
+                if key == "TITLE" { options.graphTitle = text }
+                else { options.notes[key] = text }
+            } else if storage.contains(key) {
+                guard args.count == (["SVARCOMP", "SSTUDYVAR"].contains(key) ? 2 : 1) else { throw error }
+                destinations.append((key, args))
+            } else {
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard let parts = columns["PARTS"], let measurements = columns["RESPONSE"],
+              !nested || columns["OPERS"] != nil,
+              !used.isSuperset(of: ["ANOVA", "XBAR"]), !used.isSuperset(of: ["VHIST", "VSTUDY"]) else {
+            let required = nested ? "PARTS, OPERS и RESPONSE" : "PARTS и RESPONSE"
+            throw SigmaError.invalid("Укажите \(required) и проверьте параметры расчёта.")
+        }
+        options.method = used.contains("XBAR") ? .ranges : .anova
+        if used.contains("VDA5") { options.vda5 = vda5 }
+        if used.contains("RISK") {
+            guard options.method == .anova, options.lowerSpec != nil || options.upperSpec != nil else {
+                throw SigmaError.invalid("Для RISK выберите ANOVA и задайте хотя бы один предел спецификации.")
+            }
+            options.measureRisk = true
+        }
+        options.useStudyVariation = used.contains("VSTUDY")
+        options.separateCharts = used.contains("SEPARATE")
+        options.showContribution = !used.contains("NOPCONTRIBUTION")
+        options.showStudyPercent = !used.contains("NOPSTUDYVAR")
+        let result = try GageRR.fit(parts: parts, operators: columns["OPERS"], measurements: measurements,
+                                    options: options, cancellation: cancellation)
+        func output(_ name: String, _ values: [Double?]) -> Column {
+            let cells = values.map { $0.map(Cell.number) ?? .missing }
+            return Column(id: "", name: name, kind: .numeric,
+                          values: cells + Array(repeating: .missing, count: result.components.count - cells.count),
+                          storedRowCount: values.count)
+        }
+        let components = result.components
+        let writes = destinations.flatMap { key, _ -> [Column] in
+            switch key {
+            case "SVARCOMP":
+                return [output("VarComp", components.map(\.variance)), output("%Contribution", components.map(\.contribution))]
+            case "SSTUDYVAR":
+                return [output("Study Var", components.map(\.studyVariation)), output("%Study Var", components.map(\.studyPercent))]
+            case "SSTDEV": return [output("SD", components.map(\.sigma))]
+            case "STOLERANCE": return [output("%Tolerance", components.map(\.tolerancePercent))]
+            case "SPROCESS": return [output("%Process", components.map(\.processPercent))]
+            default: return [output("NDC", [result.distinctCategories.map(Double.init)])]
+            }
+        }
+        let tokens = destinations.flatMap(\.args)
+        let ids = try tokens.map { try destination($0, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(writes, replacing: ids) }
+        return (result, ids.last)
+    }
+
+    private static func automatedCapability(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (AutomatedCapability.Result, GraphExport?, String?) {
+        typealias Method = AutomatedCapability.Method
+        typealias Output = AutomatedCapability.Output
+        typealias Format = GraphExport.RasterFormat
+        let main = Array(command.main.tokens.dropFirst())
+        guard main.count <= 2 else { throw SigmaError.invalid("Укажите столбец измерений и, при необходимости, подгруппы.") }
+        var tokens = Array(main.prefix(1))
+        var grouping = NormalCapability.Grouping.size(1)
+        if main.count == 2 {
+            if let raw = try scalarArgument(main[1], sheet: sheet) {
+                guard let size = Int(exactly: raw), size > 0 else { throw SigmaError.invalid("Укажите положительный целый размер подгруппы.") }
+                grouping = .size(size)
+            } else {
+                grouping = .identifiers(try column(main[1], in: sheet))
+            }
+        }
+        let numeric = ["USPEC", "LSPEC", "TARGET", "TOLER", "ALPHA", "CONFIDENCE", "RESOLUTION"]
+        let exclusive = [
+            ["MTBINDEX", "ISOINDEX"], ["CSIXSIGMA", "CAIAGVDA"], ["PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE"],
+            ["PERCENT", "PPM"], ["ONECI", "TWOCI", "NOCI"]
+        ]
+        let flags = ["AUTO", "NOCHART"]
+        let named = ["RSUBS", "TITLE", "WTITLE", "GSAVE"]
+        let keys = numeric + exclusive.flatMap { $0 } + flags + named
+            + Method.ordered.map(\.id) + Output.allCases.map(\.rawValue) + Format.allCases.map(\.rawValue)
+        var options = AutomatedCapability.Options()
+        var file: String?, format: Format?, dpi: Double?
+        var writes: [(Output, Token)] = []
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ATCAPA.")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if let method = Method.ordered.first(where: { $0.id == key }) {
+                guard options.preferred == nil else { throw error }
+                options.preferred = method
+                let parameters = try args.map { token in
+                    guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return value
+                }
+                if method == .parametric(.boxCox) {
+                    guard parameters.count <= 1 else { throw error }
+                    options.lambda = parameters.first
+                } else if method == .parametric(.johnson), let family = parameters.first {
+                    let kind: JohnsonTransformation.Family
+                    switch family {
+                    case 1: kind = .bounded
+                    case 2: kind = .lognormal
+                    case 3: kind = .unbounded
+                    default: throw error
+                    }
+                    guard parameters.count == (kind == .lognormal ? 4 : 5) else { throw error }
+                    options.johnson = .init(family: kind, gamma: parameters[1], eta: parameters[2], epsilon: parameters[3],
+                                            lambda: kind == .lognormal ? nil : parameters[4])
+                } else if !parameters.isEmpty { throw error }
+            } else if let output = Output(rawValue: key) {
+                guard args.count == 1 else { throw error }
+                writes.append((output, args[0]))
+            } else if let selected = Format(rawValue: key) {
+                guard args.isEmpty, format == nil else { throw error }
+                format = selected
+            } else if numeric.contains(key) {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                switch key {
+                case "USPEC": options.upper = value
+                case "LSPEC": options.lower = value
+                case "TARGET": options.target = value
+                case "TOLER": options.tolerance = value
+                case "ALPHA": options.alpha = value
+                case "CONFIDENCE": options.confidenceLevel = value / 100
+                default:
+                    guard (36...600).contains(value) else { throw error }
+                    dpi = value
+                }
+            } else {
+                switch key {
+                case "RSUBS":
+                    guard main.isEmpty, !args.isEmpty else { throw error }
+                    tokens = try expandColumns(args)
+                    grouping = .acrossRows
+                case "TITLE", "WTITLE":
+                    guard args.count == 1, args[0].quoted else { throw error }
+                    if key == "TITLE" { options.graphTitle = args[0].value }
+                    else { options.windowTitle = args[0].value }
+                case "GSAVE":
+                    if args.isEmpty { file = "Minitab" }
+                    else {
+                        guard args.count == 1 else { throw error }
+                        if args[0].quoted { file = args[0].value }
+                        else if let id = try SessionCalculator.constantID(args[0]) { file = sheet.constants?[id]?.text }
+                        guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                    }
+                default:
+                    guard args.isEmpty else { throw error }
+                }
+            }
+        }
+        let aiag = used.contains("CAIAGVDA") || !used.isDisjoint(with: ["PPERFORMANCE", "PCAPABILITY", "MPERFORMANCE"])
+        guard !tokens.isEmpty, exclusive.allSatisfy({ used.intersection($0).count <= 1 }), !aiag || !used.contains("CSIXSIGMA")
+        else { throw SigmaError.invalid("Проверьте данные и взаимоисключающие параметры ATCAPA.") }
+        options.automatic = used.contains("AUTO") || options.preferred == nil
+        options.method = used.contains("ISOINDEX") ? .iso : .zScore
+        options.percent = used.contains("PERCENT")
+        options.showGraph = !used.contains("NOCHART")
+        options.confidence = used.contains("ONECI") ? .one : used.contains("TWOCI") ? .two : .none
+        if aiag {
+            options.naming = used.contains("PCAPABILITY") ? .capability : used.contains("MPERFORMANCE") ? .machine : .performance
+        }
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            guard options.showGraph, suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Для GSAVE включите график и согласуйте расширение с форматом файла.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Укажите GSAVE для формата или разрешения графика.")
+        }
+        let columns = try tokens.map { try column($0, in: sheet) }
+        let result = try AutomatedCapability.fit(columns, grouping: grouping, options: options, cancellation: cancellation)
+        let ids = try writes.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(writes.map { $0.0.column(for: result) }, replacing: ids) }
+        let export = file.map { GraphExport(path: $0, plot: .automatedCapability(result, format: format ?? .png, dpi: dpi)) }
+        return (result, export, ids.last)
+    }
+
+    private enum LifeTestStorage: String, CaseIterable {
+        case time = "STIME", survival = "SURVPROBABILITY", survivalError = "SESURVPROBABILITY", survivalLimits = "CLSURVPROBABILITY"
+        case failure = "CFPROBABILITY", failureError = "SECFPROBABILITY", failureLimits = "CLCFPROBABILITY"
+        case hazard = "HAZARD", hazardTime = "HTIME"
+        case percents = "PPERCENTS", percentile = "PERCENTILE", percentileError = "SEPERCENTILE", percentileLimits = "CLPERCENTILE"
+        case parameters = "PARAM", parameterError = "SSEPARAM", parameterLimits = "CLPARAM"
+        case covariance = "VCPARAM", logLikelihood = "LOGLIKELIHOOD"
+    }
+
+    private static func reliabilityLifeTest(_ command: Command, sheet: inout Worksheet, interval: Bool, cancellation: () throws -> Void)
+        throws -> (ReliabilityLifeTest.Result, String?) {
+        typealias Test = ReliabilityLifeTest
+        var shared = command
+        shared.subcommands = []
+        var times: [Double] = [], percentiles: [Double] = []
+        var tableChoices: Set<Test.Table> = [], plotChoices: Set<Test.Plot> = []
+        var writes: [(LifeTestStorage, [Token])] = []
+        var seen: Set<String> = []
+        let special = ["TIMES", "PTILES", "ECFPROBABILITY", "NODEFAULTS", "NOPARAMETRIC", "DCPPLOT", "PANEL"]
+            + Test.Table.allCases.map(\.rawValue) + Test.Plot.allCases.map(\.rawValue) + LifeTestStorage.allCases.map(\.rawValue)
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let key = clause.verb == "TPERCENTILES" ? "TPERCENTILE" : clause.verb
+            let prefixes = special.filter { $0.hasPrefix(key) }
+            guard let word = special.contains(key) ? key : (key.count >= 4 && prefixes.count == 1 ? prefixes.first : nil) else {
+                shared.subcommands.append(clause)
+                continue
+            }
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(command.main.verb).")
+            guard !clause.tokens[0].quoted, seen.insert(word).inserted else { throw error }
+            if word == "TIMES" || word == "PTILES" {
+                let values: [Double]
+                if args.count == 1, let source = try find(args[0], in: sheet) {
+                    guard source.kind == .numeric else { throw error }
+                    values = source.sampleNumbers.compactMap { $0 }
+                } else {
+                    values = try ToleranceSampleSize.expandList(args.map(\.value)) {
+                        guard let value = try scalarArgument(Token(value: $0), sheet: sheet) else { throw error }
+                        return value
+                    }
+                }
+                guard !values.isEmpty, values.allSatisfy(\.isFinite) else { throw error }
+                if word == "TIMES" { times = values }
+                else {
+                    guard values.allSatisfy({ $0 > 0 && $0 < 100 }) else { throw error }
+                    percentiles = values
+                }
+            } else if let write = LifeTestStorage(rawValue: word) {
+                guard !args.isEmpty else { throw error }
+                let targets = write == .covariance || write == .logLikelihood ? args : try expandColumns(args)
+                writes.append((write, targets))
+            } else {
+                guard args.isEmpty else { throw error }
+                if let table = Test.Table(rawValue: word) { tableChoices.insert(table) }
+                if let plot = Test.Plot(rawValue: word) { plotChoices.insert(plot) }
+            }
+        }
+        if seen.contains("NOPARAMETRIC") {
+            let explicit = interval ? ["TURN", "ACTU"] : ["KMES", "INTB", "INTE", "ACTU"]
+            if !shared.subcommands.contains(where: { explicit.contains(String($0.verb.prefix(4))) }) {
+                shared.subcommands.append(.init(number: command.main.number,
+                    tokens: [Token(value: interval ? "TURNBULL" : "KMESTIMATE")], ending: .period))
+            }
+        }
+        var intervalInputs: [IntervalReliability.Input] = [], rightInputs: [ReliabilityDistributionID.Input] = []
+        var warrantyStorage: [Column]?
+        var competing = Test.FailureModes()
+        var options: ReliabilityDistributionID.Options
+        let mode: ReliabilityDistributionOverview.Mode, group: Column?
+        if interval {
+            let (causes, settings) = try parseIntervalFailureModes(&shared, sheet: sheet)
+            let request = try intervalDistributionRequest(shared, sheet: sheet, overview: true)
+            guard let requested = request.mode else { throw SigmaError.invalid("Выберите метод интервального анализа.") }
+            mode = requested
+            group = request.group
+            intervalInputs = request.inputs
+            warrantyStorage = request.warrantyStorage
+            options = request.options
+            competing = settings
+            if !causes.isEmpty {
+                guard (causes.count == 1 || causes.count == intervalInputs.count),
+                      !shared.subcommands.contains(where: { $0.verb.hasPrefix("WDAT") }) else {
+                    throw SigmaError.invalid("Для FMODE укажите общий столбец причин или по одному столбцу на выборку.")
+                }
+                for i in intervalInputs.indices { intervalInputs[i].failureMode = causes[causes.count == 1 ? 0 : i] }
+            }
+        } else {
+            let request = try reliabilityDistributionRequest(shared, sheet: sheet, overview: true)
+            guard let requested = request.mode else { throw SigmaError.invalid("Выберите метод анализа времени до отказа.") }
+            mode = requested
+            group = request.group
+            options = request.options
+            rightInputs = request.inputs
+        }
+        options.separate = options.separate || seen.contains("PANEL")
+        options.percentiles = Set(Test.defaultPercentiles + percentiles).sorted()
+        let isParametric: Bool = if case .parametric = mode { true } else { false }
+        let parameterTables: Set<Test.Table> = [.parameters, .goodness, .percentiles]
+        let comparisonTables: Set<Test.Table> = [.logRank, .logRankCovariance, .wilcoxon, .wilcoxonCovariance, .comparison]
+        let nonparametricTables: Set<Test.Table> = comparisonTables.union([.actuarial, .hazard, .turnbull, .additionalTimes])
+        let parametricStorage: Set<LifeTestStorage> = [.percents, .percentile, .percentileError, .percentileLimits,
+                                                       .parameters, .parameterError, .parameterLimits, .covariance, .logLikelihood]
+        let nonparametricStorage: Set<LifeTestStorage> = [.hazard, .hazardTime]
+        guard isParametric ? tableChoices.isDisjoint(with: nonparametricTables) : tableChoices.isDisjoint(with: parameterTables),
+              isParametric || (!plotChoices.contains(.probability) && !seen.contains("DCPPLOT") && percentiles.isEmpty),
+              interval || tableChoices.isDisjoint(with: [.turnbull, .additionalTimes]),
+              !interval || (!seen.contains("DCPPLOT") && tableChoices.isDisjoint(with: comparisonTables)),
+              mode == .turnbull || !tableChoices.contains(.turnbull),
+              mode == .intervalActuarial || !tableChoices.contains(.additionalTimes),
+              mode != .turnbull || (!plotChoices.contains(.hazard) && tableChoices.isDisjoint(with: [.actuarial, .hazard])),
+              writes.allSatisfy({ !(isParametric ? nonparametricStorage : parametricStorage).contains($0.0)
+                  && (mode != .turnbull || !nonparametricStorage.contains($0.0)) }) else {
+            throw SigmaError.invalid("Выбранный вывод \(command.main.verb) недоступен для этого метода.")
+        }
+        if tableChoices.contains(.actuarial), case .kaplanMeier = mode {
+            throw SigmaError.invalid("TACTUARIAL требует INTBY или INTENDPOINTS.")
+        }
+        let cumulative = seen.contains("ECFPROBABILITY")
+        let defaults = Test.defaultOutput(mode, multiple: rightInputs.count + intervalInputs.count > 1 || group != nil,
+                                          failureProbability: cumulative)
+        let tables = seen.contains("NODEFAULTS") ? tableChoices : defaults.0.union(tableChoices)
+        let plots = seen.contains("NODEFAULTS") ? plotChoices : defaults.1.union(plotChoices)
+        let result: Test.Result
+        if interval {
+            result = try Test.runIntervals(intervalInputs, by: group, mode: mode, options: options, times: times,
+                failureProbability: cumulative, tables: tables, plots: plots, failureModes: competing, cancellation: cancellation)
+        } else {
+            result = try Test.run(rightInputs, by: group, mode: mode, options: options, times: times,
+                failureProbability: cumulative, tables: tables, plots: plots, showCensored: seen.contains("DCPPLOT"),
+                cancellation: cancellation)
+        }
+        var output: [(String, [Double?])] = [], destinations: [Token] = []
+        func limits(_ values: [ReliabilityDistributionID.Estimate?]) -> [[Double?]] {
+            let lower = values.map { $0?.lower }, upper = values.map { $0?.upper }
+            switch options.confidenceSide {
+            case .twoSided: return [lower, upper]
+            case .lower: return [lower]
+            case .upper: return [upper]
+            }
+        }
+        let hazardRows = result.overview.samples.map { $0.riskTable.filter { $0.hazard != nil && $0.end != nil } }
+        let candidates = result.overview.samples.map { $0.fit?.candidates.first }
+        let percentEstimates = result.systemPercentiles ?? candidates.map { $0?.percentiles ?? [] }
+        var lastColumn: String?
+        for (write, tokens) in writes {
+            try cancellation()
+            if write == .logLikelihood || write == .covariance {
+                guard tokens.count == candidates.count, Set(tokens.map { $0.value.uppercased() }).count == tokens.count else {
+                    throw SigmaError.invalid("Для \(write.rawValue) укажите по одному отдельному назначению на выборку.")
+                }
+                for (fit, token) in zip(candidates, tokens) {
+                    if write == .logLikelihood {
+                        guard let id = try SessionCalculator.constantID(token), let value = fit?.inference?.logLikelihood else {
+                            throw SigmaError.invalid("LOGLIKELIHOOD требует константу K и оценку правдоподобия.")
+                        }
+                        try sheet.storeValue(.init(cells: [.number(value)], kind: .numeric, isScalar: true), at: "K\(id)")
+                    } else {
+                        guard let id = matrixNumber(token), let fit, let columns = parameterCovariance(fit) else {
+                            throw SigmaError.invalid("VCPARAM требует матрицу M и ковариацию параметров.")
+                        }
+                        try sheet.storeMatrix(columns, id: id)
+                    }
+                }
+                continue
+            }
+            let values: [[Double?]]
+            switch write {
+            case .time:
+                let rows = result.probabilities.map { $0.map { Optional($0.time) } }
+                if let first = rows.first, tokens.count == 1, rows.allSatisfy({ $0 == first }) {
+                    values = [first]
+                } else { values = rows }
+            case .survival, .failure, .survivalError, .failureError, .survivalLimits, .failureLimits:
+                let useFailure = [LifeTestStorage.failure, .failureError, .failureLimits].contains(write)
+                let estimates = result.probabilities.map { $0.map { useFailure ? $0.failure : $0.survival } }
+                switch write {
+                case .survivalLimits, .failureLimits: values = estimates.flatMap(limits)
+                case .survivalError, .failureError: values = estimates.map { $0.map { $0?.standardError } }
+                default: values = estimates.map { $0.map { $0?.value } }
+                }
+            case .hazard: values = hazardRows.map { $0.map(\.hazard) }
+            case .hazardTime: values = hazardRows.map { $0.map { row in row.end.map { row.start + ($0 - row.start) / 2 } } }
+            case .percents: values = [options.percentiles.map(Optional.some)]
+            case .percentile: values = percentEstimates.map { $0.map { $0?.value } }
+            case .percentileError:
+                guard result.systemPercentiles == nil else {
+                    throw SigmaError.invalid("При нескольких причинах отказа для процентилей доступны PERCENTILE и CLPERCENTILE.")
+                }
+                values = percentEstimates.map { $0.map { $0?.standardError } }
+            case .percentileLimits: values = percentEstimates.flatMap(limits)
+            case .parameters: values = candidates.map { $0?.parameters.map(Optional.some) ?? [] }
+            case .parameterError: values = candidates.map { $0?.inference?.parameters.map(\.standardError) ?? [] }
+            case .parameterLimits: values = candidates.flatMap { limits($0?.inference?.parameters.map(Optional.some) ?? []) }
+            case .covariance, .logLikelihood: throw SigmaError.invalid("Проверьте назначение \(write.rawValue).")
+            }
+            guard values.count == tokens.count, values.allSatisfy({ !$0.isEmpty }) else {
+                throw SigmaError.invalid("Проверьте выходные столбцы \(write.rawValue) и наличие оценок для записи.")
+            }
+            output += values.map { (write.rawValue, $0) }
+            destinations += tokens
+        }
+        if let columns = warrantyStorage {
+            try sheet.storeAnalysisColumns(columns)
+            lastColumn = sheet.columns.last?.id
+        }
+        guard let rows = output.map({ $0.1.count }).max() else { return (result, lastColumn) }
+        guard rows <= WorkbookReading.maxCells / output.count else {
+            throw SigmaError.invalid("Превышен лимит размера листа.")
+        }
+        let columns = output.map { name, values in
+            let cells = values.map { $0.map(Cell.number) ?? .missing }
+            return Column(id: "", name: name, kind: .numeric,
+                          values: cells + Array(repeating: .missing, count: rows - cells.count),
+                          storedRowCount: cells.count)
+        }
+        let ids = try store(columns, in: &sheet, at: destinations[...])
+        return (result, ids.last)
+    }
+
+    private static func parameterCovariance(_ fit: ReliabilityDistributionID.Candidate) -> [Column]? {
+        guard let matrix = fit.inference?.covariance, matrix.count == fit.parameters.count else { return nil }
+        let weibull = fit.model == .weibull || fit.model == .shiftedWeibull
+        let exponential = fit.model == .exponential || fit.model == .shiftedExponential
+        let variables = fit.parameters.enumerated().map { index, value -> (Int, Double) in
+            if weibull, index < 2 { return (1 - index, index == 0 ? -value : value) }
+            if exponential, index == 0 { return (0, value) }
+            return (index, index == 1 ? value : 1)
+        }
+        return variables.map { j, b in
+            Column(id: "", name: "VCPARAM", kind: .numeric, values: variables.map { i, a in .number(a * b * matrix[i][j]) })
+        }
+    }
+
+    private static func parseIntervalFailureModes(_ command: inout Command, sheet: Worksheet)
+        throws -> ([Column], ReliabilityLifeTest.FailureModes) {
+        var options = ReliabilityLifeTest.FailureModes(), columns: [Column] = []
+        options.showComponents = false
+        let keys = ["FMODE", "KEEP", "ELIMINATE", "MIDPOINT", "RPOINT", "LPOINT", "CDISTRIBUTION", "RINDANALYSES"]
+        var seen: Set<String> = [], regular: [SessionSyntax.Line] = []
+        for clause in command.subcommands {
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else {
+                regular.append(clause)
+                continue
+            }
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для LTABLE.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            func level(_ token: Token) throws -> Cell {
+                if !token.quoted, let numeric = try scalarArgument(token, sheet: sheet) { return .number(numeric) }
+                guard !token.value.isEmpty else { throw error }
+                return .text(token.value)
+            }
+            switch key {
+            case "FMODE":
+                columns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !columns.isEmpty, columns.count <= 50 else { throw error }
+            case "KEEP", "ELIMINATE":
+                guard !args.isEmpty, !(seen.contains("KEEP") && seen.contains("ELIMINATE")) else { throw error }
+                let labels = Set(try args.map(level))
+                if key == "KEEP" { options.keep = labels } else { options.eliminate = labels }
+            case "MIDPOINT", "LPOINT", "RPOINT":
+                guard args.isEmpty, ["MIDPOINT", "LPOINT", "RPOINT"].filter(seen.contains).count == 1 else { throw error }
+                options.endpoint = key == "LPOINT" ? .lower : key == "RPOINT" ? .upper : .midpoint
+            case "CDISTRIBUTION":
+                guard !args.isEmpty, args.count.isMultiple(of: 2) else { throw error }
+                for index in stride(from: 0, to: args.count, by: 2) {
+                    let mode = try level(args[index])
+                    let name = args[index + 1].value.uppercased()
+                    guard let model = ReliabilityDistributionID.models.first(where: { $0.rawValue == name }),
+                          options.distributions.updateValue(model, forKey: mode) == nil else { throw error }
+                }
+            default:
+                guard args.isEmpty else { throw error }
+                options.showComponents = true
+            }
+        }
+        guard seen.isEmpty || !columns.isEmpty else { throw SigmaError.invalid("Подкоманды причин отказа требуют FMODE.") }
+        command.subcommands = regular
+        return (columns, options)
+    }
+
+    private static func coxRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (CoxRegression.Result, String?) {
+        let syntax = AtLine(number: command.main.number, detail: "В COXREGRESSION укажите отклик и предикторы подкомандами.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        var options = CoxRegression.Options()
+        var response: Column?, entry: Column?, censor: Column?, subject: Column?, cluster: Column?, indicator: Token?
+        var continuous: [Column] = [], categorical: [Column] = [], strata: [Column] = [], profileColumns: [Column] = []
+        var arjas: [Column] = [], variables: [Column] = []
+        var terms: [RegressionTerm]?, references: [String: Cell] = [:], profiles: [[Token]] = []
+        var currentTable: CoxRegression.Table?
+        var selection = CoxRegression.Selection(method: .forward)
+        var selectionMethod: CoxRegression.Selection.Method?
+        var destinations: [(CoxRegression.Output, [Token])] = [], matrices: [(CoxRegression.MatrixOutput, Int)] = []
+        var seen = Set<String>(), tables = Set<CoxRegression.Table>()
+        let flags = ["CPIF", "BRESLOW", "EFFECT", "WALD", "LRT", "SCOTEST", "NODEFAULT", "GSURVIVAL", "GDEVIANCE", "GANDERSEN", "CLOGLOG", "LOG", "KMESTIMATES", "RANK", "IDENTITY",
+                     "AICCORRECTED", "BICRITERION", "NOHIERARCHICAL", "HIERARCHICAL", "ALWAYS", "ATEND", "SINGLE",
+                     "MULTIPLE", "CATONLY", "ALLTERMS", "FULL", "NOFULL"]
+        let keys = flags + CoxRegression.Table.allCases.map(\.rawValue)
+            + CoxRegression.Output.allCases.map(\.rawValue) + CoxRegression.MatrixOutput.allCases.map(\.rawValue)
+            + CoxRegression.Selection.Method.allCases.filter { $0 != .validation }.map(\.rawValue)
+            + ["AENTER", "AREMOVE", "ENTER", "FORCE", "GARJAS", "GVARIABLE", "RESPONSE", "ENTRYTIME", "CENSOR", "CVALUE", "CONTINUOUS", "CATEGORICAL", "STRATIFY", "TERMS", "REFERENCE",
+               "CLUSTERID", "CASEID", "CONFIDENCE", "ITYPE", "ITERATIONS", "CTOLERANCE", "TOLERANCE", "INCREMENT",
+               "LOCATION", "SCALE", "LEVELS", "CPREDICTOR", "KPREDICTORS"]
+        func cell(_ token: Token, for column: Column, missingValue: Bool = false) throws -> Cell {
+            if missingValue && token.quoted && token.value == "*" { return .missing }
+            if column.kind == .text { return .text(token.value) }
+            if column.kind == .dateSerial, token.quoted,
+               let value = WorksheetDates.editedSerial(token.value, display: column.dateDisplay ?? .dateTime) { return .number(value) }
+            guard let value = try scalarArgument(token, sheet: sheet) else { throw syntax }
+            return .number(value)
+        }
+        for clause in command.subcommands {
+            let verb = clause.verb, args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(verb) для COXREGRESSION.")
+            let candidates = keys.filter { $0.hasPrefix(verb) }
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.contains(verb) ? verb : (verb.count >= 4 && candidates.count == 1 ? candidates.first : nil),
+                  seen.insert(key).inserted || key == "KPREDICTORS" else { throw error }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                return value
+            }
+            func single() throws -> Double {
+                guard args.count == 1 else { throw error }
+                return try number(args[0])
+            }
+            func columns() throws -> [Column] {
+                guard !args.isEmpty else { throw error }
+                return try expandColumns(args).map { try column($0, in: sheet) }
+            }
+            func oneColumn() throws -> Column {
+                guard args.count == 1 else { throw error }
+                return try column(args[0], in: sheet)
+            }
+            if let method = CoxRegression.Selection.Method(rawValue: key) {
+                guard args.isEmpty, selectionMethod == nil else { throw error }
+                selectionMethod = method
+            } else if let table = CoxRegression.Table(rawValue: key) {
+                currentTable = table
+                guard args.isEmpty else { throw error }
+                tables.insert(table)
+            } else if let output = CoxRegression.Output(rawValue: key) {
+                destinations.append((output, try expandColumns(args)))
+            } else if let output = CoxRegression.MatrixOutput(rawValue: key) {
+                guard args.count == 1, let id = matrixNumber(args[0]), !matrices.contains(where: { $0.1 == id }) else { throw error }
+                matrices.append((output, id))
+            } else {
+                if flags.contains(key), !args.isEmpty { throw error }
+                switch key {
+                case "RESPONSE": response = try oneColumn()
+                case "ENTRYTIME": entry = try oneColumn()
+                case "CENSOR": censor = try oneColumn()
+                case "CVALUE":
+                    guard args.count == 1 else { throw error }
+                    indicator = args[0]
+                case "CONTINUOUS": continuous = try columns()
+                case "CATEGORICAL": categorical = try columns()
+                case "STRATIFY": strata = try columns()
+                case "TERMS": terms = try modelTerms(args, sheet: sheet, error: error)
+                case "REFERENCE":
+                    guard !args.isEmpty, args.count.isMultiple(of: 2) else { throw error }
+                    for i in stride(from: 0, to: args.count, by: 2) {
+                        let source = try column(args[i], in: sheet)
+                        guard references[source.id] == nil else { throw error }
+                        references[source.id] = try cell(args[i + 1], for: source)
+                    }
+                case "CPIF": options.countingProcess = true
+                case "AENTER": selection.alphaEnter = try single()
+                case "AREMOVE": selection.alphaRemove = try single()
+                case "ENTER": selection.enter = try modelTerms(args, sheet: sheet, error: error)
+                case "FORCE": selection.force = try modelTerms(args, sheet: sheet, error: error)
+                case "AICCORRECTED": selection.useBIC = false
+                case "BICRITERION": selection.useBIC = true
+                case "NOHIERARCHICAL": selection.hierarchy = .none
+                case "HIERARCHICAL", "ALWAYS": selection.hierarchy = .always
+                case "ATEND": selection.hierarchy = .atEnd
+                case "CATONLY": selection.categoricalOnly = true
+                case "ALLTERMS": selection.categoricalOnly = false
+                case "MULTIPLE": selection.addTogether = true
+                case "SINGLE": selection.addTogether = false
+                case "FULL", "NOFULL":
+                    guard currentTable == .selection else { throw error }
+                    selection.showDetails = key == "FULL"
+                case "BRESLOW": options.ties = .breslow
+                case "EFFECT": options.coding = .effects
+                case "LOCATION": options.center = try args.map(number)
+                case "SCALE": options.scale = try args.map(number)
+                case "LEVELS": options.codingLevels = try args.map(number)
+                case "CLUSTERID":
+                    options.robust = true
+                    if !args.isEmpty { cluster = try oneColumn() }
+                case "CASEID": subject = try oneColumn()
+                case "WALD": options.termTest = .wald
+                case "LRT": options.termTest = .likelihood
+                case "SCOTEST": options.termTest = .score
+                case "CONFIDENCE": options.confidence = confidence(try single())
+                case "ITYPE":
+                    switch try single() {
+                    case -1: options.side = .lower
+                    case 0: options.side = .twoSided
+                    case 1: options.side = .upper
+                    default: throw error
+                    }
+                case "ITERATIONS":
+                    guard let iterations = Int(exactly: try single()) else { throw error }
+                    options.iterations = iterations
+                case "CTOLERANCE":
+                    guard args.count == 2 else { throw error }
+                    options.likelihoodTolerance = try number(args[0])
+                    options.estimateTolerance = try number(args[1])
+                case "TOLERANCE": options.rankTolerance = try single()
+                case "INCREMENT": options.increment = try args.map(number)
+                case "NODEFAULT": options.tables = []
+                case "GSURVIVAL": options.survivalPlot = true
+                case "GDEVIANCE": options.deviancePlot = true
+                case "GANDERSEN": options.andersenPlot = true
+                case "GARJAS": arjas = try columns()
+                case "GVARIABLE": variables = try columns()
+                case "CPREDICTOR": profileColumns = try columns()
+                case "KPREDICTORS": profiles.append(args)
+                case "CLOGLOG":
+                    guard currentTable == .survival else { throw error }
+                    options.complementaryLogLog = true
+                case "LOG":
+                    if currentTable == .proportion { options.timeTransform = .logarithm }
+                    else if currentTable == .survival { options.complementaryLogLog = false }
+                    else { throw error }
+                case "KMESTIMATES", "RANK", "IDENTITY":
+                    guard currentTable == .proportion else { throw error }
+                    options.timeTransform = key == "KMESTIMATES" ? .kaplanMeier : key == "RANK" ? .rank : .identity
+                default: throw error
+                }
+            }
+        }
+        guard let response, seen.intersection(["WALD", "LRT", "SCOTEST"]).count <= 1,
+              !options.andersenPlot || !strata.isEmpty, indicator == nil || censor != nil, profiles.isEmpty || profileColumns.isEmpty,
+              profiles.isEmpty && profileColumns.isEmpty || options.survivalPlot else { throw syntax }
+        options.tables.formUnion(tables)
+        if let selectionMethod {
+            selection.method = selectionMethod
+            options.selection = selection
+        }
+        let predictors = continuous + categorical
+        if !profileColumns.isEmpty {
+            guard profileColumns.count == predictors.count,
+                  let rows = profileColumns.map(\.dataRowCount).max(), (1...100).contains(rows) else { throw syntax }
+            options.profiles = (0..<rows).map { row in profileColumns.map { row < $0.values.count ? $0.values[row] : .missing } }
+        } else {
+            options.profiles = try profiles.map { values in
+                guard values.count == predictors.count else { throw syntax }
+                return try zip(values, predictors).map { try cell($0, for: $1, missingValue: true) }
+            }
+        }
+        let censorValue = try indicator.flatMap { token in try censor.map { try cell(token, for: $0) } }
+        let input = CoxRegression.Input(response: response, entry: entry, censor: censor, censorValue: censorValue,
+                                        continuous: continuous, categorical: categorical, strata: strata, subject: subject,
+                                        cluster: cluster, arjas: arjas, variables: variables, references: references, terms: terms)
+        let result = try CoxRegression.fit(input, options: options, cancellation: cancellation)
+        var columns: [Column] = [], targets: [Token] = [], appended: [Column] = []
+        for (output, names) in destinations {
+            let values = try result.columns(for: output, cancellation: cancellation)
+            if names.isEmpty { appended += values }
+            else {
+                guard names.count <= values.count else { throw syntax }
+                columns += values.prefix(names.count)
+                targets += names
+            }
+        }
+        var stored = try storeRectangularResults(columns, in: &sheet, at: targets)
+        if !appended.isEmpty {
+            try sheet.storeAnalysisColumns(appended)
+            stored = sheet.columns.last?.id
+        }
+        for (output, id) in matrices { try sheet.storeMatrix(result.columns(for: output), id: id) }
+        return (result, stored)
+    }
+
+    private static func lifeRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([LifeRegression.Result], String?) {
+        let main = Array(command.main.tokens.dropFirst())
+        let syntax = AtLine(number: command.main.number, detail: "Укажите LREGRESSION отклик = предикторы.")
+        guard let equal = main.firstIndex(where: { !$0.quoted && $0.value == "=" }), equal > 0, equal < main.count - 1 else {
+            throw syntax
+        }
+        let responses = try expandColumns(Array(main[..<equal])).map { try column($0, in: sheet) }
+        let terms = try modelTerms(Array(main[(equal + 1)...]), sheet: sheet, error: syntax)
+        var predictorIDs: [String] = []
+        for id in terms.flatMap(\.predictorIDs) where !predictorIDs.contains(id) { predictorIDs.append(id) }
+        let predictors = try predictorIDs.map { try column(Token(value: $0), in: sheet) }
+        let distributions = LifeRegression.Distribution.allCases
+        let sides: [String: LifeRegression.Side] = ["LOWCI": .lower, "UPCI": .upper, "TWOCI": .twoSided]
+        let relationships: [String: LifeRegression.Relationship] = ["ARRHENIUS": .arrhenius, "INVTEMP": .inverseTemperature,
+                                                                      "LN": .power, "LINEAR": .linear]
+        let flags = ["SEND", "ECFPROBABILITY", "STEP", "CI", "PFAILURES", "ALLCI", "ONECI"]
+        let families = Set(distributions.map(\.rawValue))
+        let keys = Array(families) + Array(sides.keys) + Array(relationships.keys) + flags
+            + LifeRegression.Graph.allCases.map(\.rawValue) + LifeRegression.Output.allCases.map(\.rawValue)
+            + LifeRegression.StressGraph.allCases.map(\.rawValue)
+            + ["FACTORS", "FREQUENCY", "CENSOR", "CVALUE", "ESTIMATE", "PTILES", "TIMES", "CONFIDENCE",
+               "BRIEF", "ITERATION", "START", "SETS", "CTOLERANCE", "TOLERANCE", "REFERENCE", "VCCOEFFICIENT", "LOGLIKELIHOOD", "DVALUE"]
+        var options = LifeRegression.Options(), seen: Set<String> = [], factors: Set<String> = [], references: [String: Cell] = [:]
+        var graphs: Set<LifeRegression.Graph> = []
+        var acceleration = LifeRegression.Acceleration(), graph: LifeRegression.StressGraph?, designValues: [Double] = []
+        var frequencies: [Column] = [], censors: [Column] = [], starts: [[Double]] = [], fixed: [Double] = []
+        var censorValue: Token?, profileTokens: [Token] = [], output: [(LifeRegression.Output, [Token])] = []
+        var matrices: [Int] = [], constants: [Int] = []
+        for clause in command.subcommands {
+            let verb = clause.verb, args = Array(clause.tokens.dropFirst()), candidates = keys.filter { $0.hasPrefix(verb) }
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(verb) для LREGRESSION.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.contains(verb) ? verb : (verb.count >= 4 && candidates.count == 1 ? candidates.first : nil)
+            else { throw error }
+            let scoped: String
+            if key == "PTILES", graph == .relation { scoped = "RPLOT.PTILES" }
+            else if key == "ONECI" || key == "ALLCI" {
+                guard graph == .relation || graph == .fitted, let graph else { throw error }
+                scoped = graph.rawValue + ".INTERVALS"
+            } else { scoped = key }
+            guard seen.insert(scoped).inserted else { throw error }
+            func scalar(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                return value
+            }
+            func single() throws -> Double {
+                guard args.count == 1 else { throw error }
+                return try scalar(args[0])
+            }
+            func integer() throws -> Int {
+                guard let value = Int(exactly: try single()) else { throw error }
+                return value
+            }
+            func columns() throws -> [Column] {
+                guard !args.isEmpty else { throw error }
+                return try expandColumns(args).map { try column($0, in: sheet) }
+            }
+            func numbers(_ series: Column) throws -> [Double] {
+                guard series.kind == .numeric, series.sampleNumbers.allSatisfy({ $0 != nil }) else { throw error }
+                return series.sampleNumbers.compactMap { $0 }
+            }
+            func list() throws -> [Double] {
+                guard !args.isEmpty else { throw error }
+                if args.count == 1, let series = try find(args[0], in: sheet) { return try numbers(series) }
+                return try args.map(scalar)
+            }
+            if let distribution = LifeRegression.Distribution(rawValue: key) {
+                guard args.isEmpty else { throw error }
+                options.distribution = distribution
+            } else if let side = sides[key] {
+                guard args.isEmpty else { throw error }
+                options.side = side
+            } else if let relationship = relationships[key] {
+                guard args.isEmpty else { throw error }
+                options.relationship = relationship
+            } else if let diagnostic = LifeRegression.Graph(rawValue: key) {
+                guard args.isEmpty else { throw error }
+                graphs.insert(diagnostic)
+                graph = nil
+            } else if let stress = LifeRegression.StressGraph(rawValue: key) {
+                guard args.isEmpty else { throw error }
+                acceleration.graphs.insert(stress)
+                graph = stress
+            } else if let kind = LifeRegression.Output(rawValue: key) {
+                guard !args.isEmpty else { throw error }
+                output.append((kind, try expandColumns(args)))
+            } else {
+                if flags.contains(key), !args.isEmpty { throw error }
+                switch key {
+                case "SEND": break
+                case "CI": options.graphConfidence = true
+                case "FACTORS": factors = Set(try columns().map(\.id))
+                case "FREQUENCY": frequencies = try columns()
+                case "CENSOR": censors = try columns()
+                case "CVALUE":
+                    guard args.count == 1 else { throw error }
+                    censorValue = args[0]
+                case "ESTIMATE":
+                    profileTokens = try expandColumns(args)
+                    graph = nil
+                case "PTILES":
+                    if graph == .relation { acceleration.relationPercents = try list() }
+                    else { options.percents = try list() }
+                case "DVALUE": designValues = try list()
+                case "PFAILURES": acceleration.showFailures = true
+                case "ONECI", "ALLCI":
+                    let intervals: LifeRegression.GraphIntervals = key == "ONECI" ? .selected : .all
+                    if graph == .relation { acceleration.relationIntervals = intervals }
+                    else { acceleration.fittedIntervals = intervals }
+                case "TIMES": options.times = try list()
+                case "ECFPROBABILITY": options.failureProbabilities = true
+                case "CONFIDENCE": options.confidence = args.isEmpty ? 0.95 : confidence(try single())
+                case "BRIEF": options.brief = try integer()
+                case "ITERATION": options.iterations = try integer()
+                case "START": starts = try columns().map(numbers)
+                case "SETS": fixed = try list()
+                case "CTOLERANCE":
+                    guard args.count == 2 else { throw error }
+                    options.likelihoodTolerance = try scalar(args[0])
+                    options.coefficientTolerance = try scalar(args[1])
+                case "TOLERANCE": options.rankTolerance = try single()
+                case "REFERENCE":
+                    guard !args.isEmpty, args.count.isMultiple(of: 2) else { throw error }
+                    for index in stride(from: 0, to: args.count, by: 2) {
+                        let series = try column(args[index], in: sheet), token = args[index + 1]
+                        guard references[series.id] == nil else { throw error }
+                        references[series.id] = series.kind == .text ? .text(token.value) : .number(try scalar(token))
+                    }
+                case "VCCOEFFICIENT":
+                    matrices = try args.map { token in
+                        guard let id = matrixNumber(token) else { throw error }
+                        return id
+                    }
+                    guard !matrices.isEmpty, Set(matrices).count == matrices.count else { throw error }
+                case "LOGLIKELIHOOD":
+                    constants = try args.map { token in
+                        guard let id = try SessionCalculator.constantID(token) else { throw error }
+                        return id
+                    }
+                    guard !constants.isEmpty, Set(constants).count == constants.count else { throw error }
+                case "STEP": options.showSteps = true
+                default: throw error
+                }
+            }
+        }
+        let interval = seen.contains("SEND")
+        let count = interval ? responses.count / 2 : responses.count
+        guard count > 0, !interval || responses.count.isMultiple(of: 2) && censors.isEmpty,
+              censorValue == nil || !censors.isEmpty, seen.intersection(families).count <= 1,
+              seen.intersection(sides.keys).count <= 1, seen.intersection(relationships.keys).count <= 1,
+              [frequencies.count, censors.count, starts.count, fixed.count].allSatisfy({ [0, 1, count].contains($0) }),
+              [matrices.count, constants.count].allSatisfy({ $0 == 0 || $0 == count }) else { throw syntax }
+        if !graphs.isEmpty || !acceleration.graphs.isEmpty { options.graphs = graphs }
+        if !acceleration.graphs.isEmpty {
+            let numeric = predictors.filter { !factors.contains($0.id) }
+            guard !numeric.isEmpty, (0...numeric.count).contains(designValues.count),
+                  !acceleration.showFailures || acceleration.graphs.contains(.relation) else { throw syntax }
+            acceleration.specializedAnalysis = true
+            acceleration.design = Dictionary(uniqueKeysWithValues: zip(numeric.map(\.id), designValues))
+            options.acceleration = acceleration
+        } else if !designValues.isEmpty || acceleration.showFailures { throw syntax }
+
+        if seen.contains("ESTIMATE") {
+            options.predictObserved = profileTokens.isEmpty
+            if options.percents.isEmpty, options.times.isEmpty { options.percents = [50] }
+            let columns = try profileTokens.map { try find($0, in: sheet) }
+            if !profileTokens.isEmpty, columns.allSatisfy({ $0 != nil }) {
+                let sources = columns.compactMap { $0 }
+                guard sources.count == predictors.count, let size = sources.map(\.dataRowCount).min(), size <= 10_000 else { throw syntax }
+                options.profiles = (0..<size).compactMap { row in
+                    let cells = sources.map { $0.values[row] }
+                    return cells.contains(.missing) ? nil : cells
+                }
+            } else if !profileTokens.isEmpty {
+                guard profileTokens.count == predictors.count else { throw syntax }
+                let profile: [Cell] = try zip(predictors, profileTokens).map { series, token in
+                    if series.kind == .text { return .text(token.value) }
+                    guard let value = try scalarArgument(token, sheet: sheet) else { throw syntax }
+                    return .number(value)
+                }
+                options.profiles = [profile]
+            }
+        }
+        func repeated<T>(_ list: [T], _ index: Int) -> T? { list.isEmpty ? nil : list[list.count == 1 ? 0 : index] }
+        var results: [LifeRegression.Result] = []
+        for i in 0..<count {
+            try cancellation()
+            options.fixedShapeOrScale = repeated(fixed, i)
+            options.start = repeated(starts, i)
+            let censor = repeated(censors, i)
+            let indicator: Cell?
+            if let censorValue, let censor {
+                if censor.kind == .text { indicator = .text(censorValue.value) }
+                else if let value = try scalarArgument(censorValue, sheet: sheet) { indicator = .number(value) }
+                else { throw syntax }
+            } else { indicator = nil }
+            let input = LifeRegression.Input(response: responses[i], end: interval ? responses[count + i] : nil,
+                                             censor: censor, censorValue: indicator, frequency: repeated(frequencies, i),
+                                             predictors: predictors, factors: factors, references: references, terms: terms)
+            results.append(try LifeRegression.run(input, options: options, cancellation: cancellation))
+        }
+        var data: [Column] = [], destinations: [Token] = []
+        for (kind, targets) in output {
+            let columns = try results.flatMap { try $0.columns(for: kind) }
+            data += columns
+            if targets.count == columns.count { destinations += targets }
+            else if targets.count == 1, !targets[0].quoted, let start = columnNumber(targets[0].value),
+                    (1...2_048).contains(start), columns.count <= 2_049 - start {
+                destinations += (start..<(start + columns.count)).map { Token(value: "C\($0)") }
+            } else { throw syntax }
+        }
+        let stored = try storeRectangularResults(data, in: &sheet, at: destinations)
+        for (id, result) in zip(matrices, results) { try sheet.storeMatrix(result.covarianceColumns(), id: id) }
+        for (id, result) in zip(constants, results) { try sheet.storeValue(.scalar(result.logLikelihood), at: "K\(id)") }
+        return (results, stored)
+    }
+
+    private static func probit(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (Probit.Result, String?) {
+        let main = Array(command.main.tokens.dropFirst())
+        guard let equal = main.firstIndex(where: { !$0.quoted && $0.value == "=" }), (1...2).contains(equal),
+              (1...2).contains(main.count - equal - 1) else {
+            throw SigmaError.invalid("Укажите PROBIT отклик [число испытаний] = нагрузка [фактор].")
+        }
+        let response = try column(main[0], in: sheet), stress = try column(main[equal + 1], in: sheet)
+        var counts = equal == 2 ? try column(main[1], in: sheet) : nil
+        var factor = main.count == equal + 3 ? try column(main[equal + 2], in: sheet) : nil
+        let formats: [String: Probit.Format] = ["ST": .eventsTrials, "SF": .eventsOther, "FT": .otherTrials]
+        let distributions: [String: Probit.Distribution] = ["NORMAL": .normal, "LNORMAL": .lognormal,
+            "LOGISTIC": .logistic, "LLOGISTIC": .loglogistic, "WEIBULL": .weibull, "SEXTREMEVALUE": .extreme]
+        let plotKeys: [String: Probit.Graph] = ["PPLOT": .probability, "SPLOT": .survival, "CFPLOT": .failure,
+                                               "PPEARSON": .pearson, "PDEVIANCE": .deviance]
+        let sides: [String: Probit.Side] = ["LOWCI": .lower, "UPCI": .upper, "TWOCI": .twoSided]
+        let constants = ["NATRESPONSE", "SENATRESPONSE", "LOGLIKELIHOOD"]
+        let flags = ["ECFPROBABILITY", "NAPPROXIMATION", "CI", "PANEL", "SEPARATE", "OPTC", "STEP"]
+        let keywords = Array(formats.keys) + Array(distributions.keys) + Array(plotKeys.keys) + Array(sides.keys)
+            + constants + flags + Probit.Output.allCases.map(\.rawValue)
+            + ["FREQUENCY", "FACTOR", "PTILES", "STRESS", "HOSMER", "CONFIDENCE", "ITERATION", "START", "SETC",
+               "REFERENCE", "CTOLERANCE", "BRIEF", "VCCOEFFICIENT"]
+        var options = Probit.Options(), seen = Set<String>()
+        options.format = equal == 1 ? .frequency : .eventsTrials
+        options.graphConfidence = false
+        var plots = Set<Probit.Graph>()
+        var writes: [(Probit.Output, [Token])] = [], scalars: [(String, Int)] = [], references: [(Column, Cell)] = []
+        var matrix: Int?
+        for clause in command.subcommands {
+            let args = Array(clause.tokens.dropFirst()), verb = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(verb) для PROBIT.")
+            let matches = keywords.filter { $0.hasPrefix(verb) }
+            guard clause.tokens.first?.quoted == false,
+                  let key = keywords.contains(verb) ? verb : (verb.count >= 4 && matches.count == 1 ? matches.first : nil),
+                  seen.insert(key).inserted else { throw error }
+            func scalar(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                return value
+            }
+            func number() throws -> Double {
+                guard args.count == 1 else { throw error }
+                return try scalar(args[0])
+            }
+            func integer() throws -> Int {
+                guard let value = Int(exactly: try number()) else { throw error }
+                return value
+            }
+            func list() throws -> [Double] {
+                guard !args.isEmpty else { throw error }
+                if args.count == 1, let series = try find(args[0], in: sheet) {
+                    guard series.kind == .numeric else { throw error }
+                    return series.sampleNumbers.compactMap { $0 }
+                }
+                return try args.map(scalar)
+            }
+            if let format = formats[key] {
+                guard args.isEmpty, equal == 2 else { throw error }
+                options.format = format
+            } else if let distribution = distributions[key] {
+                guard args.isEmpty else { throw error }
+                options.distribution = distribution
+            } else if let plot = plotKeys[key] {
+                guard args.isEmpty else { throw error }
+                plots.insert(plot)
+            } else if let side = sides[key] {
+                guard args.isEmpty else { throw error }
+                options.side = side
+            } else if let output = Probit.Output(rawValue: key) {
+                guard !args.isEmpty else { throw error }
+                writes.append((output, try expandColumns(args)))
+            } else if constants.contains(key) {
+                guard args.count == 1, let id = try SessionCalculator.constantID(args[0]),
+                      !scalars.contains(where: { $0.1 == id }) else { throw error }
+                scalars.append((key, id))
+            } else {
+                if flags.contains(key), !args.isEmpty { throw error }
+                switch key {
+                case "FREQUENCY":
+                    guard args.count == 1, equal == 1 else { throw error }
+                    counts = try column(args[0], in: sheet)
+                case "FACTOR":
+                    guard args.count == 1, factor == nil else { throw error }
+                    factor = try column(args[0], in: sheet)
+                case "PTILES": options.additionalPercents = try list()
+                case "STRESS": options.stresses = try list()
+                case "ECFPROBABILITY": options.failureProbabilities = true
+                case "HOSMER": options.hosmerGroups = try integer()
+                case "NAPPROXIMATION": options.normalApproximation = true
+                case "CONFIDENCE": options.confidence = args.isEmpty ? 0.95 : confidence(try number())
+                case "CI": options.graphConfidence = true
+                case "PANEL": options.layout = .panels
+                case "SEPARATE": options.layout = .separate
+                case "OPTC": options.estimateNatural = true
+                case "SETC": options.natural = try number()
+                case "ITERATION": options.iterations = try integer()
+                case "START":
+                    guard args.count == 1 else { throw error }
+                    let values = try column(args[0], in: sheet)
+                    guard values.kind == .numeric, values.sampleNumbers.allSatisfy({ $0 != nil }) else { throw error }
+                    options.start = values.sampleNumbers.compactMap { $0 }
+                case "REFERENCE":
+                    guard [2, 4].contains(args.count) else { throw error }
+                    for i in stride(from: 0, to: args.count, by: 2) {
+                        let series = try column(args[i], in: sheet), token = args[i + 1]
+                        let value: Cell
+                        if series.kind == .text { value = .text(token.value) }
+                        else { value = .number(try scalar(token)) }
+                        references.append((series, value))
+                    }
+                case "CTOLERANCE":
+                    guard args.count == 2 else { throw error }
+                    options.likelihoodTolerance = try scalar(args[0])
+                    options.coefficientTolerance = try scalar(args[1])
+                case "BRIEF": options.brief = try integer()
+                case "STEP": options.showSteps = true
+                case "VCCOEFFICIENT":
+                    guard args.count == 1, let id = matrixNumber(args[0]) else { throw error }
+                    matrix = id
+                default: throw error
+                }
+            }
+        }
+        guard seen.intersection(Set(formats.keys)).count <= 1, seen.intersection(Set(distributions.keys)).count <= 1,
+              seen.intersection(Set(sides.keys)).count <= 1, seen.intersection(["PANEL", "SEPARATE"]).count <= 1,
+              Set(references.map { $0.0.id }).count == references.count else {
+            throw SigmaError.invalid("Проверьте формат, распределение и настройки PROBIT.")
+        }
+        for (series, value) in references {
+            if series.id == response.id { options.event = value }
+            else if series.id == factor?.id { options.reference = value }
+            else { throw SigmaError.invalid("В REFERENCE можно указать отклик или фактор.") }
+        }
+        if !plots.isEmpty { options.graphs = plots }
+        let result = try Probit.run(.init(response: response, counts: counts, stress: stress, factor: factor),
+                                    options: options, cancellation: cancellation)
+        var columns: [Column] = [], destinations: [Token] = []
+        for (output, names) in writes {
+            let values = try result.columns(for: output, cancellation: cancellation)
+            let targets: [Token]
+            if names.count == values.count { targets = names }
+            else if names.count == 1, !names[0].quoted, let start = columnNumber(names[0].value),
+                    (1...2_048).contains(start), values.count <= 2_049 - start {
+                targets = (start..<(start + values.count)).map { Token(value: "C\($0)") }
+            } else { throw SigmaError.invalid("Проверьте число выходных столбцов \(output.rawValue).") }
+            columns += values
+            destinations += targets
+        }
+        let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
+        if let matrix { try sheet.storeMatrix(result.covarianceColumns(), id: matrix) }
+        for (key, id) in scalars {
+            let value = key == "NATRESPONSE" ? result.natural.value : key == "SENATRESPONSE" ? result.natural.standardError : result.logLikelihood
+            try sheet.storeValue(.scalar(value), at: "K\(id)")
+        }
+        return (result, stored)
+    }
+
+    private static func growthRequest(_ command: Command, sheet: Worksheet, parametric: Bool)
+        throws -> (inputs: [RepairableGrowth.Input], group: Column?, options: ParametricGrowth.Options, seen: Set<String>, writes: [(String, [Token])]) {
+        var options = ParametricGrowth.Options(), seen: Set<String> = []
+        var group: Column?, columns: [String: [Column]] = [:], writes: [(String, [Token])] = []
+        let title = parametric ? "PGROWTH" : "NGROWTH"
+        let plots = parametric ? ["GMCFPLOT", "GDUANEPLOT", "GTTTPLOT", "GEVENTPLOT"] : ["GMCFPLOT", "GDMCPLOT", "GEVENTPLOT"]
+        let side = ["LOWCI", "UPCI", "TWOCI"]
+        let stores = parametric ? ParametricGrowth.Storage.allCases.map(\.rawValue)
+            : ["MCF", "TMCF", "SEMCF", "CLMCF", "DMCF", "TDMCF", "SEDMCF", "CLDMCF"]
+        let named = ["SYSTEM", "RETIREMENT"] + (parametric ? ["FREQ"] : ["NSYSTEMS", "COST"])
+        let controls = ["SEND", "TIMETRUNCATE", "PANEL", "SEPARATE", "CI"]
+            + (parametric ? ["DFREQ", "GONE", "CMLE", "LSXY", "STEP"] : ["DCOST"])
+        let keys = stores + named + controls + plots + side + ["BY", "RVALUE", "CONFIDENCE", "XMINIMUM", "XMAXIMUM", "XLABEL"]
+            + (parametric ? ["SETSHAPE", "START", "ITERATION"] : [])
+        for clause in command.subcommands {
+            let key = clause.verb, args = Array(clause.tokens.dropFirst())
+            let matches = keys.filter { $0.hasPrefix(key) }
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(key) для \(title).")
+            guard let word = keys.contains(key) ? key : (key.count >= 4 && matches.count == 1 ? matches.first : nil),
+                  clause.tokens.first?.quoted == false, seen.insert(word).inserted else { throw error }
+            func scalar() throws -> Double {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                return value
+            }
+            if stores.contains(word) {
+                guard !args.isEmpty else { throw error }
+                writes.append((word, try expandColumns(args)))
+            } else if named.contains(word) {
+                guard !args.isEmpty else { throw error }
+                columns[word] = try expandColumns(args).map { try column($0, in: sheet) }
+            } else if controls.contains(word) || plots.contains(word) || side.contains(word) {
+                guard args.isEmpty else { throw error }
+            } else {
+                switch word {
+                case "BY":
+                    guard args.count == 1 else { throw error }
+                    group = try column(args[0], in: sheet)
+                case "RVALUE":
+                    guard args.count == 1 else { throw error }
+                    options.data.retirementValue = try scalarArgument(args[0], sheet: sheet).map(Cell.number) ?? .text(args[0].value)
+                case "CONFIDENCE": options.data.confidence = try confidence(args.isEmpty ? nil : scalar())
+                case "XMINIMUM": options.data.xMinimum = try scalar()
+                case "XMAXIMUM": options.data.xMaximum = try scalar()
+                case "XLABEL":
+                    guard args.count == 1, !args[0].value.isEmpty else { throw error }
+                    options.data.xLabel = args[0].value
+                case "SETSHAPE": options.fixedShape = try scalar()
+                case "ITERATION":
+                    guard let count = Int(exactly: try scalar()) else { throw error }
+                    options.iterations = count
+                case "START":
+                    guard !args.isEmpty else { throw error }
+                    options.starts = try args.map {
+                        guard let value = try scalarArgument($0, sheet: sheet) else { throw error }
+                        return value
+                    }
+                default: throw error
+                }
+            }
+        }
+        let data = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        let width = seen.contains("SEND") ? 2 : 1
+        let count = data.count / width
+        guard (1...50).contains(count), data.count.isMultiple(of: width),
+              columns.values.allSatisfy({ $0.count == count || $0.count == 1 }),
+              seen.intersection(side).count <= 1, seen.intersection(["PANEL", "SEPARATE"]).count <= 1,
+              seen.intersection(["CMLE", "LSXY"]).count <= 1 else {
+            throw SigmaError.invalid("Проверьте число входных столбцов, графики и вид доверительного интервала \(title).")
+        }
+        options.data.timeTruncated = seen.contains("TIMETRUNCATE")
+        options.data.eventCosts = seen.contains(parametric ? "DFREQ" : "DCOST")
+        options.data.plotConfidence = seen.contains("CI")
+        if seen.contains("PANEL") { options.data.layout = .panels }
+        if seen.contains("SEPARATE") { options.data.layout = .separate }
+        if seen.contains("LOWCI") { options.data.side = .lower }
+        if seen.contains("UPCI") { options.data.side = .upper }
+        if seen.contains("CMLE") { options.method = .conditional }
+        if seen.contains("LSXY") { options.method = .leastSquares }
+        options.showSteps = seen.contains("STEP")
+        options.bySystem = seen.contains("GONE")
+        if !seen.isDisjoint(with: plots) {
+            options.data.curvePlot = seen.contains("GMCFPLOT")
+            options.data.eventPlot = seen.contains("GEVENTPLOT")
+            options.data.differencePlot = seen.contains("GDMCPLOT")
+            options.duanePlot = seen.contains("GDUANEPLOT")
+            options.tttPlot = seen.contains("GTTTPLOT")
+        }
+        let inputs = (0..<count).map { index in
+            func source(_ name: String) -> Column? {
+                columns[name].map { $0[$0.count == 1 ? 0 : index] }
+            }
+            return RepairableGrowth.Input(start: data[index * width], end: width == 2 ? data[index * width + 1] : nil,
+                                system: source("SYSTEM"), systemsAtRisk: source("NSYSTEMS"),
+                                retirement: source("RETIREMENT"), cost: source(parametric ? "FREQ" : "COST"))
+        }
+        return (inputs, group, options, seen, writes)
+    }
+
+    private static func nonparametricGrowth(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (RepairableGrowth.Result, String?) {
+        let (inputs, group, request, seen, writes) = try growthRequest(command, sheet: sheet, parametric: false)
+        let options = request.data
+        let result = try RepairableGrowth.run(inputs, by: group, options: options, cancellation: cancellation)
+        if seen.contains("GDMCPLOT"), result.comparisons.isEmpty {
+            throw SigmaError.invalid("Для графика разностей требуются две кривые роста.")
+        }
+        var destinations: [Token] = [], output: [Column] = []
+        for (name, tokens) in writes {
+            let series = name.contains("DMCF") ? result.comparisons.map(\.points) : result.curves.map(\.points)
+            let data: [[Double?]] = series.flatMap { points in
+                if name.hasPrefix("CL") {
+                    var limits: [[Double?]] = []
+                    if options.side != .upper { limits.append(points.map { $0.estimate.lower }) }
+                    if options.side != .lower { limits.append(points.map { $0.estimate.upper }) }
+                    return limits
+                }
+                if name.hasPrefix("SE") { return [points.map { $0.estimate.standardError }] }
+                if name.hasPrefix("T") { return [points.map { $0.time }] }
+                return [points.map { $0.estimate.value }]
+            }
+            guard data.count == tokens.count, data.contains(where: { !$0.isEmpty }) else {
+                throw SigmaError.invalid("Проверьте выходные столбцы \(name) и наличие оценок для записи.")
+            }
+            output += data.map { values in
+                Column(id: "", name: name, kind: .numeric,
+                       values: values.map { $0.map(Cell.number) ?? .missing }, storedRowCount: values.count)
+            }
+            destinations += tokens
+        }
+        return (result, try storeRectangularResults(output, in: &sheet, at: destinations))
+    }
+
+    private static func parametricGrowth(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (ParametricGrowth.Result, String?) {
+        let (inputs, group, options, _, writes) = try growthRequest(command, sheet: sheet, parametric: true)
+        let result = try ParametricGrowth.run(inputs, by: group, options: options, cancellation: cancellation)
+        var destinations: [Token] = [], output: [Column] = []
+        for (key, tokens) in writes {
+            guard let outputKind = ParametricGrowth.Storage(rawValue: key) else { throw Statistics.rangeError }
+            let columns = try result.columns(for: outputKind, cancellation: cancellation)
+            guard columns.count == tokens.count else {
+                throw SigmaError.invalid("Проверьте число выходных столбцов \(key).")
+            }
+            output += columns
+            destinations += tokens
+        }
+        return (result, try storeRectangularResults(output, in: &sheet, at: destinations))
+    }
+
+    private static func storeRectangularResults(_ columns: [Column], in sheet: inout Worksheet, at destinations: [Token]) throws -> String? {
+        guard let rows = columns.map({ $0.values.count }).max() else { return nil }
+        guard rows <= WorkbookReading.maxCells / columns.count else { throw Statistics.rangeError }
+        var output = columns
+        for index in output.indices {
+            output[index].values += Array(repeating: .missing, count: rows - output[index].values.count)
+        }
+        return try store(output, in: &sheet, at: destinations[...]).last
+    }
+
+    private static func warrantyPrediction(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (WarrantyPrediction.Result, String?) {
+        var options = WarrantyPrediction.Options(), frequency: Column?
+        var seen: Set<String> = []
+        var output: [(String, [Token])] = []
+        let models = ReliabilityDistributionID.models
+        let methods = ["MLE", "LSXY", "ESTIMATES"], sides = ["LOWCI", "UPCI", "TWOCI"]
+        let graphs = ["GPFPLOT", "GPCPLOT", "GCI"]
+        let stores = ["SPFAILURES", "SPCOST", "SCLFAILURES", "SCLCOST"]
+        let keys = models.map(\.rawValue) + methods + sides + graphs + stores
+            + ["FREQUENCY", "PREDICT", "PRODUCTION", "WLENGTH", "COST", "CONFIDENCE"]
+        let inputs = try expandColumns(Array(command.main.tokens.dropFirst()))
+        try require(.warrantyPrediction, inputs.count, allowed: [2])
+        let start = try column(inputs[0], in: sheet), end = try column(inputs[1], in: sheet)
+        for clause in command.subcommands {
+            let key = clause.verb, args = Array(clause.tokens.dropFirst())
+            let matches = keys.filter { $0.hasPrefix(key) }
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(key) для WPREDICTIONS.")
+            guard let word = keys.contains(key) ? key : (key.count >= 4 && matches.count == 1 ? matches.first : nil),
+                  clause.tokens.first?.quoted == false, seen.insert(word).inserted else { throw error }
+            func scalar() throws -> Double {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                return value
+            }
+            func values(_ source: Column) throws -> [Double] {
+                guard source.kind == .numeric,
+                      source.sampleNumbers.allSatisfy({ $0 != nil }) else { throw error }
+                return source.sampleNumbers.compactMap { $0 }
+            }
+            if let model = models.first(where: { $0.rawValue == word }) {
+                guard args.isEmpty, seen.intersection(models.map(\.rawValue)).count == 1 else { throw error }
+                options.model = model
+            } else if stores.contains(word) {
+                guard !args.isEmpty else { throw error }
+                output.append((word, try expandColumns(args)))
+            } else {
+                switch word {
+                case "FREQUENCY", "ESTIMATES":
+                    guard args.count == 1 else { throw error }
+                    let source = try column(args[0], in: sheet)
+                    if word == "FREQUENCY" { frequency = source }
+                    else { options.estimates = try values(source) }
+                case "MLE", "LSXY", "LOWCI", "UPCI", "TWOCI", "GPFPLOT", "GPCPLOT", "GCI":
+                    guard args.isEmpty else { throw error }
+                case "PREDICT":
+                    guard let count = try Int(exactly: scalar()) else { throw error }
+                    options.periods = count
+                case "PRODUCTION":
+                    let list: [Double]
+                    if args.count == 1, let source = try find(args[0], in: sheet) {
+                        list = try values(source)
+                    } else {
+                        list = try args.map {
+                            guard let amount = try scalarArgument($0, sheet: sheet) else { throw error }
+                            return amount
+                        }
+                    }
+                    guard !list.isEmpty else { throw error }
+                    options.production = try list.map {
+                        guard let amount = Int(exactly: $0) else { throw error }
+                        return amount
+                    }
+                case "WLENGTH": options.warrantyLength = try scalar()
+                case "COST": options.unitCost = try scalar()
+                case "CONFIDENCE": options.confidence = try confidence(scalar())
+                default: throw error
+                }
+            }
+        }
+        guard seen.intersection(methods).count <= 1, seen.intersection(sides).count <= 1 else {
+            throw SigmaError.invalid("Для WPREDICTIONS выберите один способ оценки и один вид доверительного интервала.")
+        }
+        if seen.contains("LSXY") { options.method = .leastSquares }
+        if seen.contains("LOWCI") { options.confidenceSide = .lower }
+        if seen.contains("UPCI") { options.confidenceSide = .upper }
+        if seen.contains("GPFPLOT") || seen.contains("GPCPLOT") {
+            options.plotFailures = seen.contains("GPFPLOT")
+            options.plotCost = seen.contains("GPCPLOT")
+        }
+        options.plotConfidence = seen.contains("GCI")
+        guard options.unitCost != nil || seen.isDisjoint(with: ["GPCPLOT", "SPCOST", "SCLCOST"]) else {
+            throw SigmaError.invalid("Для графика и сохранения затрат укажите COST.")
+        }
+        let result = try WarrantyPrediction.run(.init(lower: start, upper: end, frequency: frequency), options: options,
+                                                cancellation: cancellation)
+        var columns: [Column] = [], destinations: [Token] = []
+        for (name, targets) in output {
+            let estimates = name.hasSuffix("COST") ? result.forecast.compactMap(\.cost) : result.forecast.map(\.failures)
+            let bounds = name.hasPrefix("SCL")
+            let values: [[Double?]] = if !bounds { [estimates.map { $0.value }] }
+                else if targets.count == 2 { [estimates.map(\.lower), estimates.map(\.upper)] }
+                else if options.confidenceSide == .lower { [estimates.map(\.lower)] }
+                else if options.confidenceSide == .upper { [estimates.map(\.upper)] }
+                else { [] }
+            guard targets.count == values.count else {
+                throw SigmaError.invalid("Проверьте число выходных столбцов \(name).")
+            }
+            columns += values.map {
+                Column(id: "", name: name, kind: .numeric, values: $0.map { $0.map(Cell.number) ?? .missing })
+            }
+            destinations += targets
+        }
+        return (result, columns.isEmpty ? nil : try store(columns, in: &sheet, at: destinations[...]).last)
+    }
+
+    private static func warrantyData(_ command: Command, sheet: inout Worksheet) throws -> String? {
+        var seen: Set<String> = []
+        var destinations: [Token] = []
+        let keys = ["SHPROW", "STWDATA", "AFTER"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TWARRANTY.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            if key == "STWDATA" {
+                destinations = try expandColumns(args)
+                guard destinations.count == 3, !seen.contains("AFTER") else { throw error }
+            } else {
+                guard args.isEmpty, key != "AFTER" || destinations.isEmpty else { throw error }
+            }
+        }
+        let columns = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        let data = try IntervalReliability.warranty(columns, shipmentsInFirstRow: seen.contains("SHPROW"))
+        let output = [data.lower, data.upper] + [data.frequency].compactMap { $0 }
+        if destinations.isEmpty {
+            try sheet.storeAnalysisColumns(output)
+            return sheet.columns.last?.id
+        }
+        return try store(output, in: &sheet, at: destinations[...]).last
+    }
+
+    private static func intervalDistributionRequest(_ command: Command, sheet: Worksheet, overview: Bool)
+        throws -> (inputs: [IntervalReliability.Input], group: Column?, options: ReliabilityDistributionID.Options,
+                   warrantyStorage: [Column]?, mode: ReliabilityDistributionOverview.Mode?) {
+        let tokens = try expandColumns(Array(command.main.tokens.dropFirst()))
+        var special: Set<String> = [], clauses: [SessionSyntax.Line] = []
+        var nonparametric: ReliabilityDistributionOverview.Mode?
+        let models = ReliabilityDistributionID.models.map(\.rawValue)
+        var explicitModels = 0
+        let regular = ["FREQUENCY", "BY", "PTILES", "MLE", "LSXY", "TITLE", "SEPARATE", "XMINIMUM", "XMAXIMUM",
+                       "XLABEL", "CONFIDENCE", "LOWCI", "UPCI", "TWOCI"]
+            + models
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let key = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(key) для \(command.main.verb).")
+            if overview, ["TURNBULL", "TURN", "ACTUARIAL", "ACTURIAL", "ACTU"].contains(key) {
+                guard clause.tokens.count == 1, !clause.tokens[0].quoted, nonparametric == nil else { throw error }
+                nonparametric = key.hasPrefix("TURN") ? .turnbull : .intervalActuarial
+            } else if let word = ["WDATA", "SHPROW", "STWDATA"].first(where: { $0 == key || $0.prefix(4) == key }) {
+                guard clause.tokens.count == 1, !clause.tokens[0].quoted, special.insert(word).inserted else { throw error }
+            } else {
+                guard regular.contains(where: { $0 == key || $0.prefix(4) == key }) else { throw error }
+                if models.contains(where: { $0 == key || $0.prefix(4) == key }) { explicitModels += 1 }
+                clauses.append(clause)
+            }
+        }
+        let warranty = special.contains("WDATA")
+        guard !tokens.isEmpty, warranty || (special.isEmpty && tokens.count <= 100 && tokens.count.isMultiple(of: 2)) else {
+            throw SigmaError.invalid("Укажите столбцы начала и конца или данные WDATA.")
+        }
+        if warranty, clauses.contains(where: { ["BY", "FREQ"].contains(String($0.verb.prefix(4))) }) {
+            throw SigmaError.invalid("BY и FREQUENCY доступны для столбцов интервалов.")
+        }
+        let starts = warranty ? tokens.prefix(1) : tokens.prefix(tokens.count / 2)
+        let main = SessionSyntax.Line(number: command.main.number, tokens: [command.main.tokens[0]] + starts, ending: command.main.ending)
+        let shared = try reliabilityDistributionRequest(Command(main: main, subcommands: clauses), sheet: sheet, overview: false)
+        var options = shared.options
+        let mode: ReliabilityDistributionOverview.Mode?
+        if overview {
+            guard explicitModels <= 1, nonparametric == nil || (explicitModels == 0 && options.method == .likelihood) else {
+                throw SigmaError.invalid("Выберите одно распределение или один непараметрический метод.")
+            }
+            mode = nonparametric ?? .parametric(options.models.first ?? .weibull)
+        } else { mode = nil }
+        options.percentiles = Set([1.0, 5, 10, 50] + options.percentiles).sorted()
+        if warranty {
+            let converted = try IntervalReliability.warranty(tokens.map { try column($0, in: sheet) },
+                                                               shipmentsInFirstRow: special.contains("SHPROW"))
+            let columns = [converted.lower, converted.upper] + [converted.frequency].compactMap { $0 }
+            return ([converted], nil, options, special.contains("STWDATA") ? columns : nil, mode)
+        }
+        let upper = try tokens.dropFirst(starts.count).map { try column($0, in: sheet) }
+        let inputs = zip(shared.inputs, upper).map { IntervalReliability.Input(lower: $0.time, upper: $1, frequency: $0.frequency) }
+        return (inputs, shared.group, options, nil, mode)
+    }
+
+    private static func reliabilityDistributionRequest(_ command: Command, sheet: Worksheet, overview: Bool)
+        throws -> (inputs: [ReliabilityDistributionID.Input], group: Column?, options: ReliabilityDistributionID.Options,
+                   mode: ReliabilityDistributionOverview.Mode?) {
+        typealias Analysis = ReliabilityDistributionID
+        typealias Overview = ReliabilityDistributionOverview
+        let samples = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        var options = Analysis.Options()
+        var models: [Analysis.Model] = [], frequencies: [Column] = [], indicators: [Column] = []
+        var values: [Cell] = [], stops: [Double] = [], scheme: String?
+        var group: Column?
+        var lifeIntervals: Overview.Intervals?
+        var seen: Set<String> = []
+        let schemes = ["CENSOR", "UPTIME", "UPFAIL"]
+        let methods = ["MLE", "LSXY"]
+        let positions = ["MEDRANK", "HJ", "MKM", "KM"]
+        let ties = ["ALLPTS", "AVEPTS", "MAXPTS"]
+        let intervals = ["LOWCI", "UPCI", "TWOCI"]
+        let parameters = ["FREQUENCY", "BY", "CVALUE", "PTILES", "TITLE", "SEPARATE", "XMINIMUM", "XMAXIMUM",
+                          "XLABEL", "CONFIDENCE"]
+        let overviewWords = overview ? ["KMESTIMATE", "INTBY", "INTENDPOINTS", "ACTUARIAL"] : []
+        let words = [parameters, schemes, methods, positions, ties, intervals,
+                     overviewWords, Analysis.models.map(\.rawValue)].flatMap { $0 }
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(command.main.verb).")
+            let aliases = ["ALLPT": "ALLPTS", "AVEPT": "AVEPTS", "MAXPT": "MAXPTS",
+                           "EXPO": "EXPONENTIAL", "KMESTIMATES": "KMESTIMATE"]
+            let key = aliases[clause.verb] ?? clause.verb
+            guard !clause.tokens[0].quoted,
+                  let word = words.first(where: { $0 == key || $0.prefix(4) == key }),
+                  seen.insert(word).inserted else { throw error }
+            func checkExclusive(_ alternatives: [String]) throws {
+                guard alternatives.filter(seen.contains).count == 1 else { throw error }
+            }
+            func numbers() throws -> [Double] {
+                guard !args.isEmpty, args.allSatisfy({ !$0.quoted }) else { throw error }
+                return try ToleranceSampleSize.expandList(args.map(\.value)) {
+                    guard let v = try scalarArgument(Token(value: $0), sheet: sheet) else { throw error }
+                    return v
+                }
+            }
+            switch word {
+            case "FREQUENCY", "CENSOR":
+                let columns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !columns.isEmpty, columns.count == 1 || columns.count == samples.count else { throw error }
+                if word == "FREQUENCY" { frequencies = columns }
+                else { try checkExclusive(schemes); scheme = word; indicators = columns }
+            case "BY":
+                guard args.count == 1 else { throw error }
+                group = try column(args[0], in: sheet)
+            case "CVALUE":
+                guard !args.isEmpty, args.count == 1 || args.count == samples.count else { throw error }
+                values = try args.map {
+                    if !$0.quoted, let value = try scalarArgument($0, sheet: sheet) { return .number(value) }
+                    return .text($0.value)
+                }
+            case "UPTIME", "UPFAIL":
+                try checkExclusive(schemes)
+                scheme = word
+                stops = try numbers()
+                guard stops.count == 1 || stops.count == samples.count else { throw error }
+            case "PTILES": options.percentiles = try numbers()
+            case "INTBY":
+                let values = try numbers()
+                guard lifeIntervals == nil, values.count == 2 else { throw error }
+                lifeIntervals = .regular(end: values[0], step: values[1])
+            case "INTENDPOINTS":
+                guard lifeIntervals == nil else { throw error }
+                if args.count == 1, let edgeColumn = try find(args[0], in: sheet) {
+                    let values = edgeColumn.sampleNumbers.compactMap { $0 }
+                    guard edgeColumn.kind == .numeric, values.count == edgeColumn.sampleNumbers.count else { throw error }
+                    lifeIntervals = .endpoints(values)
+                } else { lifeIntervals = .endpoints(try numbers()) }
+            case "KMESTIMATE", "ACTUARIAL":
+                guard args.isEmpty else { throw error }
+            case "XMINIMUM", "XMAXIMUM", "CONFIDENCE":
+                let values = try numbers()
+                guard values.count == 1 else { throw error }
+                if word == "XMINIMUM" { options.xMinimum = values[0] }
+                else if word == "XMAXIMUM" { options.xMaximum = values[0] }
+                else { options.confidence = values[0] / 100 }
+            case "TITLE", "XLABEL":
+                guard args.count == 1, args[0].quoted else { throw error }
+                if word == "TITLE" { options.title = args[0].value }
+                else { options.xLabel = args[0].value }
+            default:
+                guard args.isEmpty else { throw error }
+                if methods.contains(word) {
+                    try checkExclusive(methods)
+                    options.method = word == "LSXY" ? .leastSquares : .likelihood
+                } else if let index = positions.firstIndex(of: word) {
+                    try checkExclusive(positions)
+                    options.position = Analysis.Position.allCases[index]
+                } else if let index = ties.firstIndex(of: word) {
+                    try checkExclusive(ties)
+                    options.ties = Analysis.Ties.allCases[index]
+                } else if let index = intervals.firstIndex(of: word) {
+                    try checkExclusive(intervals)
+                    options.confidenceSide = [Analysis.ConfidenceSide.lower, .upper, .twoSided][index]
+                } else if word == "SEPARATE" { options.separate = true }
+                else if let model = Analysis.Model(rawValue: word) { models.append(model) }
+                else { throw error }
+            }
+        }
+        guard values.isEmpty || scheme == "CENSOR" else {
+            throw SigmaError.invalid("CVALUE требует столбец CENSOR.")
+        }
+        if !models.isEmpty { options.models = models }
+        let mode: Overview.Mode?
+        if overview {
+            let km = seen.contains("KMESTIMATE"), actuarial = seen.contains("ACTUARIAL") || lifeIntervals != nil
+            guard models.count <= 1, !(km && actuarial), models.isEmpty || (!km && !actuarial) else {
+                throw SigmaError.invalid("Выберите один метод обзора или одно распределение.")
+            }
+            if km { mode = .kaplanMeier }
+            else if let lifeIntervals { mode = .actuarial(lifeIntervals) }
+            else if actuarial { throw SigmaError.invalid("Для ACTUARIAL укажите интервалы через INTBY или INTENDPOINTS.") }
+            else { mode = .parametric(models.first ?? .weibull) }
+        } else { mode = nil }
+        func selected<T>(_ list: [T], index: Int) -> T? {
+            list.isEmpty ? nil : list[list.count == 1 ? 0 : index]
+        }
+        let inputs: [Analysis.Input] = try samples.enumerated().map { index, sample in
+            let censoring: Analysis.Censoring
+            if let indicator = selected(indicators, index: index) {
+                censoring = .indicator(indicator, value: selected(values, index: index))
+            } else if let stop = selected(stops, index: index) {
+                if scheme == "UPTIME" { censoring = .time(stop) }
+                else {
+                    guard let rank = Int(exactly: stop) else { throw SigmaError.invalid("UPFAIL требует целый номер отказа.") }
+                    censoring = .failureRank(rank)
+                }
+            } else { censoring = .none }
+            return .init(time: sample, frequency: selected(frequencies, index: index), censoring: censoring)
+        }
+        return (inputs, group, options, mode)
+    }
+
+    private static func distributionIdentification(_ command: Command, sheet: inout Worksheet,
+                                                   cancellation: () throws -> Void)
+        throws -> (DistributionIdentification.Result, String?) {
+        typealias Model = DistributionIdentification.Model
+        let main = Array(command.main.tokens.dropFirst())
+        guard main.count <= 2 else { throw SigmaError.invalid("Укажите столбец измерений и, при необходимости, подгруппы.") }
+        var input = Array(main.prefix(1))
+        var grouping = NormalCapability.Grouping.size(1)
+        if main.count == 2 {
+            if let raw = try scalarArgument(main[1], sheet: sheet) {
+                guard let size = Int(exactly: raw), size > 0 else {
+                    throw SigmaError.invalid("Укажите положительный целый размер подгруппы.")
+                }
+                grouping = .size(size)
+            } else {
+                grouping = .identifiers(try column(main[1], in: sheet))
+            }
+        }
+        let tables: Set<String> = ["RDESCRIPTIVE", "RFITTESTS", "RESTIMATE", "RPTILE"]
+        let keys = ["RSUB", "ALL", "SPVALUE", "CONFIDENCE", "SEPARATE", "NOCI", "STORE"] + tables.sorted() + Model.allCases.map(\.rawValue)
+        var options = DistributionIdentification.Options()
+        var selected = Set<Model>(), used = Set<String>(), transform: Model?
+        var storage: [Model: [Token]] = [:], significance: [Token] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DCAPA.")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb })
+            else { throw error }
+            if key == "STORE" {
+                guard let transform, storage[transform] == nil, !args.isEmpty else { throw error }
+                storage[transform] = try expandColumns(args)
+                continue
+            }
+            guard used.insert(key).inserted else { throw error }
+            transform = nil
+            if let model = Model(rawValue: key) {
+                selected.insert(model)
+                if model.isTransformation {
+                    transform = model
+                    guard args.count <= 1 else { throw error }
+                    if let token = args.first {
+                        guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                        if model == .boxCox { options.lambda = value }
+                        else { options.johnsonCriterion = value }
+                    }
+                } else if !args.isEmpty { throw error }
+                continue
+            }
+            switch key {
+            case "RSUB":
+                guard main.isEmpty, !args.isEmpty else { throw error }
+                input = try expandColumns(args)
+                grouping = .acrossRows
+            case "SPVALUE":
+                significance = try expandColumns(args)
+                guard significance.count == 3 else { throw error }
+            case "RPTILE":
+                options.percentiles = args.isEmpty ? DistributionIdentification.defaultPercentiles
+                    : try capabilityValues(args, sheet: sheet, missing: false).compactMap { $0 }
+            case "CONFIDENCE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                options.confidence = value / 100
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard !input.isEmpty, storage.values.allSatisfy({ $0.count == input.count }) else {
+            throw SigmaError.invalid("Для STORE укажите один выходной столбец на каждый столбец измерений.")
+        }
+        if used.contains("ALL") { selected.formUnion(Model.allCases.filter { !$0.isTransformation }) }
+        if !selected.isEmpty { options.models = Model.allCases.filter(selected.contains) }
+        options.separate = used.contains("SEPARATE")
+        options.showIntervals = !used.contains("NOCI")
+        if !used.isDisjoint(with: tables) {
+            options.descriptive = used.contains("RDESCRIPTIVE")
+            options.fitTests = used.contains("RFITTESTS")
+            options.estimates = used.contains("RESTIMATE")
+        }
+        let columns = try input.map { try column($0, in: sheet) }
+        let result = try DistributionIdentification.fit(columns, grouping: grouping, options: options, cancellation: cancellation)
+        var output: [Column] = [], tokens: [Token] = []
+        for model in [Model.boxCox, .johnson] {
+            guard let assigned = storage[model] else { continue }
+            let transformed = try result.transformed(model, from: columns)
+            guard !transformed.isEmpty else { continue }
+            output += transformed
+            tokens += assigned
+        }
+        if !significance.isEmpty {
+            output += result.significanceColumns
+            tokens += significance
+        }
+        guard !output.isEmpty else { return (result, nil) }
+        let ids = try tokens.map { try destination($0, in: &sheet) }
+        let length = output.map(\.dataRowCount).max() ?? 0
+        for index in output.indices {
+            output[index].storedRowCount = output[index].values.count
+            output[index].values += Array(repeating: .missing, count: length - output[index].values.count)
+        }
+        try sheet.storeAnalysisColumns(output, replacing: ids)
+        return (result, ids.last)
+    }
+
+    private static func johnson(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (JohnsonTransformation.Result, String?) {
+        let main = Array(command.main.tokens.dropFirst())
+        guard main.count <= 1 else { throw SigmaError.invalid("Укажите один столбец или подкоманду RSUB.") }
+        var input = main, storage: [Token] = [], parameters: Token?
+        var criterion = JohnsonTransformation.defaultCriterion
+        var used = Set<String>()
+        let keys = ["RSUB", "STORE", "SPARAMETERS", "PVALUE"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для JOHNSON.")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            switch key {
+            case "RSUB":
+                guard main.isEmpty, !args.isEmpty else { throw error }
+                input = try expandColumns(args)
+            case "STORE":
+                guard !args.isEmpty else { throw error }
+                storage = try expandColumns(args)
+            case "SPARAMETERS":
+                guard args.count <= 1 else { throw error }
+                parameters = args.first
+            default:
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                criterion = value
+            }
+        }
+        guard !input.isEmpty, storage.isEmpty || storage.count == input.count else {
+            throw SigmaError.invalid("Укажите столбцы измерений и один столбец вывода на каждый входной столбец.")
+        }
+        let columns = try input.map { try column($0, in: sheet) }
+        let result = try JohnsonTransformation.fit(columns, criterion: criterion, cancellation: cancellation)
+        var destinations = sheet
+        var ids = try (storage + [parameters].compactMap { $0 }).map { try destination($0, in: &destinations) }
+        guard Set(ids).count == ids.count else { throw SigmaError.invalid("Укажите разные столбцы для результатов Джонсона.") }
+        let saveParameters = used.contains("SPARAMETERS")
+        guard let best = result.best, !ids.isEmpty || saveParameters else { return (result, nil) }
+        var output = storage.isEmpty ? [] : try result.columns(from: columns)
+        if saveParameters {
+            let estimates = best.parameterColumn
+            if parameters == nil {
+                try destinations.addColumn(name: estimates.name, kind: estimates.kind)
+                if let id = destinations.columns.last?.id { ids.append(id) }
+            }
+            output.append(estimates)
+        }
+        let length = output.map(\.dataRowCount).max() ?? 0
+        for index in output.indices {
+            output[index].storedRowCount = output[index].values.count
+            output[index].values += Array(repeating: .missing, count: length - output[index].values.count)
+        }
+        try destinations.storeAnalysisColumns(output, replacing: ids)
+        sheet = destinations
+        return (result, ids.last)
+    }
+
+    private static func capabilityValues(_ args: [Token], sheet: Worksheet, missing: Bool) throws -> [Double?] {
+        let error = SigmaError.invalid("Укажите числовые константы или один числовой столбец параметров.")
+        let values: [Double?]
+        if args.count == 1, let column = try find(args[0], in: sheet) {
+            guard column.kind == .numeric else { throw error }
+            values = column.sampleNumbers
+        } else {
+            values = try args.map { token in
+                if missing, !token.quoted, token.value == "*" { return nil }
+                if let value = try scalarArgument(token, sheet: sheet) { return value }
+                throw error
+            }
+        }
+        guard !values.isEmpty, missing || values.allSatisfy({ $0 != nil }) else { throw error }
+        return values
+    }
+
+    private static func boxCoxTimeSeries(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Для TBOXCOX укажите один числовой ряд.") }
+        let source = sheet
+        let series = try column(command.main.tokens[1], in: source)
+        var options = TimeSeriesBoxCox.Options(showMethod: false, showPlots: false)
+        var stamp: Column?, storage: Token?
+        var used = Set<String>()
+        let keys = ["PERIOD", "LULIMITS", "LAMBDA", "TMETHOD", "GTSPLOT", "STORE"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TBOXCOX.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            let args = clause.tokens.dropFirst()
+            switch key {
+            case "PERIOD":
+                guard args.count == 1, let token = args.first else { throw error }
+                options.period = try seriesInteger(token, sheet: source)
+            case "LULIMITS":
+                guard !used.contains("LAMBDA"), args.count == 2,
+                      let low = try scalarArgument(args[args.startIndex], sheet: source),
+                      let high = try scalarArgument(args[args.startIndex + 1], sheet: source) else { throw error }
+                options.mode = .automatic(lower: low, upper: high)
+            case "LAMBDA":
+                guard !used.contains("LULIMITS"), args.count == 1, let token = args.first,
+                      let value = try scalarArgument(token, sheet: source) else { throw error }
+                options.mode = .fixed(value)
+            case "TMETHOD":
+                guard args.isEmpty else { throw error }
+                options.showMethod = true
+            case "GTSPLOT":
+                guard args.count <= 1 else { throw error }
+                stamp = try args.first.map { try column($0, in: source) }
+                options.showPlots = true
+            case "STORE":
+                guard args.count == 1 else { throw error }
+                storage = args.first
+            default: throw error
+            }
+        }
+        let result = try TimeSeriesBoxCox.fit(series, options: options, stamp: stamp, cancellation: cancellation)
+        var saved: String?
+        if let storage {
+            if let transformed = result.transformed {
+                saved = try store([transformed], in: &sheet, at: [storage][...]).first
+            } else {
+                var destinationPreview = source
+                _ = try destination(storage, in: &destinationPreview)
+            }
+        }
+        let reports = options.showMethod || options.showPlots ? [result.report(in: source)] : []
+        return (reports, saved)
+    }
+
+    private static func arima(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        var fields = command.main.tokens.dropFirst()
+        var orders: [Int] = []
+        while let first = fields.first, let number = try scalarArgument(first, sheet: source) {
+            guard let value = Int(exactly: number), orders.count < 7 else {
+                throw SigmaError.invalid("Укажите целые порядки ARIMA.")
+            }
+            orders.append(value)
+            fields = fields.dropFirst()
+        }
+        let columns = try expandColumns(Array(fields))
+        guard (orders.count == 3 || orders.count == 7), (1...4).contains(columns.count) else {
+            throw SigmaError.invalid("Для ARIMA укажите p d q, при сезонности P D Q и период, затем исходный столбец и до трёх выходных.")
+        }
+        var model = ARIMA.Orders(ar: orders[0], difference: orders[1], ma: orders[2])
+        if orders.count == 7 {
+            model.seasonalAR = orders[3]
+            model.seasonalDifference = orders[4]
+            model.seasonalMA = orders[5]
+            model.period = orders[6]
+        }
+        var options = ARIMA.Options(orders: model)
+        let series = try column(columns[0], in: source)
+        var writes = Array(zip([ARIMA.Output.residuals, .fits, .coefficients], columns.dropFirst()))
+        var seen = Set<String>()
+        var plots = Set<MovingAverage.ResidualPlot>()
+        var variables: [Column] = []
+        var brief = 2
+        let flags = ["CONSTANT", "NOCONSTANT", "GSERIES", "GACF", "GPACF", "GFOURPACK"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        let keywords = flags + ["FORECAST", "STARTING", "GVARIABLE", "BRIEF"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ARIMA.")
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb })
+                ?? (clause.verb == "FORECASTS" ? "FORECAST" : nil), seen.insert(key).inserted else { throw error }
+            let arguments = clause.tokens.dropFirst()
+            if flags.contains(key) && !arguments.isEmpty { throw error }
+            if let plot = MovingAverage.ResidualPlot(rawValue: key) {
+                plots.insert(plot)
+                continue
+            }
+            switch key {
+            case "CONSTANT", "NOCONSTANT":
+                guard options.constant == nil else { throw error }
+                options.constant = key == "CONSTANT"
+            case "GSERIES": options.showPlot = true
+            case "GACF": options.showACF = true
+            case "GPACF": options.showPACF = true
+            case "GFOURPACK": plots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "GVARIABLE":
+                variables = try expandColumns(Array(arguments)).map { try column($0, in: source) }
+                guard !variables.isEmpty, Set(variables.map(\.id)).count == variables.count else { throw error }
+            case "STARTING":
+                guard arguments.count == 1, let token = arguments.first else { throw error }
+                let start = try column(token, in: source)
+                let values = start.sampleNumbers.compactMap { $0 }
+                guard start.kind == .numeric, values.count == start.sampleNumbers.count else { throw error }
+                options.starting = values
+            case "BRIEF":
+                guard arguments.count == 1, let token = arguments.first else { throw error }
+                brief = try seriesInteger(token, sheet: source)
+                guard (0...4).contains(brief) else { throw error }
+            case "FORECAST":
+                var rest = arguments
+                guard let first = rest.popFirst() else { throw error }
+                options.horizon = try seriesInteger(first, sheet: source)
+                if let second = rest.first, try scalarArgument(second, sheet: source) != nil {
+                    options.origin = options.horizon
+                    options.horizon = try seriesInteger(second, sheet: source)
+                    rest = rest.dropFirst()
+                }
+                let destinations = try expandColumns(Array(rest))
+                guard [0, 1, 3].contains(destinations.count), (1...150).contains(options.horizon) else { throw error }
+                writes += zip([ARIMA.Output.forecast, .lower, .upper], destinations)
+            default: throw error
+            }
+        }
+        options.brief = max(1, brief)
+        let result = try ARIMA.fit(series, options: options, residualPlots: plots, residualVariables: variables,
+                                   cancellation: cancellation)
+        guard brief != 0 else { return ([], nil) }
+        let rows = writes.map { item in
+            item.0.needsForecast ? result.forecasts.count : (item.0 == .coefficients ? result.coefficients.count : result.actual.count)
+        }.max()
+        let ids = try writes.isEmpty ? [] : store(writes.map { result.output($0.0, rows: rows) }, in: &sheet, at: writes.map(\.1)[...])
+        return ([result.report(in: source)], ids.last)
+    }
+
+    private static func automaticARIMA(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        typealias Search = AutomaticARIMA
+        let source = sheet
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите один временной ряд для ATARIMA.") }
+        let series = try column(command.main.tokens[1], in: source)
+        var options = Search.Options()
+        var plots = Set<MovingAverage.ResidualPlot>(), tables = Set<Search.Table>(), variables: [Column] = []
+        let outputKeys = Search.Output.allCases.filter { $0 != .upper && $0 != .originalUpper }.map(\.rawValue)
+        let flags = ["CONSTANT", "AICC", "AIC", "BIC", "GACF", "GPACF", "GFOURPACK", "NODEFAULT", "SMODEL"]
+            + MovingAverage.ResidualPlot.allCases.map(\.rawValue) + Search.Table.allCases.map(\.rawValue)
+        let keywords = flags + ["BMODEL", "SEASON", "FORECAST", "CONFIDENCE", "BOXCOX", "LULIMITS", "GTSERIES", "GVARIABLE", "RTYPE"]
+            + outputKeys
+        var seen = Set<String>(), writes: [(Search.Output, Token)] = []
+        var lambdaLimits: (Double, Double)?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ATARIMA.")
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == clause.verb })
+                    ?? keywords.first(where: { $0.prefix(4) == clause.verb }), seen.insert(key).inserted else { throw error }
+            let arguments = Array(clause.tokens.dropFirst())
+            if flags.contains(key) && !arguments.isEmpty { throw error }
+            if let plot = MovingAverage.ResidualPlot(rawValue: key) { plots.insert(plot); continue }
+            if let table = Search.Table(rawValue: key) { tables.insert(table); continue }
+            if let criterion = Search.Criterion(rawValue: key) {
+                guard seen.intersection(Search.Criterion.allCases.map(\.rawValue)).count == 1 else { throw error }
+                options.criterion = criterion
+                continue
+            }
+            if let output = Search.Output(rawValue: key) {
+                let destinations = try expandColumns(arguments)
+                let pair = output == .lower || output == .originalLower
+                guard destinations.count == (pair ? 2 : 1) else { throw error }
+                writes.append((output, destinations[0]))
+                if pair { writes.append((output == .lower ? .upper : .originalUpper, destinations[1])) }
+                continue
+            }
+            switch key {
+            case "CONSTANT": options.constant = true
+            case "GACF": options.showACF = true
+            case "GPACF": options.showPACF = true
+            case "GFOURPACK": plots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "SMODEL": options.storeModel = true
+            case "NODEFAULT": break
+            case "GTSERIES":
+                guard arguments.count <= 1 else { throw error }
+                options.showPlot = true
+                if let stamp = arguments.first {
+                    let column = try column(stamp, in: source)
+                    options.timeAxis = .init(scale: .stamps([column]))
+                }
+            case "GVARIABLE":
+                variables = try expandColumns(arguments).map { try column($0, in: source) }
+                guard !variables.isEmpty, Set(variables.map(\.id)).count == variables.count else { throw error }
+            case "BMODEL", "SEASON":
+                guard arguments.count == (key == "SEASON" ? 6 : 5) else { throw error }
+                let values = try arguments.map { try seriesInteger($0, sheet: source) }
+                if key == "BMODEL" {
+                    options.difference = values[0]
+                    options.ar = .init(values[1], values[2])
+                    options.ma = .init(values[3], values[4])
+                } else {
+                    options.season = .init(period: values[0], difference: values[1], ar: .init(values[2], values[3]), ma: .init(values[4], values[5]))
+                }
+            case "FORECAST":
+                guard (1...2).contains(arguments.count), let last = arguments.last else { throw error }
+                options.horizon = try seriesInteger(last, sheet: source)
+                guard (1...150).contains(options.horizon) else { throw error }
+                if arguments.count == 2 { options.origin = try seriesInteger(arguments[0], sheet: source) }
+            case "CONFIDENCE":
+                guard arguments.count == 1, let value = try scalarArgument(arguments[0], sheet: source) else { throw error }
+                options.confidence = value / 100
+            case "BOXCOX":
+                guard arguments.count <= 1 else { throw error }
+                if let token = arguments.first {
+                    guard let value = try scalarArgument(token, sheet: source) else { throw error }
+                    options.transformation = .fixed(value)
+                } else { options.transformation = .optimal(lower: -1, upper: 2) }
+            case "LULIMITS":
+                guard arguments.count == 2, let low = try scalarArgument(arguments[0], sheet: source),
+                      let high = try scalarArgument(arguments[1], sheet: source) else { throw error }
+                lambdaLimits = (low, high)
+            case "RTYPE":
+                guard arguments.count == 1, let value = try scalarArgument(arguments[0], sheet: source), value == 1 || value == 2 else {
+                    throw error
+                }
+                options.standardizedResiduals = value == 2
+            default: throw error
+            }
+        }
+        if let (low, high) = lambdaLimits {
+            guard case .optimal = options.transformation else { throw SigmaError.invalid("LULIMITS требует автоматического выбора λ.") }
+            options.transformation = .optimal(lower: low, upper: high)
+        }
+        options.tables = seen.contains("NODEFAULT") ? tables : Search.Table.defaults.union(tables)
+        guard (!seen.contains("CONFIDENCE") || options.horizon > 0), writes.allSatisfy({
+            (!$0.0.needsForecast || options.horizon > 0) && (!$0.0.needsTransformation || options.transformation != nil)
+        }) else { throw SigmaError.invalid("Для выбранных выходных столбцов требуется прогноз или преобразование Бокса — Кокса.") }
+        var result = try Search.search(series, options: options, residualPlots: plots, residualVariables: variables,
+                                       cancellation: cancellation)
+        if options.storeModel {
+            let high = models.compactMap { $0.automaticARIMA?.objectID }.max() ?? 0
+            guard high < Int.max else { throw Statistics.rangeError }
+            result.selection.objectID = high + 1
+        }
+        let ids = try storeAutomaticARIMA(writes, result: &result, sheet: &sheet)
+        return ([result.report(in: source)], ids.last)
+    }
+
+    private static func storeAutomaticARIMA(_ writes: [(AutomaticARIMA.Output, Token)], result: inout AutomaticARIMA.Outcome,
+                                            sheet: inout Worksheet) throws -> [String] {
+        guard !writes.isEmpty else { return [] }
+        let outputs = writes.map { result.output($0.0) }
+        let rows = outputs.map(\.values.count).max() ?? 0
+        let ids = try store(writes.map { result.output($0.0, rows: rows) }, in: &sheet, at: writes.map(\.1)[...])
+        result.selection.destinations = zip(writes, ids).map { pair, id in
+            .init(output: pair.0, name: sheet.columns.first(where: { $0.id == id })?.name ?? id)
+        }
+        return ids
+    }
+
+    private static func multipleLags(_ command: Command, source: Worksheet, cancellation: () throws -> Void)
+        throws -> (columns: [Column], newSheet: Bool, report: AnalysisRun?) {
+        guard command.main.tokens.count == 1 else {
+            throw SigmaError.invalid("В MLAG укажите исходные столбцы через ROOT.")
+        }
+        var pending: Column?
+        var groups: [(Column, [Int])] = []
+        var newSheet: Bool?
+        var includeSource = false, showMethod = false
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MLAG.")
+            guard !clause.tokens[0].quoted, pending == nil || clause.verb == "LAGS" else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch clause.verb {
+            case "ROOT":
+                guard args.count == 1 else { throw error }
+                pending = try column(args[0], in: source)
+            case "LAGS":
+                guard let root = pending, args.allSatisfy({ !$0.quoted }), !groups.contains(where: { $0.0.id == root.id }) else { throw error }
+                let counts = try SeriesTransforms.lagCounts(args.map(\.value), for: root) { text in
+                    try scalarArgument(Token(value: text), sheet: source).flatMap(Int.init(exactly:))
+                }
+                groups.append((root, counts))
+                pending = nil
+            case "AFTER", "NWORKSHEET", "NWOR":
+                guard args.isEmpty, newSheet == nil else { throw error }
+                newSheet = clause.verb != "AFTER"
+            case "INROOT", "INRO":
+                guard args.isEmpty, newSheet == true, !includeSource else { throw error }
+                includeSource = true
+            case "TMETHOD", "TMET":
+                guard args.isEmpty, !showMethod else { throw error }
+                showMethod = true
+            default: throw error
+            }
+        }
+        guard pending == nil, let newSheet, !groups.isEmpty else {
+            throw SigmaError.invalid("Для MLAG укажите ROOT с LAGS и место записи AFTER или NWORKSHEET.")
+        }
+        let columns = try SeriesTransforms.lagColumns(groups, includeSource: includeSource,
+                                                       existingColumns: newSheet ? 0 : source.columns.count, cancellation: cancellation)
+        let report = showMethod ? AnalysisRun(title: "Лаги", worksheet: source.name, worksheetID: source.id,
+                                              worksheetRevision: source.dataRevision, inputs: groups.map { $0.0.name },
+                                              parameters: groups.map { column, counts in
+                                                  "\(column.name) — \(counts.map(String.init).joined(separator: ", "))"
+                                              }, metrics: []) : nil
+        return (columns, newSheet, report)
+    }
+
+    private static func smoothSeries(_ command: Command, method: Verb, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet, inputs = Array(command.main.tokens.dropFirst())
+        let movingAverage = method == .movingAverage
+        let double = method == .doubleExponential
+        let winters = method == .holtWinters
+        let lengthRequired = movingAverage || winters
+        guard inputs.count == (lengthRequired ? 2 : 1) else {
+            let argument = winters ? " и длину сезона" : (movingAverage ? " и длину окна" : "")
+            throw SigmaError.invalid("Для \(method.rawValue) укажите числовой ряд\(argument).")
+        }
+        let series = try column(inputs[0], in: source)
+        let length = try lengthRequired ? seriesInteger(inputs[1], sheet: source) : nil
+        let titleDefaults: [Verb: String] = [.singleExponential: SingleExponential.title,
+                                              .doubleExponential: DoubleExponential.title, .holtWinters: HoltWinters.title]
+        var title = titleDefaults[method] ?? "Скользящее среднее"
+        var centered = false, plotSmoothed = false, showPlot = true
+        var horizon = 0, first = 1
+        var seasonalModel = SeasonalDecomposition.Model.multiplicative
+        var origin: Int?, weight: Double?, initial: Double?
+        var weights: DoubleExponential.Weights?
+        var winterWeights = HoltWinters.Weights()
+        let plotKeys = MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        let flags = ["SMPLOT", "NOPLOT", "GFOURPACK"] + plotKeys + (movingAverage ? ["CENTER"] : [])
+            + (winters ? ["ADDITIVE"] : [])
+        let extras: [String]
+        switch method {
+        case .doubleExponential: extras = ["WEIGHTS"]
+        case .holtWinters: extras = ["WEIGHTS", "FIRST"]
+        case .singleExponential: extras = ["WEIGHT", "INITIAL"]
+        default: extras = []
+        }
+        let singles = ["FORECASTS", "ORIGIN", "BRIEF", "TITLE"] + extras
+        var outputKeys = MovingAverage.Output.allCases.map(\.rawValue)
+        if double { outputKeys += DoubleExponential.Component.allCases.map(\.rawValue) }
+        if winters { outputKeys += HoltWinters.Component.allCases.map(\.rawValue) }
+        let keywords = flags + singles + outputKeys + ["GVARIABLE"]
+        var used = Set<String>()
+        var writes: [(name: String, target: Token, needsForecast: Bool)] = []
+        var brief = 1
+        var residualPlots = Set<MovingAverage.ResidualPlot>()
+        var residualVariables: [Column] = []
+        var axis = TimeScaleClauses()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(method.rawValue).")
+            guard !clause.tokens[0].quoted else { throw error }
+            if try axis.read(clause, in: source, invalid: error) { continue }
+            guard let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb })
+                      ?? (double && clause.verb == "WEIGHT" ? "WEIGHTS" : nil)
+                      ?? (movingAverage && clause.verb == "AVERAGES" ? "SMOOTHED" : nil),
+                  used.insert(key).inserted else { throw error }
+            if key == "GVARIABLE" {
+                let tokens = try expandColumns(Array(clause.tokens.dropFirst()))
+                guard !tokens.isEmpty else { throw error }
+                residualVariables = try tokens.map { try column($0, in: source) }
+                guard Set(residualVariables.map(\.id)).count == residualVariables.count else { throw error }
+                continue
+            }
+            let expected = flags.contains(key) ? 1 : (key == "WEIGHTS" ? (winters ? 4 : 3) : 2)
+            guard clause.tokens.count == expected else { throw error }
+            if let plot = MovingAverage.ResidualPlot(rawValue: key) {
+                residualPlots.insert(plot)
+                continue
+            }
+            switch key {
+            case "CENTER": centered = true
+            case "ADDITIVE": seasonalModel = .additive
+            case "SMPLOT": plotSmoothed = true
+            case "NOPLOT": showPlot = false
+            case "GFOURPACK": residualPlots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "TITLE":
+                guard clause.tokens[1].quoted, !clause.tokens[1].value.isEmpty else { throw error }
+                title = clause.tokens[1].value
+            case "FORECASTS": horizon = try seriesInteger(clause.tokens[1], sheet: source)
+            case "ORIGIN": origin = try seriesInteger(clause.tokens[1], sheet: source)
+            case "FIRST": first = try seriesInteger(clause.tokens[1], sheet: source)
+            case "BRIEF":
+                brief = try seriesInteger(clause.tokens[1], sheet: source)
+                guard (0...2).contains(brief) else { throw error }
+            case "WEIGHTS":
+                guard let alpha = try scalarArgument(clause.tokens[1], sheet: source),
+                      let gamma = try scalarArgument(clause.tokens[2], sheet: source) else { throw error }
+                if winters {
+                    guard let delta = try scalarArgument(clause.tokens[3], sheet: source) else { throw error }
+                    winterWeights = .init(level: alpha, trend: gamma, seasonal: delta)
+                } else {
+                    weights = .init(level: alpha, trend: gamma)
+                }
+            case "WEIGHT", "INITIAL":
+                guard let value = try scalarArgument(clause.tokens[1], sheet: source) else { throw error }
+                if key == "WEIGHT" { weight = value }
+                else { initial = value }
+            default:
+                guard outputKeys.contains(key) else { throw error }
+                writes.append((key, clause.tokens[1], MovingAverage.Output(rawValue: key)?.needsForecast ?? false))
+            }
+        }
+        let timeAxis = try axis.settings()
+        guard horizon > 0 || (origin == nil && writes.allSatisfy { !$0.needsForecast }) else {
+            throw SigmaError.invalid("Для начала или сохранения прогноза укажите положительное число FORECASTS.")
+        }
+
+        let report: AnalysisRun?
+        let output: (String, Int?) throws -> Column
+        let observations: Int
+        if winters, let length {
+            var options = HoltWinters.Options(length: length)
+            options.model = seasonalModel
+            options.weights = winterWeights
+            options.first = first
+            options.horizon = horizon
+            options.origin = origin
+            options.title = title
+            options.plotSmoothed = plotSmoothed
+            options.showPlot = showPlot
+            options.showValues = brief == 2
+            options.timeAxis = timeAxis
+            let result = try HoltWinters.fit(series, options: options, residualPlots: residualPlots,
+                                             residualVariables: residualVariables, cancellation: cancellation)
+            report = brief == 0 ? nil : result.report(in: source)
+            output = { name, rows in
+                if let choice = MovingAverage.Output(rawValue: name) { return result.output(choice, rows: rows) }
+                guard let component = HoltWinters.Component(rawValue: name) else {
+                    throw SigmaError.invalid("Неизвестный выходной ряд.")
+                }
+                return result.output(component: component, rows: rows)
+            }
+            observations = result.actual.count
+        } else if let length {
+            var options = MovingAverage.Options(length: length)
+            options.centered = centered
+            options.horizon = horizon
+            options.origin = origin
+            options.title = title
+            options.plotSmoothed = plotSmoothed
+            options.showPlot = showPlot
+            options.showValues = brief == 2
+            options.timeAxis = timeAxis
+            let result = try MovingAverage.fit(series, options: options, residualPlots: residualPlots,
+                                               residualVariables: residualVariables, cancellation: cancellation)
+            report = brief == 0 ? nil : result.report(in: source)
+            output = { name, rows in
+                guard let choice = MovingAverage.Output(rawValue: name) else { throw SigmaError.invalid("Неизвестный выходной ряд.") }
+                return result.output(choice, rows: rows)
+            }
+            observations = result.actual.count
+        } else if double {
+            var options = DoubleExponential.Options()
+            options.weights = weights
+            options.horizon = horizon
+            options.origin = origin
+            options.title = title
+            options.plotSmoothed = plotSmoothed
+            options.showPlot = showPlot
+            options.showValues = brief == 2
+            options.timeAxis = timeAxis
+            let result = try DoubleExponential.fit(series, options: options, residualPlots: residualPlots,
+                                                    residualVariables: residualVariables, cancellation: cancellation)
+            report = brief == 0 ? nil : result.report(in: source)
+            output = { name, rows in
+                if let choice = MovingAverage.Output(rawValue: name) { return result.output(choice, rows: rows) }
+                guard let component = DoubleExponential.Component(rawValue: name) else {
+                    throw SigmaError.invalid("Неизвестный выходной ряд.")
+                }
+                return result.output(component: component, rows: rows)
+            }
+            observations = result.actual.count
+        } else {
+            var options = SingleExponential.Options()
+            options.weight = weight
+            options.initial = initial
+            options.horizon = horizon
+            options.origin = origin
+            options.title = title
+            options.plotSmoothed = plotSmoothed
+            options.showPlot = showPlot
+            options.showValues = brief == 2
+            options.timeAxis = timeAxis
+            let result = try SingleExponential.fit(series, options: options, residualPlots: residualPlots,
+                                                    residualVariables: residualVariables, cancellation: cancellation)
+            report = brief == 0 ? nil : result.report(in: source)
+            output = { name, rows in
+                guard let choice = MovingAverage.Output(rawValue: name) else { throw SigmaError.invalid("Неизвестный выходной ряд.") }
+                return result.output(choice, rows: rows)
+            }
+            observations = result.actual.count
+        }
+
+        let destinations = try writes.map { try destination($0.target, in: &sheet) }
+        if !destinations.isEmpty {
+            let rows = writes.map { $0.needsForecast ? horizon : observations }.max()
+            try sheet.storeNumericColumns(writes.map { try output($0.name, rows) }, replacing: destinations)
+        }
+        return (report.map { [$0] } ?? [], destinations.last)
+    }
+
+    private static func trend(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        let inputs = Array(command.main.tokens.dropFirst())
+        guard inputs.count == 1 else { throw SigmaError.invalid("Для TREND укажите один числовой ряд.") }
+        let series = try column(inputs[0], in: source)
+        var options = TrendAnalysis.Options()
+        let models: [String: TrendAnalysis.Model] = ["QUADRATIC": .quadratic, "GROWTH": .growth, "SCURVE": .sCurve]
+        let flags = ["NOPLOT", "GFOURPACK"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        let keywords = Array(models.keys) + flags + ["FORECASTS", "ORIGIN", "BRIEF", "TITLE", "PRIORS", "WEIGHTS", "GVARIABLE"]
+            + TrendAnalysis.Output.allCases.map(\.rawValue)
+        var used = Set<String>()
+        var writes: [(TrendAnalysis.Output, Token)] = []
+        var brief = 1
+        var plots = Set<MovingAverage.ResidualPlot>()
+        var variables: [Column] = []
+        var axis = TimeScaleClauses()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TREND.")
+            guard !clause.tokens[0].quoted else { throw error }
+            if try axis.read(clause, in: source, invalid: error) { continue }
+            guard let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            let arguments = Array(clause.tokens.dropFirst())
+            if let model = models[key] {
+                guard arguments.isEmpty, options.model == .linear else { throw error }
+                options.model = model
+                continue
+            }
+            switch key {
+            case "PRIORS", "WEIGHTS":
+                guard (2...3).contains(arguments.count) else { throw error }
+                let values = try arguments.map { token in
+                    guard let value = try scalarArgument(token, sheet: source) else { throw error }
+                    return value
+                }
+                if key == "PRIORS" { options.priors = values }
+                else { options.weights = values }
+                continue
+            case "GVARIABLE":
+                let tokens = try expandColumns(arguments)
+                guard !tokens.isEmpty else { throw error }
+                variables = try tokens.map { try column($0, in: source) }
+                guard Set(variables.map(\.id)).count == variables.count else { throw error }
+                continue
+            default: break
+            }
+            guard arguments.count == (flags.contains(key) ? 0 : 1) else { throw error }
+            switch key {
+            case "NOPLOT": options.showPlot = false
+            case "GFOURPACK": plots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "TITLE":
+                guard arguments[0].quoted, !arguments[0].value.isEmpty else { throw error }
+                options.title = arguments[0].value
+            case "FORECASTS":
+                options.horizon = try seriesInteger(arguments[0], sheet: source)
+                guard options.horizon > 0 else { throw error }
+            case "ORIGIN": options.origin = try seriesInteger(arguments[0], sheet: source)
+            case "BRIEF":
+                brief = try seriesInteger(arguments[0], sheet: source)
+                guard (0...2).contains(brief) else { throw error }
+                options.showValues = brief == 2
+            default:
+                if let plot = MovingAverage.ResidualPlot(rawValue: key) { plots.insert(plot) }
+                else if let output = TrendAnalysis.Output(rawValue: key) { writes.append((output, arguments[0])) }
+                else { throw error }
+            }
+        }
+        options.timeAxis = try axis.settings()
+        if options.horizon == 0, writes.contains(where: { $0.0 == .forecast }) {
+            throw SigmaError.invalid("Для записи прогноза задайте FORECASTS.")
+        }
+        let result = try TrendAnalysis.fit(series, options: options, residualPlots: plots,
+                                           residualVariables: variables, cancellation: cancellation)
+        let destinations = try writes.map { try destination($0.1, in: &sheet) }
+        if !destinations.isEmpty {
+            let rows = writes.map { $0.0 == .forecast ? result.forecasts.count : result.actual.count }.max()
+            try sheet.storeNumericColumns(writes.map { result.output($0.0, rows: rows) }, replacing: destinations)
+        }
+        return (brief == 0 ? [] : [result.report(in: source)], destinations.last)
+    }
+
+    private static func decomposition(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        let arguments = Array(command.main.tokens.dropFirst())
+        guard arguments.count == 2 else {
+            throw SigmaError.invalid("Для DECOMP укажите числовой ряд и длину сезонного цикла.")
+        }
+        let series = try column(arguments[0], in: source)
+        var options = SeasonalDecomposition.Options(length: try seriesInteger(arguments[1], sheet: source))
+        let flags = ["ADDITIVE", "NOTREND", "NOPLOT", "GFOURPACK"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        let keywords = flags + ["FIRST", "FORECASTS", "ORIGIN", "TITLE", "BRIEF", "GVARIABLE"]
+            + SeasonalDecomposition.Output.allCases.map(\.rawValue)
+        var used = Set<String>()
+        var writes: [(SeasonalDecomposition.Output, Token)] = []
+        var brief = 1
+        var plots = Set<MovingAverage.ResidualPlot>()
+        var variables: [Column] = []
+        var axis = TimeScaleClauses()
+
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DECOMP.")
+            guard !clause.tokens[0].quoted else { throw error }
+            if try axis.read(clause, in: source, invalid: error) { continue }
+            guard let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            if key == "GVARIABLE" {
+                let tokens = try expandColumns(Array(clause.tokens.dropFirst()))
+                guard !tokens.isEmpty else { throw error }
+                variables = try tokens.map { try column($0, in: source) }
+                guard Set(variables.map(\.id)).count == variables.count else { throw error }
+                continue
+            }
+            guard clause.tokens.count == (flags.contains(key) ? 1 : 2) else { throw error }
+            switch key {
+            case "ADDITIVE": options.model = .additive
+            case "NOTREND": options.withTrend = false
+            case "NOPLOT": options.showPlot = false
+            case "GFOURPACK": plots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "FIRST": options.first = try seriesInteger(clause.tokens[1], sheet: source)
+            case "FORECASTS":
+                options.horizon = try seriesInteger(clause.tokens[1], sheet: source)
+                guard options.horizon > 0 else { throw error }
+            case "ORIGIN": options.origin = try seriesInteger(clause.tokens[1], sheet: source)
+            case "BRIEF":
+                brief = try seriesInteger(clause.tokens[1], sheet: source)
+                guard (0...2).contains(brief) else { throw error }
+                options.showValues = brief == 2
+            case "TITLE":
+                guard clause.tokens[1].quoted, !clause.tokens[1].value.isEmpty else { throw error }
+                options.title = clause.tokens[1].value
+            default:
+                if let plot = MovingAverage.ResidualPlot(rawValue: key) { plots.insert(plot) }
+                else if let output = SeasonalDecomposition.Output(rawValue: key) { writes.append((output, clause.tokens[1])) }
+                else { throw error }
+            }
+        }
+        guard options.horizon > 0 || writes.allSatisfy({ $0.0 != .forecast }) else {
+            throw SigmaError.invalid("Для записи прогноза задайте FORECASTS.")
+        }
+        options.timeAxis = try axis.settings()
+        let result = try SeasonalDecomposition.fit(series, options: options, residualPlots: plots, residualVariables: variables,
+                                                    cancellation: cancellation)
+        let destinations = try writes.map { try destination($0.1, in: &sheet) }
+        if !destinations.isEmpty {
+            let rows = writes.map { $0.0 == .forecast ? result.forecasts.count : result.actual.count }.max()
+            try sheet.storeNumericColumns(writes.map { result.output($0.0, rows: rows) }, replacing: destinations)
+        }
+        return (brief == 0 ? [] : [result.report(in: source)], destinations.last)
+    }
+
+    private struct TimeScaleClauses {
+        private var units: [(unit: TimeSeriesAxis.Unit, first: Int?, step: Int?)] = []
+        private var start: [Int]?
+        private var stamps: [Column]?
+        private var increment: Int?
+        private var index = false
+
+        mutating func read(_ line: SessionSyntax.Line, in sheet: Worksheet, invalid: AtLine) throws -> Bool {
+            let aliases: [String: TimeSeriesAxis.Unit] = [
+                "D": .day, "M": .month, "Q": .quarter, "Y": .year, "HH": .hour, "MM": .minute, "SS": .second
+            ]
+            let args = Array(line.tokens.dropFirst())
+            if let unit = TimeSeriesAxis.Unit(rawValue: line.verb) ?? aliases[line.verb]
+                ?? TimeSeriesAxis.Unit.allCases.first(where: { $0.rawValue.prefix(4) == line.verb }) {
+                guard args.count <= 1, units.count < 3, !units.contains(where: { $0.unit == unit }),
+                      start == nil, stamps == nil, !index else { throw invalid }
+                let argument = try args.first.map { try timeUnitRange($0, unit: unit, sheet: sheet) }
+                units.append((unit, argument?.first, argument?.step))
+                return true
+            }
+            switch line.verb {
+            case "I", "INDEX", "INDE":
+                guard args.isEmpty, units.isEmpty, stamps == nil, !index else { throw invalid }
+                index = true
+            case "START", "STAR":
+                guard (1...3).contains(args.count), stamps == nil, start == nil else { throw invalid }
+                start = try args.map { try seriesInteger($0, sheet: sheet) }
+            case "STAMP", "STAM":
+                guard units.isEmpty, !index, start == nil, increment == nil, stamps == nil else { throw invalid }
+                let tokens = try expandColumns(args)
+                guard (1...3).contains(tokens.count) else { throw invalid }
+                stamps = try tokens.map { try column($0, in: sheet) }
+            case "INCREMENT", "INCR":
+                guard args.count == 1, stamps == nil, increment == nil else { throw invalid }
+                increment = try seriesInteger(args[0], sheet: sheet)
+            default:
+                return false
+            }
+            return true
+        }
+
+        func settings() throws -> TimeSeriesAxis.Settings {
+            if let stamps { return .init(scale: .stamps(stamps)) }
+            if units.isEmpty {
+                guard (start?.count ?? 1) == 1 else {
+                    throw SigmaError.invalid("Для индексной шкалы укажите одно начальное значение.")
+                }
+                return .init(start: start?.first ?? 1, increment: increment ?? 1)
+            }
+            let innermost = units.last(where: { $0.unit.seconds != nil }) ?? units.first
+            let overrides = start.map { $0.map(Optional.some) } ?? units.map(\.first)
+            let scale = try TimeSeriesAxis.CalendarScale(units: units.map(\.unit), overrides: overrides,
+                                                         increment: increment ?? innermost?.step ?? 1)
+            return .init(scale: .calendar(scale))
+        }
+    }
+
+    private struct PlotSmoother {
+        let grouping: [Column]
+        var options = Lowess.Options()
+        var writes: [(TimeSeriesPlot.SmoothOutput, [Token])] = []
+        var used = Set<String>()
+    }
+
+    private static func multivariateControlChart(_ command: Command, method: MultivariateControlChart.Method,
+                                                 sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        let args = Array(command.main.tokens.dropFirst())
+        guard args.count >= 2, let selector = args.last else {
+            throw SigmaError.invalid("Для \(method.rawValue) укажите переменные и размер или метки подгрупп.")
+        }
+        let columns = try expandColumns(Array(args.dropLast())).map { try column($0, in: sheet) }
+        let grouping: MultivariateControlChart.Grouping = try selector.number == nil
+            ? .identifiers(column(selector, in: sheet)) : .size(seriesInteger(selector, sheet: sheet))
+        var historicalCovariance: Int?
+        var ewma = MultivariateControlChart.EWMAOptions()
+        var seen = Set<String>()
+        for option in command.subcommands where !option.tokens.isEmpty {
+            let args = Array(option.tokens.dropFirst())
+            let key = option.verb
+            guard seen.insert(key).inserted else { throw SigmaError.invalid("Подкоманда \(key) повторяется.") }
+            if key == "SIGMA", method == .variance || method == .mewma,
+               args.count == 1, let id = matrixNumber(args[0]) {
+                historicalCovariance = id
+                continue
+            }
+            guard method == .mewma, ["ARL", "WEIGHT", "MU"].contains(key),
+                  args.count == (key == "MU" ? columns.count : 1) else {
+                throw SigmaError.invalid("Проверьте подкоманду \(key) команды \(method.rawValue).")
+            }
+            let numbers = try args.map { token in
+                guard let value = try scalarArgument(token, sheet: sheet) else {
+                    throw SigmaError.invalid("Укажите числовое значение для \(key).")
+                }
+                return value
+            }
+            switch key {
+            case "ARL": ewma.averageRunLength = numbers[0]
+            case "WEIGHT": ewma.weight = numbers[0]
+            default: ewma.historicalMeans = numbers
+            }
+        }
+        return try MultivariateControlChart.report(in: sheet, columns: columns, grouping: grouping, method: method,
+                                                   historicalCovariance: historicalCovariance, ewma: ewma,
+                                                   cancellation: cancellation)
+    }
+
+    private static func timeWeightedChart(_ command: Command, method: TimeWeightedCharts.Method,
+                                          sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        let args = Array(command.main.tokens.dropFirst())
+        var options = TimeWeightedCharts.Options()
+        var rowColumns: [Column]?
+        var seen = Set<String>()
+        for item in command.subcommands where !item.tokens.isEmpty {
+            let key = item.verb
+            guard seen.insert(key).inserted else { throw SigmaError.invalid("Подкоманда \(key) повторяется.") }
+            let values = Array(item.tokens.dropFirst())
+            if key == "RSUB" {
+                rowColumns = try expandColumns(values).map { try column($0, in: sheet) }
+                continue
+            }
+            let accepted = switch method {
+            case .cusum: ["SIGMA", "TARGET", "PLAN"]
+            case .vMask: ["SIGMA", "TARGET", "PLAN", "VMASK", "SUBGROUP"]
+            case .ewma: ["SIGMA", "MU", "WEIGHT", "DEFTEST"]
+            case .movingAverage: ["SIGMA", "MU", "SPAN", "DEFTEST"]
+            case .zone: ["SIGMA", "MU", "WEIGHT", "RESET"]
+            }
+            if method == .vMask && key == "VMASK" && values.isEmpty { continue }
+            let count = switch key {
+            case "PLAN", "DEFTEST": 2
+            case "RESET": 0
+            case "WEIGHT": method == .zone ? 4 : 1
+            default: 1
+            }
+            guard accepted.contains(key), values.count == count else {
+                throw SigmaError.invalid("Проверьте подкоманду \(key) для \(method.rawValue).")
+            }
+            let numbers = try values.map { token in
+                guard let value = try scalarArgument(token, sheet: sheet) else {
+                    throw SigmaError.invalid("Введите числовое значение для \(key).")
+                }
+                return value
+            }
+            switch key {
+            case "SIGMA": options.sigma = numbers[0]
+            case "TARGET", "MU": options.target = numbers[0]
+            case "WEIGHT":
+                if method == .zone { options.zoneWeights = numbers }
+                else { options.weight = numbers[0] }
+            case "RESET": options.zoneReset = true
+            case "SPAN":
+                guard let length = Int(exactly: numbers[0]) else {
+                    throw SigmaError.invalid("Длина окна должна быть целым числом.")
+                }
+                options.length = length
+            case "DEFTEST":
+                guard numbers[0] == 1 else { throw SigmaError.invalid("Для DEFTEST поддерживается тест 1.") }
+                options.width = numbers[1]
+            case "PLAN":
+                options.width = numbers[0]
+                options.allowance = numbers[1]
+            case "VMASK", "SUBGROUP":
+                guard let integer = Int(exactly: numbers[0]) else {
+                    throw SigmaError.invalid("Укажите целое число для \(key).")
+                }
+                if key == "VMASK" { options.maskOrigin = integer }
+                else { options.maskSubgroupSize = integer }
+            default: break
+            }
+        }
+        let columns: [Column]
+        let grouping: NormalCapability.Grouping
+        if let rowColumns {
+            guard args.isEmpty || (args.count == 1 && args[0].number == 1) else {
+                throw SigmaError.invalid("Для RSUB укажите одну модель.")
+            }
+            columns = rowColumns
+            grouping = .acrossRows
+        } else {
+            guard let first = args.first, args.count <= 2 else {
+                throw SigmaError.invalid("Укажите столбец измерений и размер или метки подгрупп.")
+            }
+            columns = [try column(first, in: sheet)]
+            if args.count == 2 {
+                let selector = args[1]
+                grouping = try selector.number == nil ? .identifiers(column(selector, in: sheet))
+                    : .size(seriesInteger(selector, sheet: sheet))
+            } else {
+                grouping = .size(1)
+            }
+        }
+        return try TimeWeightedCharts.report(in: sheet, columns: columns, grouping: grouping, method: method,
+                                             options: options, cancellation: cancellation)
+    }
+
+    private static func processRunCharts(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let args = Array(command.main.tokens.dropFirst())
+        guard let first = args.first, args.count <= 2 else {
+            throw SigmaError.invalid("Укажите столбец измерений и размер или метки подгрупп.")
+        }
+        var summary = ProcessRunChart.Summary.mean
+        var title: String?
+        var rowModels: [[Column]] = []
+        var seen = Set<String>()
+        for item in command.subcommands where !item.tokens.isEmpty {
+            let key = item.verb
+            guard key == "RSUB" || seen.insert(key).inserted else {
+                throw SigmaError.invalid("Подкоманда \(key) повторяется.")
+            }
+            let values = Array(item.tokens.dropFirst())
+            switch key {
+            case "MEDIANS":
+                guard values.isEmpty else { throw SigmaError.invalid("MEDIANS выполняется без аргументов.") }
+                summary = .median
+            case "TITLE", "WTITLE":
+                guard values.count == 1, let value = values.first, value.quoted else {
+                    throw SigmaError.invalid("Укажите заголовок в кавычках.")
+                }
+                title = value.value
+            case "RSUB":
+                let last = values.last?.number
+                let modelCount = last == nil ? 1 : last.flatMap { Int(exactly: $0) } ?? 0
+                let tokens = last == nil ? values : Array(values.dropLast())
+                let columns = try expandColumns(tokens).map { try column($0, in: sheet) }
+                guard (1...128).contains(modelCount), columns.count >= modelCount, columns.count.isMultiple(of: modelCount) else {
+                    throw SigmaError.invalid("Разделите столбцы RSUB поровну между моделями.")
+                }
+                let width = columns.count / modelCount
+                rowModels += stride(from: 0, to: columns.count, by: width).map { Array(columns[$0..<($0 + width)]) }
+                guard rowModels.count <= 128 else { throw Statistics.rangeError }
+            default:
+                throw SigmaError.invalid("Неподдерживаемая подкоманда RUNCHART «\(key)».")
+            }
+        }
+        if let number = first.number {
+            guard args.count == 1, !rowModels.isEmpty, Int(exactly: number) == rowModels.count else {
+                throw SigmaError.invalid("Укажите число моделей RUNCHART и соответствующие столбцы RSUB.")
+            }
+            return try rowModels.map {
+                try ProcessRunChart.report(in: sheet, columns: $0, subgroups: .rows, summary: summary,
+                                            title: title, cancellation: cancellation)
+            }
+        }
+        guard rowModels.isEmpty else { throw SigmaError.invalid("Для RSUB укажите число моделей после RUNCHART.") }
+        let measurements = try column(first, in: sheet)
+        let subgroups: ProcessRunChart.Subgroups
+        if let selector = args.dropFirst().first {
+            subgroups = try selector.number == nil ? .identifiers(column(selector, in: sheet))
+                : .blocks(seriesInteger(selector, sheet: sheet))
+        } else {
+            subgroups = .blocks(1)
+        }
+        return [try ProcessRunChart.report(in: sheet, columns: [measurements], subgroups: subgroups,
+                                           summary: summary, title: title, cancellation: cancellation)]
+    }
+
+    private static func pareto(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count == 2, let token = command.main.tokens.last else {
+            throw SigmaError.invalid("Укажите один столбец дефектов для PARETO.")
+        }
+        let defects = try column(token, in: sheet)
+        var frequencies: Column?, by: Column?
+        var options = ParetoAnalysis.Options()
+        var seen = Set<String>()
+        for item in command.subcommands where !item.tokens.isEmpty {
+            let key = item.verb
+            guard seen.insert(key).inserted else { throw SigmaError.invalid("Подкоманда \(key) повторяется.") }
+            let args = item.tokens.dropFirst()
+            switch key {
+            case "COUNTS", "BY":
+                guard args.count == 1, let token = args.first else {
+                    throw SigmaError.invalid("Укажите столбец для \(key).")
+                }
+                let selected = try column(token, in: sheet)
+                if key == "COUNTS" { frequencies = selected } else { by = selected }
+            case "OTHERS":
+                guard !seen.contains("NOOTHERS"), args.count == 1, let token = args.first,
+                      let cut = try scalarArgument(token, sheet: sheet) else {
+                    throw SigmaError.invalid("Укажите процент для OTHERS или используйте NOOTHERS.")
+                }
+                options.combineAfter = cut
+            case "NOOTHERS", "SEPARATE", "INDEPEND", "NOCUMULATIVE":
+                guard args.isEmpty, !(key == "NOOTHERS" && seen.contains("OTHERS")),
+                      !(seen.contains("SEPARATE") && seen.contains("INDEPEND")) else {
+                    throw SigmaError.invalid("Проверьте совместимость подкоманды \(key) и её аргументы.")
+                }
+                switch key {
+                case "NOOTHERS": options.combineAfter = nil
+                case "SEPARATE": options.layout = .separate
+                case "INDEPEND": options.layout = .independent
+                default: options.showCumulative = false
+                }
+            case "TITLE", "WTITLE", "XLABEL", "YLABEL":
+                guard args.count == 1, let label = args.first, label.quoted else {
+                    throw SigmaError.invalid("Укажите подпись для \(key) в кавычках.")
+                }
+                if key == "XLABEL" { options.xLabel = label.value }
+                else if key == "YLABEL" { options.yLabel = label.value }
+                else { options.title = label.value }
+            default:
+                throw SigmaError.invalid("Неподдерживаемая подкоманда PARETO «\(key)».")
+            }
+        }
+        guard options.layout == .combined || by != nil else {
+            throw SigmaError.invalid("SEPARATE и INDEPEND требуют столбца BY.")
+        }
+        return try ParetoAnalysis.report(in: sheet, defects: defects, frequencies: frequencies, by: by,
+                                          options: options, cancellation: cancellation)
+    }
+
+    private static func barCharts(_ command: Command, classic: Bool, sheet: Worksheet,
+                                  cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let args = Array(command.main.tokens.dropFirst())
+        guard !args.isEmpty else { throw SigmaError.invalid("Укажите категориальные столбцы диаграммы.") }
+        if classic {
+            guard !command.subcommands.contains(where: { !$0.tokens.isEmpty }) else {
+                throw SigmaError.invalid("Подкоманды для CHART не поддерживаются. Для рядов используйте NCHART.")
+            }
+            if args.count > 1, !args[1].quoted, args[1].value == "(" {
+                guard !args[0].quoted, let statistic = HeatmapAnalysis.Statistic(rawValue: args[0].value.uppercased()),
+                      let close = args.firstIndex(where: { !$0.quoted && $0.value == ")" }),
+                      close >= 3, close + 3 == args.count, !args[close + 1].quoted, args[close + 1].value == "*" else {
+                    throw SigmaError.invalid("Укажите показатель, измерения и категорию в CHART, например CHART SUM(C2)*C1.")
+                }
+                let categories = try column(args[close + 2], in: sheet)
+                return try expandColumns(Array(args[2..<close])).map {
+                    try BarChartAnalysis.report(in: sheet, categories: categories, series: nil,
+                                                response: column($0, in: sheet), statistic: statistic, cancellation: cancellation)
+                }
+            }
+            return try expandColumns(args).map {
+                try BarChartAnalysis.report(in: sheet, categories: column($0, in: sheet), series: nil,
+                                            response: nil, statistic: .count, cancellation: cancellation)
+            }
+        }
+        guard args.count <= 2 else { throw SigmaError.invalid("Укажите один или два категориальных столбца для NCHART.") }
+        let axes = try args.map { try column($0, in: sheet) }
+        var response: Column?, calculation: HeatmapAnalysis.Statistic?, group: Column?
+        var stacked = false
+        var seen = Set<String>()
+        for item in command.subcommands where !item.tokens.isEmpty {
+            guard seen.insert(item.verb).inserted else { throw SigmaError.invalid("Подкоманда \(item.verb) повторяется.") }
+            let tokens = item.tokens.dropFirst()
+            switch item.verb {
+            case "FUNCTION", "CLUSTER", "STACK":
+                guard tokens.count == 1, let token = tokens.first else {
+                    throw SigmaError.invalid("Укажите ровно один столбец для \(item.verb).")
+                }
+                let selected = try column(token, in: sheet)
+                if item.verb == "FUNCTION" {
+                    response = selected
+                } else {
+                    guard axes.count == 2, axes.contains(where: { $0.id == selected.id }), group == nil else {
+                        throw SigmaError.invalid("Выберите одну из двух категорий для рядов NCHART.")
+                    }
+                    group = selected
+                    stacked = item.verb == "STACK"
+                }
+            case "OVERLAY", "CATONLY":
+                guard tokens.isEmpty else { throw SigmaError.invalid("\(item.verb) выполняется без аргументов.") }
+            default:
+                guard tokens.isEmpty, calculation == nil, let statistic = HeatmapAnalysis.Statistic(rawValue: item.verb) else {
+                    throw SigmaError.invalid("Неподдерживаемая подкоманда NCHART «\(item.verb)».")
+                }
+                calculation = statistic
+            }
+        }
+        let series = group ?? axes.dropFirst().first
+        guard let categories = axes.first(where: { $0.id != series?.id }) else {
+            throw SigmaError.invalid("Выберите разные столбцы для категорий и рядов.")
+        }
+        return [try BarChartAnalysis.report(in: sheet, categories: categories, series: series, response: response,
+                                             statistic: calculation ?? (response == nil ? .count : .mean),
+                                             stacked: stacked, cancellation: cancellation)]
+    }
+
+    private static func heatmap(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count <= 2 else { throw SigmaError.invalid("HMAP принимает один столбец измерений.") }
+        let response = try command.main.tokens.dropFirst().first.map { try column($0, in: sheet) }
+        var rows: Column?, columns: Column?, statistic: HeatmapAnalysis.Statistic?, center: Double?
+        var seen = Set<String>()
+        for item in command.subcommands where !item.tokens.isEmpty {
+            guard seen.insert(item.verb).inserted else { throw SigmaError.invalid("Подкоманда \(item.verb) повторяется.") }
+            let args = item.tokens.dropFirst()
+            switch item.verb {
+            case "RVARIABLE", "CVARIABLE":
+                guard args.count == 1, let token = args.first else {
+                    throw SigmaError.invalid("Укажите ровно один столбец для \(item.verb).")
+                }
+                let selected = try column(token, in: sheet)
+                if item.verb == "RVARIABLE" { rows = selected } else { columns = selected }
+            case "GRADIENT":
+                guard args.isEmpty else { throw SigmaError.invalid("GRADIENT выполняется без аргументов.") }
+            case "DIVERGING":
+                guard args.count <= 1 else { throw SigmaError.invalid("Укажите одно значение центра для DIVERGING.") }
+                if let token = args.first {
+                    guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else {
+                        throw SigmaError.invalid("Центр DIVERGING должен быть конечным числом.")
+                    }
+                    center = value
+                }
+            default:
+                guard args.isEmpty, statistic == nil, let option = HeatmapAnalysis.Statistic(rawValue: item.verb) else {
+                    throw SigmaError.invalid("Неподдерживаемая подкоманда HMAP «\(item.verb)».")
+                }
+                statistic = option
+            }
+        }
+        guard let rows, let columns, let statistic else {
+            throw SigmaError.invalid("Для HMAP задайте показатель, RVARIABLE и CVARIABLE.")
+        }
+        return try HeatmapAnalysis.report(in: sheet, rows: rows, columns: columns, response: response,
+                                           statistic: statistic, center: center, cancellation: cancellation)
+    }
+
+    private static func timeSeriesPlot(_ command: Command, in sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (TimeSeriesPlot.Result, String?, String?) {
+        enum Block { case smoother, scale, secondaryAttribute }
+        var block: Block?
+        var lowess: [PlotSmoother] = []
+        var secondaryIDs: [String]?
+        var secondaryTitle: String?
+        var secondaryReferences: [Double] = []
+        let series = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        let length = series.map(\.dataRowCount).max() ?? 0
+        var options = TimeSeriesPlot.Options()
+        var axis = TimeScaleClauses()
+        var used = Set<String>()
+        var grouping: [Column] = [], facets: [Column] = []
+        var subset: TimeSeriesPlot.Subset?
+        var include: Bool?
+        var specifiedDisplay = false
+        var path: String?
+        let flags = ["OVERLAY", "GAPS", "NOMISS", "SAME", "LEGEND", "NOLEGEND", "NOFRAME",
+                     "MGRID", "NOGRID", "NOMGRID", "INCLUDE", "EXCLUDE"]
+        let keywords = flags + ["GROUP", "PANEL", "SEPARATE", "CONNECT", "SYMBOL", "PROJECT", "ROWS", "WHERE",
+                                "TITLE", "SUBTITLE", "FOOTNOTE", "AXLABEL", "REFERENCE", "WTITLE", "GSAVE", "PNGC",
+                                "LOWESS", "F", "NSTEPS", "FITS", "RESIDUALS", "SCALE", "SECSCALE"]
+        let repeatable = ["REFERENCE", "AXLABEL", "MGRID", "NOGRID", "NOMGRID", "INCLUDE", "EXCLUDE", "ROWS", "WHERE",
+                          "LOWESS", "F", "NSTEPS", "FITS", "RESIDUALS", "SCALE", "SECSCALE"]
+        let lines = command.subcommands.filter { !$0.tokens.isEmpty }
+        for (index, line) in lines.enumerated() {
+            try cancellation()
+            let context = block
+            block = nil
+            let next = lines.dropFirst(index + 1).first
+            let onSecondary = next?.tokens.count == 1 && ["SECSCALE", "SECS"].contains(next?.verb ?? "")
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для TSPLOT.")
+            guard !line.tokens[0].quoted else { throw invalid }
+            if try axis.read(line, in: sheet, invalid: invalid) { continue }
+            guard let key = keywords.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
+                  repeatable.contains(key) || used.insert(key).inserted else { throw invalid }
+            let args = Array(line.tokens.dropFirst())
+            switch key {
+            case "TITLE", "SUBTITLE", "FOOTNOTE", "WTITLE":
+                guard args.count == 1, args[0].quoted else { throw invalid }
+                switch key {
+                case "TITLE": options.title = args[0].value
+                case "SUBTITLE": options.subtitle = args[0].value
+                case "FOOTNOTE": options.footnote = args[0].value
+                default: options.windowTitle = args[0].value
+                }
+            case "SCALE":
+                guard args.count == 1, try seriesInteger(args[0], sheet: sheet) == 2 else { throw invalid }
+                block = .scale
+            case "SECSCALE":
+                if args.isEmpty {
+                    guard context == .secondaryAttribute else { throw invalid }
+                } else {
+                    guard context == .scale, secondaryIDs == nil else { throw invalid }
+                    secondaryIDs = try expandColumns(args).map { try column($0, in: sheet).id }
+                }
+            case "LOWESS":
+                let groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard groups.count <= 3, lowess.count < 16 else { throw invalid }
+                lowess.append(PlotSmoother(grouping: groups))
+                block = .smoother
+            case "F", "NSTEPS", "FITS", "RESIDUALS":
+                guard context == .smoother, let index = lowess.indices.last, lowess[index].used.insert(key).inserted else { throw invalid }
+                switch key {
+                case "F":
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), (0...1).contains(value) else { throw invalid }
+                    lowess[index].options.fraction = value
+                case "NSTEPS":
+                    guard args.count == 1 else { throw invalid }
+                    let value = try seriesInteger(args[0], sheet: sheet)
+                    guard (0...10).contains(value) else { throw invalid }
+                    lowess[index].options.steps = value
+                default:
+                    let targets = try expandColumns(args)
+                    guard !targets.isEmpty, targets.count == series.count,
+                          let outcome = TimeSeriesPlot.SmoothOutput(rawValue: key) else { throw invalid }
+                    lowess[index].writes.append((outcome, targets))
+                }
+                block = .smoother
+            case "AXLABEL":
+                guard args.count == 2, let side = try scalarArgument(args[0], sheet: sheet), [1, 2].contains(side) else { throw invalid }
+                let label = args[1].quoted ? args[1].value : try column(args[1], in: sheet).name
+                if onSecondary {
+                    guard side == 2 else { throw invalid }
+                    secondaryTitle = label
+                    block = .secondaryAttribute
+                } else if side == 1 {
+                    options.xTitle = label
+                } else {
+                    options.yTitle = label
+                }
+            case "REFERENCE":
+                guard args.count >= 2, let side = try scalarArgument(args[0], sheet: sheet), [1, 2].contains(side) else { throw invalid }
+                var positions: [Double] = []
+                for token in args.dropFirst() {
+                    if let number = try scalarArgument(token, sheet: sheet) { positions.append(number) }
+                    else { positions += try column(token, in: sheet).sampleNumbers.compactMap { $0 } }
+                    guard positions.count <= 2_048 else { throw invalid }
+                }
+                if onSecondary {
+                    guard side == 2 else { throw invalid }
+                    secondaryReferences += positions
+                    block = .secondaryAttribute
+                } else if side == 1 {
+                    options.xReferences += positions
+                } else {
+                    options.yReferences += positions
+                }
+            case "PANEL", "SEPARATE":
+                if args.isEmpty {
+                    if key == "PANEL" { options.layout = .panels }
+                } else {
+                    facets = try expandColumns(args).map { try column($0, in: sheet) }
+                }
+            case "OVERLAY":
+                guard args.isEmpty else { throw invalid }
+                options.layout = .overlay
+            case "GROUP", "CONNECT", "SYMBOL", "PROJECT":
+                let groups = try expandColumns(args).map { try column($0, in: sheet) }
+                if !groups.isEmpty {
+                    guard grouping.isEmpty || grouping.map(\.id) == groups.map(\.id) else { throw invalid }
+                    grouping = groups
+                }
+                if key == "GROUP" {
+                    guard !groups.isEmpty else { throw invalid }
+                } else {
+                    if !specifiedDisplay {
+                        options.connect = false
+                        options.symbols = false
+                        specifiedDisplay = true
+                    }
+                    switch key {
+                    case "CONNECT": options.connect = true
+                    case "SYMBOL": options.symbols = true
+                    default: options.project = true
+                    }
+                }
+            case "INCLUDE", "EXCLUDE":
+                guard args.isEmpty, include == nil else { throw invalid }
+                include = key == "INCLUDE"
+            case "ROWS", "WHERE":
+                guard let mode = include, !args.isEmpty else { throw invalid }
+                let rows: Set<Int>
+                if key == "WHERE" {
+                    guard args.count == 1, args[0].quoted else { throw invalid }
+                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    guard values.kind == .numeric else { throw invalid }
+                    rows = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
+                } else {
+                    rows = try plotRows(args, length: length, in: sheet, invalid: invalid)
+                }
+                subset = .init(include: mode, rows: rows)
+                include = nil
+            case "GAPS", "NOMISS", "NOFRAME", "LEGEND", "NOLEGEND", "PNGC":
+                guard args.isEmpty else { throw invalid }
+                switch key {
+                case "GAPS": options.preserveGaps = true
+                case "NOMISS": options.omitMissingGroups = true
+                case "NOFRAME": options.showFrame = false
+                case "LEGEND": options.showLegend = true
+                case "NOLEGEND": options.showLegend = false
+                default: break
+                }
+            case "SAME":
+                guard args.count == 1, try seriesInteger(args[0], sheet: sheet) == 2 else { throw invalid }
+                options.commonY = true
+            case "MGRID", "NOGRID", "NOMGRID":
+                let numbers = try args.map { try seriesInteger($0, sheet: sheet) }
+                guard numbers.allSatisfy({ [1, 2].contains($0) }) else { throw invalid }
+                if numbers.isEmpty || numbers.contains(1) { options.xGrid = key == "MGRID" }
+                if numbers.isEmpty || numbers.contains(2) { options.yGrid = key == "MGRID" }
+            case "GSAVE":
+                guard args.count == 1 else { throw invalid }
+                let value: String
+                if args[0].quoted { value = args[0].value }
+                else if let id = try SessionCalculator.constantID(args[0]), let text = sheet.constants?[id]?.text { value = text }
+                else { throw invalid }
+                let suffix = (value as NSString).pathExtension.lowercased()
+                guard !value.trimmingCharacters(in: .whitespaces).isEmpty, suffix.isEmpty || suffix == "png" else { throw invalid }
+                path = value
+            default:
+                throw invalid
+            }
+        }
+        guard include == nil, !options.preserveGaps || subset != nil else {
+            throw SigmaError.invalid("Укажите ROWS или WHERE после INCLUDE или EXCLUDE. Для GAPS укажите отбор строк.")
+        }
+        options.timeAxis = try axis.settings()
+        if let secondaryIDs {
+            options.secondaryY = .init(columnIDs: secondaryIDs, title: secondaryTitle, references: secondaryReferences)
+        } else if secondaryTitle != nil || !secondaryReferences.isEmpty {
+            throw SigmaError.invalid("Укажите столбцы для SECSCALE после SCALE 2.")
+        }
+        let requests = lowess.map { TimeSeriesPlot.Smoothing(options: $0.options, grouping: $0.grouping) }
+        let result = try TimeSeriesPlot.build(series, options: options, grouping: grouping, panels: facets, subset: subset,
+                                             smoothing: requests, cancellation: cancellation)
+        var outputs: [Column] = []
+        var ids: [String] = []
+        for (index, curve) in lowess.enumerated() {
+            for (statistic, destinations) in curve.writes {
+                outputs += try result.output(for: index, statistic: statistic)
+                ids += try destinations.map { try destination($0, in: &sheet) }
+            }
+        }
+        if !outputs.isEmpty { try sheet.storeAnalysisColumns(outputs, replacing: ids) }
+        return (result, path, ids.last)
+    }
+
+    private static func plotRows(_ args: [Token], length: Int, in sheet: Worksheet, invalid: AtLine) throws -> Set<Int> {
+        var rows = Set<Int>()
+        for token in args {
+            guard !token.quoted else { throw invalid }
+            let range = token.value.split(separator: "/", omittingEmptySubsequences: false)
+            guard (1...2).contains(range.count) else { throw invalid }
+            let ends = range[0].split(separator: ":", omittingEmptySubsequences: false)
+            guard (1...2).contains(ends.count), range.count == 1 || ends.count == 2 else { throw invalid }
+            let first = try seriesInteger(Token(value: String(ends[0])), sheet: sheet)
+            let last = try seriesInteger(Token(value: String(ends[ends.count - 1])), sheet: sheet)
+            let step = try range.dropFirst().first.map { try seriesInteger(Token(value: String($0)), sheet: sheet) } ?? 1
+            guard first >= 1, last >= first, last <= length, step > 0 else { throw invalid }
+            rows.formUnion(stride(from: first, through: last, by: min(step, last - first + 1)))
+        }
+        return rows
+    }
+
+    private static func timeUnitRange(_ token: Token, unit: TimeSeriesAxis.Unit, sheet: Worksheet)
+        throws -> (first: Int, step: Int?) {
+        let invalid = SigmaError.invalid("Проверьте диапазон для единицы «\(unit.title)».")
+        guard !token.quoted else { throw invalid }
+        let range = token.value.split(separator: "/", omittingEmptySubsequences: false)
+        guard (1...2).contains(range.count) else { throw invalid }
+        let ends = range[0].split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...2).contains(ends.count), range.count == 1 || ends.count == 2 else { throw invalid }
+        let first = try seriesInteger(Token(value: String(ends[0])), sheet: sheet)
+        let last = try seriesInteger(Token(value: String(ends[ends.count - 1])), sheet: sheet)
+        let step = try range.dropFirst().first.map { try seriesInteger(Token(value: String($0)), sheet: sheet) }
+        guard unit.bounds.contains(first), unit.bounds.contains(last), last >= first, (step ?? 1) > 0 else { throw invalid }
+        return (first, step)
+    }
+
+    private static func seriesCorrelation(_ command: Command, method: SeriesCorrelations.Method, sheet: inout Worksheet,
+                                          cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        func lagCount(_ token: Token) throws -> Int {
+            guard let number = try scalarArgument(token, sheet: source), let value = Int(exactly: number), value > 0 else {
+                throw SigmaError.invalid("Число лагов должно быть положительным целым.")
+            }
+            return value
+        }
+        var inputs = Array(command.main.tokens.dropFirst())
+        var lags: Int?
+        if method == .cross, inputs.count == 3 {
+            lags = try lagCount(inputs.removeFirst())
+        }
+        guard inputs.count == (method == .cross ? 2 : 1) else {
+            throw SigmaError.invalid("Для \(method.rawValue) укажите столбцы временных рядов.")
+        }
+        let coefficientKey: String
+        switch method {
+        case .autocorrelation: coefficientKey = "SACF"
+        case .partial: coefficientKey = "SPACF"
+        case .cross: coefficientKey = "SCCF"
+        }
+        let outputs: [String: SeriesCorrelations.Statistic] = [coefficientKey: .coefficient, "TSTATS": .t, "LBQSTATS": .ljungBox]
+        let options = ["LAGS", "TITLE", "GSAVE"] + Array(outputs.keys)
+        var writes: [(SeriesCorrelations.Statistic, Token)] = []
+        var title: String?
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(method.rawValue).")
+            guard clause.tokens.count == 2, !clause.tokens[0].quoted,
+                  let option = options.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(option).inserted else { throw error }
+            let arg = clause.tokens[1]
+            switch option {
+            case "LAGS":
+                guard lags == nil else { throw error }
+                lags = try lagCount(arg)
+            case "TITLE":
+                guard arg.quoted else { throw error }
+                title = arg.value
+            case "GSAVE":
+                guard method == .cross, arg.quoted, !arg.value.trimmingCharacters(in: .whitespaces).isEmpty else { throw error }
+                let suffix = (arg.value as NSString).pathExtension.lowercased()
+                guard suffix.isEmpty || suffix == "png" else {
+                    throw AtLine(number: clause.number, detail: "GSAVE сохраняет график в формате PNG.")
+                }
+            default:
+                guard let output = outputs[option], output != .t || method != .cross,
+                      output != .ljungBox || method == .autocorrelation else { throw error }
+                writes.append((output, arg))
+            }
+        }
+        let first = try column(inputs[0], in: source)
+        let second = try inputs.dropFirst().first.map { try column($0, in: source) }
+        let result = try SeriesCorrelations.fit(method, first: first, second: second, lags: lags,
+                                               title: title, cancellation: cancellation)
+        let destinations = try writes.map { try destination($0.1, in: &sheet) }
+        if !destinations.isEmpty {
+            try sheet.storeNumericColumns(writes.map { result.output($0.0) }, replacing: destinations)
+        }
+        return ([result.report(in: source)], destinations.last)
+    }
+
+    private static func multipleCorrespondence(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                               cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        let flags = ["INDICATORS", "ITABLE", "BURT", "SUPPLEMENTARY", "CPLOT"]
+        let singles = ["CNAMES", "SCNAMES", "NCOMPONENTS"]
+        let keywords = flags + singles + ["CSUPPLEMENTARY", "AXES", "COORDINATES"]
+        var options: [String: [Token]] = [:]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MCA.")
+            let aliases = ["INDICATOR": "INDICATORS", "BURTTABLE": "BURT", "SUPPLEMENTARYPOINTS": "SUPPLEMENTARY"]
+            let key = aliases[clause.verb] ?? keywords.first { $0 == clause.verb || $0.prefix(4) == clause.verb }
+            guard !clause.tokens[0].quoted, let key, options[key] == nil else { throw invalid }
+            let args = Array(clause.tokens.dropFirst())
+            guard args.isEmpty == flags.contains(key), !singles.contains(key) || args.count == 1 else { throw invalid }
+            options[key] = args
+        }
+        func labels(_ key: String) throws -> Column? {
+            try options[key]?.first.map { try column($0, in: source) }
+        }
+        func integer(_ token: Token) throws -> Int {
+            guard let value = try scalarArgument(token, sheet: source), let number = Int(exactly: value) else {
+                throw SigmaError.invalid("Ожидается целое число оси или компоненты.")
+            }
+            return number
+        }
+        var display = MultipleCorrespondence.Display()
+        display.indicatorTable = options["ITABLE"] != nil
+        display.burtTable = options["BURT"] != nil
+        display.columnPlot = options["CPLOT"] != nil
+        display.showSupplementary = options["SUPPLEMENTARY"] != nil
+        if let axes = options["AXES"] {
+            guard axes.count.isMultiple(of: 2) else { throw SigmaError.invalid("AXES принимает пары осей Y и X.") }
+            let numbers = try axes.map(integer)
+            display.axes = stride(from: 0, to: numbers.count, by: 2).map { .init(x: numbers[$0 + 1], y: numbers[$0]) }
+        }
+        let selected = try variables.map { try column($0, in: source) }
+        let supplementary = try expandColumns(options["CSUPPLEMENTARY"] ?? []).map { try column($0, in: source) }
+        let fit = try MultipleCorrespondence.fit(selected, encoded: options["INDICATORS"] != nil, names: labels("CNAMES"),
+                                                 components: options["NCOMPONENTS"]?.first.map(integer),
+                                                 supplementary: supplementary, supplementaryNames: labels("SCNAMES"),
+                                                 display: display, cancellation: cancellation)
+        var written: [String] = []
+        if let targets = options["COORDINATES"] {
+            let destinations = try expandColumns(targets)
+            guard (1...fit.retained).contains(destinations.count) else {
+                throw SigmaError.invalid("Число выходных столбцов MCA должно соответствовать числу сохраняемых компонент.")
+            }
+            written = try store(Array(fit.coordinates().prefix(destinations.count)), in: &sheet, at: destinations[...])
+        }
+        return ([fit.report(in: source, inputs: selected.map(\.name))], written.last)
+    }
+
+    private static func correspondence(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        typealias Analysis = CorrespondenceAnalysis
+        let source = sheet
+        let tables: [String: Analysis.TableKind] = [
+            "CTABLE": .observed, "RPROFILES": .rowProfiles, "CPROFILES": .columnProfiles,
+            "EXPECTEDS": .expected, "DIFFERENCES": .differences, "CHISQUARE": .chiSquare, "INERTIAS": .inertia
+        ]
+        let maps: [String: Analysis.Map] = [
+            "RPLOT": .rows, "CPLOT": .columns, "SPLOT": .symmetric,
+            "ARPLOT": .asymmetricRows, "ACPLOT": .asymmetricColumns
+        ]
+        let storage: [String: Analysis.Output] = [
+            "SVTB": .contingency, "RPCOORDINATES": .rowPrincipal, "RSCOORDINATES": .rowStandard,
+            "CPCOORDINATES": .columnPrincipal, "CSCOORDINATES": .columnStandard
+        ]
+        let flags = ["CONTINGENCY", "RCROSS", "CCROSS", "SUPPLEMENTARY"] + Array(tables.keys) + Array(maps.keys)
+        let inputs = ["RNAMES", "CNAMES", "NCOMPONENTS", "RSUPPLEMENTARY", "CSUPPLEMENTARY", "SRNAMES", "SCNAMES", "AXES"]
+        let keywords = flags + inputs + Array(storage.keys)
+        var options: [String: [Token]] = [:]
+        var display = Analysis.Display()
+        var outputs: [(Analysis.Output, [Token])] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для CA.")
+            let aliases = ["CONTINGENCYTABLE": "CONTINGENCY", "RSUPPLEMENTARYPOINTS": "RSUPPLEMENTARY",
+                           "CSUPPLEMENTARYPOINTS": "CSUPPLEMENTARY", "SUPPLEMENTARYPOINTS": "SUPPLEMENTARY",
+                           "CHISQUARES": "CHISQUARE"]
+            let key = aliases[clause.verb] ?? keywords.first {
+                $0 == clause.verb || $0.prefix(4) == clause.verb
+            }
+            guard !clause.tokens[0].quoted, let key, options[key] == nil else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            guard args.isEmpty == flags.contains(key) else { throw error }
+            if ["RNAMES", "CNAMES", "NCOMPONENTS", "SRNAMES", "SCNAMES"].contains(key), args.count != 1 { throw error }
+            options[key] = args
+            if let table = tables[key] { display.tables.append(table) }
+            if let map = maps[key] { display.maps.append(map) }
+            if let output = storage[key] { outputs.append((output, try expandColumns(args))) }
+        }
+        display.showSupplementary = options["SUPPLEMENTARY"] != nil
+        func integer(_ token: Token) throws -> Int {
+            guard let value = try scalarArgument(token, sheet: source), let number = Int(exactly: value) else {
+                throw SigmaError.invalid("Ожидается целое число оси или компоненты.")
+            }
+            return number
+        }
+        if let axes = options["AXES"] {
+            guard axes.count.isMultiple(of: 2) else { throw SigmaError.invalid("AXES принимает пары осей Y и X.") }
+            let numbers = try axes.map(integer)
+            display.axes = stride(from: 0, to: numbers.count, by: 2).map { .init(x: numbers[$0 + 1], y: numbers[$0]) }
+        }
+        func labels(_ key: String) throws -> Column? {
+            try options[key]?.first.map { try column($0, in: source) }
+        }
+        func supplementary(_ key: String, _ names: String, count: Int) throws -> [Analysis.Supplement] {
+            let columns = try expandColumns(options[key] ?? []).map { try column($0, in: source) }
+            return try Analysis.Supplement.read(columns, names: labels(names), count: count)
+        }
+        let selected = try variables.map { try column($0, in: source) }
+        let rowNames = try labels("RNAMES"), columnNames = try labels("CNAMES")
+        let crossRows = options["RCROSS"] != nil, crossColumns = options["CCROSS"] != nil
+        let table: Analysis.Table
+        if options["CONTINGENCY"] != nil {
+            guard !crossRows, !crossColumns else {
+                throw SigmaError.invalid("RCROSS и CCROSS используются с исходными категориальными столбцами.")
+            }
+            table = try .contingency(selected, rowNames: rowNames, columnNames: columnNames)
+        } else {
+            let rowWidth = crossRows ? 2 : 1, colWidth = crossColumns ? 2 : 1
+            guard selected.count == rowWidth + colWidth else {
+                throw SigmaError.invalid("Число категориальных столбцов должно соответствовать RCROSS и CCROSS.")
+            }
+            table = try .categories(rows: Array(selected.prefix(rowWidth)), columns: Array(selected.suffix(colWidth)),
+                                    rowNames: rowNames, columnNames: columnNames, cancellation: cancellation)
+        }
+        let result = try Analysis.fit(table, components: options["NCOMPONENTS"]?.first.map(integer),
+                                      supplementaryRows: supplementary("RSUPPLEMENTARY", "SRNAMES", count: table.columnNames.count),
+                                      supplementaryColumns: supplementary("CSUPPLEMENTARY", "SCNAMES", count: table.rowNames.count),
+                                      display: display, cancellation: cancellation)
+        var written: [String] = []
+        for (output, targets) in outputs {
+            let values = result.output(output)
+            guard (1...values.count).contains(targets.count), output != .contingency || targets.count == values.count else {
+                throw SigmaError.invalid("Число выходных столбцов CA не совпадает с размером результата.")
+            }
+            written += try store(Array(values.prefix(targets.count)), in: &sheet, at: targets[...])
+        }
+        guard Set(written).count == written.count else { throw SigmaError.invalid("Укажите разные выходные столбцы CA.") }
+        return ([result.report(in: source, inputs: selected.map(\.name))], written.last)
+    }
+
+    private static func itemAnalysis(_ command: Command, variables: [Token], sheet: Worksheet,
+                                     cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let results: [String: ItemAnalysis.Sections] = [
+            "RCORRELATION": .correlation, "RCOVARIANCE": .covariance, "RSUMMARY": .summary,
+            "RALPHA": .alpha, "ROMIT": .omitted
+        ]
+        let options = Array(results.keys) + ["STANDARDIZE", "GMATRIX"]
+        var used = Set<String>()
+        var sections: ItemAnalysis.Sections = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            guard clause.tokens.count == 1, !clause.tokens[0].quoted,
+                  let key = options.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else {
+                throw AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ITEMANALYSIS.")
+            }
+            if let result = results[key] { sections.insert(result) }
+        }
+        if sections.isEmpty { sections = .standard }
+        if used.contains("GMATRIX") { sections.insert(.matrixPlot) }
+        let columns = try variables.map { try column($0, in: sheet) }
+        let result = try ItemAnalysis.fit(columns, standardized: used.contains("STANDARDIZE"), sections: sections,
+                                          cancellation: cancellation)
+        return ([result.report(in: sheet)], nil)
+    }
+
+    private static func discriminant(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                     cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        guard let code = variables.first, variables.count > 1 else {
+            throw SigmaError.invalid("Для DISCRIMINANT укажите группы и числовые предикторы.")
+        }
+        let source = sheet
+        let grouping = try column(code, in: source)
+        let predictors = try variables.dropFirst().map { try column($0, in: source) }
+        let keywords = ["QUADRATIC", "PRIORS", "XVAL", "LDF", "FITS", "PREDICT", "BRIEF"]
+        var used = Set<String>()
+        var method = DiscriminantAnalysis.Method.linear
+        var priors: [Double]?
+        var crossValidation = false
+        var detail = 2
+        var coefficients: [Token] = []
+        var fits: [Token] = []
+        var newObservations: [[DiscriminantAnalysis.PredictionInput]] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DISCRIMINANT.")
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  key == "PREDICT" || used.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case "QUADRATIC":
+                guard args.isEmpty else { throw error }
+                method = .quadratic
+            case "XVAL":
+                guard args.isEmpty else { throw error }
+                crossValidation = true
+            case "PRIORS":
+                let values = try args.compactMap { try scalarArgument($0, sheet: source) }
+                guard !values.isEmpty, values.count == args.count else { throw error }
+                priors = values
+            case "BRIEF":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source),
+                      let level = Int(exactly: value), (0...4).contains(level) else { throw error }
+                detail = level
+            case "LDF":
+                guard !args.isEmpty else { throw error }
+                coefficients = try expandColumns(args)
+            case "FITS":
+                fits = try expandColumns(args)
+                guard (1...2).contains(fits.count) else { throw error }
+            case "PREDICT":
+                let expanded = try expandColumns(args)
+                guard expanded.count == predictors.count else { throw error }
+                newObservations.append(try expanded.map { token in
+                    if let number = try scalarArgument(token, sheet: source) { return .constant(number) }
+                    let data = try column(token, in: source)
+                    guard data.kind == .numeric else { throw error }
+                    return .column(data.sampleNumbers)
+                })
+            default: throw error
+            }
+        }
+        guard coefficients.isEmpty || method == .linear else {
+            throw SigmaError.invalid("LDF доступна для линейной дискриминантной функции.")
+        }
+        guard fits.count < 2 || crossValidation else {
+            throw SigmaError.invalid("Второй столбец FITS требует XVAL.")
+        }
+        var result = try DiscriminantAnalysis.fit(grouping: grouping, predictors: predictors, method: method,
+                                                 priorWeights: priors, crossValidation: crossValidation,
+                                                 detail: detail, cancellation: cancellation)
+        for batch in newObservations { try result.addPredictions(batch, cancellation: cancellation) }
+        var written: [String] = []
+        if !coefficients.isEmpty {
+            guard coefficients.count == result.groups.count else {
+                throw SigmaError.invalid("Задайте по одному столбцу LDF на группу.")
+            }
+            written = try store(result.coefficientColumns(), in: &sheet, at: coefficients[...])
+        }
+        if !fits.isEmpty {
+            let ids = try fits.map { try self.destination($0, in: &sheet) }
+            guard Set(written + ids).count == written.count + ids.count else {
+                throw SigmaError.invalid("Укажите разные выходные столбцы DISCRIMINANT.")
+            }
+            var output = [result.fitColumn()]
+            if fits.count == 2 { output.append(result.fitColumn(validated: true)) }
+            try sheet.storeAnalysisColumns(output, replacing: ids)
+            written += ids
+        }
+        return (detail == 0 ? [] : [result.report(in: source)], written.last)
+    }
+
+    private static func kMeans(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                               cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let keywords = ["NUMBER", "INITIAL", "STANDARDIZE", "MEMBERSHIP", "DISTANCE", "BRIEF"]
+        var used = Set<String>()
+        var initial: KMeans.InitialPartition?
+        var standardized = false
+        var detail = 2
+        var membership: Token?
+        var distances: [Token] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) и её аргументы для KMEANS.")
+            guard !clause.tokens[0].quoted, let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case "NUMBER", "BRIEF":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      let integer = Int(exactly: value) else { throw error }
+                if key == "NUMBER" {
+                    guard initial == nil else { throw error }
+                    initial = .count(integer)
+                } else {
+                    guard (0...2).contains(integer) else { throw error }
+                    detail = integer
+                }
+            case "INITIAL":
+                guard args.count == 1, initial == nil else { throw error }
+                initial = .column(try column(args[0], in: sheet))
+            case "STANDARDIZE":
+                guard args.isEmpty else { throw error }
+                standardized = true
+            case "MEMBERSHIP":
+                guard args.count == 1 else { throw error }
+                membership = args[0]
+            case "DISTANCE":
+                guard !args.isEmpty else { throw error }
+                distances = try expandColumns(args)
+            default: throw error
+            }
+        }
+        guard let initial else {
+            throw SigmaError.invalid("Для KMEANS задайте NUMBER или INITIAL.")
+        }
+        let columns = try variables.map { try column($0, in: sheet) }
+        let result = try KMeans.fit(columns, initial: initial, standardized: standardized, detail: detail, cancellation: cancellation)
+        let report = result.report(in: sheet)
+        var written: [String] = []
+        if let membership {
+            written += try store([result.partition.membershipColumn()], in: &sheet, at: [membership][...])
+        }
+        if !distances.isEmpty {
+            guard distances.count == result.partition.clusters.count, result.partition.canStoreCentroidDistances else {
+                throw SigmaError.invalid("Задайте по одному столбцу расстояний на кластер с учётом лимита ячеек проекта.")
+            }
+            written += try store(result.partition.centroidDistanceColumns(), in: &sheet, at: distances[...])
+        }
+        guard Set(written).count == written.count else {
+            throw SigmaError.invalid("Укажите разные выходные столбцы KMEANS.")
+        }
+        return (detail == 0 ? [] : [report], written.last)
+    }
+
+    private static func cluster(_ command: Command, variables: [Token], mode: HierarchicalClustering.Mode,
+                                sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        typealias Clustering = HierarchicalClustering
+        let links: [String: Clustering.Linkage] = [
+            "SINGLE": .single, "AVERAGE": .average, "COMPLETE": .complete, "MCQUITTY": .mcquitty,
+            "CENTROID": .centroid, "MEDIAN": .median, "WARD": .ward
+        ]
+        let distances: [String: Clustering.Distance] = [
+            "EUCLIDEAN": .euclidean, "SQEUCLIDEAN": .squaredEuclidean, "PEARSON": .pearson,
+            "SQPEARSON": .squaredPearson, "MANHATTAN": .manhattan,
+            "CORRELATION": .correlation, "ABSCORRELATION": .absoluteCorrelation
+        ]
+        let keywords = Array(links.keys) + Array(distances.keys) + [
+            "STANDARDIZE", "NUMBER", "CUT", "DENDROGRAM", "TITLE", "CASE", "YSIMILARITY", "YDISTANCE",
+            "PERPAGE", "DMATRIX", "MEMBERSHIP", "DISTANCE", "BRIEF"
+        ]
+        var linkage: Clustering.Linkage?
+        var distance: Clustering.Distance?
+        var partition = Clustering.Partition.all
+        var display = Clustering.Display()
+        display.dendrogram = false
+        var standardized = false
+        var caseLabels: Column?
+        var matrixOutput: Int?
+        var membership: Token?
+        var centroidDistances: [Token] = []
+        var used = Set<String>()
+
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) и её аргументы.")
+            let verb = clause.verb == "DENDOGRAM" ? "DENDROGRAM" : clause.verb
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == verb || $0.prefix(4) == verb }),
+                  used.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            if let choice = links[key] {
+                guard args.isEmpty, linkage == nil else { throw error }
+                linkage = choice
+            } else if let choice = distances[key] {
+                guard args.isEmpty, distance == nil, mode.distances.contains(choice) else { throw error }
+                distance = choice
+            } else {
+                switch key {
+                case "STANDARDIZE":
+                    guard args.isEmpty, mode == .observations else { throw error }
+                    standardized = true
+                case "NUMBER", "CUT":
+                    guard partition == .all, args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                    if key == "NUMBER" {
+                        guard let count = Int(exactly: value) else { throw error }
+                        partition = .count(count)
+                    } else {
+                        partition = .similarity(value)
+                    }
+                case "DENDROGRAM":
+                    guard args.isEmpty else { throw error }
+                    display.dendrogram = true
+                case "TITLE":
+                    guard display.dendrogram, args.count == 1, args[0].quoted else { throw error }
+                    display.title = args[0].value
+                case "CASE":
+                    guard display.dendrogram, mode == .observations, args.count == 1 else { throw error }
+                    caseLabels = try column(args[0], in: sheet)
+                case "YSIMILARITY", "YDISTANCE":
+                    guard display.dendrogram, args.isEmpty, !(used.contains("YSIMILARITY") && used.contains("YDISTANCE")) else { throw error }
+                    display.axis = key == "YSIMILARITY" ? .similarity : .distance
+                case "PERPAGE", "BRIEF":
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), let number = Int(exactly: value) else { throw error }
+                    if key == "BRIEF" {
+                        guard (0...2).contains(number) else { throw error }
+                        display.detail = number
+                    } else {
+                        guard display.dendrogram, number > 0 else { throw error }
+                        display.perPage = number
+                    }
+                case "DMATRIX":
+                    guard args.count == 1, let id = matrixNumber(args[0]) else { throw error }
+                    matrixOutput = id
+                case "MEMBERSHIP":
+                    guard mode == .observations, args.count == 1 else { throw error }
+                    membership = args[0]
+                case "DISTANCE":
+                    guard mode == .observations, !args.isEmpty else { throw error }
+                    centroidDistances = try expandColumns(args)
+                default: throw error
+                }
+            }
+        }
+        if membership != nil || !centroidDistances.isEmpty {
+            guard partition != .all else { throw SigmaError.invalid("Для записи разбиения задайте NUMBER или CUT.") }
+        }
+        let result: Clustering.Result
+        if variables.count == 1, let id = matrixNumber(variables[0]) {
+            guard distance == nil, !standardized, centroidDistances.isEmpty else {
+                throw SigmaError.invalid("Для готовой матрицы уже задана метрика. Расстояния до центроидов требуют исходных наблюдений.")
+            }
+            result = try Clustering.fitMatrix(sheet.matrixColumns(id), mode: mode, linkage: linkage ?? .single,
+                                              partition: partition, caseLabels: caseLabels, display: display, cancellation: cancellation)
+        } else {
+            let columns = try variables.map { try column($0, in: sheet) }
+            result = try Clustering.fit(columns, mode: mode, linkage: linkage ?? .single, metric: distance, standardized: standardized,
+                                        partition: partition, caseLabels: caseLabels, display: display, cancellation: cancellation)
+        }
+        let report = result.report(in: sheet)
+        var written: [String] = []
+        if let membership {
+            written += try store([result.membershipColumn()], in: &sheet, at: [membership][...])
+        }
+        if !centroidDistances.isEmpty {
+            guard centroidDistances.count == result.clusters.count else {
+                throw SigmaError.invalid("Задайте по одному столбцу расстояний для каждого итогового кластера.")
+            }
+            written += try store(result.centroidDistanceColumns(), in: &sheet, at: centroidDistances[...])
+        }
+        guard Set(written).count == written.count else {
+            throw SigmaError.invalid("Укажите для результатов кластеризации разные выходные столбцы.")
+        }
+        if let matrixOutput { try sheet.storeMatrix(result.distanceColumns(), id: matrixOutput) }
+        return (display.detail == 0 ? [] : [report], written.last)
+    }
+
+    private static func factorAnalysis(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        typealias Method = FactorAnalysis
+        let rotations: [String: Method.Rotation] = ["VMAX": .varimax, "QMAX": .quartimax, "EMAX": .equimax, "OMAX": .orthomax]
+        let plots: [String: Method.Plot] = ["GSCREE": .scree, "GSCORE": .scores, "GLOADING": .loadings, "GBIPLOT": .biplot]
+        let output: [String: Method.Output] = ["LOADINGS": .loadings, "COEFFICIENTS": .coefficients, "SCORES": .scores,
+                                               "EIGEN": .eigenvalues, "RESIDUAL": .residual, "ROTMAT": .rotation]
+        let keywords = ["ML", "NFACTORS", "CORRELATION", "COVARIANCE", "PRIORS", "MAXITERATIONS", "CONVERGENCE",
+                        "INLOADINGS", "SORT", "BRIEF"] + Array(rotations.keys) + Array(plots.keys) + Array(output.keys)
+        var options = Method.Options()
+        options.maxIterations = 20
+        var matrixColumns: [Column] = [], suppliedLoadings: [Column] = []
+        var stored: [(Method.Output, [Token])] = []
+        var plot: Method.Plot?
+        var detail: Int?
+        var sorted = false
+        var cutoff: Double?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) и её аргументы для FACTOR.")
+            guard !clause.tokens[0].quoted,
+                  let keyword = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(keyword).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            if let method = rotations[keyword] {
+                guard options.rotation == .none else { throw error }
+                options.rotation = method
+                if method == .orthomax {
+                    guard args.count == 1, let number = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                    options.gamma = number
+                } else if !args.isEmpty { throw error }
+            } else if let section = plots[keyword] {
+                guard args.isEmpty else { throw error }
+                if plot == nil { plot = section }
+            } else if let quantity = output[keyword] {
+                let destinations = try expandColumns(args)
+                guard !destinations.isEmpty else { throw error }
+                if quantity == .eigenvalues {
+                    stored.append((quantity, [destinations[0]]))
+                    if destinations.count > 1 { stored.append((.eigenvectors, Array(destinations.dropFirst()))) }
+                } else {
+                    stored.append((quantity, destinations))
+                }
+            } else {
+                switch keyword {
+                case "ML":
+                    guard args.isEmpty else { throw error }
+                    options.extraction = .maximumLikelihood
+                case "CORRELATION", "COVARIANCE":
+                    guard !(seen.contains("CORRELATION") && seen.contains("COVARIANCE")) else { throw error }
+                    options.matrix = keyword == "CORRELATION" ? .correlation : .covariance
+                    if args.count == 1, let id = matrixNumber(args[0]) {
+                        matrixColumns = try sheet.matrixColumns(id)
+                    } else {
+                        matrixColumns = try expandColumns(args).map { try column($0, in: sheet) }
+                    }
+                case "INLOADINGS":
+                    suppliedLoadings = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard !suppliedLoadings.isEmpty else { throw error }
+                case "PRIORS":
+                    guard args.count == 1 else { throw error }
+                    let column = try column(args[0], in: sheet)
+                    let values = column.sampleNumbers.compactMap { $0 }
+                    guard column.kind == .numeric, values.count == column.sampleNumbers.count, !values.isEmpty else { throw error }
+                    options.priorCommunalities = values
+                case "NFACTORS", "MAXITERATIONS", "BRIEF":
+                    guard args.count == 1, let number = try scalarArgument(args[0], sheet: sheet),
+                          let integer = Int(exactly: number) else { throw error }
+                    if keyword == "NFACTORS" { options.count = integer }
+                    else if keyword == "MAXITERATIONS" { options.maxIterations = integer }
+                    else {
+                        guard (0...3).contains(integer) else { throw error }
+                        detail = integer
+                    }
+                case "CONVERGENCE":
+                    guard args.count == 1, let number = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                    options.convergence = number
+                case "SORT":
+                    guard args.count <= 1 else { throw error }
+                    sorted = true
+                    if let first = args.first {
+                        guard let limit = try scalarArgument(first, sheet: sheet), limit >= 0 else { throw error }
+                        cutoff = limit
+                    }
+                default: throw error
+                }
+            }
+        }
+        let inputs = matrixColumns.isEmpty ? try variables.map { try column($0, in: sheet) } : []
+        let result = try Method.fit(inputs, options: options, matrixColumns: matrixColumns, initialLoadings: suppliedLoadings,
+                                    cancellation: cancellation)
+        let report = result.report(in: sheet, plot: plot, detail: detail, sorted: sorted, cutoff: cutoff)
+        var used = Set<String>(), usedMatrices = Set<Int>()
+        var lastID: String?
+        for (quantity, targets) in stored {
+            let values = result.columns(quantity)
+            guard !values.isEmpty else {
+                throw SigmaError.invalid("Результат «\(quantity.rawValue)» недоступен.")
+            }
+            if [.eigenvectors, .residual, .rotation].contains(quantity),
+               targets.count == 1, let id = matrixNumber(targets[0]) {
+                guard usedMatrices.insert(id).inserted else {
+                    throw SigmaError.invalid("Укажите отдельную матрицу для каждого результата FACTOR.")
+                }
+                try sheet.storeMatrix(values, id: id)
+            } else {
+                guard values.count == targets.count else {
+                    throw SigmaError.invalid("Проверьте число столбцов для результата «\(quantity.rawValue)».")
+                }
+                let ids = try store(values, in: &sheet, at: targets[...])
+                guard ids.allSatisfy({ used.insert($0).inserted }) else {
+                    throw SigmaError.invalid("Укажите отдельные столбцы для результатов FACTOR.")
+                }
+                lastID = ids.last
+            }
+        }
+        return (detail == 0 ? [] : [report], lastID)
+    }
+
+    private static func principalComponents(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                            cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let outputs: [String: PrincipalComponents.Output] = [
+            "SCORES": .scores, "COEFFICIENTS": .coefficients, "EIGEN": .eigenvalues, "DISTANCE": .distances,
+        ]
+        let plots: [String: PrincipalComponents.Plot] = [
+            "GSCREE": .scree, "GSCORE": .scores, "GLOADING": .loadings, "GBIPLOT": .biplot, "GOUTLIER": .outliers,
+        ]
+        let keywords = Array(outputs.keys) + Array(plots.keys) + ["COVARIANCE", "NCOMP"]
+        let inputs = try variables.map { try column($0, in: sheet) }
+        var matrix = PrincipalComponents.Matrix.correlation
+        var count: Int?
+        var selectedPlot: PrincipalComponents.Plot?
+        var destinations: [(PrincipalComponents.Output, [Token])] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) и её аргументы для PCA.")
+            guard !clause.tokens[0].quoted, let keyword = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(keyword).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            if let output = outputs[keyword] {
+                let columns = try expandColumns(args)
+                guard !columns.isEmpty, (output != .eigenvalues && output != .distances) || columns.count == 1 else { throw error }
+                destinations.append((output, columns))
+            } else if keyword == "NCOMP" {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), let exact = Int(exactly: value) else { throw error }
+                count = exact
+            } else {
+                guard args.isEmpty else { throw error }
+                if keyword == "COVARIANCE" { matrix = .covariance }
+                if selectedPlot == nil { selectedPlot = plots[keyword] }
+            }
+        }
+        let result = try PrincipalComponents.fit(inputs, matrix: matrix, count: count, cancellation: cancellation)
+        let report = result.report(in: sheet, preferredPlot: selectedPlot)
+        var used = Set<String>()
+        var lastID: String?
+        for (output, targets) in destinations {
+            let columns = result.columns(output)
+            guard targets.count <= columns.count else {
+                throw SigmaError.invalid("Число выходных столбцов превышает число рассчитанных компонент.")
+            }
+            let ids = try store(Array(columns.prefix(targets.count)), in: &sheet, at: targets[...])
+            guard ids.allSatisfy({ used.insert($0).inserted }) else {
+                throw SigmaError.invalid("Укажите отдельный столбец для каждого ряда результатов PCA.")
+            }
+            lastID = ids.last
+        }
+        return ([report], lastID)
+    }
+
+    private static func generalizedModel(_ command: Command, fittedLine: Bool, sheet: inout Worksheet,
+                                         cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Укажите столбцы в подкомандах RESPONSE и CONTINUOUS.") }
+        let original = sheet
+        var response: Column?, trials: Column?, frequency: Column?, weights: Column?
+        var predictors: [Column] = [], factors: [Column] = []
+        var event: Cell?, eventName: String?, binomialLink: BinaryLogistic.Link?, poissonLink: PoissonRegression.Link?
+        var terms: [RegressionTerm]?
+        var level = 0.95, confidenceBand = false
+        var outputs: [(String, Token)] = []
+        var seen = Set<String>()
+        let shared = ["RESPONSE", "CONTINUOUS", "FREQUENCY", "CONFIDENCE", "REVENT", "EVNAME", "LOGIT", "NORMIT", "GOMPIT",
+                      "FITS", "RESIDUALS", "SRESIDUALS", "COEFFICIENTS"]
+        let keywords = shared + (fittedLine ? ["GFLINE", "PROPORTIONS", "DCONFIDENCE"]
+            : ["BINOMIAL", "POISSON", "LOG", "SQRT", "IDENTITY", "CATEGORICAL", "TERMS", "WEIGHT", "CONSTANT", "WALD", "EFFECT"])
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) и её аргументы для \(command.main.verb).")
+            guard !clause.tokens[0].quoted, let keyword = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(keyword).inserted else { throw error }
+            let arguments = Array(clause.tokens.dropFirst())
+            switch keyword {
+            case "RESPONSE":
+                guard (1...2).contains(arguments.count) else { throw error }
+                response = try column(arguments[0], in: sheet)
+                if arguments.count == 2 { trials = try column(arguments[1], in: sheet) }
+            case "CONTINUOUS", "CATEGORICAL":
+                let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
+                guard !columns.isEmpty, !fittedLine || columns.count == 1 else { throw error }
+                if keyword == "CONTINUOUS" {
+                    guard columns.allSatisfy({ $0.kind != .text && (!fittedLine || $0.kind == .numeric) }) else { throw error }
+                    predictors = columns.map { Column(id: $0.id, name: $0.name, kind: .numeric, values: $0.values) }
+                } else { factors = columns }
+            case "FREQUENCY", "WEIGHT":
+                guard arguments.count == 1 else { throw error }
+                if keyword == "FREQUENCY" { frequency = try column(arguments[0], in: sheet) }
+                else { weights = try column(arguments[0], in: sheet) }
+            case "LOGIT", "NORMIT", "GOMPIT":
+                guard arguments.isEmpty, binomialLink == nil, poissonLink == nil else { throw error }
+                binomialLink = BinaryLogistic.Link.allCases.first { $0.rawValue.uppercased() == keyword }
+            case "LOG", "SQRT", "IDENTITY":
+                guard arguments.isEmpty, binomialLink == nil, poissonLink == nil else { throw error }
+                poissonLink = PoissonRegression.Link.allCases.first { $0.rawValue.uppercased() == keyword }
+            case "BINOMIAL", "POISSON", "CONSTANT", "WALD", "EFFECT":
+                guard arguments.isEmpty, !(seen.contains("BINOMIAL") && seen.contains("POISSON")) else { throw error }
+            case "TERMS":
+                guard !arguments.isEmpty else { throw error }
+                terms = try modelTerms(arguments, sheet: sheet, error: error)
+            case "CONFIDENCE":
+                guard arguments.count == 1, let amount = try scalarArgument(arguments[0], sheet: sheet),
+                      amount > 0, amount < 100 else { throw error }
+                level = amount / 100
+            case "REVENT":
+                guard arguments.count == 1 else { throw error }
+                let value = arguments[0]
+                if let id = try SessionCalculator.constantID(value) {
+                    guard let constant = sheet.constants?[id], constant.cell != .missing else { throw error }
+                    event = constant.cell
+                } else if let number = value.number, number.isFinite {
+                    event = .number(number)
+                } else if value.quoted {
+                    event = .text(value.value)
+                } else { throw error }
+            case "EVNAME":
+                guard arguments.count == 1, arguments[0].quoted, !arguments[0].value.isEmpty else { throw error }
+                eventName = arguments[0].value
+            case "GFLINE", "PROPORTIONS", "DCONFIDENCE":
+                guard arguments.isEmpty else { throw error }
+                if keyword == "DCONFIDENCE" { confidenceBand = true }
+            case "FITS", "RESIDUALS", "SRESIDUALS", "COEFFICIENTS":
+                guard arguments.count == 1 else { throw error }
+                outputs.append((keyword, arguments[0]))
+            default: throw error
+            }
+        }
+        guard let response, !predictors.isEmpty || !factors.isEmpty else {
+            throw SigmaError.invalid("Укажите отклик в RESPONSE и предикторы в CONTINUOUS или CATEGORICAL.")
+        }
+        guard (trials == nil || event == nil), (eventName == nil || trials != nil) else {
+            throw SigmaError.invalid("Используйте REVENT с двоичным откликом или EVNAME с числами событий и испытаний.")
+        }
+        let factorIDs = Set(factors.map(\.id))
+        var columns = predictors + factors
+        let declared = Set(columns.map(\.id))
+        guard declared.count == columns.count else { throw SigmaError.invalid("Предиктор повторяется в CONTINUOUS или CATEGORICAL.") }
+        if let terms {
+            let used = Set(terms.flatMap(\.predictorIDs))
+            guard used.isSubset(of: declared) else { throw SigmaError.invalid("Для каждого столбца TERMS укажите CONTINUOUS или CATEGORICAL.") }
+            columns = columns.filter { used.contains($0.id) }
+        }
+        let poisson = seen.contains("POISSON")
+        let coding: RegressionFactorCoding = seen.contains("EFFECT") ? .effects : .reference
+        let makeReport: (Worksheet) -> AnalysisRun
+        let estimates: [Double]
+        let observations: [(row: Int, fit: Double, residual: Double, standardized: Double?)]
+        if poisson {
+            guard trials == nil, event == nil, eventName == nil, binomialLink == nil else {
+                throw SigmaError.invalid("Для POISSON укажите один отклик и связь LOG, SQRT или IDENTITY.")
+            }
+            let result = try PoissonRegression.fit(response: response, predictors: columns, categorical: factorIDs,
+                explicitTerms: terms, factorCoding: coding, frequency: frequency, weights: weights,
+                confidence: level, link: poissonLink ?? .log, cancellation: cancellation)
+            observations = result.observations.map { ($0.row, $0.fitted, $0.residual, $0.standardizedResidual) }
+            estimates = result.coefficients.map(\.estimate)
+            makeReport = { result.report(in: $0, frequency: frequency, weights: weights) }
+        } else {
+            guard poissonLink == nil, weights == nil else { throw SigmaError.invalid("Для BINOMIAL укажите связь LOGIT, NORMIT или GOMPIT. Частоты задаются через FREQUENCY.") }
+            let result = try BinaryLogistic.fit(response: response, event: event, trials: trials, frequency: frequency,
+                predictors: columns, categorical: factorIDs, explicitTerms: terms, factorCoding: coding,
+                confidence: level, link: binomialLink ?? .logit, line: fittedLine ? .init(showConfidence: confidenceBand) : nil,
+                cancellation: cancellation)
+            observations = result.observations.map { ($0.row, $0.probability, $0.devianceResidual, $0.standardizedResidual) }
+            estimates = result.coefficients.map(\.estimate)
+            makeReport = { result.report(in: $0, trials: trials, frequency: frequency, eventName: eventName) }
+        }
+        let outputColumns = outputs.map { (kind, _) -> Column in
+            var values = Array(repeating: Cell.missing, count: max(original.rowCount, estimates.count))
+            if kind == "COEFFICIENTS" {
+                for (index, estimate) in estimates.enumerated() { values[index] = .number(estimate) }
+            } else {
+                for observation in observations {
+                    let number: Double? = switch kind {
+                    case "FITS": observation.fit
+                    case "RESIDUALS": observation.residual
+                    default: observation.standardized
+                    }
+                    values[observation.row - 1] = number.map(Cell.number) ?? .missing
+                }
+            }
+            return Column(id: kind, name: kind, kind: .numeric, values: values)
+        }
+        let ids = outputs.isEmpty ? [] : try store(outputColumns, in: &sheet, at: outputs.map(\.1)[...])
+        let inputIDs = [response.id, trials?.id, frequency?.id, weights?.id].compactMap { $0 } + columns.map(\.id)
+        let source = inputIDs.contains(where: ids.contains) ? original : sheet
+        return ([makeReport(source)], ids.last)
+    }
+
+    private static func compareMeans(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
+                                     cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите отклик для COMPARE.") }
+        let response = try column(command.main.tokens[1], in: sheet)
+        let source = models.reversed().first { run in
+            guard run.worksheetID == sheet.id else { return false }
+            if let mixed = run.mixedEffects?.predictionModel {
+                return mixed.responseID.map { $0 == response.id } ?? (mixed.response.caseInsensitiveCompare(response.name) == .orderedSame)
+            }
+            guard let other = run.predictionFit?.responseIdentity else { return false }
+            return other.id.map { $0 == response.id } ?? (other.name.caseInsensitiveCompare(response.name) == .orderedSame)
+        }
+        guard let source, source.comparisonResponse != nil else {
+            throw SigmaError.invalid("Для COMPARE у выбранного отклика должна быть сохранена общая линейная или смешанная модель.")
+        }
+        var seen = Set<String>(), methods: [MixedEffectsModel.ComparisonMethod] = []
+        var terms: [RegressionTerm] = [], controls: [String: Cell] = [:]
+        var confidence = 0.95, alternative = Alternative.twoSided
+        let output = ["TGROUPING", "TMTEST", "GINTPLOT"]
+        let options = ["PAIRWISE", "MCONTROL", "CONFIDENCE", "LEVELS", "ALTERNATIVE"] + output + MixedEffectsModel.ComparisonMethod.allCases.map(\.rawValue)
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для COMPARE.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = options.first(where: { $0 == clause.verb }) ?? options.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "PAIRWISE", "MCONTROL":
+                guard !seen.isSuperset(of: ["PAIRWISE", "MCONTROL"]) else { throw error }
+                terms = try modelTerms(args, sheet: sheet, error: error)
+            case "LEVELS":
+                guard !args.isEmpty, args.count.isMultiple(of: 2) else { throw error }
+                for index in stride(from: 0, to: args.count, by: 2) {
+                    let factor = try column(args[index], in: sheet)
+                    let token = args[index + 1]
+                    let value: Cell
+                    if let constant = try SessionCalculator.constantID(token), let saved = sheet.constants?[constant]?.cell {
+                        value = saved
+                    } else if factor.kind == .text, token.quoted { value = .text(token.value) }
+                    else if factor.kind == .dateSerial, token.quoted,
+                            let serial = WorksheetDates.editedSerial(token.value, display: factor.dateDisplay ?? .dateTime) { value = .number(serial) }
+                    else if factor.kind != .text, let number = token.number, number.isFinite { value = .number(number) }
+                    else { throw error }
+                    guard value != .missing, controls.updateValue(value, forKey: factor.id) == nil else { throw error }
+                }
+            case "ALTERNATIVE", "CONFIDENCE":
+                guard args.count == 1, let number = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                if key == "CONFIDENCE", number > 0, number < 100 { confidence = number / 100 }
+                else if key == "ALTERNATIVE", [-1.0, 0, 1].contains(number) {
+                    alternative = number < 0 ? .less : number > 0 ? .greater : .twoSided
+                } else { throw error }
+            default:
+                guard args.isEmpty else { throw error }
+                if let method = MixedEffectsModel.ComparisonMethod(rawValue: key) { methods.append(method) }
+            }
+        }
+        let withControl = seen.contains("MCONTROL")
+        guard withControl || seen.contains("PAIRWISE"), withControl == !controls.isEmpty,
+              withControl || !seen.contains("ALTERNATIVE"), !methods.isEmpty else {
+            throw SigmaError.invalid("Укажите PAIRWISE либо MCONTROL с LEVELS и выберите метод сравнения.")
+        }
+        if terms.isEmpty { terms = source.comparisonTerms.filter { $0.predictorIDs.count == 1 } }
+        let defaults = seen.isDisjoint(with: output)
+        let result = try source.compare(in: sheet, terms: terms, methods: methods, controls: controls, alternative: alternative,
+                                        confidence: confidence, showIntervals: defaults || seen.contains("GINTPLOT"), cancellation: cancellation)
+        var report = result.report(in: sheet, response: response.name, grouping: defaults || seen.contains("TGROUPING"),
+                                   tests: defaults || seen.contains("TMTEST"))
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return report
+    }
+
+    private static func predict(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        guard command.main.tokens.count == 2 else {
+            throw SigmaError.invalid("Укажите один столбец отклика для команды PREDICT.")
+        }
+        let selector = command.main.tokens[1]
+        let parts = selector.quoted ? selector.value.split(separator: "|") : []
+        let source: AnalysisRun?
+        if parts.count == 2, parts[0] == "multiple_regression" || parts[0] == "binary_logistic_regression" {
+            let candidates = models.filter { run in
+                if parts[0] == "multiple_regression" {
+                    return run.storedLinearRegression != nil || (run.regression != nil && run.responseSurface != true)
+                }
+                if case .binary? = run.generalizedFit { return true }
+                return false
+            }
+            guard let index = Int(parts[1]), index > 0, index <= candidates.count else {
+                throw SigmaError.invalid("Номер модели PREDICT отсутствует в проекте.")
+            }
+            source = candidates[index - 1]
+        } else {
+            let response = try column(selector, in: sheet)
+            let worksheetID = sheet.id
+            source = models.reversed().first { run in
+                guard run.worksheetID == worksheetID else { return false }
+                if let mixed = run.mixedEffects?.predictionModel {
+                    return mixed.responseID.map { $0 == response.id } ?? (mixed.response.caseInsensitiveCompare(response.name) == .orderedSame)
+                }
+                guard let identity = run.predictionFit?.responseIdentity else { return false }
+                return identity.id.map { $0 == response.id } ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
+            }
+        }
+        if let model = source?.mixedEffects?.predictionModel {
+            return try predictMixed(command, sheet: &sheet, model: model, cancellation: cancellation)
+        }
+        guard let source, let fit = source.predictionFit else {
+            throw SigmaError.invalid("Для выбранного отклика нет сохранённой модели.")
+        }
+
+        let keywords = ["CPREDICTORS", "KPREDICTORS", "CCOVARIATES", "KCOVARIATES", "CWEIGHT", "KWEIGHT", "CONFIDENCE", "ITYPE", "TPREDICTION",
+                        "NODEFAULT", "PFITS", "PSEFITS", "CLIMITS", "PLIMITS", "BPFITS", "BCLIMITS", "BPLIMITS"]
+        typealias Statistic = GeneralizedPredictionBatch.Statistic
+        let statistic: [String: (kind: Statistic, count: Int)] = [
+            "PFITS": (.fit, 1), "PSEFITS": (.standardError, 1), "CLIMITS": (.confidence, 2), "PLIMITS": (.prediction, 2),
+            "BPFITS": (.originalFit, 1), "BCLIMITS": (.originalConfidence, 2), "BPLIMITS": (.originalPrediction, 2)
+        ]
+        let defaults = source.factorialCovariateMeans
+        let covariateOrder = fit.predictors.compactMap { defaults[$0.id] }.map(Cell.number)
+        let defaulted = fit.predictors.map { defaults[$0.id] != nil }
+        let factorCount = fit.predictors.count - covariateOrder.count
+        func combine<T>(_ factors: [T], _ covariates: [T]) -> [T] {
+            var factor = factors.makeIterator(), covariate = covariates.makeIterator()
+            return defaulted.compactMap { $0 ? covariate.next() : factor.next() }
+        }
+        var seen = Set<String>()
+        var ids: [String]?
+        var covariateIDs: [String]?
+        var scenarios: [[Cell]] = []
+        var covariateScenarios: [[Cell]] = []
+        var weightColumn: String?
+        var weights: [Double] = []
+        var confidence = 0.95
+        var interval = PredictionIntervalKind.twoSided
+        var outputs: [Statistic: [Token]] = [:]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) и её аргументы для PREDICT.")
+            guard clause.tokens[0].quoted == false,
+                  let keyword = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(keyword).inserted || ["KPREDICTORS", "KCOVARIATES", "KWEIGHT"].contains(keyword) else { throw error }
+            let arguments = Array(clause.tokens.dropFirst())
+            switch keyword {
+            case "CPREDICTORS", "CCOVARIATES":
+                guard scenarios.isEmpty, covariateScenarios.isEmpty else { throw error }
+                let tokens = try expandColumns(arguments)
+                let columns = try tokens.map { try column($0, in: sheet).id }
+                if keyword == "CCOVARIATES" {
+                    guard !defaults.isEmpty, tokens.count == covariateOrder.count else { throw error }
+                    covariateIDs = columns
+                } else {
+                    guard tokens.count == fit.predictors.count || tokens.count == factorCount else { throw error }
+                    ids = columns
+                }
+            case "KPREDICTORS", "KCOVARIATES":
+                guard ids == nil, covariateIDs == nil else { throw error }
+                if keyword == "KCOVARIATES" {
+                    guard !defaults.isEmpty, arguments.count == covariateOrder.count else { throw error }
+                    covariateScenarios.append(try arguments.map {
+                        guard let value = try scalarArgument($0, sheet: sheet), value.isFinite else { throw error }
+                        return .number(value)
+                    })
+                    continue
+                }
+                guard arguments.count == fit.predictors.count || arguments.count == factorCount else { throw error }
+                let values: [Cell] = try arguments.map { token in
+                    if let index = try SessionCalculator.constantID(token) {
+                        guard let constant = sheet.constants?[index], constant.cell != .missing else { throw error }
+                        return constant.cell
+                    }
+                    if let number = token.number, number.isFinite { return .number(number) }
+                    if token.quoted { return .text(token.value) }
+                    throw error
+                }
+                scenarios.append(values)
+            case "CWEIGHT":
+                guard fit.hasPredictionIntervals, arguments.count == 1, weights.isEmpty else { throw error }
+                weightColumn = try column(arguments[0], in: sheet).id
+            case "KWEIGHT":
+                guard fit.hasPredictionIntervals, arguments.count == 1, weightColumn == nil,
+                      let value = try scalarArgument(arguments[0], sheet: sheet), value.isFinite, value > 0 else { throw error }
+                weights.append(value)
+            case "CONFIDENCE":
+                guard arguments.count == 1, let level = try scalarArgument(arguments[0], sheet: sheet),
+                      level > 0, level < 100 else { throw error }
+                confidence = level / 100
+            case "ITYPE":
+                guard arguments.count == 1, let value = try scalarArgument(arguments[0], sheet: sheet),
+                      let id = Int(exactly: value), let type = PredictionIntervalKind(rawValue: id) else {
+                    throw AtLine(number: clause.number, detail: "Укажите ITYPE -1, 0 или 1.")
+                }
+                interval = type
+            case "TPREDICTION", "NODEFAULT":
+                guard arguments.isEmpty else { throw error }
+            default:
+                guard let output = statistic[keyword],
+                      output.kind == .fit || output.kind == .standardError || output.kind == .confidence || fit.hasPredictionIntervals,
+                      !keyword.hasPrefix("B") || fit.hasResponseTransform else { throw error }
+                let destinations = arguments.flatMap { token in
+                    token.quoted ? [token] : token.value.split(separator: ",").map { Token(value: String($0)) }
+                }
+                guard destinations.count == output.count else { throw error }
+                outputs[output.kind] = destinations
+            }
+        }
+        let batch: GeneralizedPredictionBatch
+        if let ids {
+            guard weights.isEmpty else { throw SigmaError.invalid("Для CPREDICTORS используйте CWEIGHT.") }
+            guard covariateIDs == nil || ids.count == factorCount else {
+                throw SigmaError.invalid("Укажите столбцы ковариат один раз.")
+            }
+            let given = ids.map(Optional.some)
+            let full = ids.count == fit.predictors.count ? given : combine(given, covariateIDs?.map(Optional.some) ?? covariateOrder.map { _ in nil })
+            batch = try fit.predict(in: sheet, columnIDs: full, defaults: defaults, weightColumn: weightColumn,
+                                    confidence: confidence, interval: interval, cancellation: cancellation)
+        } else {
+            guard !scenarios.isEmpty else { throw SigmaError.invalid("Выберите CPREDICTORS или KPREDICTORS.") }
+            guard weightColumn == nil else { throw SigmaError.invalid("Для KPREDICTORS используйте KWEIGHT.") }
+            guard covariateIDs == nil, covariateScenarios.isEmpty ||
+                    (covariateScenarios.count == scenarios.count && scenarios.allSatisfy({ $0.count == factorCount })) else {
+                throw SigmaError.invalid("Укажите один набор ковариат для каждого сценария.")
+            }
+            let full = scenarios.enumerated().map { index, values in
+                if values.count == fit.predictors.count { return values }
+                return combine(values, covariateScenarios.isEmpty ? covariateOrder : covariateScenarios[index])
+            }
+            batch = try fit.predict(in: sheet, scenarios: full, weights: weights,
+                                    confidence: confidence, interval: interval, cancellation: cancellation)
+        }
+        let report = batch.report(in: sheet, model: source)
+        let destinations = Statistic.allCases.flatMap { outputs[$0] ?? [] }
+        let output = batch.columns(for: Set(outputs.keys), usedNames: [], includeMissingSide: true)
+        let stored = destinations.isEmpty ? [] : try store(output, in: &sheet, at: destinations[...])
+        return (seen.contains("NODEFAULT") && !seen.contains("TPREDICTION") ? [] : [report], stored.last)
+    }
+
+    private static func predictMixed(_ command: Command, sheet: inout Worksheet, model: MixedEffectsModel.PredictionModel,
+                                     cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let factors = model.variables.filter { $0.kind != .covariate }
+        let covariates = model.variables.filter { $0.kind == .covariate }
+        var predictors: [Column]?, covariateColumns: [Column]?, weightColumn: Column?
+        var settings: [[Cell]] = [], covariateValues: [[Cell]] = []
+        var weightCount = 0
+        var confidence = 0.95, interval = PredictionIntervalKind.twoSided
+        var seen = Set<String>(), outputs: [(String, [Token])] = []
+        let fields = ["PFITS", "PSEFITS", "DFCI", "DFPI", "CLIMITS", "PLIMITS"]
+        let statistics = fields + fields.map { "C" + $0 }
+        let tables = ["NODEFAULT", "TPREDICTION", "TCPREDICTION", "TMODEL"]
+        let keywords = statistics + tables + ["CPREDICTORS", "KPREDICTORS", "CCOVARIATES", "KCOVARIATES", "CWEIGHT", "KWEIGHT",
+                                             "CONFIDENCE", "ITYPE"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для прогноза смешанной модели.")
+            let args = Array(clause.tokens.dropFirst())
+            let verb = clause.verb == "CDFPIC" ? "CDFPI" : clause.verb
+            guard clause.tokens.first?.quoted == false,
+                  let key = keywords.first(where: { $0 == verb }) ?? keywords.first(where: { $0.prefix(4) == verb }),
+                  seen.insert(key).inserted || ["KPREDICTORS", "KCOVARIATES", "KWEIGHT"].contains(key) else { throw error }
+            switch key {
+            case "CPREDICTORS", "CCOVARIATES", "CWEIGHT":
+                let columns = try expandColumns(args).map { try column($0, in: sheet) }
+                let count = key == "CPREDICTORS" ? factors.count : key == "CCOVARIATES" ? covariates.count : 1
+                guard count > 0, columns.count == count, key == "CPREDICTORS" || columns.allSatisfy({ $0.kind != .text }) else { throw error }
+                if key == "CPREDICTORS" { predictors = columns }
+                if key == "CCOVARIATES" { covariateColumns = columns }
+                if key == "CWEIGHT" { weightColumn = columns.first }
+            case "KPREDICTORS":
+                guard args.count == factors.count else { throw error }
+                settings.append(try zip(args, factors).map { token, factor in
+                    if let index = try SessionCalculator.constantID(token), let value = sheet.constants?[index]?.cell { return value }
+                    if let value = token.number, value.isFinite { return .number(value) }
+                    if token.quoted { return .text(token.value) }
+                    if token.value == "*", factor.kind == .random { return .missing }
+                    throw error
+                })
+            case "KCOVARIATES":
+                guard !covariates.isEmpty, args.count == covariates.count else { throw error }
+                covariateValues.append(try args.map { token in
+                    guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                    return .number(value)
+                })
+            case "KWEIGHT", "CONFIDENCE", "ITYPE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value.isFinite else { throw error }
+                if key == "ITYPE" {
+                    guard let id = Int(exactly: value), let type = PredictionIntervalKind(rawValue: id) else { throw error }
+                    interval = type
+                } else if key == "CONFIDENCE" {
+                    guard value > 0, value < 100 else { throw error }
+                    confidence = value / 100
+                } else {
+                    guard value > 0 else { throw error }
+                    weightCount += 1
+                }
+            default:
+                if tables.contains(key) {
+                    guard args.isEmpty else { throw error }
+                } else {
+                    let destinations = args.flatMap { token in
+                        token.quoted ? [token] : token.value.split(separator: ",").map { Token(value: String($0)) }
+                    }
+                    guard destinations.count == (key.hasSuffix("LIMITS") ? 2 : 1) else { throw error }
+                    outputs.append((key, destinations))
+                }
+            }
+        }
+        let scenarios: [MixedEffectsModel.PredictionScenario], count: Int
+        if let predictors {
+            guard settings.isEmpty, covariateValues.isEmpty, weightCount == 0 else {
+                throw SigmaError.invalid("Используйте столбцы или константы для всех условий прогноза.")
+            }
+            let columns = predictors + (covariateColumns ?? [])
+            let variables = factors + (covariateColumns == nil ? [] : covariates)
+            count = columns.map(\.dataRowCount).max() ?? 0
+            if let weightColumn, weightColumn.dataRowCount != count {
+                throw SigmaError.invalid("Длина столбца весов должна соответствовать числу условий.")
+            }
+            scenarios = try (0..<count).compactMap { row in
+                try cancellation()
+                let cells = columns.map { $0.values[row] }
+                guard !zip(variables, cells).contains(where: { $0.kind != .random && $1 == .missing }) else { return nil }
+                return .init(values: Dictionary(uniqueKeysWithValues: zip(variables.map(\.id), cells)), sourceRow: row + 1)
+            }
+        } else {
+            guard !settings.isEmpty, covariateColumns == nil, weightColumn == nil,
+                  covariateValues.isEmpty || covariateValues.count == settings.count,
+                  weightCount == 0 || weightCount == settings.count else {
+                throw SigmaError.invalid("Для PREDICT укажите CPREDICTORS или KPREDICTORS и соответствующие ковариаты.")
+            }
+            count = settings.count
+            let ids = (factors + (covariateValues.isEmpty ? [] : covariates)).map(\.id)
+            scenarios = settings.enumerated().map { row, values in
+                .init(values: Dictionary(uniqueKeysWithValues: zip(ids, values + (covariateValues.isEmpty ? [] : covariateValues[row]))))
+            }
+        }
+        guard scenarios.count <= WorkbookReading.maxCells / 18 else { throw Statistics.rangeError }
+        var prediction = try model.predict(scenarios, confidence: confidence, interval: interval, cancellation: cancellation)
+        var columns: [Column] = [], destinations: [Token] = []
+        for (key, targets) in outputs {
+            let conditional = !fields.contains(key)
+            let statistic = conditional ? String(key.dropFirst()) : key
+            for (side, target) in targets.enumerated() {
+                var values = Array(repeating: Cell.missing, count: count)
+                for (row, item) in prediction.rows.enumerated() {
+                    guard let estimate = conditional ? item.conditional : item.marginal else { continue }
+                    let value: Double?
+                    switch statistic {
+                    case "PFITS": value = estimate.value
+                    case "PSEFITS": value = estimate.standardError
+                    case "DFCI": value = estimate.confidenceDF
+                    case "DFPI": value = estimate.predictionDF
+                    default:
+                        let limits = statistic == "CLIMITS" ? estimate.confidenceInterval : estimate.predictionInterval
+                        value = side == 0 ? (interval.includesLower ? limits?.lower : nil) : (interval.includesUpper ? limits?.upper : nil)
+                    }
+                    values[(item.sourceRow ?? row + 1) - 1] = value.map(Cell.number) ?? .missing
+                }
+                columns.append(Column(id: key, name: key, kind: .numeric, values: values, storedRowCount: count))
+                destinations.append(target)
+            }
+        }
+        let source = sheet
+        let stored = destinations.isEmpty ? [] : try store(columns, in: &sheet, at: destinations[...])
+        if seen.contains("NODEFAULT") {
+            prediction.showMarginal = seen.contains("TPREDICTION")
+            prediction.showConditional = seen.contains("TCPREDICTION")
+        }
+        guard prediction.showMarginal != false || prediction.showConditional != false || seen.contains("TMODEL") else { return ([], stored.last) }
+        let report = prediction.report(in: source, model: model, modelTable: seen.contains("TMODEL"),
+                                       commands: command.text.components(separatedBy: .newlines))
+        return ([report], stored.last)
+    }
+
+    private static func modelTerms(_ tokens: [Token], sheet: Worksheet, error: AtLine) throws -> [RegressionTerm] {
+        var terms: [[String]] = []
+        var cross = false
+        for token in tokens {
+            if !token.quoted, token.value == "*" {
+                guard !cross, !terms.isEmpty else { throw error }
+                cross = true
+            } else {
+                let ids = try expandColumns([token]).map { try column($0, in: sheet).id }
+                if cross {
+                    guard ids.count == 1 else { throw error }
+                    terms[terms.count - 1].append(ids[0])
+                    cross = false
+                } else { terms += ids.map { [$0] } }
+            }
+        }
+        guard !cross else { throw error }
+        return terms.map(RegressionTerm.init)
+    }
+
+    private static func parseAlternative(_ command: Command, sheet: Worksheet, allowed: Bool) throws -> Alternative {
+        var value = Alternative.twoSided
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            guard allowed, !clause.tokens[0].quoted, ["ALTE", "ALTERNATIVE"].contains(clause.verb) else {
+                throw AtLine(number: clause.number, detail: "Подкоманда \(clause.verb) недоступна для \(command.main.verb).")
+            }
+            guard value == .twoSided, clause.tokens.count == 2,
+                  let number = try? scalarArgument(clause.tokens[1], sheet: sheet), number == 1 || number == -1 else {
+                throw AtLine(number: clause.number, detail: "Укажите ALTERNATIVE один раз со значением 1 или -1.")
+            }
+            value = number == 1 ? .greater : .less
+        }
+        return value
+    }
+
+    private static func scalarArgument(_ token: Token, sheet: Worksheet) throws -> Double? {
+        if let id = try SessionCalculator.constantID(token) {
+            guard let number = sheet.constants?[id]?.value else {
+                throw SigmaError.invalid("У константы K\(id) отсутствует числовое значение.")
+            }
+            return number
+        }
+        if let number = token.number, !number.isFinite { throw Statistics.rangeError }
+        return token.number
+    }
+
+    private static func confidence(_ value: Double?) -> Double {
+        let amount = value ?? 0.95
+        return amount >= 1 ? amount / 100 : amount
+    }
+
+    private static func require(_ verb: Verb, _ count: Int, allowed: [Int]) throws {
+        guard allowed.contains(count) else {
+            let lengths = allowed.map(String.init).joined(separator: " или ")
+            throw SigmaError.invalid("Для \(verb.rawValue) укажите \(lengths) столбца.")
+        }
+    }
+
+    private static func matrixNumber(_ token: Token) -> Int? {
+        let digits = token.value.dropFirst()
+        guard !token.quoted, token.value.first?.uppercased() == "M", !digits.isEmpty,
+              digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int(digits), value > 0 else { return nil }
+        return value
+    }
+
+    private static func copyMatrix(_ tokens: [Token], in sheet: inout Worksheet) throws -> String? {
+        guard tokens.count >= 2, let last = tokens.last, let first = tokens.first else {
+            throw SigmaError.invalid("Укажите источник и назначение COPY, например COPY C1-C3 M1.")
+        }
+        if let target = matrixNumber(last) {
+            let values: [Column]
+            if tokens.count == 2, let source = matrixNumber(first) {
+                values = try sheet.matrixColumns(source)
+            } else {
+                values = try tokens.dropLast().map { try column($0, in: sheet) }
+            }
+            try sheet.storeMatrix(values, id: target)
+            return nil
+        }
+        if let id = matrixNumber(first) {
+            return try store(sheet.matrixColumns(id), in: &sheet, at: tokens.dropFirst()).last
+        }
+        throw SigmaError.invalid("Укажите матрицу как источник или назначение COPY.")
+    }
+
+    private static func columnNumber(_ text: String) -> Int? {
+        let upper = text.uppercased()
+        let digits = upper.dropFirst()
+        guard upper.first == "C", !digits.isEmpty,
+              digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(digits)
+    }
+
+    private static func expandColumns(_ tokens: [Token]) throws -> [Token] {
+        try tokens.flatMap { token in
+            guard !token.quoted else { return [token] }
+            let parts = token.value.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count == 2, let first = columnNumber(String(parts[0])),
+                  let last = columnNumber(String(parts[1])) else { return [token] }
+            guard (1...2_048).contains(first), (1...2_048).contains(last) else {
+                throw SigmaError.invalid("Диапазон \(token.value) выходит за пределы C1–C2048.")
+            }
+            return stride(from: first, through: last, by: first <= last ? 1 : -1).map { Token(value: "C\($0)") }
+        }
+    }
+
+    private static func find(_ token: Token, in sheet: Worksheet) throws -> Column? {
+        if !token.quoted, let number = columnNumber(token.value) {
+            try validateColumnNumber(number)
+            return sheet.columns.first { $0.id == "C\(number)" }
+        }
+        let matches = sheet.columns.filter { $0.name.caseInsensitiveCompare(token.value) == .orderedSame }
+        guard matches.count <= 1 else {
+            throw SigmaError.invalid("На листе несколько столбцов «\(token.value)». Укажите номер C.")
+        }
+        return matches.first
+    }
+
+    static func column(_ token: SessionSyntax.Token, in sheet: Worksheet) throws -> Column {
+        guard let column = try find(token, in: sheet) else {
+            throw SigmaError.invalid("Столбец \(token.text) отсутствует на листе.")
+        }
+        return column
+    }
+
+    private static func validateColumnNumber(_ number: Int) throws {
+        guard (1...2_048).contains(number) else {
+            throw SigmaError.invalid("Номер столбца должен быть от C1 до C2048.")
+        }
+    }
+
+    private static func store(_ output: [Column], in sheet: inout Worksheet, at tokens: ArraySlice<Token>) throws -> [String] {
+        let ids = try tokens.map { try destination($0, in: &sheet) }
+        try sheet.storeNumericColumns(output, replacing: ids)
+        return ids
+    }
+
+    private static func destination(_ token: Token, in sheet: inout Worksheet, allowBareName: Bool = false) throws -> String {
+        if let existing = try find(token, in: sheet) { return existing.id }
+        if !token.quoted, let number = columnNumber(token.value) {
+            try validateColumnNumber(number)
+            let id = "C\(number)"
+            try sheet.addColumn(id: id, name: id, kind: .numeric)
+            return id
+        }
+        guard (token.quoted || allowBareName), !token.value.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw SigmaError.invalid("Укажите номер выходного столбца или его имя в кавычках.")
+        }
+        try sheet.addColumn(name: token.value, kind: .numeric)
+        return sheet.columns[sheet.columns.count - 1].id
+    }
+
+    private static func storeCalculation(_ result: SessionCalculator.Assignment, in sheet: inout Worksheet) throws -> String? {
+        if let id = try SessionCalculator.constantID(result.destination) {
+            try sheet.storeValue(result.value, at: "K\(id)", row: result.row)
+            return nil
+        }
+        let id = try destination(result.destination, in: &sheet, allowBareName: true)
+        try sheet.storeValue(result.value, at: id, row: result.row)
+        return id
+    }
+
+    private static func storeDiagnostics(_ diagnostics: NonparametricFits, in sheet: inout Worksheet,
+                                         at destinations: ArraySlice<Token>) throws -> [String] {
+        guard !destinations.isEmpty else { return [] }
+        let columns = diagnostics.worksheetColumns()
+        let output = Array([columns[2], columns[1]].prefix(destinations.count))
+        return try store(output, in: &sheet, at: destinations)
+    }
+}

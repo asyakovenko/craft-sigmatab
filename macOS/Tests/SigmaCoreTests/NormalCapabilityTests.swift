@@ -1,0 +1,71 @@
+import XCTest
+@testable import SigmaCore
+
+final class NormalCapabilityTests: XCTestCase {
+    func testPublishedRingCapabilityAndIntervals() throws {
+        let directory = ProcessInfo.processInfo.environment["MINITAB_NORMAL_CAPABILITY_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/normal-capability"
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("PistonRingDiameter.MWX")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Provide PistonRingDiameter.MWX.") }
+        let workbook = try WorkbookReading.read(url)
+        let session = try SessionCommands.execute("""
+            CAPA C1 5;
+              LSPEC 73.95;
+              USPEC 74.05;
+              TARGET 74;
+              TWOCI;
+              SDT C2;
+              SDO C3;
+              CP C4;
+              CPK C5;
+              PPK C6;
+              CPM C7;
+              EPTW C8;
+              EPTO C9;
+              CPLC C10;
+              CPUC C11.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(session.issue)
+        guard session.issue == nil else { return }
+        XCTAssertEqual(try value("C2", session), 0.010050862158511233, accuracy: 1e-12)
+        XCTAssertEqual(try value("C3", session), 0.01019888039396147, accuracy: 1e-12)
+        XCTAssertEqual(try value("C4", session), 1.6582325380467104, accuracy: 1e-11)
+        XCTAssertEqual(try value("C5", session), 1.619230908751818, accuracy: 1e-11)
+        XCTAssertEqual(try value("C6", session), 1.59573071141233, accuracy: 1e-11)
+        XCTAssertEqual(try value("C7", session), 1.6298564248391387, accuracy: 1e-11)
+        XCTAssertEqual(try value("C8", session), 0.7712388998231072, accuracy: 1e-8)
+        XCTAssertEqual(try value("C9", session), 1.1069795058757654, accuracy: 1e-8)
+        XCTAssertEqual(try value("C10", session), 1.42860296, accuracy: 1e-7)
+        XCTAssertEqual(try value("C11", session), 1.88748239, accuracy: 1e-7)
+        let project = SigmaProject(workbook: session.workbook, runs: session.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testSubgroupIdentifiersAndKnownParameters() throws {
+        let sheet = Worksheet(id: 1, name: "Groups", rowCount: 4, columns: [
+            .init(id: "C1", name: "Value", kind: .numeric, values: [.number(1), .number(3), .number(4), .number(6)]),
+            .init(id: "C2", name: "Batch", kind: .text, values: [.text("A"), .text("A"), .text("B"), .text("B")])
+        ])
+        let result = try SessionCommands.execute("""
+            CAPA C1 C2;
+              LSPEC 0;
+              LBOUND 1;
+              USPEC 7;
+              TARGET 4;
+              MU 4;
+              SIGMA 1.5;
+              PERCENT;
+              SDT C3;
+              CPK C4;
+              PPML C5.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        guard result.issue == nil else { return }
+        XCTAssertEqual(try value("C3", result), 1.5)
+        XCTAssertEqual(try value("C4", result), 2.0 / 3, accuracy: 1e-12)
+    }
+
+    private func value(_ id: String, _ result: SessionCommands.Result) throws -> Double {
+        try XCTUnwrap(result.worksheet.columns.first { $0.id == id }?.sampleNumbers.first ?? nil)
+    }
+}

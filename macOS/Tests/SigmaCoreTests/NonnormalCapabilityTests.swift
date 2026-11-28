@@ -1,0 +1,186 @@
+import XCTest
+@testable import SigmaCore
+
+final class NonnormalCapabilityTests: XCTestCase {
+    func testShiftedWeibullInterpolatesAtReciprocalShapeBetweenRows() throws {
+        let model = CapabilityDistribution.Fit(.shiftedWeibull, [1 / 0.225, 2, 1])
+        let probabilities = [0.00002] + (1..<20).map { (Double($0) + 0.5) / 20 }
+        let values = try probabilities.map { try model.quantile($0) }
+        let result = try NonnormalProbabilityPlot.fit(values, model: model, options: .init(),
+                                                      plotIntervals: false, cancellation: {})
+        XCTAssertEqual(try XCTUnwrap(result.statistic), 0.3512784805460498, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(result.pValue), 0.39982244220350716, accuracy: 1e-10)
+        XCTAssertNil(result.pBound)
+    }
+
+    func testPublishedTileWarpingSixpack() throws {
+        let directory = ProcessInfo.processInfo.environment["MINITAB_NNSIXPACK_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/nonnormal-sixpack"
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("TileWarping.MWX")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Provide TileWarping.MWX.") }
+        let workbook = try WorkbookReading.read(url)
+        let outcome = try SessionCommands.execute("""
+            NNSIXPACK C1 10;
+              WEIBULL;
+              USPEC 8;
+              GSAVE "TileWarping-Sixpack";
+              PNGC.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(outcome.issue)
+        guard outcome.issue == nil else { return }
+        let report = try XCTUnwrap(outcome.reports.first?.nonnormalCapability)
+        XCTAssertEqual(report.count, 100)
+        XCTAssertEqual(try XCTUnwrap(report.ppk), 0.7661917357758293, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(report.expected.total) * 1e6, 10_764.536366673767, accuracy: 1e-6)
+        let diagnostics = try XCTUnwrap(report.sixpack)
+        XCTAssertEqual(diagnostics.charts.map(\.kind), [.mean, .standardDeviation])
+        XCTAssertTrue(diagnostics.charts.allSatisfy { $0.signals.isEmpty })
+        let xBar = try XCTUnwrap(diagnostics.charts[0].points[0].limits)
+        let s = try XCTUnwrap(diagnostics.charts[1].points[0].limits)
+        XCTAssertEqual(xBar.lower, 1.258444834957281, accuracy: 1e-10)
+        XCTAssertEqual(xBar.upper, 4.587687765042719, accuracy: 1e-10)
+        XCTAssertEqual(s.center, 1.706691273265627, accuracy: 1e-10)
+        XCTAssertEqual(s.upper, 2.929184749174702, accuracy: 1e-10)
+        XCTAssertEqual(diagnostics.recent.map(\.index), Array(1...10))
+        XCTAssertTrue(diagnostics.recent.allSatisfy { $0.values.count == 10 })
+        XCTAssertEqual(try XCTUnwrap(diagnostics.probability.statistic), 0.24755278765533717, accuracy: 1e-10)
+        XCTAssertEqual(diagnostics.probability.pValue, 0.25)
+        XCTAssertEqual(diagnostics.probability.pBound, .lower)
+        XCTAssertTrue(diagnostics.probability.quantiles.allSatisfy { $0.lower != nil && $0.upper != nil })
+        XCTAssertEqual(outcome.graphExports.count, 1)
+        let project = SigmaProject(workbook: outcome.workbook, runs: outcome.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+
+        let shifted = try SessionCommands.execute("""
+            NNSIXPACK C1 10;
+              TWEIBULL;
+              USPEC 8.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(shifted.issue)
+        let probability = try XCTUnwrap(shifted.reports.first?.nonnormalCapability?.sixpack?.probability)
+        XCTAssertEqual(try XCTUnwrap(probability.pValue), 0.467097, accuracy: 1e-6)
+        XCTAssertNil(probability.pBound)
+    }
+
+    func testNonnormalSixpackIndividualsWithMissingRows() throws {
+        let sheet = Worksheet(id: 1, name: "Process", rowCount: 6, columns: [
+            Column(id: "C1", name: "Wait", kind: .numeric,
+                   values: [.number(1), .number(2), .number(4), .number(3), .missing, .number(2)])
+        ])
+        let outcome = try SessionCommands.execute("""
+            NNSIXPACK C1 1;
+              EXPONENTIAL;
+              HPARAMETERS 2;
+              USPEC 8;
+              BREAKOUT 2;
+              CCMMR.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.first?.nonnormalCapability?.count, 5)
+        let diagnostics = try XCTUnwrap(outcome.reports.first?.nonnormalCapability?.sixpack)
+        XCTAssertEqual(diagnostics.charts.map(\.kind), [.individuals, .movingRange])
+        let limits = try XCTUnwrap(diagnostics.charts[0].points[0].limits)
+        XCTAssertEqual(limits.lower, -2 * log1p(-0.0013498980316300946), accuracy: 1e-12)
+        XCTAssertEqual(limits.upper, -2 * log1p(-0.9986501019683699), accuracy: 1e-12)
+        XCTAssertEqual(limits.center, 2.4, accuracy: 1e-12)
+        XCTAssertNil(diagnostics.charts[1].points[5].value)
+        XCTAssertEqual(diagnostics.recent.map(\.values), [[], [2]])
+        XCTAssertNil(diagnostics.probability.pValue)
+    }
+
+    func testNonnormalSixpackRowSubgroupsSelectChartAndWindow() throws {
+        let sheet = Worksheet(id: 1, name: "Batches", rowCount: 3, columns: [
+            Column(id: "C1", name: "First", kind: .numeric, values: [.number(1), .number(2), .number(4)]),
+            Column(id: "C2", name: "Second", kind: .numeric, values: [.number(2), .number(4), .number(6)])
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            NNSIXPACK;
+              RSUBS C1-C2;
+              WEIBULL;
+              USPEC 8;
+              CCSBAR;
+              BREAKOUT 1.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        let diagnostics = try XCTUnwrap(outcome.reports.first?.nonnormalCapability?.sixpack)
+        XCTAssertEqual(diagnostics.charts.map(\.kind), [.mean, .standardDeviation])
+        XCTAssertEqual(diagnostics.recent.map(\.index), [3])
+        XCTAssertEqual(diagnostics.recent.map(\.values), [[4, 6]])
+    }
+
+    func testPublishedTileWarpingWeibull() throws {
+        let directory = ProcessInfo.processInfo.environment["MINITAB_NONNORMAL_CAPABILITY_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/nonnormal-capability"
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("TileWarping.MWX")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Provide TileWarping.MWX.") }
+        let workbook = try WorkbookReading.read(url)
+        let result = try SessionCommands.execute("""
+            NNCAPA C1;
+              WEIBULL;
+              USPEC 6;
+              SSHAPE C2;
+              SSCALE C3;
+              PPK C4;
+              PPMU C5;
+              EPUO C6.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(result.issue)
+        guard result.issue == nil else { return }
+        XCTAssertEqual(try number("C2", result), 1.6936816428687944, accuracy: 1e-11)
+        XCTAssertEqual(try number("C3", result), 3.278123478701721, accuracy: 1e-11)
+        XCTAssertEqual(try number("C4", result), 0.5132674681439928, accuracy: 1e-11)
+        XCTAssertEqual(try number("C5", result), 70_000)
+        XCTAssertEqual(try number("C6", result), 61_804.262837298264, accuracy: 1e-7)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testPooledHistoricalISOAndBoundaries() throws {
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 3, columns: [
+            Column(id: "C1", name: "Part A", kind: .numeric, values: [.number(1), .missing, .number(4)]),
+            Column(id: "C2", name: "Part B", kind: .numeric, values: [.number(2), .number(5), .number(9)])
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            NNCAPA;
+              RSUBS C1-C2;
+              WEIBULL;
+              HPARAMETERS 2 5;
+              LSPEC 1;
+              USPEC 8;
+              ISOINDEX;
+              PERCENT;
+              PPK C3;
+              PP C4;
+              PPMT C5;
+              N C6.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        guard result.issue == nil else { return }
+        XCTAssertEqual(try number("C3", result), 0.4415693428276395, accuracy: 1e-12)
+        XCTAssertEqual(try number("C4", result), 0.5525305771526489, accuracy: 1e-12)
+        XCTAssertEqual(try number("C5", result), 20)
+        XCTAssertEqual(try number("C6", result), 5)
+
+        let boundary = try SessionCommands.execute("""
+            NNCAPA C1;
+              EXPONENTIAL;
+              LSPEC 0;
+              LBOUND 1;
+              USPEC 2;
+              ZBENCH;
+              EPLO C3;
+              PP C4;
+              PPL C5.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(boundary.issue)
+        XCTAssertNil(boundary.worksheet.columns.first { $0.id == "C3" }?.sampleNumbers.first ?? nil)
+        XCTAssertNil(boundary.worksheet.columns.first { $0.id == "C5" }?.sampleNumbers.first ?? nil)
+        XCTAssertEqual(try number("C4", boundary), 0.127356898705434, accuracy: 1e-12)
+    }
+
+    private func number(_ id: String, _ result: SessionCommands.Result) throws -> Double {
+        try XCTUnwrap(result.worksheet.columns.first { $0.id == id }?.sampleNumbers.first ?? nil)
+    }
+}

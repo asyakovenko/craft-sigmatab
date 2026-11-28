@@ -1,0 +1,84 @@
+import XCTest
+@testable import SigmaCore
+
+final class WorksheetEditingTests: XCTestCase {
+    func testImportDelimitedWithQuotedFieldsCRLFAndMissing() throws {
+        let data = Data("\u{FEFF}Деталь;Вес;Комментарий\r\n007;12,5;\"Серия; A\"\r\n008;;\"Строка\r\nс \"\"кавычкой\"\"\"\r\n".utf8)
+        let sheet = try DelimitedWorkbook.read(data, name: "Измерения").sheets[0]
+        XCTAssertEqual(sheet.rowCount, 2)
+        XCTAssertEqual(sheet.columns.map(\.kind), [.text, .numeric, .text])
+        XCTAssertEqual(sheet.columns[0].values, [.text("007"), .text("008")])
+        XCTAssertEqual(sheet.columns[1].values, [.number(12.5), .missing])
+        XCTAssertEqual(sheet.columns[2].values, [.text("Серия; A"), .text("Строка\r\nс \"кавычкой\"")])
+        XCTAssertThrowsError(try DelimitedWorkbook.read(Data("A,B\n1\n".utf8), name: "Broken"))
+        XCTAssertThrowsError(try DelimitedWorkbook.read(Data("A,B\n\"x,1".utf8), name: "Broken"))
+    }
+
+    func testImportTabAndHeaderOnlyAllowEditingEmptySheet() throws {
+        let sheet = try DelimitedWorkbook.read(Data("A\tB\n".utf8), name: "Пустой", tabSeparated: true).sheets[0]
+        XCTAssertEqual(sheet.rowCount, 0)
+        XCTAssertEqual(sheet.columns.map(\.kind), [.numeric, .numeric])
+        XCTAssertEqual(sheet.columns.map(\.name), ["A", "B"])
+    }
+
+    func testEditTypedCellsAndKeepOldResultProvenance() throws {
+        var sheet = makeSheet()
+        let original = AnalysisRun(title: "Тест", worksheet: sheet.name, worksheetID: sheet.id,
+                                   worksheetRevision: sheet.dataRevision, inputs: ["Measure"], metrics: [])
+        let workbook = Workbook(name: "Test", sheets: [sheet])
+        XCTAssertFalse(SigmaProject(workbook: workbook, runs: [original]).isOutdated(original))
+
+        try sheet.editCell(row: 0, columnID: "C1", text: "3,75")
+        try sheet.editCell(row: 2, columnID: "C2", text: "  B  ")
+        try sheet.editCell(row: 1, columnID: "C1", text: "*")
+        XCTAssertEqual(sheet.columns[0].values, [.number(3.75), .missing, .missing, .number(2)])
+        XCTAssertEqual(sheet.columns[1].values[2], .text("  B  "))
+        let revision = try XCTUnwrap(sheet.dataRevision)
+        XCTAssertThrowsError(try sheet.editCell(row: 1, columnID: "C1", text: "not-a-number"))
+        XCTAssertEqual(sheet.dataRevision, revision)
+        XCTAssertEqual(sheet.columns[0].values[1], .missing)
+        try sheet.editCell(row: 0, columnID: "C1", text: "3.75")
+        XCTAssertEqual(sheet.dataRevision, revision)
+
+        var project = SigmaProject(workbook: workbook, runs: [original])
+        try project.workbook.replaceSheet(sheet)
+        XCTAssertTrue(project.isOutdated(original))
+        let roundTrip = try SigmaProject.decode(project.encode())
+        XCTAssertTrue(roundTrip.isOutdated(original))
+        XCTAssertEqual(roundTrip.workbook.sheets[0].dataRevision, revision)
+    }
+
+    func testSortRowsIsStableAndMovesAllColumnsTogether() throws {
+        var sheet = makeSheet()
+        try sheet.sortRows(by: "C1", ascending: false)
+        XCTAssertEqual(sheet.columns[0].values, [.number(3), .number(2), .number(2), .missing])
+        XCTAssertEqual(sheet.columns[1].values, [.text("b"), .text("a"), .text("d"), .text("c")])
+        try sheet.sortRows(by: "C1", ascending: true)
+        XCTAssertEqual(sheet.columns[1].values, [.text("a"), .text("d"), .text("b"), .text("c")])
+    }
+
+    func testInsertDeleteAndDuplicateKeepRectangularData() throws {
+        var sheet = makeSheet()
+        try sheet.insertRows(count: 2, at: 1)
+        XCTAssertEqual(sheet.rowCount, 6)
+        XCTAssertEqual(sheet.columns[1].values, [.text("a"), .missing, .missing, .text("b"), .text("c"), .text("d")])
+        try sheet.deleteRows(IndexSet([0, 2, 4]))
+        XCTAssertEqual(sheet.columns[1].values, [.missing, .text("b"), .text("d")])
+        try sheet.addColumn(name: "Sequence", kind: .numeric)
+        XCTAssertEqual(sheet.columns[2].id, "C3")
+        XCTAssertEqual(sheet.columns[2].values, [.missing, .missing, .missing])
+        try sheet.renameColumn(id: "C3", name: "Renamed")
+        var book = Workbook(name: "Test", sheets: [sheet])
+        let copyID = try book.duplicateSheet(id: sheet.id)
+        XCTAssertNotEqual(copyID, sheet.id)
+        XCTAssertEqual(book.sheets[1].columns, sheet.columns)
+        XCTAssertThrowsError(try sheet.insertRows(count: Int.max, at: 0))
+    }
+
+    private func makeSheet() -> Worksheet {
+        Worksheet(id: 5, name: "Measurements", rowCount: 4, columns: [
+            Column(id: "C1", name: "Measure", kind: .numeric, values: [.number(2), .number(3), .missing, .number(2)]),
+            Column(id: "C2", name: "Label", kind: .text, values: [.text("a"), .text("b"), .text("c"), .text("d")]),
+        ])
+    }
+}

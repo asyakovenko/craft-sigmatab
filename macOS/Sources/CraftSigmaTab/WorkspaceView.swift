@@ -1,0 +1,786 @@
+import Charts
+import SigmaCore
+import SwiftUI
+
+private let accent = Color(light: Color(red: 0.07, green: 0.37, blue: 0.41),
+                           dark: Color(red: 0.30, green: 0.75, blue: 0.78))
+
+private extension Color {
+    init(light: Color, dark: Color) {
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            NSColor(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light)
+        })
+    }
+}
+
+struct WorkspaceView: View {
+    @Bindable var workspace: Workspace
+
+    var body: some View {
+        Group {
+            if let project = workspace.project {
+                VSplitView {
+                    worksheetPanes(project)
+                        .frame(minHeight: 270, maxHeight: .infinity)
+                    if workspace.sessionVisible {
+                        SessionConsole(workspace: workspace)
+                            .frame(minHeight: 200, idealHeight: 245, maxHeight: 390)
+                    }
+                }
+            } else {
+                welcome
+            }
+        }
+        .tint(accent)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button(action: workspace.chooseFile) { Label("Открыть…", systemImage: "folder") }
+                    .help("Открыть данные")
+                    .disabled(workspace.loading)
+                Button { _ = workspace.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
+                    .help("Сохранить проект")
+                    .disabled(workspace.project == nil || workspace.loading)
+                Button { workspace.analysisVisible.toggle() } label: {
+                    Label("Анализ", systemImage: "sidebar.right")
+                }
+                .help(workspace.analysisVisible ? "Скрыть настройки анализа" : "Показать настройки анализа")
+                .disabled(workspace.activeSheet == nil)
+                Button { workspace.sessionVisible.toggle() } label: {
+                    Label("Команды сессии", systemImage: "terminal")
+                }
+                .disabled(workspace.activeSheet == nil)
+            }
+        }
+        .onChange(of: workspace.selection) { _, selected in
+            if case .sheet(let id) = selected { workspace.activeSheetID = id }
+            if case .result(let id) = selected,
+               let sheetID = workspace.project?.runs.first(where: { $0.id == id })?.worksheetID,
+               workspace.project?.workbook.sheets.contains(where: { $0.id == sheetID }) == true {
+                workspace.activeSheetID = sheetID
+            }
+        }
+        .alert("Данные проекта", isPresented: Binding(get: { workspace.error != nil }, set: {
+            if !$0 { workspace.error = nil }
+        })) {
+            Button("Закрыть", role: .cancel) { workspace.error = nil }
+        } message: {
+            Text(workspace.error ?? "")
+        }
+    }
+
+    private func worksheetPanes(_ project: SigmaProject) -> some View {
+        HSplitView {
+            sidebar(project)
+                .frame(minWidth: 190, idealWidth: 215, maxWidth: 241)
+            mainPane(project)
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            if workspace.analysisVisible, let sheet = workspace.activeSheet {
+                let projectID = workspace.projectID
+                AnalysisInspector(sheet: sheet) { run in
+                    guard workspace.projectID == projectID else { return }
+                    workspace.addResult(run)
+                } onStorePairs: { title, columns, destination, ids in
+                    guard workspace.projectID == projectID else { return }
+                    storePairs(title: title, columns: columns, destination: destination, ids: ids, from: sheet)
+                } onRunBoxCox: { report, storage in
+                    guard workspace.projectID == projectID else { return }
+                    workspace.addBoxCoxTimeSeries(report, storage: storage)
+                } onCreateGageWorksheet: { study, form in
+                    guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
+                    do {
+                        let plan = try form.plan(study: study, in: source)
+                        saveResultSheet(study.title, try plan.worksheetColumns())
+                    } catch { workspace.error = error.localizedDescription }
+                } onCreateFactorial: { form in
+                    guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
+                    do {
+                        let plan = try form.plan()
+                        saveFactorialPlan(store: { try plan.store(in: &$0, worksheetID: source.id) },
+                                          report: { plan.report(in: $0, brief: 4, stored: true) })
+                    } catch { workspace.error = error.localizedDescription }
+                } onCreateGeneralFactorial: { form in
+                    guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
+                    do {
+                        let plan = try form.plan()
+                        saveFactorialPlan(store: { try plan.store(in: &$0, worksheetID: source.id) },
+                                          report: { plan.report(in: $0, brief: 3, stored: true) })
+                    } catch { workspace.error = error.localizedDescription }
+                } onCreateResponseSurface: { form in
+                    guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
+                    do {
+                        let plan = try form.plan()
+                        let title = form.kind == .definitiveScreening ? plan.title : ResponseSurfaceDesign.title
+                        saveFactorialPlan(title: title, store: { try plan.store(in: &$0, worksheetID: source.id) },
+                                          report: { plan.report(in: $0) })
+                    } catch { workspace.error = error.localizedDescription }
+                }
+                .id("\(workspace.projectID)-\(sheet.id)")
+                .frame(minWidth: 268, idealWidth: 292, maxWidth: 312, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func saveFactorialPlan(title: String = "Создать факторный план", store: (inout Workbook) throws -> Int,
+                                   report: (Worksheet) -> AnalysisRun) {
+        var saved: Int?
+        workspace.changeWorkbook(title) { book in
+            let id = try store(&book)
+            saved = id
+            return id
+        }
+        if let design = workspace.project?.workbook.sheets.first(where: { $0.id == saved }) {
+            workspace.addResult(report(design))
+        }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Image(systemName: "chart.bar.xaxis")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(accent)
+                .accessibilityHidden(true)
+            Text("Craft SigmaTab")
+                .font(.system(size: 40, weight: .semibold))
+                .tracking(-1.8)
+                .accessibilityAddTraits(.isHeader)
+            Text("Откройте данные или создайте лист,\nчтобы запустить расчёт.")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            HStack(spacing: 12) {
+                Button("Открыть файл…", action: workspace.chooseFile)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                Button("Новый проект", action: workspace.newProject)
+                    .buttonStyle(.bordered)
+                Button("Открыть пример", action: workspace.openDemo)
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.large)
+            .disabled(workspace.loading)
+            if workspace.loading { ProgressView("Чтение файла…").controlSize(.small) }
+        }
+        .padding(38)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func sidebar(_ project: SigmaProject) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                Image(systemName: "square.stack").foregroundStyle(accent).accessibilityHidden(true)
+                Text(project.workbook.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .help(project.workbook.name)
+                if workspace.dirty {
+                    Circle().fill(accent).frame(width: 6, height: 6)
+                        .accessibilityLabel("Несохранённые изменения")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 16)
+
+            List(selection: $workspace.selection) {
+                Section("Листы") {
+                    ForEach(project.workbook.sheets) { sheet in
+                        Button {
+                            workspace.selection = .sheet(sheet.id)
+                        } label: {
+                            Label(sheet.name, systemImage: "tablecells")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .tag(Destination.sheet(sheet.id))
+                        .help(sheet.name)
+                    }
+                }
+                Section("Результаты") {
+                    if project.runs.isEmpty {
+                        Text("Здесь появятся расчёты")
+                            .foregroundStyle(.secondary)
+                            .font(.callout)
+                    }
+                    ForEach(project.runs) { run in
+                        Button {
+                            workspace.selection = .result(run.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Label(run.title, systemImage: project.isOutdated(run) ? "clock.arrow.circlepath" :
+                                        ((run.controlCharts != nil || run.dispersionDiagnostic != nil || run.regression != nil || run.storedLinearRegression != nil || run.binaryLogistic != nil || run.poissonRegression != nil || run.storedGeneralizedModel != nil || run.oneWayANOVA != nil || run.fullyNestedANOVA != nil || run.mixedEffects != nil || run.principalComponents != nil || run.factorAnalysis != nil || run.clustering != nil || run.kMeans != nil || run.discriminant != nil || run.itemAnalysis != nil || run.correspondence != nil || run.multipleCorrespondence != nil || run.seriesCorrelations != nil || run.movingAverage != nil || run.singleExponential != nil || run.doubleExponential != nil || run.holtWinters != nil || run.arima != nil || run.trendAnalysis != nil || run.decomposition != nil || run.timeSeriesPlot != nil || run.surfacePlot != nil || run.responseOptimization != nil) ? "chart.xyaxis.line" : (run.histogram.isEmpty ? "function" : "chart.bar")))
+                                    .lineLimit(run.normalCapability == nil ? 1 : 2)
+                                    .fixedSize(horizontal: false, vertical: run.normalCapability != nil)
+                                let discriminantMethod = run.discriminant.map { $0.method == .linear ? "Линейная" : "Квадратичная" }
+                                let itemScale = run.itemAnalysis.map { $0.standardized ? "Стандартизованные пункты" : "Исходные пункты" }
+                                let method = discriminantMethod ?? itemScale ?? run.binaryLogistic?.model.link.rawValue ?? run.poissonRegression?.model.link.rawValue
+                                Text(([method].compactMap { $0 } + run.inputs).joined(separator: " · "))
+                                    .lineLimit(1)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .tag(Destination.result(run.id))
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+
+            if workspace.loading {
+                ProgressView("Чтение файла…").controlSize(.small).padding()
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func mainPane(_ project: SigmaProject) -> some View {
+        if case .result(let id) = workspace.selection,
+           let run = project.runs.first(where: { $0.id == id }) {
+            let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
+            let optimizerModels = project.runs.reversed().filter {
+                $0.worksheetID == run.worksheetID && !project.isOutdated($0)
+            }.compactMap(optimizationModel)
+            ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
+                       optimizerModels: optimizerModels, addResult: workspace.addResult,
+                       addSheet: saveResultSheet, storePrediction: storePrediction,
+                       storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
+                       storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
+                       chooseARIMA: { choice in chooseARIMA(choice, from: run) }) {
+                workspace.selection = source.map { .sheet($0.id) }
+            }
+            .id(run.id)
+        } else if let sheet = workspace.activeSheet {
+            WorksheetEditor(workspace: workspace, sheet: sheet, unhandled: project.workbook.unhandled)
+                .id("\(workspace.projectID)-\(sheet.id)")
+        } else {
+            ContentUnavailableView("Нет листов", systemImage: "tablecells")
+        }
+    }
+
+    private func saveResultSheet(_ name: String, _ columns: [Column]) {
+        workspace.changeWorkbook("Сохранить результаты на лист") { workbook in
+            let names = Set(workbook.sheets.map(\.name))
+            var candidate = name
+            var suffix = 2
+            while names.contains(candidate) {
+                candidate = "\(name) (\(suffix))"
+                suffix += 1
+            }
+            return try workbook.addSheet(name: candidate, columns: columns)
+        }
+    }
+
+    private func storePrediction(_ report: GeneralizedPredictionBatch, _ statistics: Set<GeneralizedPredictionBatch.Statistic>) {
+        let columnCount = workspace.project?.workbook.sheets.first(where: { $0.id == report.worksheetID })?.columns.count
+        workspace.changeWorkbook("Записать прогноз на лист") { workbook in
+            try workbook.storeGeneralizedPredictions(report, statistics: statistics)
+            return report.worksheetID
+        }
+        if let sheet = workspace.activeSheet, sheet.id == report.worksheetID,
+           let columnCount, sheet.columns.count > columnCount, let output = sheet.columns.last?.id {
+            workspace.columnToReveal = (sheet.id, output)
+        }
+    }
+
+    private func storeAnalysisColumns(_ columns: [Column], run: AnalysisRun, matrixID: Int? = nil) {
+        let count = workspace.activeSheet?.columns.count ?? 0
+        workspace.changeWorkbook("Записать результаты на лист") { workbook in
+            guard let id = run.worksheetID, var sheet = workbook.sheets.first(where: { $0.id == id }),
+                  sheet.dataRevision == run.worksheetRevision else {
+                throw SigmaError.invalid("Данные исходного листа изменились. Запустите расчёт ещё раз.")
+            }
+            if let matrixID { try sheet.storeMatrix(columns, id: matrixID) }
+            else { try sheet.storeAnalysisColumns(columns) }
+            try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true,
+                                      preservingRevisionWhenPadding: run.correspondence != nil || run.multipleCorrespondence != nil || run.seriesCorrelations != nil || run.movingAverage != nil || run.singleExponential != nil || run.doubleExponential != nil || run.holtWinters != nil || run.arima != nil || run.trendAnalysis != nil || run.decomposition != nil || run.boxCoxTimeSeries != nil || run.probit != nil || run.lifeRegression != nil || run.coxRegression != nil)
+            return id
+        }
+        if let sheet = workspace.activeSheet, sheet.id == run.worksheetID,
+           sheet.columns.count > count, let last = sheet.columns.last?.id {
+            workspace.columnToReveal = (sheet.id, last)
+        }
+    }
+
+    private func chooseARIMA(_ outcome: AutomaticARIMA.Outcome, from run: AnalysisRun) {
+        guard let source = workspace.project?.workbook.sheets.first(where: { $0.id == run.worksheetID }),
+              source.dataRevision == run.worksheetRevision else {
+            workspace.error = "Данные исходного листа изменились. Повторите подбор модели."
+            return
+        }
+        let outputs = outcome.alternativeColumns(run.automaticARIMA?.destinations ?? [], in: source)
+        if !outputs.isEmpty {
+            var saved = false
+            workspace.changeWorkbook("Записать результаты альтернативной модели") { workbook in
+                var sheet = source
+                try sheet.storeNumericColumns(outputs)
+                try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true)
+                saved = true
+                return sheet.id
+            }
+            guard saved else { return }
+        }
+        workspace.addResult(outcome.report(in: source))
+    }
+
+    private func storePairs(title: String, columns: [Column], destination: PairwiseDestination,
+                            ids: [String], from source: Worksheet) {
+        guard let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == source.id }),
+              sheet.dataRevision == source.dataRevision else {
+            workspace.error = "Данные исходного листа изменились. Запустите расчёт ещё раз."
+            return
+        }
+        if destination == .newSheet {
+            saveResultSheet(title, columns)
+            return
+        }
+        if destination == .replace {
+            let occupied = sheet.columns.filter { column in
+                ids.contains(column.id) && column.values.contains { $0 != .missing }
+            }
+            if !occupied.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Заменить данные в выбранных столбцах?"
+                alert.informativeText = occupied.map { "\($0.id) \($0.name)" }.joined(separator: ", ")
+                alert.addButton(withTitle: "Заменить")
+                alert.addButton(withTitle: "Отмена")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+            }
+        }
+        workspace.editSheet(source.id, action: title) { sheet in
+            guard sheet.dataRevision == source.dataRevision else {
+                throw SigmaError.invalid("Данные исходного листа изменились. Запустите расчёт ещё раз.")
+            }
+            try sheet.storeAnalysisColumns(columns, replacing: destination == .replace ? ids : nil)
+        }
+        guard let updated = workspace.activeSheet, updated.id == sheet.id, updated.dataRevision != sheet.dataRevision else {
+            return
+        }
+        let target = destination == .append ? updated.columns.last?.id : ids.first
+        if let target { workspace.columnToReveal = (sheet.id, target) }
+    }
+}
+
+private struct ResultView: View {
+    let run: AnalysisRun
+    let source: Worksheet?
+    let outdated: Bool
+    let sheets: [Worksheet]
+    let optimizerModels: [LinearRegressionModel]
+    let addResult: (AnalysisRun) -> Void
+    let addSheet: (String, [Column]) -> Void
+    let storePrediction: (GeneralizedPredictionBatch, Set<GeneralizedPredictionBatch.Statistic>) -> Void
+    let storeAnalysisColumns: ([Column]) -> Void
+    let storeAnalysisMatrix: ([Column], Int) -> Void
+    let chooseARIMA: (AutomaticARIMA.Outcome) -> Void
+    let backToSheet: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if source != nil {
+                    Button(action: backToSheet) { Label(run.worksheet, systemImage: "tablecells") }
+                        .buttonStyle(.link)
+                } else {
+                    Label(run.worksheet, systemImage: "tablecells").foregroundStyle(.secondary)
+                }
+                if outdated {
+                    Label(source == nil ? "Исходный лист удалён" : "Данные изменились после этого расчёта",
+                          systemImage: "clock.arrow.circlepath")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Text(run.title)
+                    .font(.system(size: 28, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(run.inputs.joined(separator: " · "))
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                if !run.parameters.isEmpty {
+                    Text(run.parameters.joined(separator: "   ·   "))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if let charts = run.controlCharts {
+                    ForEach(charts) { series in ControlChartView(series: series, accent: accent) }
+                }
+                if let diagnostic = run.dispersionDiagnostic {
+                    AttributeDispersionView(result: diagnostic, accent: accent)
+                }
+                if let capability = run.attributeCapability {
+                    AttributeCapabilityView(result: capability, accent: accent,
+                                            store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let capability = run.nonparametricCapability {
+                    NonparametricCapabilityView(result: capability, accent: accent,
+                                                store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let capability = run.nonnormalCapability {
+                    NonnormalCapabilityView(result: capability, accent: accent,
+                                            store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let capability = run.normalCapability {
+                    NormalCapabilityView(result: capability, accent: accent,
+                                          store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let gage = run.gageRR {
+                    GageRRView(result: gage, accent: accent).id(run.id)
+                }
+                if let expanded = run.expandedGage {
+                    ExpandedGageView(result: expanded, accent: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let emp = run.emp {
+                    EMPView(result: emp, accent: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let gage = run.typeOneGage {
+                    TypeOneGageView(result: gage, accent: accent).id(run.id)
+                }
+                if let gage = run.gageLinearity {
+                    GageLinearityView(result: gage, accent: accent).id(run.id)
+                }
+                if let gage = run.gageRunChart {
+                    GageRunChartView(result: gage, accent: accent).id(run.id)
+                }
+                if let gage = run.attributeGage {
+                    AttributeGageView(result: gage, accent: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let agreement = run.attributeAgreement {
+                    AttributeAgreementView(result: agreement, accent: accent).id(run.id)
+                }
+                if let johnson = run.johnson {
+                    JohnsonTransformationView(result: johnson, accent: accent, source: source,
+                                              store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let identification = run.distributionIdentification {
+                    let transform: ((DistributionIdentification.Model) throws -> Void)? = if let source, !outdated {
+                        { model in try storeAnalysisColumns(identification.transformed(model, from: source)) }
+                    } else {
+                        nil
+                    }
+                    DistributionIdentificationView(result: identification, accent: accent, transformed: transform).id(run.id)
+                }
+                if let identification = run.reliabilityDistributionID {
+                    ReliabilityDistributionIDView(result: identification).id(run.id)
+                }
+                if let lifeTest = run.reliabilityLifeTest {
+                    ReliabilityLifeTestView(result: lifeTest).id(run.id)
+                }
+                if let prediction = run.warrantyPrediction {
+                    WarrantyPredictionView(result: prediction, accent: accent).id(run.id)
+                }
+                if let result = run.coxRegression {
+                    CoxRegressionView(result: result, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let result = run.lifeRegression {
+                    LifeRegressionView(result: result, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let result = run.twoLevelFactorial ?? run.generalFactorialDesign {
+                    let columns = source.map { Array($0.columns.prefix(run.inputs.count + 4)) }
+                    TwoLevelFactorialResultView(run: run, report: result, stored: outdated ? nil : columns).id(run.id)
+                }
+                if let result = run.factorialAnalysis {
+                    FactorialAnalysisView(result: result, tint: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let result = run.binaryFactorialAnalysis {
+                    BinaryFactorialAnalysisView(result: result, tint: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                    if let model = result.predictionModel {
+                        DisclosureGroup("Прогноз по сохранённой модели") {
+                            GeneralizedForecastView(fit: .binary(model), source: run, addResult: addResult)
+                        }
+                        .id(run.id)
+                    }
+                }
+                if let result = run.probit {
+                    ProbitView(result: result, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let growth = run.parametricGrowth {
+                    ParametricGrowthView(result: growth, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let growth = run.repairableGrowth {
+                    RepairableGrowthView(result: growth).id(run.id)
+                }
+                if let overview = run.reliabilityDistributionOverview {
+                    ReliabilityDistributionOverviewView(result: overview).id(run.id)
+                }
+                if let automatic = run.automatedCapability {
+                    AutomatedCapabilityView(result: automatic, accent: accent, source: source, outdated: outdated,
+                                            addResult: addResult).id(run.id)
+                }
+                if let tolerance = run.toleranceIntervals {
+                    ToleranceIntervalsView(result: tolerance, accent: accent).id(run.id)
+                }
+                if let sampling = run.variableAcceptanceSampling {
+                    VariableAcceptanceSamplingView(result: sampling, accent: accent).id(run.id)
+                }
+                if let decision = run.acceptanceDecision {
+                    AcceptanceDecisionView(result: decision).id(run.id)
+                }
+                if let sampling = run.acceptanceSampling {
+                    AcceptanceSamplingView(result: sampling, accent: accent).id(run.id)
+                }
+                if let plan = run.estimationTestPlan {
+                    EstimationTestPlanView(result: plan).id(run.id)
+                }
+                if let plan = run.acceleratedTestPlan {
+                    AcceleratedTestPlanView(result: plan).id(run.id)
+                }
+                if let plan = run.demonstrationTestPlan {
+                    DemonstrationTestPlanView(result: plan, accent: accent).id(run.id)
+                }
+                if let sampleSize = run.toleranceSampleSize {
+                    ToleranceSampleSizeView(result: sampleSize).id(run.id)
+                }
+                if !run.histogram.isEmpty {
+                    Chart(run.histogram) { bin in
+                        RectangleMark(xStart: .value("Нижняя граница", bin.lower),
+                                      xEnd: .value("Верхняя граница", bin.upper),
+                                      yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
+                            .foregroundStyle(accent)
+                    }
+                    .chartYAxisLabel("Частота")
+                    .frame(height: 250)
+                    .accessibilityLabel("Гистограмма выбранного столбца")
+                }
+                if let anova = run.oneWayANOVA {
+                    OneWayANOVAView(result: anova, accent: accent)
+                }
+                if let anova = run.fullyNestedANOVA {
+                    FullyNestedANOVAView(result: anova)
+                }
+                if let mixed = run.mixedEffects, run.mixedTablesOnly != true {
+                    MixedEffectsView(result: mixed, accent: accent, source: run, sheets: sheets,
+                                     addResult: addResult, addSheet: addSheet)
+                    .id(run.id)
+                }
+                if let ranks = run.rankTest {
+                    RankTestView(result: ranks)
+                }
+                if let friedman = run.friedman {
+                    FriedmanResultView(result: friedman)
+                    saveNonparametricFits(friedman.diagnostics)
+                }
+                if let mood = run.moodMedian {
+                    MoodMedianResultView(result: mood)
+                    saveNonparametricFits(mood.diagnostics)
+                }
+                if let report = run.oneSampleNonparametric {
+                    OneSampleNonparametricView(report: report)
+                }
+                if let components = run.principalComponents {
+                    PrincipalComponentsView(result: components, initialPlot: run.principalComponentsPlot,
+                                            store: outdated ? nil : { storeAnalysisColumns(components.columns($0)) })
+                }
+                if let kMeans = run.kMeans {
+                    KMeansView(result: kMeans, storeColumns: outdated ? nil : storeAnalysisColumns)
+                }
+                if let timeSeries = run.timeSeriesPlot {
+                    TimeSeriesPlotView(result: timeSeries, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let average = run.movingAverage {
+                    MovingAverageView(result: average, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let exponential = run.singleExponential {
+                    SmoothingResultView(result: exponential, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let exponential = run.doubleExponential {
+                    SmoothingResultView(result: exponential, store: outdated ? nil : storeAnalysisColumns,
+                                        componentOutputs: DoubleExponential.Component.allCases.map { component in
+                        (component.label, { exponential.output(component: component) })
+                    }).id(run.id)
+                }
+                if let winters = run.holtWinters {
+                    SmoothingResultView(result: winters, store: outdated ? nil : storeAnalysisColumns,
+                                        componentOutputs: HoltWinters.Component.allCases.map { component in
+                        (component.label, { winters.output(component: component) })
+                    }).id(run.id)
+                }
+                if let arima = run.arima {
+                    if let selection = run.automaticARIMA {
+                        AutomaticARIMAResultView(result: selection, model: arima,
+                                                 store: outdated ? nil : storeAnalysisColumns,
+                                                 choose: outdated ? nil : chooseARIMA).id(run.id)
+                    } else {
+                        ARIMAResultView(result: arima, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                    }
+                }
+                if let adf = run.adf {
+                    AugmentedDickeyFullerView(result: adf).id(run.id)
+                }
+                if let boxCox = run.boxCoxTimeSeries {
+                    TimeSeriesBoxCoxView(result: boxCox, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let trend = run.trendAnalysis {
+                    TrendAnalysisView(result: trend, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let decomposition = run.decomposition {
+                    SeasonalDecompositionView(result: decomposition, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+                }
+                if let series = run.seriesCorrelations {
+                    SeriesCorrelationsView(result: series, store: outdated ? nil : storeAnalysisColumns)
+                }
+                if let multiple = run.multipleCorrespondence {
+                    MultipleCorrespondenceView(result: multiple, store: outdated ? nil : storeAnalysisColumns)
+                }
+                if let correspondence = run.correspondence {
+                    CorrespondenceView(result: correspondence, store: outdated ? nil : storeAnalysisColumns)
+                }
+                if let items = run.itemAnalysis {
+                    ItemAnalysisView(result: items)
+                }
+                if let discriminant = run.discriminant {
+                    DiscriminantView(result: discriminant, storeColumns: outdated ? nil : storeAnalysisColumns)
+                }
+                if let clustering = run.clustering {
+                    let used = Set(source?.storedMatrixIDs ?? [])
+                    let next = (1...(used.count + 1)).first { !used.contains($0) } ?? 1
+                    ClusteringView(result: clustering, nextMatrix: next, storeColumns: outdated ? nil : storeAnalysisColumns,
+                                   storeMatrix: outdated ? nil : storeAnalysisMatrix)
+                }
+                if let factor = run.factorAnalysis {
+                    FactorAnalysisView(result: factor, run: run, store: outdated ? nil : storeAnalysisColumns)
+                }
+                if let predictions = run.mixedPrediction, predictions.showMarginal != false || predictions.showConditional != false {
+                    MixedPredictionTable(report: predictions)
+                    Button("Сохранить как лист") { addSheet(run.title, predictions.worksheetColumns()) }
+                }
+                if let comparisons = run.mixedComparisons, comparisons.showIntervals {
+                    MixedComparisonIntervals(result: comparisons).id(run.id)
+                }
+                if let optimized = run.responseOptimization {
+                    ResponseOptimizerResultView(result: optimized).id(run.id)
+                }
+                if !outdated, let source, let model = optimizationModel(run), !optimizerModels.isEmpty {
+                    DisclosureGroup(ResponseOptimizer.title) {
+                        ResponseOptimizerForm(models: optimizationCandidates(first: model), selected: model.response,
+                                              worksheet: source, addResult: addResult)
+                    }
+                    .id(run.id)
+                }
+                if let grid = run.surfacePlot {
+                    ResponseSurfacePlotView(grid: grid).id(run.id)
+                }
+                if let model = optimizationModel(run),
+                   model.predictors.filter({ !$0.isCategorical }).count >= 2 {
+                    DisclosureGroup("Графики поверхности отклика") {
+                        ResponseSurfacePlotForm(model: model, source: run, worksheet: source, addResult: addResult)
+                    }
+                    .id(run.id)
+                }
+                if let regression = run.regression, run.generalLinearTablesOnly != true {
+                    RegressionResultView(result: regression, source: run, addResult: addResult, tint: accent)
+                        .id(run.id)
+                }
+                if run.mixedEffects == nil, !outdated, let source, !run.comparisonTerms.isEmpty {
+                    DisclosureGroup("Сравнение средних") {
+                        MeanComparisonForm(source: run, worksheet: source, addResult: addResult)
+                    }
+                    .id(run.id)
+                }
+                if let line = run.fittedLine {
+                    FittedLineView(result: line, tint: accent)
+                }
+                if let model = run.storedResponseSurface ?? run.storedLinearRegression ?? run.factorialPredictionModel {
+                    DisclosureGroup("Прогноз по сохранённой модели") {
+                        RegressionPredictionView(model: model, source: run, addResult: addResult)
+                    }
+                    .id(run.id)
+                }
+                if let logistic = run.binaryLogistic {
+                    BinaryLogisticView(result: logistic, source: run, accent: accent, addResult: addResult, addSheet: addSheet)
+                        .id(run.id)
+                }
+                if let poisson = run.poissonRegression {
+                    PoissonResultView(result: poisson, source: run, tint: accent, addResult: addResult, addSheet: addSheet)
+                        .id(run.id)
+                }
+                if let stored = run.storedGeneralizedModel {
+                    StoredGeneralizedModelView(model: stored, source: run, addResult: addResult)
+                        .id(run.id)
+                }
+                if let fit = run.predictionFit, let source {
+                    DisclosureGroup("Прогноз по столбцам") {
+                        GeneralizedBatchView(fit: fit, model: run, sheet: source, addResult: addResult, store: storePrediction)
+                    }
+                }
+                if let batch = run.generalizedPrediction {
+                    GeneralizedBatchResultView(report: batch, store: outdated ? nil : storePrediction)
+                }
+                if let graphs = run.minitabGraphs {
+                    ForEach(graphs.indices, id: \.self) { index in
+                        MinitabImportedGraphView(graph: graphs[index], showTitle: graphs[index].title != run.title)
+                    }
+                }
+                if let pareto = run.pareto { ParetoChartView(result: pareto) }
+                if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
+                if let tables = run.minitabTables {
+                    if run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+                       run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+                        Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
+                    }
+                    let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
+                    let visible = tables.indices.filter { index in
+                        let title = tables[index].title ?? ""
+                        if run.processRunChart != nil && title == ProcessRunChart.pointsTitle { return false }
+                        if run.mixedTablesOnly == false {
+                            return ["Условная диагностика", "Маргинальная диагностика", "Ковариации компонентов дисперсии"].contains(title)
+                        }
+                        if run.mixedPrediction != nil { return title == "Модель" }
+                        return run.generalLinearTablesOnly != false || !standardGLMTables.contains(title)
+                    }
+                    ForEach(visible, id: \.self) { index in
+                        let table = tables[index]
+                        if let section = table.section { Text(section).font(.headline).textSelection(.enabled) }
+                        if let title = table.title { Text(title).font(.subheadline).textSelection(.enabled) }
+                        AnalysisResultsTable(header: table.headers, rows: table.rows.map { row in
+                            row.map { $0 == .missing ? "—" : $0.text }
+                        })
+                    }
+                }
+                VStack(spacing: 0) {
+                    ForEach(Array((run.generalLinearTablesOnly == true ? [] : run.metrics).enumerated()), id: \.offset) { index, metric in
+                        if index > 0 { Divider() }
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(metric.name)
+                            Spacer(minLength: 16)
+                            Text(format(metric)).monospacedDigit().textSelection(.enabled)
+                        }
+                        .padding(.vertical, 8)
+                    }
+                }
+            }
+            .frame(maxWidth: run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
+                   run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
+                   run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840, alignment: .leading)
+            .padding(26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func optimizationCandidates(first: LinearRegressionModel) -> [LinearRegressionModel] {
+        var seen = Set<String>()
+        return ([first] + optimizerModels).filter { seen.insert($0.response).inserted }
+    }
+
+    private func saveNonparametricFits(_ fits: NonparametricFits) -> some View {
+        Button("Сохранить оценки и остатки на лист") { addSheet(run.title, fits.worksheetColumns()) }
+    }
+
+    private func format(_ metric: AnalysisMetric) -> String {
+        if metric.value != 0 && abs(metric.value) < 0.001 {
+            return metric.value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
+        }
+        return metric.value.formatted(.number.precision(.significantDigits(1...10)))
+    }
+}
+
+private func optimizationModel(_ run: AnalysisRun) -> LinearRegressionModel? {
+    guard let model = run.storedResponseSurface ?? run.storedLinearRegression ?? run.regression?.model ?? run.factorialPredictionModel,
+          !model.predictors.isEmpty, model.predictors.allSatisfy({ $0.nested == nil }) else { return nil }
+    return model
+}

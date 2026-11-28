@@ -1,0 +1,229 @@
+import XCTest
+@testable import SigmaCore
+
+final class GeneralizedPredictionBatchTests: XCTestCase {
+    func testStoredBinaryBatchPersistsAlignedColumnsAndWorksheetRevision() throws {
+        var project = try sample()
+        let sheet = project.workbook.sheets[0]
+        let model = try XCTUnwrap(project.runs.first { $0.inputs == ["American Express"] })
+        let fit = try XCTUnwrap(model.storedGeneralizedModel?.fit)
+        let batch = try fit.predict(in: sheet, columns: ["C11", "C12"])
+        XCTAssertEqual(batch.rows.count, 14)
+        XCTAssertEqual(batch.fittedCount, 12)
+        XCTAssertEqual(batch.rows[2], .skipped(.missing))
+        XCTAssertEqual(batch.rows[13], .skipped(.missing))
+        XCTAssertEqual(try XCTUnwrap(batch.rows[0].estimate).fit, 0.998870027551436, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(batch.rows[1].estimate).standardError, 0.35982267625664155, accuracy: 1e-10)
+        let saved = batch.report(in: sheet, model: model)
+        project.runs.append(saved)
+        try project.workbook.storeGeneralizedPredictions(batch, statistics: [.fit, .standardError, .confidence])
+        try project.workbook.storeGeneralizedPredictions(batch, statistics: [.fit, .confidence])
+        let updated = project.workbook.sheets[0]
+        XCTAssertEqual(Array(updated.columns.prefix(sheet.columns.count)), sheet.columns)
+        XCTAssertEqual(updated.columns.dropFirst(sheet.columns.count).map(\.name),
+                       ["PFITS", "PSEFITS", "CLIM", "CLIM_1", "PFITS_1", "CLIM_2", "CLIM_3"])
+        let output = updated.columns[sheet.columns.count]
+        XCTAssertEqual(output.values.count, sheet.rowCount)
+        XCTAssertEqual(output.storedRowCount, batch.rows.count)
+        XCTAssertEqual(output.values[2], .missing)
+        XCTAssertEqual(output.values[13], .missing)
+        XCTAssertEqual(output.values[14], .missing)
+        XCTAssertFalse(project.isOutdated(saved))
+        XCTAssertFalse(project.isOutdated(model))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+
+        try project.workbook.sheets[0].editCell(row: 0, columnID: "C11", text: "90")
+        let snapshot = project
+        XCTAssertTrue(project.isOutdated(saved))
+        XCTAssertThrowsError(try project.workbook.storeGeneralizedPredictions(batch, statistics: [.fit]))
+        XCTAssertEqual(project, snapshot)
+    }
+
+    func testPoissonBatchMatchesSingleForecastsAndReportsMissingAndUnseenLevels() throws {
+        let project = try sample()
+        let sheet = project.workbook.sheets[1]
+        let model = try XCTUnwrap(project.runs.last { $0.worksheetID == sheet.id })
+        let fit = try XCTUnwrap(model.storedGeneralizedModel?.fit)
+        guard case let .poisson(poisson) = fit else { return XCTFail("Ожидается модель Пуассона") }
+        let batch = try fit.predict(in: sheet, columns: ["C6", "C7", "C8"])
+        XCTAssertEqual(batch.rows.count, 6)
+        XCTAssertEqual(batch.fittedCount, 3)
+        XCTAssertEqual(batch.rows[2], .skipped(.missing))
+        XCTAssertEqual(batch.rows[3], .skipped(.unknownLevel))
+        XCTAssertEqual(batch.rows[4], .skipped(.missing))
+        let single = try poisson.predict([.number(6), .number(115), .text("small")])
+        let small = try XCTUnwrap(batch.rows[1].estimate)
+        XCTAssertEqual(small.fit, 61.832372998127255, accuracy: 1e-10)
+        XCTAssertEqual(small.fit, single.count)
+        XCTAssertEqual(small.standardError, single.standardError)
+        XCTAssertEqual(small.lower, single.lower)
+        XCTAssertEqual(small.upper, single.upper)
+
+        XCTAssertThrowsError(try fit.predict(in: sheet, columns: ["C8", "C7", "C6"]))
+        XCTAssertThrowsError(try fit.predict(in: sheet, columns: ["C6", "C7", "C8"], cancellation: {
+            throw CancellationError()
+        })) { XCTAssertTrue($0 is CancellationError) }
+    }
+
+    func testPredictCommandResolvesRenamedResponseAndStoresColumnResults() throws {
+        var project = try sample()
+        try project.workbook.sheets[0].renameColumn(id: "C6", name: "Renamed response")
+        let outcome = try SessionCommands.execute("""
+            PREDICT 'Renamed response';
+              CPREDICTORS C11-C12;
+              CONFIDENCE 90;
+              PFITS C13;
+              PSEFITS 'Бизнес SE';
+              TPREDICTION.
+            """, workbook: project.workbook, sheetID: 0, availableModels: project.runs)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.history.count, 1)
+        XCTAssertEqual(outcome.lastColumnID, "C14")
+        let batch = try XCTUnwrap(outcome.reports.first?.generalizedPrediction)
+        XCTAssertEqual(batch.response, "American Express")
+        XCTAssertEqual(batch.confidence, 0.90)
+        XCTAssertEqual(batch.fittedCount, 12)
+        let first = try XCTUnwrap(batch.rows[0].estimate)
+        XCTAssertEqual(first.fit, 0.998870027551436, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(first.lower), 0.20554555790137152, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(first.upper), 0.9999996689018916, accuracy: 1e-10)
+        XCTAssertEqual(outcome.worksheet.columns[12].id, "C13")
+        XCTAssertEqual(outcome.worksheet.columns[13].name, "Бизнес SE")
+        XCTAssertEqual(outcome.worksheet.columns[12].values[0], .number(first.fit))
+        XCTAssertEqual(outcome.worksheet.columns[13].values[0], .number(first.standardError))
+        XCTAssertEqual(outcome.worksheet.columns[12].values[2], .missing)
+        XCTAssertEqual(outcome.worksheet.dataRevision, project.workbook.sheets[0].dataRevision)
+        project.workbook = outcome.workbook
+        project.runs += outcome.reports
+        project.sessionHistory = outcome.history
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testPredictCommandEvaluatesRepeatedConstantsAndFindsAModelFromTheSameSession() throws {
+        let project = try sample()
+        let constants = try SessionCommands.execute("""
+            LET K1 = 6
+            LET K2 = "large"
+            PREDICT C4;
+              KPREDICTORS K1 115 K2;
+              KPREDICTORS 6 115 'small';
+              TPREDICTION.
+            """, workbook: project.workbook, sheetID: 1, availableModels: project.runs)
+        XCTAssertNil(constants.issue)
+        XCTAssertEqual(constants.history.count, 3)
+        let forecast = try XCTUnwrap(constants.reports.first?.generalizedPrediction)
+        XCTAssertEqual(forecast.constantInputs, [[.number(6), .number(115), .text("large")], [.number(6), .number(115), .text("small")]])
+        XCTAssertEqual(try XCTUnwrap(forecast.rows[0].estimate).fit, 72.1681678945694, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(forecast.rows[1].estimate).fit, 61.832372998127255, accuracy: 1e-10)
+
+        let refitted = try SessionCommands.execute("""
+            GZLM;
+              POISSON;
+              RESPONSE C4;
+              CONTINUOUS C1 C3;
+              CATEGORICAL C2;
+              SQRT.
+            PRED C4;
+              CPRE C6-C8;
+              PFITS C9;
+              NODEFAULT.
+            """, workbook: project.workbook, sheetID: 1, availableModels: project.runs)
+        XCTAssertNil(refitted.issue)
+        XCTAssertEqual(refitted.history.count, 2)
+        XCTAssertEqual(refitted.reports.count, 1)
+        XCTAssertEqual(refitted.reports.first?.poissonRegression?.model.link, .sqrt)
+        XCTAssertEqual(try XCTUnwrap(refitted.worksheet.columns.last?.values[0].number), 71.5636395576, accuracy: 1e-6)
+    }
+
+    func testPredictCommandRejectsMixedInputsAndDuplicateStorageAtomically() throws {
+        let project = try sample()
+        for command in [
+            "PREDICT C6;\n CPREDICTORS C11 C12;\n KPREDICTORS 75 10000;\n PFITS C13.",
+            "PREDICT C6;\n KPREDICTORS 75 10000;\n PFITS C13;\n PSEFITS C13.",
+        ] {
+            let outcome = try SessionCommands.execute(command, workbook: project.workbook, sheetID: 0,
+                                                      availableModels: project.runs)
+            XCTAssertNotNil(outcome.issue)
+            XCTAssertEqual(outcome.workbook, project.workbook)
+            XCTAssertTrue(outcome.history.isEmpty)
+            XCTAssertTrue(outcome.reports.isEmpty)
+        }
+    }
+
+    func testOneSidedPredictionCommandsPersistOnlyTheirRequestedBound() throws {
+        var project = try sample()
+        let lower = try SessionCommands.execute("""
+            PREDICT C6;
+              CPREDICTORS C11-C12;
+              ITYPE -1.
+            """, workbook: project.workbook, sheetID: 0, availableModels: project.runs)
+        XCTAssertNil(lower.issue)
+        let left = try XCTUnwrap(lower.reports.first?.generalizedPrediction)
+        XCTAssertEqual(left.intervalKind, .lower)
+        let leftFit = try XCTUnwrap(left.rows.first?.estimate)
+        XCTAssertEqual(try XCTUnwrap(leftFit.lower), 0.20554555790137805, accuracy: 1e-9)
+        XCTAssertNil(leftFit.upper)
+
+        let upper = try SessionCommands.execute("""
+            PREDICT C4;
+              KPREDICTORS 6 115 'large';
+              ITYPE 1.
+            """, workbook: project.workbook, sheetID: 1, availableModels: project.runs)
+        XCTAssertNil(upper.issue)
+        let right = try XCTUnwrap(upper.reports.first?.generalizedPrediction)
+        XCTAssertEqual(right.intervalKind, .upper)
+        let rightFit = try XCTUnwrap(right.rows.first?.estimate)
+        XCTAssertNil(rightFit.lower)
+        XCTAssertEqual(try XCTUnwrap(rightFit.upper), 76.28883968724926, accuracy: 1e-9)
+        XCTAssertEqual(rightFit.fit, 72.1681678945694, accuracy: 1e-10)
+
+        try project.workbook.storeGeneralizedPredictions(left, statistics: [.confidence])
+        try project.workbook.storeGeneralizedPredictions(right, statistics: [.confidence])
+        XCTAssertEqual(project.workbook.sheets.map { $0.columns.last?.name }, ["CLIM", "CLIM"])
+        XCTAssertEqual(project.workbook.sheets.map { $0.columns.count }, [13, 9])
+        XCTAssertEqual(project.workbook.sheets[0].columns.last?.values[0].number, leftFit.lower)
+        XCTAssertEqual(project.workbook.sheets[1].columns.last?.values[0].number, rightFit.upper)
+        project.runs += lower.reports + upper.reports
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+
+        let invalid = try SessionCommands.execute("""
+            PREDICT C6;
+              CPREDICTORS C11-C12;
+              ITYPE 2;
+              PFITS C17.
+            """, workbook: project.workbook, sheetID: 0, availableModels: project.runs)
+        XCTAssertEqual(invalid.issue, "Строка 3. Укажите ITYPE -1, 0 или 1.")
+        XCTAssertEqual(invalid.workbook, project.workbook)
+    }
+
+    func testOneSidedBoundsUseStoredAlternativeLinksAndTransformBeforeOrdering() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_STORED_LINK_SAMPLES"] else {
+            throw XCTSkip("Set MINITAB_STORED_LINK_SAMPLES to the reference archive directory.")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path).appending(path: "StoredLinkChecks.MPX"))
+        let cases: [(String, [Cell], Double, Double)] = [
+            ("Normit Check", [.number(75), .number(10_000)], 0.6782082396381504, 0.812542837274122),
+            ("Gompit Check", [.number(75), .number(10_000)], 0.7957371582383242, 0.911837851811685),
+            ("Sqrt Check", [.number(-28), .number(115), .text("small")], 0.8261599474166994, 1.5102773310849886),
+            ("Identity Check", [.number(-27), .number(115), .text("small")], 1e-12, 1.0722779549648265),
+        ]
+        for (response, point, expectedLower, expectedUpper) in cases {
+            let model = try XCTUnwrap(project.runs.first { $0.inputs == [response] }?.generalizedFit)
+            let lower = try model.estimate(point, interval: .lower)
+            let upper = try model.estimate(point, interval: .upper)
+            XCTAssertEqual(try XCTUnwrap(lower.lower), expectedLower, accuracy: 1e-10, response)
+            XCTAssertNil(lower.upper)
+            XCTAssertNil(upper.lower)
+            XCTAssertEqual(try XCTUnwrap(upper.upper), expectedUpper, accuracy: 1e-10, response)
+            XCTAssertEqual(lower.fit, upper.fit)
+            XCTAssertEqual(lower.standardError, upper.standardError)
+        }
+    }
+
+    private func sample() throws -> SigmaProject {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_BATCH_PREDICTION_SAMPLES"] else {
+            throw XCTSkip("Set MINITAB_BATCH_PREDICTION_SAMPLES to the reference archive directory.")
+        }
+        return try WorkbookReading.openProject(URL(fileURLWithPath: folder).appending(path: "BatchPredictChecks.MPX"))
+    }
+}

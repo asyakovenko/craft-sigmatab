@@ -1,0 +1,203 @@
+import AppKit
+import SigmaCore
+import SwiftUI
+
+struct SheetTable: NSViewRepresentable {
+    let sheet: Worksheet
+    let revealColumnID: String?
+    let onEdit: (Int, String, String) -> Void
+    let onSelection: (IndexSet) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = NSTableView()
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.target = context.coordinator
+        table.doubleAction = #selector(Coordinator.beginEditing(_:))
+        table.usesAlternatingRowBackgroundColors = true
+        table.rowHeight = 24
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = true
+        table.allowsMultipleSelection = true
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.style = .plain
+        table.setAccessibilityLabel("Лист данных")
+        context.coordinator.installColumns(in: table)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = table
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let coordinator = context.coordinator
+        let previous = coordinator.input
+        coordinator.input = self
+        guard let table = scroll.documentView as? NSTableView else { return }
+        if previous.sheet != sheet {
+            let oldColumns = previous.sheet.columns
+            let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
+                .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind }
+            coordinator.isReloading = true
+            if headerChanged { coordinator.installColumns(in: table) }
+            else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
+                .contains(where: { $0.dateDisplay != $1.dateDisplay }) {
+                for (item, column) in zip(table.tableColumns.dropFirst(), sheet.columns) {
+                    coordinator.updateHeader(item, for: column)
+                }
+            }
+            table.reloadData()
+            coordinator.isReloading = false
+        }
+        if let revealColumnID, previous.revealColumnID != revealColumnID || previous.sheet != sheet,
+           let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == revealColumnID }) {
+            table.scrollColumnToVisible(column)
+        }
+    }
+
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+        var input: SheetTable
+        var isReloading = false
+
+        init(_ input: SheetTable) { self.input = input }
+
+        @MainActor
+        func installColumns(in table: NSTableView) {
+            for column in table.tableColumns { table.removeTableColumn(column) }
+            let index = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
+            index.title = "№"
+            index.width = 54
+            index.minWidth = 44
+            table.addTableColumn(index)
+            for column in input.sheet.columns {
+                let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.id))
+                updateHeader(item, for: column)
+                let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
+                item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
+                item.minWidth = 90
+                table.addTableColumn(item)
+            }
+        }
+
+        @MainActor
+        func updateHeader(_ item: NSTableColumn, for column: Column) {
+            let kind: String = switch column.kind {
+            case .numeric: column.id
+            case .text: "\(column.id) · Текст"
+            case .dateSerial:
+                switch column.dateDisplay ?? .dateTime {
+                case .date: "\(column.id) · Дата"
+                case .dateTime: "\(column.id) · Дата и время"
+                case .time: "\(column.id) · Время"
+                case .elapsedMinutes, .elapsedHours: "\(column.id) · Длительность"
+                }
+            }
+            let title = column.name == column.id ? kind : "\(column.name)   \(kind)"
+            if let formula = input.sheet.formulas?[column.id] {
+                let stale = formula.stale == true
+                item.title = title + (stale ? "  ƒ ◷" : "  ƒ")
+                item.headerToolTip = "\(title) = \(formula.expression)" + (stale ? "\nОжидает пересчёта" : "")
+            } else {
+                item.title = title
+                item.headerToolTip = title
+            }
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { input.sheet.rowCount }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !isReloading, let table = notification.object as? NSTableView else { return }
+            input.onSelection(table.selectedRowIndexes)
+        }
+
+        @MainActor
+        @objc func beginEditing(_ table: NSTableView) {
+            guard table.clickedRow >= 0, table.clickedColumn > 0,
+                  let cell = table.view(atColumn: table.clickedColumn, row: table.clickedRow,
+                                        makeIfNecessary: true) as? NSTableCellView,
+                  let field = cell.textField as? CellField, field.isEditable else { return }
+            if table.window?.makeFirstResponder(field) == true { field.selectText(nil) }
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard let id = tableColumn?.identifier.rawValue else { return nil }
+            if id == "row" {
+                let label = NSTextField(labelWithString: String(row + 1))
+                label.alignment = .right
+                label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+                label.textColor = .secondaryLabelColor
+                return makeCell(with: label)
+            }
+            guard let column = input.sheet.columns.first(where: { $0.id == id }) else { return nil }
+            let value = column.values[row]
+            let field = CellField(displayValue: column.displayText(for: value), editValue: column.editingText(for: value),
+                                  row: row, columnID: id)
+            field.delegate = self
+            field.isEditable = input.sheet.formulas?[id] == nil
+            field.isSelectable = true
+            field.isBordered = false
+            field.drawsBackground = false
+            field.cell?.wraps = false
+            field.setAccessibilityLabel("\(column.name), строка \(row + 1)")
+            field.alignment = column.kind == .text ? .left : .right
+            field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            field.textColor = value == .missing ? .tertiaryLabelColor : .labelColor
+            field.stringValue = field.displayValue
+            field.toolTip = field.displayValue
+            return makeCell(with: field)
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let field = notification.object as? CellField,
+                  let editor = field.currentEditor() else { return }
+            editor.string = field.editValue
+            editor.selectAll(nil)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let field = notification.object as? CellField else { return }
+            let value = field.stringValue
+            let movement = notification.userInfo?[NSText.movementUserInfoKey] as? Int
+            field.stringValue = field.displayValue
+            guard !isReloading, movement != NSTextMovement.cancel.rawValue,
+                  value != field.editValue else { return }
+            input.onEdit(field.row, field.columnID, value)
+        }
+
+        @MainActor
+        private func makeCell(with field: NSTextField) -> NSTableCellView {
+            let cell = NSTableCellView()
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.lineBreakMode = .byTruncatingTail
+            cell.addSubview(field)
+            cell.textField = field
+            NSLayoutConstraint.activate([
+                field.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+                field.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
+                field.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+            return cell
+        }
+    }
+
+    final class CellField: NSTextField {
+        let displayValue: String
+        let editValue: String
+        let row: Int
+        let columnID: String
+
+        init(displayValue: String, editValue: String, row: Int, columnID: String) {
+            self.displayValue = displayValue
+            self.editValue = editValue
+            self.row = row
+            self.columnID = columnID
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+    }
+}

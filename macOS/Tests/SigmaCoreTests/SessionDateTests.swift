@@ -1,0 +1,115 @@
+import Foundation
+import XCTest
+@testable import SigmaCore
+
+final class SessionDateTests: XCTestCase {
+    func testPublishedSerialsDateTimeAndElapsedFormatting() throws {
+        let workbook = try book("Start,End\n2015-11-29 16:27,2015-11-29 16:55\n11/29/2015 4:33PM,11/29/2015 4:41PM\ninvalid,2015-11-29 17:00\n")
+        let result = try run("""
+            LET C3 = WHEN(C1)
+            LET C4 = WHEN(C2)
+            LET C5 = ELAPSED(C4-C3)
+            LET C6 = DATE(C3)
+            LET C7 = TIME(C4)
+            LET K1 = WHEN("1990-01-01 06:00")
+            LET C8 = WHEN(41804.5)
+            LET C9 = WHEN(-.75)
+            LET C10 = DATE("1500-02-29")
+            LET C11 = DATE("1600-02-29")
+            LET C12 = TEXT(C8)
+            LET C13 = WHEN(C3) <= WHEN("11/29/15 4:30:00 PM")
+            LET C14 = C4-C3
+            LET K2 = TIME("5/11/14 12:55:35 PM")
+            """, workbook)
+        XCTAssertNil(result.issue)
+        let columns = result.worksheet.columns
+        XCTAssertEqual(columns[2].dateDisplay, .dateTime)
+        XCTAssertEqual(columns[2].displayText(for: columns[2].values[0]), "2015-11-29 16:27:00")
+        XCTAssertEqual(columns[4].dateDisplay, .elapsedMinutes)
+        XCTAssertEqual(columns[4].values.map { columns[4].displayText(for: $0) }, ["28:00", "08:00", "—"])
+        XCTAssertEqual(columns[5].displayText(for: columns[5].values[0]), "2015-11-29")
+        XCTAssertEqual(columns[6].displayText(for: columns[6].values[0]), "16:55:00")
+        XCTAssertEqual(result.worksheet.constants?[1]?.value, 32874.25)
+        XCTAssertEqual(columns[7].displayText(for: columns[7].values[0]), "2014-06-14 12:00:00")
+        XCTAssertEqual(columns[8].displayText(for: columns[8].values[0]), "1899-12-29 06:00:00")
+        XCTAssertEqual(columns[9].values[0], .missing)
+        XCTAssertEqual(columns[10].displayText(for: columns[10].values[0]), "1600-02-29")
+        XCTAssertEqual(columns[11].values[0], .text("2014-06-14 12:00:00"))
+        XCTAssertEqual(columns[12].sampleNumbers, [1, 0, nil])
+        XCTAssertEqual(columns[13].kind, .numeric)
+        XCTAssertEqual(try XCTUnwrap(columns[13].values[0].number), 28.0 / 1_440, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(result.worksheet.constants?[2]?.value), 46_535.0 / 86_400, accuracy: 1e-12)
+    }
+
+    func testWorkdaysUsesSharedHolidayListAndTracksDatesAcrossSave() throws {
+        let workbook = try book("Received,Finished,Holiday\n5/12/2014,5/24/2014,5/26/2014\n5/15/2014,5/22/2014,7/4/2014\n5/15/2014,5/30/2014,\n5/18/2014,6/14/2014,5/26/2014\n")
+        let assigned = try run("""
+            FORMULA C4 = DATE(C1)
+            FORMULA C5 = DATE(C2)
+            FORMULA K1 = NETWORKDAYS(DATE("1/1/2009"),DATE("1/31/2009"))
+            FORMULA C6 = NETWORKDAYS(C4,C5,C3)
+            FORMULA C7 = WDAYS(DATE("1/1/2025"),4)
+            FORMULA C8 = WDAYS(C4,-1)
+            LET C9 = WDAYS(DATE("1/1/2025"),1.25)
+            LET K2 = NETWORKDAYS(DATE("1/31/2009"),DATE("1/1/2009"))
+            """, workbook)
+        XCTAssertNil(assigned.issue)
+        XCTAssertEqual(assigned.worksheet.columns[5].sampleNumbers, [10, 6, 11, 19])
+        XCTAssertEqual(assigned.worksheet.constants?[1]?.value, 22)
+        XCTAssertEqual(assigned.worksheet.constants?[2]?.value, -22)
+        let offset = assigned.worksheet.columns[6]
+        XCTAssertEqual(offset.displayText(for: offset.values[0]), "2025-01-07")
+        let previous = assigned.worksheet.columns[7]
+        XCTAssertEqual(previous.displayText(for: previous.values[0]), "2014-05-09")
+        let fractionalOffset = assigned.worksheet.columns[8]
+        XCTAssertEqual(fractionalOffset.displayText(for: fractionalOffset.values[0]), "2025-01-03")
+
+        let persisted = try SigmaProject.decode(SigmaProject(workbook: assigned.workbook).encode())
+        XCTAssertEqual(persisted.workbook, assigned.workbook)
+        var next = persisted.workbook
+        var sheet = next.sheets[0]
+        try sheet.editCell(row: 0, columnID: "C1", text: "2014-05-20")
+        try next.replaceSheet(sheet)
+        XCTAssertEqual(next.sheets[0].columns[5].sampleNumbers, [4, 6, 11, 19])
+        let dateOutput = next.sheets[0].columns[3]
+        XCTAssertEqual(dateOutput.displayText(for: dateOutput.values[0]), "2014-05-20")
+    }
+
+    func testTimeEditingAndCurrentClockKeepNumericSerials() throws {
+        let workbook = try book("Input\n1\n")
+        let result = try run("""
+            LET K1 = NOW()
+            LET K2 = TODAY()
+            LET K3 = CTIME()
+            LET C2 = TIME(0.471543)
+            LET C3 = ELAPSED(1/24)
+            LET C4 = DATE("2000-02-29")
+            """, workbook)
+        XCTAssertNil(result.issue)
+        let time = result.worksheet.columns[1]
+        XCTAssertEqual(time.displayText(for: time.values[0]), "11:19:01.315")
+        let elapsed = result.worksheet.columns[2]
+        XCTAssertEqual(elapsed.displayText(for: elapsed.values[0]), "01:00:00")
+        let now = try XCTUnwrap(result.worksheet.constants?[1]?.value)
+        let today = try XCTUnwrap(result.worksheet.constants?[2]?.value)
+        XCTAssertEqual(floor(now), today)
+        XCTAssertEqual(try XCTUnwrap(result.worksheet.constants?[3]?.value), now - today, accuracy: 1.0 / 86_400)
+
+        var edited = result.worksheet
+        try edited.editCell(row: 0, columnID: "C2", text: "06:00")
+        try edited.editCell(row: 0, columnID: "C3", text: "25:30:00")
+        try edited.editCell(row: 0, columnID: "C4", text: "29.02.2024")
+        XCTAssertEqual(edited.columns[1].values[0], .number(0.25))
+        XCTAssertEqual(edited.columns[2].values[0], .number(25.5 / 24))
+        XCTAssertEqual(edited.columns[3].displayText(for: edited.columns[3].values[0]), "2024-02-29")
+        XCTAssertThrowsError(try edited.editCell(row: 0, columnID: "C4", text: "2025-02-29"))
+    }
+
+    private func book(_ csv: String) throws -> Workbook {
+        try DelimitedWorkbook.read(Data(csv.utf8), name: "Dates")
+    }
+
+    private func run(_ source: String, _ workbook: Workbook) throws -> SessionCommands.Result {
+        try SessionCommands.execute(source, workbook: workbook, sheetID: 0)
+    }
+}

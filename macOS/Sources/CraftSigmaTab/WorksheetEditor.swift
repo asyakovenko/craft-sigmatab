@@ -1,0 +1,228 @@
+import SigmaCore
+import SwiftUI
+
+struct WorksheetEditor: View {
+    let workspace: Workspace
+    let sheet: Worksheet
+    let unhandled: [String]
+
+    @State private var selectedRows = IndexSet()
+    @State private var form: NameForm?
+    @State private var name = ""
+    @State private var kind = Column.Kind.numeric
+
+    private enum NameForm: Identifiable {
+        case addColumn, renameColumn(Column), newSheet, renameSheet
+
+        var id: String {
+            switch self {
+            case .addColumn: "addColumn"
+            case .renameColumn(let column): column.id
+            case .newSheet: "newSheet"
+            case .renameSheet: "renameSheet"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .addColumn: "Новый столбец"
+            case .renameColumn: "Переименовать столбец"
+            case .newSheet: "Новый лист"
+            case .renameSheet: "Переименовать лист"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(sheet.name).font(.system(size: 26, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    sheetMenu
+                        .controlSize(.small)
+                        .disabled(workspace.loading)
+                }
+                HStack(spacing: 8) {
+                    Text("\(sheet.rowCount.formatted()) строк · \(sheet.columns.count.formatted()) столбцов")
+                    if !validSelection.isEmpty {
+                        Text("· Выбрано строк: \(validSelection.count.formatted())")
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+                if !unhandled.isEmpty {
+                    DisclosureGroup("Объекты, пропущенные при импорте") {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(unhandled.enumerated()), id: \.offset) { item in Text(item.element) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                        }
+                        .frame(maxHeight: 88)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 23)
+            .padding(.vertical, 16)
+            Divider()
+            SheetTable(sheet: sheet,
+                       revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
+                       onEdit: editCell, onSelection: { selectedRows = $0 })
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(item: $form) { item in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(item.title).font(.headline)
+                TextField("Название", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                if case .addColumn = item {
+                    Picker("Тип данных", selection: $kind) {
+                        Text("Число").tag(Column.Kind.numeric)
+                        Text("Текст").tag(Column.Kind.text)
+                        Text("Дата и время").tag(Column.Kind.dateSerial)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Отменить") { form = nil }.keyboardShortcut(.cancelAction)
+                    Button("Готово") { submit(item) }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(19)
+            .frame(width: 340)
+        }
+    }
+
+    private var validSelection: IndexSet { IndexSet(selectedRows.filter { $0 < sheet.rowCount }) }
+
+    private var sheetMenu: some View {
+        Menu {
+            Button("Добавить строку в конец") {
+                workspace.editSheet(sheet.id, action: "Добавить строку") {
+                    try $0.insertRows(count: 1, at: $0.rowCount)
+                }
+            }
+            Button("Вставить строки перед выделением") {
+                guard let first = validSelection.first else { return }
+                let count = validSelection.count
+                workspace.editSheet(sheet.id, action: "Вставить строки") {
+                    try $0.insertRows(count: count, at: first)
+                }
+            }
+            .disabled(validSelection.isEmpty)
+            Button("Удалить выделенные строки", role: .destructive) {
+                let selection = validSelection
+                workspace.editSheet(sheet.id, action: "Удалить строки") { try $0.deleteRows(selection) }
+            }
+            .disabled(validSelection.isEmpty)
+
+            Divider()
+            Button("Добавить столбец…") { show(.addColumn, name: "") }
+            Menu("Переименовать столбец") {
+                ForEach(sheet.columns) { column in
+                    Button(columnTitle(column)) { show(.renameColumn(column), name: column.name) }
+                }
+            }
+            .disabled(sheet.columns.isEmpty)
+            Menu("Удалить столбец") {
+                ForEach(sheet.columns) { column in
+                    Button(columnTitle(column), role: .destructive) {
+                        workspace.editSheet(sheet.id, action: "Удалить столбец") {
+                            try $0.deleteColumn(id: column.id)
+                        }
+                    }
+                }
+            }
+            .disabled(sheet.columns.isEmpty)
+            if let formulas = sheet.formulas, !formulas.isEmpty {
+                Menu("Снять формулу") {
+                    ForEach(formulas.keys.sorted(), id: \.self) { id in
+                        Button(id) { workspace.runSession("RFORMULA \(id)", action: "Снять формулу") }
+                    }
+                }
+                .disabled(workspace.sessionTask != nil)
+            }
+            Menu("Сортировать весь лист") {
+                sortMenu("По возрастанию", ascending: true)
+                sortMenu("По убыванию", ascending: false)
+            }
+            .disabled(sheet.rowCount < 2 || sheet.columns.isEmpty)
+
+            Divider()
+            Button("Новый лист…") { show(.newSheet, name: "Новый лист") }
+            Button("Переименовать текущий лист…") { show(.renameSheet, name: sheet.name) }
+            Button("Дублировать текущий лист") {
+                workspace.changeWorkbook("Дублировать лист") { try $0.duplicateSheet(id: sheet.id) }
+            }
+            Button("Удалить текущий лист", role: .destructive) {
+                workspace.changeWorkbook("Удалить лист") {
+                    try $0.deleteSheet(id: sheet.id)
+                    return $0.sheets.first?.id
+                }
+            }
+            .disabled((workspace.project?.workbook.sheets.count ?? 0) <= 1)
+        } label: {
+            Label("Правка листа", systemImage: "tablecells.badge.ellipsis")
+        }
+        .accessibilityLabel("Правка листа")
+    }
+
+    private func sortMenu(_ title: String, ascending: Bool) -> some View {
+        Menu(title) {
+            ForEach(sheet.columns) { column in
+                Button(columnTitle(column)) {
+                    workspace.editSheet(sheet.id, action: "Сортировка") {
+                        try $0.sortRows(by: column.id, ascending: ascending)
+                    }
+                }
+            }
+        }
+    }
+
+    private func editCell(row: Int, column: String, text: String) {
+        workspace.editSheet(sheet.id, action: "Изменить ячейку") {
+            try $0.editCell(row: row, columnID: column, text: text)
+        }
+    }
+
+    private func columnTitle(_ column: Column) -> String {
+        column.name == column.id ? column.id : "\(column.id) · \(column.name)"
+    }
+
+    private func show(_ requestedForm: NameForm, name: String) {
+        self.name = name
+        kind = .numeric
+        form = requestedForm
+    }
+
+    private func submit(_ submittedForm: NameForm) {
+        let title = name
+        switch submittedForm {
+        case .addColumn:
+            workspace.editSheet(sheet.id, action: "Добавить столбец") {
+                try $0.addColumn(name: title, kind: kind)
+            }
+        case .renameColumn(let column):
+            workspace.editSheet(sheet.id, action: "Переименовать столбец") {
+                try $0.renameColumn(id: column.id, name: title)
+            }
+        case .newSheet:
+            workspace.changeWorkbook("Новый лист") { try $0.addSheet(name: title) }
+        case .renameSheet:
+            workspace.changeWorkbook("Переименовать лист") {
+                try $0.renameSheet(id: sheet.id, name: title)
+                return sheet.id
+            }
+        }
+        form = nil
+    }
+}

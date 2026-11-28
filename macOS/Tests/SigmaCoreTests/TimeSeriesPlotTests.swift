@@ -1,0 +1,121 @@
+import XCTest
+@testable import SigmaCore
+
+final class TimeSeriesPlotTests: XCTestCase {
+    func testPublishedStockPriceSeriesPreserveOrderAndMultipleLayout() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_TSPLOT_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TSPLOT_SAMPLES is not set")
+        }
+        let book = try WorkbookReading.read(URL(fileURLWithPath: directory).appendingPathComponent("StockPrice.MWX"))
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let run = try SessionCommands.execute("""
+            TSPLOT C1-C2;
+              MONTH;
+              START 8;
+              OVERLAY;
+              TITLE 'Котировки';
+              WTITLE 'StockPrice';
+              GSAVE 'stocks.png'.
+            TSPLOT C1 C2
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.reports.count, 2)
+        XCTAssertEqual(run.reports.first?.title, "StockPrice")
+        let graph = try XCTUnwrap(run.reports.first?.timeSeriesPlot)
+        XCTAssertEqual(graph.options.title, "Котировки")
+        XCTAssertEqual(graph.rowCount, 24)
+        XCTAssertEqual(graph.options.layout, .overlay)
+        XCTAssertEqual(run.reports.last?.timeSeriesPlot?.options.layout, .separate)
+        XCTAssertEqual(graph.series.map(\.name), ["Company A", "Company B"])
+        XCTAssertEqual(graph.series.map(\.numbers), sheet.columns.map(\.sampleNumbers))
+        let crossing = Array(zip(graph.series[0].numbers, graph.series[1].numbers)).firstIndex { ($0.1 ?? 0) > ($0.0 ?? 0) }
+        XCTAssertEqual(crossing, 8)
+        XCTAssertEqual(graph.options.timeAxis.scale?.labels(for: 9), ["4"])
+        let export = try XCTUnwrap(run.graphExports.first)
+        XCTAssertEqual(export.path, "stocks.png")
+        guard case .timeSeries(let exported) = export.plot else { return XCTFail("Expected TSPLOT graph export") }
+        XCTAssertEqual(exported, graph)
+        let project = SigmaProject(workbook: run.workbook, runs: run.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        XCTAssertEqual(run.workbook, book)
+    }
+
+    func testGroupsPanelsStampAndGapsKeepOriginalRowPositions() throws {
+        let sheet = fixture()
+        let book = Workbook(name: "Процесс", sheets: [sheet])
+        let run = try SessionCommands.execute("""
+            TSPLOT C1 C2;
+              OVERLAY;
+              CONNECT C3;
+              SYMBOL C3;
+              STAMP C4;
+              PANEL C5;
+              EXCLUDE;
+              ROWS 2:4/2;
+              GAPS;
+              NOMISS;
+              REFERENCE 2 12;
+              AXLABEL 2 'Отсчёт'.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(run.issue)
+        let graph = try XCTUnwrap(run.reports.first?.timeSeriesPlot)
+        XCTAssertEqual(graph.rowCount, 7)
+        XCTAssertEqual(graph.groupNames, ["А", "Б", "—"])
+        XCTAssertEqual(graph.groupIDs, [0, 0, 1, 1, 0, 2, 0])
+        XCTAssertEqual(graph.facets.map(\.title), ["X", "Y"])
+        XCTAssertEqual(graph.facets.map(\.rows), [[0, 2, 4], [6]])
+        XCTAssertEqual(graph.options.timeAxis.scale?.labels(for: 5), ["Д05"])
+        XCTAssertEqual(graph.options.yTitle, "Отсчёт")
+        XCTAssertEqual(graph.options.yReferences, [12])
+        XCTAssertTrue(graph.options.connect && graph.options.symbols && graph.options.preserveGaps)
+        XCTAssertNil(graph.series[0].values[2].number)
+        let restored = try SigmaProject.decode(SigmaProject(workbook: book, runs: run.reports).encode())
+        XCTAssertEqual(restored.runs.first?.timeSeriesPlot, graph)
+    }
+
+    func testDateValuesWhereAndDisplaySelection() throws {
+        let sheet = fixture()
+        let book = Workbook(name: "Процесс", sheets: [sheet])
+        let run = try SessionCommands.execute("""
+            TSPLOT C6;
+              PROJECT;
+              SYMBOL;
+              INCLUDE;
+              WHERE 'C2 >= 15';
+              START 4;
+              INCREMENT 2.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(run.issue)
+        let graph = try XCTUnwrap(run.reports.first?.timeSeriesPlot)
+        XCTAssertEqual(graph.facets.first?.rows, [3, 4, 5, 6])
+        XCTAssertEqual(graph.options.timeAxis.index(for: 4), 10)
+        XCTAssertTrue(graph.options.project && graph.options.symbols)
+        XCTAssertFalse(graph.options.connect)
+        XCTAssertEqual(graph.series.first?.dateDisplay, .date)
+        XCTAssertEqual(graph.series[0].displayText(for: graph.series[0].values[3]), "2024-03-01")
+    }
+
+    func testRejectedCommandsDoNotPublishPartialGraphs() throws {
+        let sheet = fixture()
+        let book = Workbook(name: "Процесс", sheets: [sheet])
+        for command in ["TSPLOT C3", "TSPLOT C1;\n GAPS.", "TSPLOT C1;\n INCLUDE;\n ROWS 8.",
+                        "TSPLOT C1;\n STAMP C4;\n INCREMENT 2.", "TSPLOT C1;\n GSAVE 'bad.pdf'."] {
+            let execution = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+            XCTAssertNotNil(execution.issue, command)
+            XCTAssertTrue(execution.reports.isEmpty && execution.graphExports.isEmpty, command)
+            XCTAssertEqual(execution.workbook, book, command)
+        }
+    }
+
+    private func fixture() -> Worksheet {
+        let dates = (27...29).map { "2024-02-\($0)" } + (1...4).map { "2024-03-0\($0)" }
+        return Worksheet(id: 1, name: "Испытание", rowCount: 7, columns: [
+            Column(id: "C1", name: "Датчик A", kind: .numeric, values: [.number(10), .number(11), .missing, .number(16), .number(18), .number(19), .number(21)]),
+            Column(id: "C2", name: "Датчик B", kind: .numeric, values: [8, 9, 13, 15, 18, 21, 25].map(Cell.number)),
+            Column(id: "C3", name: "Стадия", kind: .text, values: [.text("А"), .text("А"), .text("Б"), .text("Б"), .text("А"), .missing, .text("А")]),
+            Column(id: "C4", name: "Метки", kind: .text, values: (1...7).map { .text(String(format: "Д%02d", $0)) }),
+            Column(id: "C5", name: "Площадка", kind: .text, values: ["X", "X", "X", "Y", "X", "X", "Y"].map(Cell.text)),
+            Column(id: "C6", name: "Дата", kind: .dateSerial, values: dates.map { WorksheetDates.parse($0).map(Cell.number) ?? .missing }, dateDisplay: .date)
+        ])
+    }
+}

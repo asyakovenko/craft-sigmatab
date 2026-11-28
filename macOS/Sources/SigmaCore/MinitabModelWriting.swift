@@ -1,0 +1,497 @@
+import Foundation
+
+enum MinitabModelWriting {
+    private static func leastSquaresRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
+        let fitted = run.regression ?? run.factorialAnalysis?.fit
+        let factorial = run.factorialPredictionModel != nil
+        let screening = run.definitiveScreening == true
+        let screeningPlan = sheet.responseSurfacePlan
+        if screening, screeningPlan?.kind != .definitiveScreening || screeningPlan?.columns.coded != false { return nil }
+        let layout = factorial ? sheet.factorialLayout : nil
+        let plackettBurman = layout?.plackettBurmanRuns != nil
+        let factorLetters = plackettBurman ? DefinitiveScreeningDesign.factorNames : TwoLevelFactorial.letters
+        if factorial, layout?.coded != false || layout?.isGeneralFull == true { return nil }
+        let surface = run.responseSurface == true || run.storedResponseSurface != nil
+        let glm = !surface && (run.generalLinearTablesOnly != nil || run.title == "Общая линейная модель")
+        let coded = surface || factorial
+        let family = screening ? 11 : factorial ? 1 : surface ? 2 : glm ? 8 : 5
+        let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        guard let model = run.storedResponseSurface ?? run.storedLinearRegression ?? run.factorialPredictionModel ?? fitted?.model,
+              let coding = coded ? model.surfaceCoding : [:],
+              model.weightColumn == nil, model.factorialProjection == nil, model.intervalKind == .twoSided, !model.predictors.isEmpty,
+              model.predictors.allSatisfy({ !$0.isCategorical || ((glm || factorial) && $0.nested == nil) }),
+              surface ? model.predictors.count <= (screening ? 48 : 15) : model.responsePower == nil,
+              let parameters = model.leastSquaresExportParameters(),
+              let design = try? RegressionDesign(predictors: model.predictors, terms: model.additionalTerms ?? [],
+                                                 limit: LikelihoodRegression.maxParameters, limitError: Statistics.rangeError,
+                                                 explicitTerms: model.explicitTerms),
+              design.names.count == parameters.estimates.count,
+              let response = model.responseColumnID.flatMap({ columns[$0] }) ?? sheet.columns.first(where: { $0.name == model.response }),
+              let responseID = Int(response.id.dropFirst()),
+              let errorDF = fitted?.errorDF ?? run.metrics.first(where: { $0.name == "Остаточные степени свободы" }).flatMap({ Int(exactly: $0.value) }),
+              errorDF > 0, sheet.rowCount - parameters.estimates.count == errorDF else { return nil }
+        if plackettBurman, model.predictors.contains(where: { $0.id == layout?.center }) {
+            // shortcut: Preserve curvature models in SigmaTab until Minitab's stored center-term record is verified.
+            return nil
+        }
+        let responseValues = response.values.compactMap(\.number)
+        guard responseValues.count == sheet.rowCount, let responseMinimum = responseValues.min(),
+              let responseMaximum = responseValues.max() else { return nil }
+        let responseMean = responseValues.reduce(0) { $0 + $1 / Double(responseValues.count) }
+        var units: [(a: Double, b: Double)] = []
+        let missing = WorkbookReading.minitabMissingNumber
+        let factors = model.predictors.filter(\.isCategorical)
+        let binaryCoding = !coded && (!glm || factors.contains(where: { $0.coding != .effects }))
+        guard !binaryCoding || factors.allSatisfy({ $0.coding != .effects }),
+              factors.count <= factorLetters.count,
+              (layout?.factors.count ?? 0) <= factorLetters.count else { return nil }
+        var averages: [String: Double] = [:]
+        var factorIndex = 0
+        var predictors: [[String: Any]] = [predictor(id: -1, column: 0, name: "C0", values: [], range: (missing, missing), average: missing)]
+        if let centerID = layout?.center, let center = columns[centerID], let number = Int(centerID.dropFirst()) {
+            var centerRecord = predictor(id: 0, column: number, name: center.name, values: [],
+                                         range: (missing, missing), average: missing)
+            centerRecord["PredictorType"] = 5
+            centerRecord["PredictorWasFit"] = false
+            predictors.append(centerRecord)
+        }
+        let offset = predictors.count - 1
+        let screeningOrder = screening ? screeningPlan?.columns.factors ?? [] : []
+        let screeningIDs = Dictionary(uniqueKeysWithValues: screeningOrder.enumerated().map { ($0.element, $0.offset) })
+        let predictorIDs = model.predictors.enumerated().map { screeningIDs[$0.element.id] ?? ($0.offset + offset) }
+        for (index, field) in model.predictors.enumerated() {
+            guard let column = columns[field.id], let number = Int(field.id.dropFirst()) else { return nil }
+            let letter = layout?.factors.firstIndex(of: field.id).map { factorLetters[$0] }
+                ?? screeningIDs[field.id].map { index in
+                    TwoLevelFactorial.letters.indices.contains(index) ? TwoLevelFactorial.letters[index] : ""
+                }
+            if field.isCategorical {
+                let levels = Set(field.levels)
+                guard column.values.count == sheet.rowCount, column.values.allSatisfy(levels.contains) else { return nil }
+                var record = category(field, id: index + offset, column: number, kind: column.kind,
+                                      binaryCoding: binaryCoding, letter: letter ?? factorLetters[factorIndex])
+                if factorial {
+                    guard letter != nil, column.kind == .text, field.levels.count == 2, field.coding == .effects else { return nil }
+                    record["PredictorType"] = 1
+                    record["TextLevels"] = field.levels.reversed().map(\.text)
+                }
+                units.append((0, 1))
+                predictors.append(record)
+                factorIndex += 1
+                continue
+            }
+            let sample = column.values.compactMap(\.number)
+            guard sample.count == sheet.rowCount, let low = sample.min(), let high = sample.max() else { return nil }
+            let span = coding[field.id]?.halfSpan ?? 1
+            let mid = coding[field.id]?.midpoint ?? 0
+            units.append((-mid / span, 1 / span))
+            let average = model.comparisonCovariateMeans?[field.id] ?? sample.reduce(0) { $0 + $1 / Double(sample.count) }
+            averages[field.id] = average
+            let codedLevels = coding[field.id].map { [$0.midpoint - $0.halfSpan, $0.midpoint + $0.halfSpan] } ?? []
+            if screening, screeningIDs[field.id] == nil || codedLevels.count != 2 { return nil }
+            var record = predictor(id: predictorIDs[index], column: number, name: field.name, values: codedLevels,
+                                   range: (low, high), average: average)
+            if glm || (factorial && codedLevels.isEmpty) { record["PredictorType"] = 3 }
+            if let letter { record["FactorLetter"] = letter }
+            predictors.append(record)
+        }
+        if screening {
+            let fittedIDs = Set(model.predictors.map(\.id))
+            for (index, id) in screeningOrder.enumerated() where !fittedIDs.contains(id) {
+                guard let column = columns[id], let number = Int(id.dropFirst()),
+                      let levels = screeningPlan?.columns.levels[id]?.compactMap(\.number), levels.count == 2
+                else { return nil }
+                let average = levels[0] / 2 + levels[1] / 2
+                var record = predictor(id: index, column: number, name: column.name, values: levels,
+                                       range: (levels[0], levels[1]), average: average)
+                record["PredictorWasFit"] = false
+                predictors.append(record)
+            }
+            predictors.sort { ($0["PredictorID"] as? Int ?? -1) < ($1["PredictorID"] as? Int ?? -1) }
+        }
+        let groups = [[]] + design.groups.map(\.predictors)
+        if surface, groups.dropFirst().contains(where: { !(1...2).contains($0.count) }) { return nil }
+        let ranges = [0..<1] + design.groups.map(\.range)
+        let groupFactors = groups.map { $0.filter { model.predictors[$0].isCategorical } }
+        guard factorial || groupFactors.allSatisfy({ $0.count <= 1 }) else { return nil }
+        let width = parameters.estimates.count
+        let natural: MixedMatrix
+        let naturalCovariance: MixedMatrix
+        var qr: [Double] = []
+        var projected: [Double] = []
+        if coded {
+            let positions = Dictionary(uniqueKeysWithValues: zip(groups, groups.indices))
+            var conversion = MixedMatrix(rows: width, columns: width)
+            for (j, group) in groups.enumerated() {
+                var polynomial: [[Int]: Double] = [[]: 1]
+                for factor in group {
+                    let unit = units[factor]
+                    var expanded: [[Int]: Double] = [:]
+                    for (key, value) in polynomial {
+                        if unit.a != 0 { expanded[key, default: 0] += value * unit.a }
+                        expanded[key + [factor], default: 0] += value * unit.b
+                    }
+                    guard expanded.count <= width else { return nil }
+                    polynomial = expanded
+                }
+                for (key, value) in polynomial where value != 0 {
+                    guard let row = positions[key] else { return nil }
+                    conversion[row, j] = value
+                }
+            }
+            natural = conversion.multiply(.init(column: parameters.estimates))
+            naturalCovariance = conversion.multiply(parameters.covariance).multiply(conversion, transposeOther: true)
+            guard natural.values.allSatisfy(\.isFinite), naturalCovariance.values.allSatisfy(\.isFinite) else { return nil }
+        } else {
+            natural = .init(column: parameters.estimates)
+            naturalCovariance = parameters.covariance
+        }
+        if coded || glm {
+            guard let information = parameters.covariance.inversePositiveDefinite()?.matrix else { return nil }
+            var upper = MixedMatrix(rows: width, columns: width)
+            for column in 0..<width {
+                for row in 0...column {
+                    var entry = information[row, column]
+                    for k in 0..<row { entry -= upper[k, row] * upper[k, column] }
+                    if row == column {
+                        guard entry.isFinite, entry > 0 else { return nil }
+                        upper[row, column] = sqrt(entry)
+                    } else {
+                        upper[row, column] = entry / upper[row, row]
+                    }
+                }
+            }
+            qr = (0..<width).flatMap { row in (row..<width).map { upper[row, $0] } }
+            projected = upper.multiply(.init(column: parameters.estimates)).values
+        }
+        let labels = ["Constant"] + groups.dropFirst().map { $0.map { model.predictors[$0].name }.joined(separator: "*") }
+        let records = groups.indices.map { index -> [String: Any] in
+            let range = ranges[index]
+            let factor = factorial ? nil : groupFactors[index].first.map { model.predictors[$0] }
+            let constrainedError: Double?
+            if factor != nil && !binaryCoding {
+                let variance = range.reduce(0.0) { sum, row in
+                    range.reduce(sum) { $0 + parameters.covariance[row, $1] }
+                }
+                constrainedError = sqrt(max(0, variance) * parameters.variance)
+            } else {
+                constrainedError = nil
+            }
+            return term(ids: index == 0 ? [-1] : groups[index].map { predictorIDs[$0] }, label: labels[index],
+                        estimates: range.map { parameters.estimates[$0] },
+                        errors: range.map { sqrt(parameters.covariance[$0, $0] * parameters.variance) },
+                        factor: factor, constrainedError: constrainedError,
+                        uncoded: coded ? [natural[index, 0]] : [],
+                        uncodedErrors: coded ? [sqrt(naturalCovariance[index, index] * parameters.variance)] : [])
+        }
+        let lambda = model.responsePower ?? 1
+        let geom = lambda == 1 || responseMinimum <= 0 ? missing : exp(responseValues.reduce(0) { $0 + log($1) / Double(responseValues.count) })
+        var record: [String: Any] = [
+            "ClassId": 1314, "ModelType": family, "ModelAnalysisType": screening ? 11 : factorial ? 1 : surface ? 4 : glm ? 6 : 5, "AnalysisUnit": coded ? 0 : 1, "DisplayUnit": 0,
+            "ResponseLabel": response.name, "ResponseVarId": responseID, "MeanSquareError": parameters.variance,
+            "CovarianceMatrix": matrix(parameters.covariance), "UncodedCovarianceMatrix": surface ? matrix(naturalCovariance) : [],
+            "R": qr, "Z": projected,
+            "Rho": coded || glm ? sqrt(Double(errorDF) * parameters.variance) : missing, "Lambda": lambda, "Mean": responseMean, "GeoMean": geom,
+            "ErrorDF": errorDF, "ResponseMin": responseMinimum, "ResponseMax": responseMaximum, "Confidence": model.confidence,
+            "IntervalType": 0, "LinkFunctionType": 0, "Dispersion": missing, "IsHierarchical": !(glm || factorial) || isHierarchical(groups), "Goal": -1, "Target": missing,
+            "EventSubscript": -1, "CountsVarId": -1, "ModelTerms": labels.dropFirst().joined(separator: " "),
+            "RowsToUse": ["ClassId": 433, "UseAllRows": true, "RowCt": sheet.rowCount, "Rows": [],
+                          "BlockSize": 0, "Blocks": [], "Class_Version": [2]],
+            "ModelTermList": ["ClassId": 1315, "ModelPredictors": predictors, "ModelTerms": records, "Class_Version": [1, 1]],
+            "Class_Version": [1, 6]
+        ]
+        setDefaults(in: &record)
+        record["IsPlackettBurman"] = plackettBurman
+        record["BinaryCoding"] = binaryCoding
+        record["LevelsRotateSlowToFast"] = !coded
+        if glm, !model.comparisonTerms.isEmpty {
+            guard let rows = try? LinearRegression.marginalMeanRows(design, model: model, averages: averages,
+                                                                  terms: model.comparisonTerms, cancellation: {}) else { return nil }
+            record["ComparisonsMatrix"] = rows.map(\.design)
+        }
+        // Validate the serialized record because uncentering can make covariance singular at export precision.
+        guard let bytes = try? JSONSerialization.data(withJSONObject: record),
+              MinitabStoredModel.canReadRecord(bytes, family: family, worksheet: sheet)
+              else { return nil }
+        return record
+    }
+
+    private static func generalizedRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
+        guard let fit = run.generalizedFit else { return nil }
+        let responseID: String?
+        let family: Int, link: Int
+        let event: Cell?
+        let terms: [RegressionTerm], explicitTerms: [RegressionTerm]?
+        let centers: [Double], scales: [Double], estimates: [Double], packed: Data
+        let rows: [Int]
+        switch fit {
+        case .binary(let model):
+            guard let result = run.binaryLogistic, model.hasUnweightedRows == true, model.event != nil else { return nil }
+            responseID = model.responseColumnID
+            family = 7
+            link = switch model.link {
+            case .logit: 1
+            case .normit: 2
+            case .gompit: 3
+            }
+            event = model.event
+            (terms, explicitTerms) = (model.terms, model.explicitTerms)
+            (centers, scales, estimates, packed) = (model.centers, model.scales, model.estimates, model.covariance)
+            rows = result.observations.map { $0.row - 1 }
+        case .poisson(let model):
+            guard let result = run.poissonRegression, model.hasUnweightedRows == true else { return nil }
+            responseID = model.responseColumnID
+            family = 9
+            link = switch model.link {
+            case .log: 4
+            case .sqrt: 5
+            case .identity: 7
+            }
+            event = nil
+            (terms, explicitTerms) = (model.terms, model.explicitTerms)
+            (centers, scales, estimates, packed) = (model.centers, model.scales, model.estimates, model.covariance)
+            rows = result.observations.map { $0.row - 1 }
+        }
+        let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        let fields = fit.predictors, width = estimates.count
+        let missing = WorkbookReading.minitabMissingNumber
+        guard let responseID, let response = columns[responseID], let number = Int(responseID.dropFirst()),
+              response.values.count == sheet.rowCount,
+              (2...LikelihoodRegression.maxParameters).contains(width), rows.count > width,
+              centers.count == width, scales.count == width, scales.allSatisfy({ $0.isFinite && $0 > 0 }),
+              let included = rowSelection(rows, total: sheet.rowCount),
+              let standardized = MixedMatrix(rows: width, columns: width, packed: packed),
+              fields.allSatisfy({ $0.nested == nil && (!$0.isCategorical || $0.coding != .effects) }),
+              let design = try? RegressionDesign(predictors: fields, terms: terms, limit: width,
+                                                 limitError: Statistics.rangeError, explicitTerms: explicitTerms),
+              design.names.count == width else { return nil }
+
+        // Convert from the fitted, standardized design to the original units used by Minitab.
+        var conversion = MixedMatrix(rows: width, columns: width)
+        for i in 0..<width { conversion[i, i] = 1 / scales[i] }
+        for i in 1..<width { conversion[0, i] = -centers[i] / scales[i] }
+        let natural = conversion.multiply(.init(column: estimates)).values
+        let covariance = conversion.multiply(standardized).multiply(conversion, transposeOther: true)
+        var predictors = [predictor(id: -1, column: 0, name: "C0", values: [], range: (missing, missing), average: missing)]
+        for (index, field) in fields.enumerated() {
+            guard let column = columns[field.id], let columnID = Int(field.id.dropFirst()),
+                  column.values.count == sheet.rowCount else { return nil }
+            if field.isCategorical {
+                let levels = Set(field.levels)
+                guard rows.allSatisfy({ levels.contains(column.values[$0]) }) else { return nil }
+                predictors.append(category(field, id: index, column: columnID, kind: column.kind, binaryCoding: true, letter: ""))
+            } else {
+                let values = rows.compactMap { column.values[$0].number }
+                guard values.count == rows.count, let low = values.min(), let high = values.max() else { return nil }
+                predictors.append(predictor(id: index, column: columnID, name: field.name, values: [],
+                                            range: (low, high), average: values.reduce(0, +) / Double(values.count)))
+            }
+            if field.name.contains(" ") { predictors[index + 1]["Label"] = "'\(field.name)'" }
+        }
+        let intercept = term(ids: [-1], label: "Constant", estimates: [natural[0]],
+                             errors: [sqrt(covariance[0, 0])], factor: nil)
+        var records = [intercept]
+        let labels = design.groups.map { $0.predictors.map { fields[$0].name }.joined(separator: "*") }
+        for (group, label) in zip(design.groups, labels) {
+            let factors = group.predictors.filter { fields[$0].isCategorical }
+            guard factors.count <= 1 else { return nil }
+            records.append(term(ids: group.predictors, label: label, estimates: group.range.map { natural[$0] },
+                                errors: group.range.map { sqrt(covariance[$0, $0]) },
+                                factor: factors.first.map { fields[$0] }))
+        }
+        let responseValues = rows.compactMap { response.values[$0].number }
+        let numeric = responseValues.count == rows.count
+        let mean = numeric ? responseValues.reduce(0, +) / Double(rows.count) : missing
+        var record: [String: Any] = [
+            "ClassId": 1314, "ModelType": family, "ModelAnalysisType": family == 7 ? 7 : 8, "AnalysisUnit": 1, "DisplayUnit": 0,
+            "ResponseLabel": response.name, "ResponseVarId": number, "MeanSquareError": missing,
+            "CovarianceMatrix": matrix(covariance), "UncodedCovarianceMatrix": [], "R": [], "Z": [],
+            "Rho": missing, "Lambda": 1.0, "Mean": mean, "GeoMean": missing,
+            "ErrorDF": rows.count - width, "ResponseMin": responseValues.min() ?? missing, "ResponseMax": responseValues.max() ?? missing,
+            "Confidence": fit.confidence, "IntervalType": fit.intervalKind.rawValue, "LinkFunctionType": link, "Dispersion": 1.0,
+            "IsHierarchical": isHierarchical(design.groups.map(\.predictors)), "Goal": -1, "Target": missing,
+            "EventSubscript": event == nil ? -1 : 1, "CountsVarId": -1, "ModelTerms": labels.joined(separator: " "),
+            "RowsToUse": included,
+            "ModelTermList": ["ClassId": 1315, "ModelPredictors": predictors, "ModelTerms": records, "Class_Version": [1, 1]],
+            "Class_Version": [1, 6]
+        ]
+        setDefaults(in: &record)
+        record["BinaryCoding"] = true
+        record["LevelsRotateSlowToFast"] = true
+        if let event {
+            record["IsCategoricalResponse"] = true
+            record["FirstCateRespLevel"] = event.text
+            record["EventName"] = "Event"
+        }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: record),
+              MinitabStoredModel.canReadRecord(bytes, family: family, worksheet: sheet) else { return nil }
+        return record
+    }
+
+    private static func rowSelection(_ rows: [Int], total: Int) -> [String: Any]? {
+        guard rows.allSatisfy({ (0..<total).contains($0) }), Set(rows).count == rows.count else { return nil }
+        let all = rows.count == total
+        var blocks: [UInt8] = []
+        if !all {
+            // The CreditSurvey archive confirms one 64-bit selection word prefixed by the word count.
+            guard total <= 64 else { return nil }
+            let mask = rows.reduce(UInt64(0)) { $0 | (UInt64(1) << $1) }
+            blocks = [UInt64(1), mask].flatMap { word in
+                (0..<8).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
+            }
+        }
+        return ["ClassId": 433, "UseAllRows": all, "RowCt": rows.count, "Rows": [],
+                "BlockSize": all ? 0 : 1, "Blocks": blocks, "Class_Version": [2]]
+    }
+
+    private static func matrix(_ value: MixedMatrix) -> [[Double]] {
+        (0..<value.rows).map { row in (0..<value.columns).map { value[row, $0] } }
+    }
+
+    private static func isHierarchical(_ groups: [[Int]]) -> Bool {
+        let members = Set(groups)
+        return groups.allSatisfy { group in
+            group.count < 2 || group.indices.allSatisfy { index in
+                var lower = group
+                lower.remove(at: index)
+                return members.contains(lower)
+            }
+        }
+    }
+
+    private static func setDefaults(in record: inout [String: Any]) {
+        for key in ["LevelsRotateSlowToFast", "HasWeights", "BinaryCoding", "EstimateDispersion", "IsEventTrial",
+                    "IsCategoricalResponse", "IsMLE", "SomeRandomTermVarianceZero", "AllRandomTermVarianceZero",
+                    "Satterthwaite", "IsPlackettBurman", "SweepAnalysis", "InitializedFromProjectModel"] { record[key] = false }
+        for key in ["Timestamp", "CreationTime", "FirstCateRespLevel", "EventName", "TrialFrequencyLabel"] { record[key] = "" }
+        for key in ["TrialFrequencyVarId", "AssistantModelType", "SplitPlotK", "SplitPlotSubPlotMS", "SplitPlotWholePlotMS",
+                    "SplitPlotSubPlotDF", "SplitPlotWholePlotDF", "NumOfVarComp", "NumOfVarCompAfter", "ErrorVariance",
+                    "WeightsVarId", "ColCtForV", "ColCtForVAfter", "ColCtForX", "RowCtForV"] { record[key] = 0 }
+        for key in ["ComparisonsMatrix", "SplitPlotSubPlot", "SplitPlotWholePlot", "RandomTermVarianceZero",
+                    "Beta", "Phi", "PhiAdj", "VarianceOfVarComp", "VarianceOfVarCompAfter", "DerivC11", "DerivC21",
+                    "DerivC22", "C21", "C22", "G", "GAfter", "Coefs", "RandomTermPred", "RandomTermLevelCt",
+                    "RandomTermLevelCtAfter", "NestingKroneckers", "DFDenForFixedEffect", "FixedTermMatrices",
+                    "RandomTermMatrices", "REMLLambda", "REMLR", "Leverage", "ResidStandardized"] { record[key] = [Double]() }
+    }
+
+    private static func term(ids: [Int], label: String, estimates: [Double], errors: [Double],
+                             factor: RegressionPredictor?, constrainedError: Double? = nil,
+                             uncoded: [Double] = [], uncodedErrors: [Double] = []) -> [String: Any] {
+        var estimates = estimates, errors = errors
+        var expanded = Array(repeating: false, count: estimates.count)
+        let levels: [String]
+        if let factor {
+            levels = factor.levels.map { level in
+                guard let number = level.number else { return level.text }
+                let label = String(number)
+                return label.hasSuffix(".0") ? String(label.dropLast(2)) : label
+            }
+            if let constrainedError {
+                estimates.append(-estimates.reduce(0, +))
+                errors.append(constrainedError)
+                expanded.append(true)
+            } else {
+                estimates.insert(0, at: 0)
+                errors.insert(0, at: 0)
+                expanded.insert(true, at: 0)
+            }
+        } else {
+            levels = []
+        }
+        return ["ClassId": 1317, "Coefficients": estimates, "UncodedCoefficients": uncoded,
+                "PredictorIds": ids, "SECoef": errors, "SEUncodedCoef": uncodedErrors, "Expanded": expanded,
+                "Label": label, "TermLevelLabels": levels, "DistinctNestingX": [], "NestingPredictionWeights": [],
+                "DistinctNestingRows": [], "NestingKronecker": [], "IgnoredLevels": [], "Class_Version": [1, 2]]
+    }
+
+    private static func category(_ field: RegressionPredictor, id: Int, column: Int, kind: Column.Kind,
+                                 binaryCoding: Bool, letter: String) -> [String: Any] {
+        let missing = WorkbookReading.minitabMissingNumber
+        var record = predictor(id: id, column: column, name: field.name, values: field.levels.compactMap(\.number),
+                               range: (missing, missing), average: missing)
+        record["PredictorType"] = 2
+        record["FactorLetter"] = letter
+        record["CodingLevelIndex"] = binaryCoding ? 0 : -1
+        if kind == .text {
+            record["DataType"] = 2
+            record["TextLevels"] = field.levels.map(\.text)
+            record["Format"] = ["Key": 3, "Value": ["ClassId": 18, "AutoFormat": true, "MissingValueLabel": "",
+                                                    "PrevMissingValueLabel": "", "StrToStr": [], "DataToStr": [],
+                                                    "CharCt": 80, "Class_Version": [1, 1]]]
+        }
+        return record
+    }
+
+    private static func predictor(id: Int, column: Int, name: String, values: [Double],
+                                  range: (Double, Double), average: Double) -> [String: Any] {
+        ["ClassId": 1316, "PredictorType": id == -1 ? 6 : 1, "ColumnID": column, "Label": name, "PredictorID": id,
+         "PredictorWasFit": true, "HardToChange": false, "TextLevels": [], "NumericLevels": values, "DataType": 1,
+         "MinimumColumnValue": range.0, "MaximumColumnValue": range.1, "Mean": average, "CodingLevelIndex": -1,
+         "Random": false, "NestingPredictorIDs": [], "FactorLetter": TwoLevelFactorial.letters.indices.contains(id) && !values.isEmpty ? TwoLevelFactorial.letters[id] : "",
+         "Format": ["Key": 1, "Value": ["ClassId": 17, "AutoFormat": true, "MissingValueLabel": "*",
+                                      "PrevMissingValueLabel": "*", "StrToStr": [], "DataToStr": [], "Numeric": 2,
+                                      "NumDecPlaces": 0, "PlacesToLeft": 1, "MinValue": range.0, "MaxValue": range.1,
+                                      "Subtype": 0, "ShowFullPrecision": false, "Class_Version": [3, 1]]],
+         "NestingLevels": [], "Class_Version": [1, 2]]
+    }
+
+    static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String) -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
+                                                                           screenings: [String], screeningResponses: [Int]) {
+        let columnOffsets = Dictionary(uniqueKeysWithValues: sheet.columns.enumerated().compactMap { index, column in
+            Int(column.id.dropFirst()).map { ($0, index) }
+        })
+        var records: [Int: [String: Any]] = [:]
+        var parents: [Int: [Int]] = [:]
+        var responses: [Int] = []
+        for run in runs.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
+            guard responses.count < 128,
+                  let record = MinitabStoredModel.retainedRecord(run, sheet: sheet)
+                    ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet),
+                  let response = record["ResponseVarId"] as? Int, columnOffsets[response] != nil, records[response] == nil,
+                  let termList = record["ModelTermList"] as? [String: Any],
+                  let predictors = termList["ModelPredictors"] as? [[String: Any]] else { continue }
+            let dependencies = predictors.filter { $0["PredictorWasFit"] as? Bool == true }
+                .compactMap { $0["ColumnID"] as? Int }.filter { $0 != 0 }
+            guard !dependencies.isEmpty, !dependencies.contains(response), Set(dependencies).count == dependencies.count,
+                  dependencies.allSatisfy({ columnOffsets[$0] != nil }) else { continue }
+            responses.append(response)
+            records[response] = record
+            parents[response] = dependencies
+        }
+        responses.reverse()
+        var children: [Int: [Int]] = [:]
+        var roots = responses
+        for response in responses {
+            for parent in parents[response] ?? [] {
+                if children[parent] == nil && records[parent] == nil { roots.append(parent) }
+                children[parent, default: []].append(response)
+            }
+        }
+        var written: [Int: String] = [:]
+        func node(_ id: Int, at path: String) -> Any {
+            if let existing = written[id] { return existing }
+            written[id] = path
+            let record = records[id]
+            var value: [String: Any] = [
+                "ClassId": record == nil ? 1319 : 1318, "Dirty": false,
+                "FormulaState": record == nil ? 0 : 4, "Class_Version": [1, 1, 1],
+                "WorksheetVar": "\(uri)/Data/Columns/\(columnOffsets[id]!)",
+                "ParentNodes": (parents[id] ?? []).enumerated().map { node($0.element, at: "\(path)/ParentNodes/\($0.offset)") },
+                "ChildNodes": (children[id] ?? []).enumerated().map { node($0.element, at: "\(path)/ChildNodes/\($0.offset)") }
+            ]
+            if let record {
+                value["AnalysisType_DEP"] = record["ModelAnalysisType"]
+                value["AbbrTerms"] = record["ModelTerms"] as? String ?? ""
+                value["ModelObject"] = record
+            }
+            return value
+        }
+        let nodes = roots.enumerated().map { node($0.element, at: "\(uri)/Data/FormulaManager/SetNodes/\($0.offset)") }
+        func references(family: Int) -> [String] {
+            responses.filter { records[$0]?["ModelType"] as? Int == family }
+                .compactMap { written[$0].map { $0 + "/ModelObject" } }
+        }
+        return (nodes, references(family: 5), references(family: 2), references(family: 8), references(family: 7), references(family: 9), references(family: 1), references(family: 11),
+                responses.filter { records[$0]?["ModelType"] as? Int == 11 })
+    }
+}
