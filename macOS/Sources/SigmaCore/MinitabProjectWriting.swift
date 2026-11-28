@@ -156,17 +156,23 @@ public enum MinitabProjectWriting {
 
     private static func commandInfo(_ run: AnalysisRun, title: String, uri: String, group: String, source: String,
                                     dependencies: [String], columnIDs: [String: String]) -> [String: Any] {
-        let lines: [[String: Any]] = (run.minitabCommandLines ?? []).map {
+        let commandLines = run.minitabCommandLines ?? []
+        let tTests: Set<String> = ["ONET", "PAIR", "TWOT", "TWOS", "TWOSAMPLE"]
+        let isTTest = commandLines.first.map { tTests.contains($0.prefix { !$0.isWhitespace }.uppercased()) } ?? false
+        let lines: [[String: Any]] = commandLines.map {
             let original = $0
-            let verb = String(original.prefix { !$0.isWhitespace })
-            let hasVariables = ["HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
+            let rawVerb = String(original.prefix { !$0.isWhitespace })
+            let verb = isTTest ? rawVerb.uppercased() : rawVerb
+            let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
+            let hasVariables = storesTTest || tTests.contains(verb)
+                || ["HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK"].contains(verb)
-            let matches = hasVariables ? original.matches(of: #/\bC[0-9]+\b/#) : []
+            let matches = hasVariables ? original.matches(of: #/\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in
-                guard let identifier = columnIDs[String(match.output)] else { return nil }
+                guard let identifier = columnIDs[match.output.uppercased()] else { return nil }
                 let range = NSRange(match.range, in: original)
                 return ["Begin": range.location, "Length": range.length, "Variables": [identifier],
-                        "Output": false, "Class_Version": [2]]
+                        "Output": storesTTest, "Class_Version": [2]]
             }
             return ["Original": original, "Expression": "", "Slots": slots, "TemplateExpression": "", "Class_Version": [2]]
         }

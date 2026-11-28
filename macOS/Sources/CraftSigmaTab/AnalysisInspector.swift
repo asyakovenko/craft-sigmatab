@@ -4366,14 +4366,7 @@ struct AnalysisInspector: View {
                                                       equalVariance: equalVariance, confidence: level / 100, alternative: alternative)
                 }
             }
-            metrics = [
-                AnalysisMetric(method == .paired ? "Пары (N)" : "Наблюдения (N)", Double(result.estimationCount)),
-                AnalysisMetric("Пропуски", Double(result.missing)), AnalysisMetric("Оценка", result.estimate),
-                AnalysisMetric("Стандартная ошибка", result.standardError), AnalysisMetric("Статистика t", result.statistic),
-                AnalysisMetric("Степени свободы", result.df), AnalysisMetric("p-value", result.p)
-            ]
-            if let lower = result.lower { metrics.append(AnalysisMetric("Нижняя граница ДИ", lower)) }
-            if let upper = result.upper { metrics.append(AnalysisMetric("Верхняя граница ДИ", upper)) }
+            metrics = result.metrics(paired: method == .paired)
         }
         return AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
                            worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,

@@ -3,6 +3,90 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testTTestSessionCommandsOnPublishedMinitabWorksheets() throws {
+        let energy = try read("FamilyEnergyCost.MWX")
+        let one = try SessionCommands.execute("""
+            ONET C2;
+              TEST 200;
+              SPVALUE C3;
+              SCONF C4 C5.
+            """, workbook: energy, sheetID: energy.sheets[0].id)
+        XCTAssertNil(one.issue)
+        let energyReport = try XCTUnwrap(one.reports.first)
+        XCTAssertEqual(try metric("Оценка", in: energyReport), 330.56, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(one.worksheet.columns[2].numbers.first ?? nil), 0.00029119707927528613, accuracy: 1e-13)
+        XCTAssertEqual(try XCTUnwrap(one.worksheet.columns[3].numbers.first ?? nil), 266.91858206241795, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(one.worksheet.columns[4].numbers.first ?? nil), 394.20141793758205, accuracy: 1e-8)
+        XCTAssertFalse(SigmaProject(workbook: one.workbook).isOutdated(energyReport))
+
+        let hospital = try read("HospitalComparison.MWX")
+        let welch = try SessionCommands.execute("TWOT 95 C1 C2;\nTEST 0.", workbook: hospital, sheetID: hospital.sheets[0].id)
+        XCTAssertNil(welch.issue)
+        let welchReport = try XCTUnwrap(welch.reports.first)
+        XCTAssertEqual(try metric("Оценка", in: welchReport), 21, accuracy: 1e-10)
+        XCTAssertEqual(try metric("Степени свободы", in: welchReport), 32.862281230391886, accuracy: 1e-9)
+        XCTAssertEqual(try metric("p-value", in: welchReport), 3.952126263403991e-7, accuracy: 1e-14)
+
+        let heart = try read("RestingHeartRate.MWX")
+        let paired = try SessionCommands.execute("PAIR C1 C2;\nTEST 0.", workbook: heart, sheetID: heart.sheets[0].id)
+        XCTAssertNil(paired.issue)
+        XCTAssertEqual(try metric("p-value", in: XCTUnwrap(paired.reports.first)), 0.006989193823492983, accuracy: 1e-12)
+        var project = SigmaProject(workbook: paired.workbook, runs: paired.reports)
+        project.sessionHistory = paired.history
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs, paired.reports)
+        let export = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: export) }
+        try MinitabProjectWriting.encode(project).write(to: export)
+        let mpx = try WorkbookReading.openProject(export)
+        XCTAssertEqual(mpx.workbook.minitabHistory, paired.history.map(\.text))
+        XCTAssertEqual(mpx.runs.first?.minitabCommandLines, ["PAIR C1 C2;", "TEST 0."])
+        XCTAssertEqual(mpx.runs.first?.worksheetID, heart.sheets[0].id)
+    }
+
+    func testTTestSessionSummariesAndAtomicStorage() throws {
+        let columns: [Column] = [
+            Column(id: "C1", name: "Before", kind: .numeric, values: [1, 2, 3].map(Cell.number)),
+            Column(id: "C2", name: "After", kind: .numeric, values: [3, 4, 5].map(Cell.number))
+        ]
+        let sheet = Worksheet(id: 0, name: "Samples", rowCount: 3, columns: columns)
+        let workbook = Workbook(name: "Samples", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            ONET C1-C2;
+              TEST 0;
+              SPVALUE C3.
+            PAIR 20 3 4;
+              TEST 0;
+              ALTERNATIVE 1;
+              CONFIDENCE 90;
+              SCONF C4 C5.
+            TWOSAMPLE 90 C1 C2;
+              TEST 0;
+              POOLED.
+            TWOT 3 2 1 3 4 1;
+              TEST 0;
+              POOLED.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 5)
+        guard result.reports.count == 5 else { return }
+        XCTAssertEqual(try metric("Наблюдения (N)", in: result.reports[0]), 3)
+        XCTAssertEqual(try metric("Пары (N)", in: result.reports[2]), 20)
+        XCTAssertEqual(try metric("Статистика t", in: result.reports[3]), -sqrt(6), accuracy: 1e-12)
+        XCTAssertEqual(try metric("Статистика t", in: result.reports[4]), -sqrt(6), accuracy: 1e-12)
+        XCTAssertEqual(result.worksheet.columns[2].dataRowCount, 2)
+        XCTAssertEqual(result.worksheet.columns[4].values.first, Cell.missing)
+
+        let invalid = try SessionCommands.execute("ONET C1;\nTEST 0;\nSPVALUE C3;\nSCONF C3 C4.",
+                                                  workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.worksheet, sheet)
+        XCTAssertTrue(invalid.reports.isEmpty)
+    }
+
+    private func metric(_ name: String, in report: AnalysisRun) throws -> Double {
+        try XCTUnwrap(report.metrics.first { $0.name == name }?.value)
+    }
+
     func testOneSampleMatchesPublishedMinitabExample() throws {
         let workbook = try read("FamilyEnergyCost.MWX")
         XCTAssertTrue(workbook.unhandled.isEmpty)

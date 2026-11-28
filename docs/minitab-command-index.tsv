@@ -359,7 +359,7 @@ OLAB	subcommand	1131	21	unverified
 OLOGISTIC	command	214	21	unverified
 ONERATE	command	156	21	unverified
 ONERATE	subcommand	991	21	unverified
-ONET	command	149	21	ui_subset_no_session_command
+ONET	command	149	21	session_command_subset
 ONEV	command	158	21	unverified
 ONEVARIANCE	command	993	21	unverified
 ONEWAY	command	220		ui_subset_no_session_command
@@ -373,7 +373,7 @@ OUTLIER	command	166	21	unverified
 OUTLIER	subcommand	1133	21	unverified
 OVERLAY	subcommand	1134	21	unverified
 PACF	command	956	21	session_command_subset
-PAIR	command	152	21	ui_subset_no_session_command
+PAIR	command	152	21	session_command_subset
 PANEL	subcommand	1134	21	unverified
 PARETO	command	430	21	session_command_subset
 PAUSE	command	1204	22	unverified
@@ -532,8 +532,8 @@ TTWO	subcommand	1006	26	unverified
 TWARRANTY	command	825	26	session_command_subset
 TWORATE	command	157	26	unverified
 TWORATE	subcommand	1008	26	unverified
-TWOSAMPLE	command	151	26	ui_subset_no_session_command
-TWOT	command	150	26	ui_subset_no_session_command
+TWOSAMPLE	command	151	26	session_command_subset
+TWOT	command	150	26	session_command_subset
 TWOVARIANCE	subcommand	1009	26	unverified
 TWOVARIANCES	command	159	26	unverified
 UCHART	command	565	26	ui_subset_no_session_command

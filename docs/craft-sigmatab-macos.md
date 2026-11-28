@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 404 теста Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-recode-preservation/check-swift.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-recode-preservation/check-python.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 406 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-t-tests/check-swift.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-t-tests/check-python.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -658,11 +658,24 @@ REA и Ghidra 12.2 связывают порядок выдачи с обраб�
 | `FORMULA`, `RFORMULA` | Назначение формулы столбцу или константе и снятие формул с сохранением значений. |
 | `CFAUTOMATICALLY`, `CFMANUALLY`, `CFNOW` | Переключение режима и пересчёт формул на всех листах проекта. |
 | `WALSH`, `WDIFF`, `WSLOPE` | Входные столбцы, выходной столбец, два необязательных столбца индексов. У `WSLOPE` первый вход Y, второй X. |
+| `ONET`, `PAIR` | Один или несколько числовых столбцов для `ONET`, два парных столбца для `PAIR`. Обе команды принимают также объём, среднее и стандартное отклонение. Для `PAIR` сводные данные относятся к разностям. |
+| `TWOT`, `TWOSAMPLE` | Числовой столбец и столбец из двух групп для `TWOT`, два независимых числовых столбца для `TWOSAMPLE`. У `TWOT` есть сводный ввод для двух выборок. Подкоманда `POOLED` задаёт равные дисперсии. По умолчанию применяется метод Уэлча. |
 | `STEST`, `WTEST`, `MANN-WHITNEY` | Числовой параметр и столбцы. Подкоманда `ALTERNATIVE` принимает `-1` или `1`. |
 | `SINTERVAL`, `WINTERVAL` | Уровень доверия и один или несколько столбцов. |
 | `RUNS` | Необязательный порог и один или несколько столбцов. |
 | `KRUSKAL-WALLIS` | Столбцы отклика и групп. |
 | `FRIEDMAN`, `MOOD` | Столбцы модели и необязательные выходы для остатков и подогнанных значений в таком порядке. |
+
+Для t-теста `TEST` задаёт проверяемое среднее или разность, `ALTERNATIVE` принимает −1, 0 или 1, `CONFIDENCE` задаёт уровень доверия в процентах. У `TWOT` и `TWOSAMPLE` процент можно указать первым аргументом. `SPVALUE` сохраняет p-value в столбец, а `SCONF` сохраняет две границы. Свободная граница одностороннего интервала сохраняется как пропуск. При запуске `ONET` без `TEST` доступен доверительный интервал, а для хранения p-value требуется значение гипотезы. Графические подкоманды t-тестов остаются в работе. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/)
+
+```text
+ONET C3;
+  TEST 10;
+  SPVALUE C4;
+  SCONF C5 C6.
+```
+
+На `FamilyEnergyCost.MWX` команда `ONET` дала среднее 330,56 и при H₀ = 200 интервал [266,9186; 394,2014]. На `HospitalComparison.MWX` команда `TWOT` дала разность A − B = 21 и 32,8623 степени свободы. На `RestingHeartRate.MWX` команда `PAIR` дала p = 0,006989, а при повторном чтении MPX сохранились команда, история и ссылка на лист. REA обнаружил в `MtbCore.dll` экспорты разбора команд, расчёта и сохранения результата для `CmCmndOneTAndZ`, `CmCmndPair` и `CmCmndTWOT`. [Сверка в Craft](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-t-tests/check-swift.log>) · [Экспорты Minitab 22.6](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-t-tests/MtbCore-t-test-exports.evidence.json>)
 
 Принимаются номера вроде `C2`, имена в одинарных кавычках и диапазоны вроде `C2-C5` в аргументах статистических команд. Имена и команды сопоставляются без учёта регистра. Ввод поддерживает первые четыре буквы команды, комментарии после `#` и строки из журнала с префиксами `MTB >` и `SUBC >`. Основная команда с подкомандами заканчивается точкой с запятой, последняя строка заканчивается точкой. Числовые параметры принимают литералы и заполненные константы активного листа. Формат проекта хранит историю введённых команд. Запуск макросов и запись вызовов из статистических панелей остаются в работе. [Правила команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf) · [Панель и история Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/minitab-environment/interface/interface-components/command-line-history-pane/)
 

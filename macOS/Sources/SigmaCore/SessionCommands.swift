@@ -63,6 +63,7 @@ public enum SessionCommands {
     private typealias Token = SessionSyntax.Token
 
     private enum Verb: String, CaseIterable {
+        case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -839,8 +840,9 @@ public enum SessionCommands {
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
-                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries,
-                                         preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries,
+                let tTest = verb.map { [.oneT, .pairT, .twoT, .separateT].contains($0) } ?? false
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || tTest,
+                                         preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || tTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
@@ -904,6 +906,9 @@ public enum SessionCommands {
             throw SigmaError.invalid("Команда \(command.main.verb) пока недоступна.")
         }
         var arguments = Array(command.main.tokens.dropFirst())
+        if [.oneT, .pairT, .twoT, .separateT].contains(verb) {
+            return try tTest(command, verb: verb, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if let method = verb.seriesMethod {
             return try seriesCorrelation(command, method: method, sheet: &sheet, cancellation: cancellation)
         }
@@ -959,7 +964,8 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+        case .oneT, .pairT, .twoT, .separateT,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -1105,6 +1111,149 @@ public enum SessionCommands {
                          ["H₀ все эффекты воздействий равны нулю", "H₁ хотя бы один эффект отличается от нуля"],
                          revision: revision, friedman: result)], ids.last)
         }
+    }
+
+    private static func tTest(_ command: Command, verb: Verb, arguments: [Token], sheet: inout Worksheet,
+                              cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        let independent = verb == .twoT || verb == .separateT
+        let paired = verb == .pairT
+        var arguments = arguments
+        var level: Double?
+        if independent, arguments.count == 3 || (verb == .twoT && arguments.count == 7),
+           let first = arguments.first, let number = try scalarArgument(first, sheet: source) {
+            level = number
+            arguments.removeFirst()
+        }
+        var hypothesis: Double?
+        var alternative = Alternative.twoSided
+        var pooled = false
+        var storage: [(name: String, token: Token, value: (TTestResult) -> Double?)] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let key = String(clause.verb.prefix(4))
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для \(verb.rawValue).")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            switch clause.verb {
+            case "CONF", "CONFIDENCE":
+                guard level == nil, args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                level = value
+            case "TEST":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                hypothesis = value
+            case "ALTE", "ALTERNATIVE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source), [-1, 0, 1].contains(value) else { throw error }
+                alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
+            case "POOL", "POOLED":
+                guard independent, args.isEmpty else { throw error }
+                pooled = true
+            case "SPVA", "SPVALUE":
+                guard args.count == 1 else { throw error }
+                storage.append(("PValue", args[0], { $0.p }))
+            case "SCON", "SCONF":
+                guard args.count == 2 else { throw error }
+                storage += [("LowerCI", args[0], { $0.lower }), ("UpperCI", args[1], { $0.upper })]
+            default: throw error
+            }
+        }
+        let percent = level ?? 95
+        guard percent > 0, percent < 100 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
+        let confidence = percent / 100
+        let hasTest = hypothesis != nil || verb != .oneT
+        if !hasTest, seen.contains("SPVA") {
+            throw SigmaError.invalid("Для сохранения p-value укажите проверяемое среднее в TEST.")
+        }
+        let null = hypothesis ?? 0
+        let title = paired ? "Парный t-тест" : (independent ? "Двухвыборочный t-тест" : "Одновыборочный t-тест")
+        let parameter = verb == .oneT ? "μ" : "Δ"
+        var parameters = hasTest ? ["H₀ \(parameter) = \(null)", "H₁ \(parameter) \(alternative.symbol) \(null)"] : []
+        parameters.append("Доверие \(percent.formatted())%")
+        if independent { parameters.append(pooled ? "Равные дисперсии" : "Метод Уэлча") }
+        var results: [(result: TTestResult, inputs: [String], sourceIDs: [String])] = []
+
+        func summary(_ tokens: ArraySlice<Token>) throws -> (count: Int, mean: Double, stdev: Double) {
+            let values = try tokens.compactMap { try scalarArgument($0, sheet: source) }
+            guard values.count == 3, let count = Int(exactly: values[0]), count >= 2, values[2] >= 0 else {
+                throw SigmaError.invalid("Для сводных данных укажите объём выборки от 2, среднее и неотрицательное стандартное отклонение.")
+            }
+            return (count, values[1], values[2])
+        }
+
+        let summaryLength = verb == .twoT ? 6 : 3
+        if verb != .separateT, let first = arguments.first, try scalarArgument(first, sheet: source) != nil {
+            guard arguments.count == summaryLength else { throw SigmaError.invalid("Проверьте число показателей сводной выборки.") }
+            let first = try summary(arguments.prefix(3))
+            if independent {
+                let second = try summary(arguments.suffix(3))
+                let result = try Statistics.twoSample(first, second, null: null, equalVariance: pooled,
+                                                      confidence: confidence, alternative: alternative)
+                results = [(result, ["Сводные данные (N₁ = \(first.count), N₂ = \(second.count))"], [])]
+            } else {
+                let result = try Statistics.oneSample(first, null: null, confidence: confidence, alternative: alternative)
+                results = [(result, ["Сводные данные (N = \(first.count))"], [])]
+            }
+        } else {
+            let tokens = try expandColumns(arguments)
+            guard !tokens.isEmpty, verb == .oneT || tokens.count == 2 else {
+                throw SigmaError.invalid("Проверьте число входных столбцов для \(verb.rawValue).")
+            }
+            let columns = try tokens.map { try column($0, in: source) }
+            let first = columns[0]
+            let numeric = verb == .twoT ? columns.prefix(1) : columns[...]
+            guard numeric.allSatisfy({ $0.kind == .numeric }) else {
+                throw SigmaError.invalid("Для t-теста нужен числовой столбец наблюдений.")
+            }
+            if verb == .oneT {
+                for column in columns {
+                    try cancellation()
+                    let result = try Statistics.oneSample(column.sampleNumbers, null: null,
+                                                          confidence: confidence, alternative: alternative)
+                    results.append((result, [column.name], [column.id]))
+                }
+            } else {
+                let second = columns[1]
+                let result: TTestResult
+                let inputs: [String]
+                if verb == .twoT {
+                    let groups = Dictionary(grouping: zip(second.values, first.numbers).filter {
+                        $0.0 != .missing && $0.0 != .text("")
+                    }, by: { $0.0 })
+                    guard groups.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать две группы.") }
+                    let levels = groups.keys.sorted(by: Cell.levelPrecedes)
+                    let a = second.levelOrder?.first { groups[$0] != nil } ?? levels[0]
+                    let b = a == levels[0] ? levels[1] : levels[0]
+                    result = try Statistics.twoSample(groups[a, default: []].map { $0.1 },
+                                                      groups[b, default: []].map { $0.1 }, null: null, equalVariance: pooled,
+                                                      confidence: confidence, alternative: alternative)
+                    inputs = ["\(first.name) · \(second.name): \(a.text) − \(b.text)"]
+                } else if paired {
+                    result = try Statistics.paired(first.numbers, second.numbers, null: null,
+                                                   confidence: confidence, alternative: alternative)
+                    inputs = ["\(first.name) − \(second.name)"]
+                } else {
+                    result = try Statistics.twoSample(first.sampleNumbers, second.sampleNumbers, null: null,
+                                                      equalVariance: pooled, confidence: confidence, alternative: alternative)
+                    inputs = ["\(first.name) − \(second.name)"]
+                }
+                results = [(result, inputs, [first.id, second.id])]
+            }
+        }
+        try cancellation()
+        let columns = storage.map { output in
+            Column(id: "", name: output.name, kind: .numeric,
+                   values: results.map { output.value($0.result).map(Cell.number) ?? .missing })
+        }
+        let last = try columns.isEmpty ? nil : store(columns, in: &sheet, at: storage.map(\.token)[...]).last
+        let reports = results.map { item in
+            var report = AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
+                                     worksheetRevision: source.dataRevision, inputs: item.inputs, parameters: parameters,
+                                     metrics: item.result.metrics(paired: paired, hypothesisTest: hasTest))
+            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            report.minitabSourceColumns = item.sourceIDs
+            return report
+        }
+        return (reports, last)
     }
 
     private static func seriesInteger(_ token: Token, sheet: Worksheet) throws -> Int {

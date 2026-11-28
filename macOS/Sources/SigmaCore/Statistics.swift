@@ -67,6 +67,21 @@ public struct TTestResult: Sendable {
     public let upper: Double?
     public let estimationCount: Int
     public let missing: Int
+
+    public func metrics(paired: Bool = false, hypothesisTest: Bool = true) -> [AnalysisMetric] {
+        var values = [
+            AnalysisMetric(paired ? "Пары (N)" : "Наблюдения (N)", Double(estimationCount)),
+            AnalysisMetric("Пропуски", Double(missing)), AnalysisMetric("Оценка", estimate),
+            AnalysisMetric("Стандартная ошибка", standardError)
+        ]
+        if hypothesisTest {
+            values += [AnalysisMetric("Статистика t", statistic), AnalysisMetric("Степени свободы", df),
+                       AnalysisMetric("p-value", p)]
+        }
+        if let lower { values.append(AnalysisMetric("Нижняя граница ДИ", lower)) }
+        if let upper { values.append(AnalysisMetric("Верхняя граница ДИ", upper)) }
+        return values
+    }
 }
 
 public struct CapabilityResult: Sendable {
@@ -106,6 +121,14 @@ public enum Statistics {
                              null: null, confidence: confidence, alternative: alternative)
     }
 
+    static func oneSample(_ summary: (count: Int, mean: Double, stdev: Double), null: Double,
+                          confidence: Double, alternative: Alternative) throws -> TTestResult {
+        guard summary.count >= 2, summary.stdev > 0 else { throw variationError }
+        return try inference(summary.mean, se: summary.stdev / sqrt(Double(summary.count)),
+                             df: Double(summary.count - 1), count: summary.count, missing: 0,
+                             null: null, confidence: confidence, alternative: alternative)
+    }
+
     public static func paired(_ first: [Double?], _ second: [Double?], null: Double = 0,
                               confidence: Double = 0.95, alternative: Alternative = .twoSided) throws -> TTestResult {
         guard first.count == second.count else { throw SigmaError.invalid("Для парного теста нужны строки одинаковой длины.") }
@@ -123,7 +146,27 @@ public enum Statistics {
         let b = try observations(second)
         let meanA = try center(a), meanB = try center(b)
         let varA = try sampleVariance(a, center: meanA), varB = try sampleVariance(b, center: meanB)
-        let nA = Double(a.count), nB = Double(b.count)
+        return try twoSample((a.count, meanA, varA), (b.count, meanB, varB),
+                             missing: first.count + second.count - a.count - b.count,
+                             null: null, equalVariance: equalVariance, confidence: confidence, alternative: alternative)
+    }
+
+    static func twoSample(_ first: (count: Int, mean: Double, stdev: Double),
+                          _ second: (count: Int, mean: Double, stdev: Double), null: Double,
+                          equalVariance: Bool, confidence: Double, alternative: Alternative) throws -> TTestResult {
+        try twoSample((first.count, first.mean, pow(first.stdev, 2)),
+                      (second.count, second.mean, pow(second.stdev, 2)), missing: 0,
+                      null: null, equalVariance: equalVariance, confidence: confidence, alternative: alternative)
+    }
+
+    private static func twoSample(_ first: (count: Int, mean: Double, variance: Double),
+                                  _ second: (count: Int, mean: Double, variance: Double), missing: Int,
+                                  null: Double, equalVariance: Bool, confidence: Double,
+                                  alternative: Alternative) throws -> TTestResult {
+        let (count, overflow) = first.count.addingReportingOverflow(second.count)
+        guard !overflow, first.variance.isFinite, second.variance.isFinite else { throw rangeError }
+        let nA = Double(first.count), nB = Double(second.count)
+        let varA = first.variance, varB = second.variance
         let df: Double
         let se: Double
         if equalVariance {
@@ -137,8 +180,7 @@ public enum Statistics {
             se = sqrt(total)
             df = 1 / (pow(wA / total, 2) / (nA - 1) + pow(wB / total, 2) / (nB - 1))
         }
-        return try inference(meanA - meanB, se: se, df: df, count: a.count + b.count,
-                             missing: first.count + second.count - a.count - b.count,
+        return try inference(first.mean - second.mean, se: se, df: df, count: count, missing: missing,
                              null: null, confidence: confidence, alternative: alternative)
     }
 
