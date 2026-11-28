@@ -375,6 +375,9 @@ struct AnalysisInspector: View {
         var confidence = "95"
         var alternative = Alternative.twoSided
         var useF = false
+        var summaryPlot = true
+        var histograms = false
+        var individualPlot = false
     }
 
     private struct TwoPoissonRateInputs {
@@ -2593,6 +2596,11 @@ struct AnalysisInspector: View {
                 Text("Меньше (<)").tag(Alternative.less)
                 Text("Больше (>)").tag(Alternative.greater)
             }
+            Toggle("Сводный график", isOn: $twoVariances.summaryPlot)
+            if layout != .summary {
+                Toggle("Гистограммы выборок", isOn: $twoVariances.histograms)
+                Toggle("График отдельных значений", isOn: $twoVariances.individualPlot)
+            }
         }
     }
 
@@ -3950,6 +3958,9 @@ struct AnalysisInspector: View {
             if input.standardDeviation { lines.append("STDEV") }
             if input.layout == .stacked { lines.append("STACKED") }
             if input.useF && input.layout != .summary { lines.append("USEF") }
+            if input.summaryPlot { lines.append("GINTERVAL") }
+            if input.histograms && input.layout != .summary { lines.append("GHISTOGRAM") }
+            if input.individualPlot && input.layout != .summary { lines.append("GINDPLOT") }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }

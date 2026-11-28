@@ -6,6 +6,9 @@ enum TwoVariances {
     enum Table: String, CaseIterable {
         case method = "TMETHOD", statistics = "TSTATISTICS", confidence = "TCONFIDENCE", test = "TTEST"
     }
+    enum Plot: String, CaseIterable {
+        case summary = "GINTERVAL", histogram = "GHISTOGRAM", individual = "GINDPLOT"
+    }
 
     struct Options {
         var standardDeviation = false
@@ -14,6 +17,7 @@ enum TwoVariances {
         var alternative = Alternative.twoSided
         var useF = false
         var tables = Set(Table.allCases)
+        var plots = Set<Plot>()
     }
 
     private struct Inference {
@@ -27,7 +31,7 @@ enum TwoVariances {
     }
 
     static func report(_ first: OneVariance.Sample, _ second: OneVariance.Sample, options: Options,
-                       sheet: Worksheet, columns: [String], command: [String]) throws -> AnalysisRun {
+                       sheet: Worksheet, columns: [String], valueAxis: String, command: [String]) throws -> AnalysisRun {
         guard [first, second].allSatisfy({ $0.count >= 2 && $0.variance > 0 && $0.variance.isFinite }) else {
             throw SigmaError.invalid("Для двух выборок нужны положительные дисперсии и не менее двух наблюдений в каждой.")
         }
@@ -110,6 +114,66 @@ enum TwoVariances {
         var result = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [first.label, second.label],
                                  parameters: [], metrics: [])
+        if options.plots.contains(.summary) {
+            let multiplier = options.standardDeviation ? 0.5 : 1.0
+            let limits = zip([first, second], individual).map { sample, limits in
+                [Cell.text(sample.label), scaled(sample.variance), scaled(limits.0), scaled(limits.1), .missing]
+            }
+            let ratios = estimates.map {
+                [Cell.text($0.name), scaled(ratio), scaled($0.lower), scaled($0.upper), numeric($0.p)]
+            }
+            guard scaled(ratio) != .missing else { throw Statistics.rangeError }
+            tables += TwoVarianceSummary.tables(ratios: ratios, samples: limits, statistic: scale,
+                                                confidence: options.confidence,
+                                                reference: numeric(exp(multiplier * hypothesis.logVariance)))
+        }
+        if !options.plots.isEmpty {
+            let samples = [first, second]
+            var graphs: [MinitabProjectGraph] = []
+            let values = samples.compactMap(\.observations)
+            if values.count == 2 {
+                if options.plots.contains(.summary) {
+                    let groups = zip(samples, values).map { sample, data in
+                        MinitabProjectGraph.Boxplot.Group(label: sample.label, count: data.count,
+                                                         summary: BoxPlotSummary.fit(data), observations: data)
+                    }
+                    var graph = MinitabProjectGraph(title: "Диаграмма размаха выборок")
+                    graph.boxplots = [.init(categoryAxis: "Выборка", valueAxis: valueAxis,
+                                            panels: [.init(label: "", groups: groups)])]
+                    graphs.append(graph)
+                }
+                if options.plots.contains(.histogram) {
+                    let combined = values.flatMap { $0 }
+                    let edges: [Double]
+                    if let automatic = HistogramAutomaticIntervals.cutpoints(for: combined) {
+                        edges = automatic
+                    } else {
+                        let common = try Statistics.histogram(combined.map(Optional.some))
+                        edges = [common[0].lower] + common.map(\.upper)
+                    }
+                    let panels = try zip(samples, values).map { sample, data in
+                        MinitabProjectGraph.Histogram.Panel(label: sample.label,
+                            bins: try Statistics.histogram(data.map(Optional.some), cutpoints: edges), fit: [])
+                    }
+                    var graph = MinitabProjectGraph(title: "Гистограммы выборок")
+                    graph.histograms = [.init(xAxis: valueAxis, yAxis: "Частота", panels: panels, sharedY: true)]
+                    graphs.append(graph)
+                }
+                if options.plots.contains(.individual) {
+                    var graph = MinitabProjectGraph(title: "График отдельных значений")
+                    let groups = zip(samples, values).map { sample, data in
+                        MinitabProjectGraph.IndividualValuePlot.Group(label: sample.label, values: data)
+                    }
+                    graph.individualValuePlots = [.init(categoryAxis: "Выборка", valueAxis: valueAxis,
+                                                        panels: [.init(label: "", groups: groups)], showsMeanSymbols: false)]
+                    graphs.append(graph)
+                }
+            } else if options.plots.contains(.individual) || options.plots.contains(.histogram) {
+                throw SigmaError.invalid("Для гистограмм и графика отдельных значений нужны исходные наблюдения.")
+            }
+            guard graphs.allSatisfy(\.isValid) else { throw Statistics.rangeError }
+            if !graphs.isEmpty { result.minitabGraphs = graphs }
+        }
         result.minitabTables = tables
         result.minitabSourceColumns = columns
         result.minitabCommandLines = command
@@ -259,5 +323,67 @@ enum TwoVariances {
         case .less: left
         case .greater: right
         }
+    }
+}
+
+public struct TwoVarianceSummary: Equatable, Sendable {
+    public struct Interval: Equatable, Sendable {
+        public let label: String
+        public let estimate: Double
+        public let lower: Double?
+        public let upper: Double?
+        public let p: Double?
+    }
+
+    public let ratios: [Interval]
+    public let samples: [Interval]
+    public let confidence: Double
+    public let statistic: String
+    public let reference: Double?
+
+    private static let section = "Craft SigmaTab · Сводный график двух дисперсий"
+    private static let ratioTitle = "Интервалы отношения"
+    private static let sampleTitle = "Интервалы выборок"
+    private static let headers = ["Название", "Оценка", "Нижняя граница", "Верхняя граница", "p-value",
+                                  "Уровень доверия", "Показатель", "Отношение при H₀"]
+
+    public static func isPlotTable(_ table: MinitabProjectTable) -> Bool { table.section == section }
+
+    static func tables(ratios: [[Cell]], samples: [[Cell]], statistic: String, confidence: Double,
+                       reference: Cell) -> [MinitabProjectTable] {
+        [(ratioTitle, ratios), (sampleTitle, samples)].map { title, rows in
+            .init(section: section, title: title, headers: headers,
+                  rows: rows.map { $0 + [.number(confidence), .text(statistic), reference] })
+        }
+    }
+
+    init?(tables: [MinitabProjectTable]) {
+        let data = tables.filter(Self.isPlotTable)
+        guard data.count == 2, let ratios = data.first(where: { $0.title == Self.ratioTitle }),
+              let samples = data.first(where: { $0.title == Self.sampleTitle }),
+              data.allSatisfy({ $0.headers == Self.headers }),
+              (1...2).contains(ratios.rows.count), samples.rows.count == 2,
+              let first = ratios.rows.first, first.count == Self.headers.count,
+              let confidence = first[5].number, confidence > 0, confidence < 1,
+              case .text(let statistic) = first[6], statistic == "σ" || statistic == "σ²",
+              first[7].number.map({ $0.isFinite && $0 >= 0 }) != false else { return nil }
+        func intervals(_ rows: [[Cell]]) -> [Interval]? {
+            let intervals = rows.compactMap { row -> Interval? in
+                guard row.count == Self.headers.count, row.suffix(3) == first.suffix(3),
+                      case .text(let label) = row[0], let estimate = row[1].number,
+                      estimate.isFinite, estimate >= 0,
+                      row[2...3].compactMap(\.number).allSatisfy({ $0.isFinite && $0 >= 0 }),
+                      (row[2].number ?? 0) <= (row[3].number ?? .infinity),
+                      row[4].number.map({ (0...1).contains($0) }) != false else { return nil }
+                return .init(label: label, estimate: estimate, lower: row[2].number, upper: row[3].number, p: row[4].number)
+            }
+            return intervals.count == rows.count ? intervals : nil
+        }
+        guard let ratioIntervals = intervals(ratios.rows), let sampleIntervals = intervals(samples.rows) else { return nil }
+        self.ratios = ratioIntervals
+        self.samples = sampleIntervals
+        self.confidence = confidence
+        self.statistic = statistic
+        self.reference = first[7].number
     }
 }

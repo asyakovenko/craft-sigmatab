@@ -91,11 +91,13 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let summary: BoxPlotSummary?
             public var mean: Double? = nil
             public var confidenceInterval: ConfidenceInterval? = nil
+            var observations: [Double]? = nil
 
             var isValid: Bool {
                 (0...WorkbookReading.maxCells).contains(count) && (summary == nil) == (count == 0)
                     && summary?.isValid != false && (summary?.outliers.count ?? 0) <= count && mean?.isFinite != false
                     && confidenceInterval?.isValid != false
+                    && observations.map { $0.count == count && $0.allSatisfy(\.isFinite) } != false
             }
         }
 

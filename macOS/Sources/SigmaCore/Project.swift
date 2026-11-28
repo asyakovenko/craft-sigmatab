@@ -31,6 +31,9 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var minitabCommandLines: [String]? = nil
     var minitabSourceColumns: [String]? = nil
     public internal(set) var minitabGraphs: [MinitabProjectGraph]? = nil
+    public var twoVarianceSummary: TwoVarianceSummary? {
+        minitabTables.flatMap { TwoVarianceSummary(tables: $0) }
+    }
     public internal(set) var pareto: ParetoAnalysis.Result? = nil
     public internal(set) var processRunChart: ProcessRunChart.Result? = nil
     var minitabGraphCommand: MinitabGraphCommand? = nil

@@ -1335,6 +1335,11 @@ public enum SessionCommands {
                 tables.insert(table)
                 continue
             }
+            if let plot = TwoVariances.Plot.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
+                guard args.isEmpty else { throw error }
+                options.plots.insert(plot)
+                continue
+            }
             switch clause.verb {
             case "CONF", "CONFIDENCE", "ALTE", "ALTERNATIVE", "STES", "STEST", "VTES", "VTEST":
                 guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
@@ -1367,6 +1372,7 @@ public enum SessionCommands {
         let args = try expandColumns(arguments)
         let samples: [OneVariance.Sample]
         let ids: [String]
+        var valueAxis = "Значение"
         switch args.count {
         case 2 where labels == nil:
             let first = try column(args[0], in: sheet)
@@ -1375,6 +1381,7 @@ public enum SessionCommands {
                 throw SigmaError.invalid("Укажите два числовых столбца или числовой столбец и группы для TWOVARIANCES.")
             }
             if stacked {
+                valueAxis = first.name
                 var groups: [Cell: [Double]] = [:]
                 for (index, pair) in zip(first.numbers, second.values).enumerated() {
                     if index.isMultiple(of: 1024) { try cancellation() }
@@ -1410,7 +1417,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Для TWOVARIANCES укажите два столбца или объём и разброс каждой выборки.")
         }
         try cancellation()
-        return try TwoVariances.report(samples[0], samples[1], options: options, sheet: sheet, columns: ids,
+        return try TwoVariances.report(samples[0], samples[1], options: options, sheet: sheet, columns: ids, valueAxis: valueAxis,
                                        command: command.text.components(separatedBy: .newlines))
     }
 

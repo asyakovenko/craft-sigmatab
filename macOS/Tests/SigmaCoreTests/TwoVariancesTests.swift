@@ -3,6 +3,63 @@ import XCTest
 @testable import SigmaCore
 
 final class TwoVariancesTests: XCTestCase {
+    func testPlotsUseBothSamplesAndSurviveProjectExchange() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_TWO_VARIANCES_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TWO_VARIANCES_SAMPLES is not set")
+        }
+        let source = URL(fileURLWithPath: folder).appendingPathComponent("HospitalComparison.MWX")
+        let workbook = try WorkbookReading.read(source)
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let command = """
+            TWOVARIANCES 'Rating' 'Hospital';
+              STACKED;
+              STDEV;
+              NODEFAULT;
+              GINTERVAL;
+              GHISTOGRAM;
+              GINDPLOT.
+            """
+        let result = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        XCTAssertEqual(report.minitabTables?.count, 2)
+        let summary = try XCTUnwrap(report.twoVarianceSummary)
+        XCTAssertEqual(summary.samples.map(\.label), ["A", "B"])
+        XCTAssertEqual(summary.ratios.map(\.label), ["Бонетт", "Левен"])
+        XCTAssertEqual(try XCTUnwrap(summary.ratios.first?.lower), 0.37247022750186387, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(summary.ratios.last?.p), 0.21411116901496924, accuracy: 1e-9)
+        let graphs = try XCTUnwrap(report.minitabGraphs)
+        let histogram = try XCTUnwrap(graphs.compactMap(\.histograms).flatMap { $0 }.first)
+        XCTAssertEqual(histogram.panels.map(\.label), ["A", "B"])
+        XCTAssertEqual(histogram.panels[0].bins.map(\.lower), histogram.panels[1].bins.map(\.lower))
+        XCTAssertEqual(histogram.panels.map { $0.bins.map(\.count).reduce(0, +) }, [20, 20])
+        let groups = try XCTUnwrap(graphs.compactMap(\.individualValuePlots).first?.first?.panels.first?.groups)
+        XCTAssertEqual(groups.map { $0.values.count }, [20, 20])
+        XCTAssertEqual(groups.first?.values.first, 81)
+        XCTAssertEqual(graphs.compactMap(\.boxplots).first?.first?.panels.first?.groups.map(\.label), ["A", "B"])
+
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        project.sessionHistory = result.history
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.twoVarianceSummary, summary)
+        let exchange = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: exchange) }
+        try MinitabProjectWriting.encode(project).write(to: exchange)
+        let reopened = try WorkbookReading.openProject(exchange)
+        let restored = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(restored.twoVarianceSummary, summary)
+        XCTAssertEqual(restored.minitabGraphs?.compactMap(\.histograms).flatMap { $0 }.flatMap(\.panels).map(\.bins),
+                       histogram.panels.map(\.bins))
+        XCTAssertEqual(restored.minitabGraphs?.compactMap(\.individualValuePlots).first?.first?.panels.first?.groups, groups)
+        func boxGeometry(_ graphs: [MinitabProjectGraph]) -> [[Double]] {
+            graphs.flatMap { $0.boxplots ?? [] }.flatMap(\.panels).flatMap(\.groups).compactMap(\.summary).map { box in
+                [box.low, box.lowerQuartile, box.median, box.upperQuartile, box.high] + box.outliers.sorted()
+            }
+        }
+        XCTAssertEqual(boxGeometry(try XCTUnwrap(restored.minitabGraphs)), boxGeometry(graphs))
+        XCTAssertEqual(reopened.workbook.minitabHistory, result.history.map(\.text))
+        XCTAssertNoThrow(try MinitabProjectWriting.encode(reopened))
+    }
+
     func testPublishedHospitalWithBonettAndLeveneAndProjectRoundTrip() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_TWO_VARIANCES_SAMPLES"] else {
             throw XCTSkip("MINITAB_TWO_VARIANCES_SAMPLES is not set")
@@ -54,6 +111,12 @@ final class TwoVariancesTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(tables[2].rows[0][4].number), 0.3553487829397519, accuracy: 1e-12)
         let bad = try SessionCommands.execute("TWOVARIANCES 8 5 12 1;\nVTEST 4;\nSTEST 2.", workbook: workbook, sheetID: sheet.id)
         XCTAssertNotNil(bad.issue)
+        let summary = try SessionCommands.execute("TWOVARIANCES 8 5 12 1;\nNODEFAULT;\nGINTERVAL.",
+                                                  workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(summary.issue)
+        XCTAssertEqual(summary.reports.first?.twoVarianceSummary?.ratios.first?.estimate, 5)
+        let invalidGraph = try SessionCommands.execute("TWOVARIANCES 8 5 12 1;\nGHISTOGRAM.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalidGraph.issue)
     }
 
     func testUnequalSamplesUseInvertedBonettTest() throws {

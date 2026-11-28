@@ -712,6 +712,10 @@ private struct ResultView: View {
                 if let batch = run.generalizedPrediction {
                     GeneralizedBatchResultView(report: batch, store: outdated ? nil : storePrediction)
                 }
+                let varianceSummary = run.twoVarianceSummary
+                if let varianceSummary {
+                    TwoVarianceSummaryView(summary: varianceSummary)
+                }
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first
                     let visibleGraphs = graphs.indices.filter { index in
@@ -752,6 +756,7 @@ private struct ResultView: View {
                     let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
                     let visible = tables.indices.filter { index in
                         if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
+                        if varianceSummary != nil && TwoVarianceSummary.isPlotTable(tables[index]) { return false }
                         let title = tables[index].title ?? ""
                         if run.processRunChart != nil && title == ProcessRunChart.pointsTitle { return false }
                         if run.mixedTablesOnly == false {
