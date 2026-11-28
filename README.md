@@ -6,6 +6,8 @@
 
 Команды `ONET`, `PAIR`, `TWOT` и `TWOSAMPLE` выполняют одновыборочный, парный и двухвыборочный t-тесты. Результат остаётся в истории проекта, а `SPVALUE` и `SCONF` записывают p-value и границы интервала на лист. Гистограмма, график отдельных значений и диаграмма размаха доступны в параметрах анализа и через графические подкоманды. [Синтаксис и перенос графиков](docs/craft-sigmatab-macos.md#команды-сессии)
 
+«Сравнение пуассоновских интенсивностей» и команда `TWORATE` сравнивают две интенсивности при общей или разной длительности наблюдений. Поддерживаются сложенные данные, частоты, сводный ввод, точный условный критерий и Z-тест. [Сравнение пуассоновских интенсивностей](docs/craft-sigmatab-macos.md#сравнение-пуассоновских-интенсивностей)
+
 «Интенсивность событий по Пуассону» и команда `ONERATE` оценивают частоту событий, рассчитывают интервалы и выполняют точный тест или нормальное приближение. Поддерживаются столбцы подсчётов и частот, сводные числа и длительности наблюдений. [Интенсивность событий по Пуассону](docs/craft-sigmatab-macos.md#интенсивность-событий-по-пуассону)
 
 «Оценка и проверка одной дисперсии» и команда `ONEV` рассчитывают доверительные интервалы и тесты Бонетта и χ² по числовым столбцам. По сводным данным доступен χ². [Оценка и проверка одной дисперсии](docs/craft-sigmatab-macos.md#оценка-и-проверка-одной-дисперсии)
@@ -183,6 +185,7 @@ MINITAB_WEIGHTED_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis
 MINITAB_RUN_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/run-chart" \
 MINITAB_ONE_VARIANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-variance" \
 MINITAB_ONE_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate" \
+MINITAB_TWO_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-poisson-rates" \
   swift test --package-path macOS
 ```
 

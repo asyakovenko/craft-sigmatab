@@ -60,6 +60,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case twoProportions = "Сравнение двух долей"
     case oneVariance = "Оценка и проверка одной дисперсии"
     case onePoissonRate = "Интенсивность событий по Пуассону"
+    case twoPoissonRates = "Сравнение пуассоновских интенсивностей"
     case mannWhitney = "Критерий Манна–Уитни"
     case kruskalWallis = "Критерий Краскела–Уоллиса"
     case friedman = "Критерий Фридмана"
@@ -328,7 +329,7 @@ struct AnalysisInspector: View {
         var correction = false
     }
 
-    private struct ProportionInputs {
+    private struct TwoSampleInputs {
         enum Layout: String, CaseIterable {
             case separate = "Два столбца"
             case stacked = "Один столбец и группы"
@@ -347,6 +348,15 @@ struct AnalysisInspector: View {
         var pooled = false
     }
 
+    private struct TwoPoissonRateInputs {
+        var samples = TwoSampleInputs()
+        var firstLength = "1"
+        var secondLength = ""
+        var useFrequencies = false
+        var firstFrequency: String?
+        var secondFrequency: String?
+    }
+
     let sheet: Worksheet
     let onRun: (AnalysisRun) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
@@ -360,9 +370,10 @@ struct AnalysisInspector: View {
     @State private var firstID: String?
     @State private var secondID: String?
     @State private var oneProportion = OneProportionInputs()
-    @State private var proportions = ProportionInputs()
+    @State private var proportions = TwoSampleInputs()
     @State private var oneVariance = VarianceInputs()
     @State private var onePoissonRate = PoissonRateInputs()
+    @State private var twoPoissonRates = TwoPoissonRateInputs()
     @State private var histogramMultiple = false
     @State private var histogramColumns = Set<String>()
     @State private var histogramGroups: [String?] = [nil, nil, nil]
@@ -885,7 +896,9 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
-        if method == .onePoissonRate {
+        if method == .twoPoissonRates {
+            twoPoissonRateFields
+        } else if method == .onePoissonRate {
             onePoissonRateFields
         } else if method == .oneVariance {
             oneVarianceFields
@@ -2346,7 +2359,8 @@ struct AnalysisInspector: View {
     private var allowsNoInputColumn: Bool {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
-            || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .onePoissonRate
+            || method == .oneProportion || method == .twoProportions || method == .oneVariance
+            || method == .onePoissonRate || method == .twoPoissonRates
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
     }
 
@@ -2456,30 +2470,59 @@ struct AnalysisInspector: View {
     }
 
     private var proportionFields: some View {
+        twoSampleFields($proportions)
+    }
+
+    private var twoPoissonRateFields: some View {
         Group {
-            Picker("Входные данные", selection: $proportions.layout) {
-                ForEach(ProportionInputs.Layout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            twoSampleFields($twoPoissonRates.samples, counts: true)
+            if twoPoissonRates.samples.layout != .summary {
+                Toggle("Использовать столбцы частот", isOn: $twoPoissonRates.useFrequencies)
+                if twoPoissonRates.useFrequencies {
+                    let stacked = twoPoissonRates.samples.layout == .stacked
+                    columnPicker(stacked ? "Частоты" : "Частоты первой выборки",
+                                 selection: $twoPoissonRates.firstFrequency, columns: numeric, emptyLabel: "Выберите столбец")
+                    if !stacked {
+                        columnPicker("Частоты второй выборки", selection: $twoPoissonRates.secondFrequency,
+                                     columns: numeric, emptyLabel: "Выберите столбец")
+                    }
+                }
             }
-            if proportions.layout == .summary {
-                field("Испытаний в первой выборке", text: $proportions.firstTrials, hint: "80")
-                field("Событий в первой выборке", text: $proportions.firstEvents, hint: "72")
-                field("Испытаний во второй выборке", text: $proportions.secondTrials, hint: "100")
-                field("Событий во второй выборке", text: $proportions.secondEvents, hint: "79")
+            field("Длительность в первой выборке", text: $twoPoissonRates.firstLength, hint: "1")
+            field("Длительность во второй выборке", text: $twoPoissonRates.secondLength, hint: "Как в первой")
+        }
+    }
+
+    private func twoSampleFields(_ inputs: Binding<TwoSampleInputs>, counts: Bool = false) -> some View {
+        let data = inputs.wrappedValue
+        let units = counts ? "Наблюдений" : "Испытаний"
+        return Group {
+            Picker("Входные данные", selection: inputs.layout) {
+                ForEach(TwoSampleInputs.Layout.allCases, id: \.self) {
+                    Text(counts && $0 == .summary ? "Число наблюдений и событий" : $0.rawValue).tag($0)
+                }
+            }
+            if data.layout == .summary {
+                field("\(units) в первой выборке", text: inputs.firstTrials, hint: counts ? "40" : "80")
+                field("Событий в первой выборке", text: inputs.firstEvents, hint: counts ? "9983" : "72")
+                field("\(units) во второй выборке", text: inputs.secondTrials, hint: counts ? "40" : "100")
+                field("Событий во второй выборке", text: inputs.secondEvents, hint: counts ? "10291" : "79")
             } else {
-                let separate = proportions.layout == .separate
+                let separate = data.layout == .separate
                 let columns = separate ? sheet.columns.filter { $0.kind != .dateSerial } : sheet.columns
-                columnPicker(separate ? "Первая выборка" : "Значения", selection: $proportions.first, columns: columns)
-                columnPicker(separate ? "Вторая выборка" : "Группы", selection: $proportions.second,
-                             columns: columns.filter { $0.id != proportions.first })
+                columnPicker(separate ? "Первая выборка" : "Значения",
+                             selection: inputs.first, columns: counts ? numeric : columns)
+                columnPicker(separate ? "Вторая выборка" : "Группы", selection: inputs.second,
+                             columns: (counts && separate ? numeric : columns).filter { $0.id != data.first })
             }
-            field("Разность при H₀", text: $proportions.difference, hint: "0")
-            field("Уровень доверия, %", text: $proportions.confidence, hint: "95")
-            Picker("Альтернатива", selection: $proportions.alternative) {
+            field("Разность при H₀", text: inputs.difference, hint: "0")
+            field("Уровень доверия, %", text: inputs.confidence, hint: "95")
+            Picker("Альтернатива", selection: inputs.alternative) {
                 Text("Двусторонняя (≠)").tag(Alternative.twoSided)
                 Text("Меньше (<)").tag(Alternative.less)
                 Text("Больше (>)").tag(Alternative.greater)
             }
-            Toggle("Общая оценка доли для Z", isOn: $proportions.pooled)
+            Toggle(counts ? "Общая оценка интенсивности для Z" : "Общая оценка доли для Z", isOn: inputs.pooled)
         }
     }
 
@@ -3167,6 +3210,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .twoPoissonRates { runTwoPoissonRates(); return }
         if method == .onePoissonRate { runOnePoissonRate(); return }
         if method == .oneVariance { runOneVariance(); return }
         if method == .oneProportion { runOneProportion(); return }
@@ -3750,28 +3794,58 @@ struct AnalysisInspector: View {
 
     private func runTwoProportions() {
         do {
-            let arguments: String
-            if proportions.layout == .summary {
-                let n1 = try integer(proportions.firstTrials, name: "Испытаний в первой выборке")
-                let e1 = try integer(proportions.firstEvents, name: "Событий в первой выборке")
-                let n2 = try integer(proportions.secondTrials, name: "Испытаний во второй выборке")
-                let e2 = try integer(proportions.secondEvents, name: "Событий во второй выборке")
-                arguments = "\(n1) \(e1) \(n2) \(e2)"
-            } else {
-                guard let first = sheet.columns.first(where: { $0.id == proportions.first }),
-                      let second = sheet.columns.first(where: { $0.id == proportions.second }), first.id != second.id else {
-                    throw SigmaError.invalid("Выберите два разных столбца.")
+            runAnalysisCommand(try twoSampleCommand("PTWO", inputs: proportions))
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runTwoPoissonRates() {
+        do {
+            let input = twoPoissonRates
+            var lines = try twoSampleCommand("TWORATE", inputs: input.samples, counts: true)
+            let first = try number(input.firstLength, name: "Длительность в первой выборке")
+            let second = try optionalNumber(input.secondLength, name: "Длительность во второй выборке")
+            lines.append(second.map { "LENGTH \(first) \($0)" } ?? "LENGTH \(first)")
+            if input.useFrequencies && input.samples.layout != .summary {
+                guard let first = input.firstFrequency, numeric.contains(where: { $0.id == first }) else {
+                    throw SigmaError.invalid("Выберите столбец частот для первой выборки.")
                 }
-                arguments = "\(first.id) \(second.id)"
+                var frequencies = "FREQ \(first)"
+                if input.samples.layout == .separate {
+                    guard let second = input.secondFrequency, numeric.contains(where: { $0.id == second }) else {
+                        throw SigmaError.invalid("Выберите столбец частот для второй выборки.")
+                    }
+                    frequencies += " \(second)"
+                }
+                lines.append(frequencies)
             }
-            let confidence = try number(proportions.confidence, name: "Уровень доверия")
-            let difference = try number(proportions.difference, name: "Разность при H₀")
-            let direction = proportions.alternative == .twoSided ? 0 : (proportions.alternative == .less ? -1 : 1)
-            var lines = ["PTWO \(arguments)", "CONFIDENCE \(confidence)", "TEST \(difference)", "ALTERNATIVE \(direction)"]
-            if proportions.layout == .stacked { lines.append("STACKED") }
-            if proportions.pooled { lines.append("POOLED") }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func twoSampleCommand(_ command: String, inputs: TwoSampleInputs, counts: Bool = false) throws -> [String] {
+        let arguments: String
+        if inputs.layout == .summary {
+            let units = counts ? "Наблюдений" : "Испытаний"
+            let n1 = try integer(inputs.firstTrials, name: "\(units) в первой выборке")
+            let e1 = try integer(inputs.firstEvents, name: "Событий в первой выборке")
+            let n2 = try integer(inputs.secondTrials, name: "\(units) во второй выборке")
+            let e2 = try integer(inputs.secondEvents, name: "Событий во второй выборке")
+            arguments = "\(n1) \(e1) \(n2) \(e2)"
+        } else {
+            guard let first = inputs.first, let second = inputs.second, first != second,
+                  sheet.columns.contains(where: { $0.id == first }),
+                  sheet.columns.contains(where: { $0.id == second }) else {
+                throw SigmaError.invalid("Выберите два разных столбца.")
+            }
+            arguments = "\(first) \(second)"
+        }
+        let confidence = try number(inputs.confidence, name: "Уровень доверия")
+        let difference = try number(inputs.difference, name: "Разность при H₀")
+        let direction = inputs.alternative == .twoSided ? 0 : (inputs.alternative == .less ? -1 : 1)
+        var lines = ["\(command) \(arguments)", "CONFIDENCE \(confidence)", "TEST \(difference)", "ALTERNATIVE \(direction)"]
+        if inputs.layout == .stacked { lines.append("STACKED") }
+        if inputs.pooled { lines.append("POOLED") }
+        return lines
     }
 
     private func runAnalysisCommand(_ lines: [String]) {
@@ -4659,7 +4733,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

@@ -27,7 +27,8 @@ enum OnePoissonRate {
             self.events = events
         }
 
-        init(_ column: Column, frequency: Column?, cancellation: () throws -> Void) throws {
+        init(_ column: Column, frequency: Column?, group: (column: Column, level: Cell)? = nil,
+             cancellation: () throws -> Void) throws {
             guard column.kind == .numeric, frequency.map({ $0.kind == .numeric }) ?? true else {
                 throw SigmaError.invalid("Столбцы подсчётов и частот должны быть числовыми.")
             }
@@ -35,6 +36,7 @@ enum OnePoissonRate {
             var total = 0
             for (index, value) in column.values.enumerated() {
                 if index.isMultiple(of: 1024) { try cancellation() }
+                if let group, index >= group.column.values.count || group.column.values[index] != group.level { continue }
                 guard let value = value.number else { continue }
                 let weight: Double
                 if let frequency {
@@ -54,7 +56,7 @@ enum OnePoissonRate {
                 count += repetitions
                 total += weighted
             }
-            try self.init(label: column.name, count: count, events: total)
+            try self.init(label: group?.level.text ?? column.name, count: count, events: total)
         }
     }
 

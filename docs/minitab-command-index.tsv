@@ -530,7 +530,7 @@ TSQUARED	command	607	26	session_command_subset
 TSWINT	command	966	26	session_command_subset
 TTWO	subcommand	1006	26	unverified
 TWARRANTY	command	825	26	session_command_subset
-TWORATE	command	157	26	unverified
+TWORATE	command	157	26	session_command_subset
 TWORATE	subcommand	1008	26	unverified
 TWOSAMPLE	command	151	26	session_command_subset
 TWOT	command	150	26	session_command_subset
