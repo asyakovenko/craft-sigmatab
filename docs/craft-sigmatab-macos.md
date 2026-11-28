@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 408 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/check-swift-histogram-export.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/check-python-histogram-export.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 410 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/check-swift-session-hist.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/check-python-session-hist.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -666,11 +666,21 @@ REA и Ghidra 12.2 связывают порядок выдачи с обраб�
 | `WALSH`, `WDIFF`, `WSLOPE` | Входные столбцы, выходной столбец, два необязательных столбца индексов. У `WSLOPE` первый вход Y, второй X. |
 | `ONET`, `PAIR` | Один или несколько числовых столбцов для `ONET`, два парных столбца для `PAIR`. Обе команды принимают также объём, среднее и стандартное отклонение. Для `PAIR` сводные данные относятся к разностям. |
 | `TWOT`, `TWOSAMPLE` | Числовой столбец и столбец из двух групп для `TWOT`, два независимых числовых столбца для `TWOSAMPLE`. У `TWOT` есть сводный ввод для двух выборок. Подкоманда `POOLED` задаёт равные дисперсии. По умолчанию применяется метод Уэлча. |
+| `HISTOGRAM`, `HIST` | Частотные гистограммы по одному или нескольким числовым столбцам. `CUTPOINT` принимает список границ, диапазон с шагом или столбец. `SEPARATE` строит отдельные графики с общими интервалами, а `NOMISS` исключает группы с пропусками. |
 | `STEST`, `WTEST`, `MANN-WHITNEY` | Числовой параметр и столбцы. Подкоманда `ALTERNATIVE` принимает `-1` или `1`. |
 | `SINTERVAL`, `WINTERVAL` | Уровень доверия и один или несколько столбцов. |
 | `RUNS` | Необязательный порог и один или несколько столбцов. |
 | `KRUSKAL-WALLIS` | Столбцы отклика и групп. |
 | `FRIEDMAN`, `MOOD` | Столбцы модели и необязательные выходы для остатков и подогнанных значений в таком порядке. |
+
+В проекте `Sales_CatchUp.MPX` выберите лист `Quotas` и выполните команды ниже. Четыре группы по 24 наблюдения совпали с сохранёнными графиками Minitab во всех 48 частотах. Интервалы заданы по границам исходных фигур. При автоматическом выборе границ действует расчёт Craft SigmaTab. [Границы и частоты из проекта](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/session-hist-sales-reference.json) · [Свидетельство REA](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/mpx-native-plots/session-hist-sales-figures.evidence.json)
+
+```text
+HIST 'Sales';
+  SEPARATE 'Associate';
+  CUTPOINT 5200:14800/800;
+  YFREQUENCY.
+```
 
 Для t-теста `TEST` задаёт проверяемое среднее или разность, `ALTERNATIVE` принимает −1, 0 или 1, `CONFIDENCE` задаёт уровень доверия в процентах. У `TWOT` и `TWOSAMPLE` процент можно указать первым аргументом. `SPVALUE` сохраняет p-value в столбец, а `SCONF` сохраняет две границы. Свободная граница одностороннего интервала сохраняется как пропуск. При запуске `ONET` без `TEST` доступен доверительный интервал, а для хранения p-value требуется значение гипотезы. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/)
 

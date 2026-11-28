@@ -189,7 +189,7 @@ GSCALE	command	1210	16	unverified
 GSUMMARY	command	147	16	unverified
 GZLM	command	200	16	session_command_subset
 HELP	command	57	16	unverified
-HISTOGRAM	command	1031	16	ui_subset_no_session_command
+HISTOGRAM	command	1031	16	session_command_subset
 HLABEL	subcommand	1103	16	unverified
 HLINE	subcommand	1105	16	unverified
 HMAP	command	1015	16	session_command_subset

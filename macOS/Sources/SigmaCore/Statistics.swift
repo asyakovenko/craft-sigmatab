@@ -234,12 +234,34 @@ public enum Statistics {
         let limits = edges.reduce(into: [Double]()) { result, edge in
             if result.last != edge { result.append(edge) }
         }
-        var counts = Array(repeating: 0, count: limits.count - 1)
-        for value in values {
-            let bound = limits.dropFirst().firstIndex(where: { value < $0 }) ?? (limits.count - 1)
-            counts[bound - 1] += 1
+        return histogramBins(values, edges: limits)
+    }
+
+    static func histogram(_ data: [Double?], cutpoints: [Double]) throws -> [HistogramBin] {
+        let values = try observations(data)
+        guard let low = cutpoints.first, let high = cutpoints.last, (2...1_001).contains(cutpoints.count),
+              (high - low).isFinite, zip(cutpoints, cutpoints.dropFirst()).allSatisfy({ $0 < $1 }) else {
+            throw SigmaError.invalid("Укажите от 2 до 1001 конечной границы интервалов в возрастающем порядке.")
         }
-        return counts.indices.map { HistogramBin(lower: limits[$0], upper: limits[$0 + 1], count: counts[$0]) }
+        guard !values.isEmpty, values.allSatisfy({ low <= $0 && $0 <= high }) else {
+            throw SigmaError.invalid("Границы интервалов должны охватывать все числовые наблюдения.")
+        }
+        return histogramBins(values, edges: cutpoints)
+    }
+
+    private static func histogramBins(_ values: [Double], edges: [Double]) -> [HistogramBin] {
+        var counts = Array(repeating: 0, count: edges.count - 1)
+        for value in values {
+            var left = 0
+            var right = counts.count
+            // A value on the final cutpoint belongs to the last bin.
+            while right - left > 1 {
+                let middle = left + (right - left) / 2
+                if value < edges[middle] { right = middle } else { left = middle }
+            }
+            counts[left] += 1
+        }
+        return counts.indices.map { HistogramBin(lower: edges[$0], upper: edges[$0 + 1], count: counts[$0]) }
     }
 
     private static let variationError = SigmaError.invalid("Для расчёта требуется ненулевая выборочная вариация.")

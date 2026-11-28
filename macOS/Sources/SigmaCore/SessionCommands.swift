@@ -80,7 +80,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
-        case heatmap = "HMAP"
+        case histogram = "HISTOGRAM", heatmap = "HMAP"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
         case processRunChart = "RUNCHART"
@@ -292,6 +292,11 @@ public enum SessionCommands {
                     lastColumnID = sheet.columns.last?.id
                 }
                 if let report = lags.report { reports.append(report) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .histogram {
+                reports += try histogramReports(command, sheet: sheet, cancellation: cancellation)
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -994,7 +999,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .oneT, .pairT, .twoT, .separateT,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -7616,6 +7621,117 @@ public enum SessionCommands {
         return [try BarChartAnalysis.report(in: sheet, categories: categories, series: series, response: response,
                                              statistic: calculation ?? (response == nil ? .count : .mean),
                                              stacked: stacked, cancellation: cancellation)]
+    }
+
+    private static func histogramReports(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let columns = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        guard !columns.isEmpty, columns.allSatisfy({ $0.kind == .numeric }) else {
+            throw SigmaError.invalid("Для HISTOGRAM укажите один или несколько числовых столбцов.")
+        }
+        var groups: [Column] = []
+        var cutpoints: [Double]?
+        var cutpointColumn: Column?
+        var omitMissingGroups = false
+        var seen = Set<String>()
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            let words = ["SEPARATE", "CUTPOINT", "IGRAPH", "NODTITLE", "BAR", "YFREQUENCY", "NOMISS"]
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для HISTOGRAM.")
+            guard !line.tokens[0].quoted,
+                  let word = words.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
+                  seen.insert(word).inserted else { throw invalid }
+            switch word {
+            case "SEPARATE":
+                groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard (1...3).contains(groups.count), Set(groups.map(\.id)).count == groups.count else { throw invalid }
+            case "CUTPOINT":
+                guard (1...1_001).contains(args.count) else { throw invalid }
+                if args.count == 1, (args[0].quoted || !args[0].value.contains(":")),
+                   try scalarArgument(args[0], sheet: sheet) == nil {
+                    let source = try column(args[0], in: sheet)
+                    guard source.kind == .numeric else { throw invalid }
+                    cutpointColumn = source
+                    cutpoints = try Statistics.observations(source.sampleNumbers)
+                } else {
+                    cutpoints = try args.flatMap { token in
+                        if let value = try scalarArgument(token, sheet: sheet) { return [value] }
+                        let pattern = token.value.split(separator: "/", omittingEmptySubsequences: false)
+                        guard !token.quoted, (1...2).contains(pattern.count) else { throw invalid }
+                        let bounds = pattern[0].split(separator: ":", omittingEmptySubsequences: false)
+                        let step = pattern.count == 1 ? 1 : Double(pattern[1])
+                        guard bounds.count == 2,
+                              let lower = Double(bounds[0]), let upper = Double(bounds[1]),
+                              let step, step.isFinite, step > 0 else { throw invalid }
+                        let steps = (upper - lower) / step
+                        guard steps.isFinite, steps >= 0, steps <= 1_000 else { throw invalid }
+                        let limit = Int((steps + 4 * steps.ulp).rounded(.down))
+                        return (0...limit).map { i in
+                            i == limit && abs(steps - Double(i)) <= 4 * steps.ulp ? upper : lower + Double(i) * step
+                        }
+                    }
+                }
+            default:
+                guard args.isEmpty else { throw invalid }
+                if word == "NOMISS" { omitMissingGroups = true }
+            }
+        }
+        var reports: [AnalysisRun] = []
+        for source in columns {
+            let sample = source.sampleNumbers
+            var observations: [[Cell]: [Double?]] = [:]
+            for (row, number) in sample.enumerated() {
+                if row.isMultiple(of: 1024) { try cancellation() }
+                guard let number else { continue }
+                let levels = groups.map { row < $0.values.count ? $0.values[row] : .missing }
+                if omitMissingGroups && levels.contains(.missing) { continue }
+                observations[levels, default: []].append(number)
+                guard observations.count + reports.count <= WorkbookReading.maxArchiveEntries / 4 else {
+                    throw Statistics.rangeError
+                }
+            }
+            guard !observations.isEmpty else {
+                throw SigmaError.invalid("Для HISTOGRAM нет полных наблюдений.")
+            }
+            // With SEPARATE every graph uses the same cutpoints for its response column.
+            var edges = cutpoints
+            if edges == nil, !groups.isEmpty {
+                let bins = try Statistics.histogram(observations.values.flatMap { $0 })
+                edges = [bins[0].lower] + bins.map(\.upper)
+            }
+            let order = observations.keys.sorted { first, second in
+                guard let differing = first.indices.first(where: { first[$0] != second[$0] }) else { return false }
+                if first[differing] == .missing { return false }
+                if second[differing] == .missing { return true }
+                let group = groups[differing]
+                let recorded = group.levelOrder ?? []
+                let a = recorded.firstIndex(of: first[differing]) ?? recorded.count
+                let b = recorded.firstIndex(of: second[differing]) ?? recorded.count
+                return a == b ? Cell.levelPrecedes(first[differing], second[differing]) : a < b
+            }
+            var lines = ["HIST \(source.id)"]
+            if let edges = cutpoints {
+                let specification = cutpointColumn?.id ?? edges.map { String($0) }.joined(separator: " ")
+                lines.append("CUTPOINT " + specification)
+            }
+            if !groups.isEmpty { lines.append("SEPARATE " + groups.map(\.id).joined(separator: " ")) }
+            if omitMissingGroups { lines.append("NOMISS") }
+            let commandLines = lines.map { $0 + ";" } + ["YFREQUENCY."]
+            for key in order {
+                try cancellation()
+                guard let sample = observations[key] else { continue }
+                let bins = try edges.map { try Statistics.histogram(sample, cutpoints: $0) } ?? Statistics.histogram(sample)
+                let labels = zip(groups, key).map { "\($0.name) = \($1.text)" }
+                let title = (["Гистограмма", source.name] + labels).joined(separator: " · ")
+                var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+                                         worksheetRevision: sheet.dataRevision, inputs: [source.name],
+                                         parameters: labels, metrics: [], histogram: bins)
+                let boundaryID = cutpointColumn.map { [$0.id] } ?? []
+                report.minitabSourceColumns = [source.id] + groups.map(\.id) + boundaryID
+                report.minitabCommandLines = commandLines
+                reports.append(report)
+            }
+        }
+        return reports
     }
 
     private static func heatmap(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {

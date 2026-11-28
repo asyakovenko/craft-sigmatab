@@ -118,13 +118,18 @@ public enum MinitabProjectWriting {
             if !run.histogram.isEmpty {
                 let input = run.inputs.first ?? "Значение"
                 let sheet = sheets.first { identifiers[$0.id] == source }
-                let matches = sheet?.columns.filter { $0.kind == .numeric && ($0.name == input || $0.id == input) } ?? []
+                let sourceColumn = run.minitabSourceColumns?.first
+                let matches = sheet?.columns.filter { column in
+                    column.kind == .numeric && (sourceColumn.map { column.id == $0 } ?? (column.name == input || column.id == input))
+                } ?? []
+                let grouped = run.minitabCommandLines?.contains { $0.hasPrefix("SEPARATE ") } == true
+                let cutpoints = [run.histogram[0].lower] + run.histogram.map(\.upper)
                 let observations: Column?
-                if !project.isOutdated(run), matches.count == 1, let candidate = matches.first,
-                   (try? Statistics.histogram(candidate.numbers)) == run.histogram {
+                if !grouped, !project.isOutdated(run), matches.count == 1, let candidate = matches.first,
+                   (try? Statistics.histogram(candidate.sampleNumbers, cutpoints: cutpoints)) == run.histogram {
                     observations = candidate
-                    record.minitabSourceColumns = [candidate.id]
-                    record.minitabCommandLines = ["HIST \(candidate.id)."]
+                    if record.minitabSourceColumns == nil { record.minitabSourceColumns = [candidate.id] }
+                    if record.minitabCommandLines == nil { record.minitabCommandLines = ["HIST \(candidate.id)."] }
                 } else {
                     observations = nil
                 }
@@ -194,7 +199,7 @@ public enum MinitabProjectWriting {
             let verb = isTTest ? rawVerb.uppercased() : rawVerb
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let hasVariables = storesTTest || tTests.contains(verb)
-                || ["HIST", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
+                || ["HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK"].contains(verb)
             let matches = hasVariables ? original.matches(of: #/\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in

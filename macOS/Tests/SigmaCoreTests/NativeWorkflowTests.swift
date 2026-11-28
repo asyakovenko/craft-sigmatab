@@ -3,6 +3,67 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testSessionHistogramReproducesSavedSalesGroupsAndExportsThem() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_MPX_GRAPH_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MPX_GRAPH_SAMPLES is not set")
+        }
+        let original = try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX"))
+        let sheet = try XCTUnwrap(original.workbook.sheets.first { $0.name == "Quotas" })
+        let result = try SessionCommands.execute("""
+            HIST 'Sales';
+              IGRAPH;
+              NODTITLE;
+              BAR;
+              SEPARATE 'Associate';
+              CUTPOINT 5200:14800/800;
+              YFREQUENCY.
+            """, workbook: original.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, original.workbook)
+        XCTAssertEqual(result.history.count, 1)
+        let matching = original.runs.filter {
+            $0.minitabGraphCommand?.members.keys.contains { $0.hasPrefix("commands/30/") } == true
+        }
+        let graphs = matching.flatMap { $0.minitabGraphs ?? [] }
+        let sales = graphs.flatMap { $0.histograms ?? [] }.filter { $0.xAxis == "Sales" }
+        let saved = sales.compactMap { $0.panels.first?.bins }
+        XCTAssertEqual(saved.count, 4)
+        XCTAssertEqual(result.reports.map(\.histogram), saved)
+        XCTAssertEqual(result.reports.flatMap(\.histogram).reduce(0) { $0 + $1.count }, 96)
+
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        project.sessionHistory = result.history
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.runs.map(\.worksheetID), Array(repeating: sheet.id, count: 4))
+        let restored = reopened.runs.flatMap { $0.minitabGraphs ?? [] }
+        let restoredBins = restored.flatMap { $0.histograms ?? [] }.compactMap { $0.panels.first?.bins }
+        XCTAssertEqual(restoredBins, saved)
+    }
+
+    func testSessionHistogramCountsBoundaryValuesAndMissingGroups() throws {
+        let sheet = Worksheet(id: 1, name: "Test", rowCount: 3, columns: [
+            Column(id: "C1", name: "Samples", kind: .numeric, values: [.number(0), .number(1), .number(2)]),
+            Column(id: "C2", name: "Group", kind: .text, values: [.text("A"), .text("A"), .missing]),
+            Column(id: "C3", name: "Boundaries: test", kind: .numeric, values: [.number(0), .number(1), .number(2)])
+        ])
+        let result = try SessionCommands.execute("""
+            HISTOGRAM C1;
+              CUTPOINT 'Boundaries: test'.
+            HIST C1;
+              CUTPOINT 0 1 2;
+              SEPARATE C2.
+            HIST C1;
+              CUTPOINT 0 1 2;
+              SEPARATE C2;
+              NOMISS.
+            """, workbook: Workbook(name: "Histogram", sheets: [sheet]), sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.map { $0.histogram.map(\.count) }, [[1, 2], [1, 1], [0, 1], [1, 1]])
+    }
+
     func testExportsStandaloneHistogramAsLinkedMinitabFigure() throws {
         let workbook = try read("FamilyEnergyCost.MWX")
         let sheet = try XCTUnwrap(workbook.sheets.first)
