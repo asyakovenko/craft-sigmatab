@@ -357,7 +357,7 @@ OAPREDICT	command	420	21	unverified
 ODBC	command	40	21	unverified
 OLAB	subcommand	1131	21	unverified
 OLOGISTIC	command	214	21	unverified
-ONERATE	command	156	21	unverified
+ONERATE	command	156	21	session_command_subset
 ONERATE	subcommand	991	21	unverified
 ONET	command	149	21	session_command_subset
 ONEV	command	158	21	session_command_subset

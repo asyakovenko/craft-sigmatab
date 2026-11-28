@@ -59,6 +59,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case oneProportion = "Оценка и проверка одной доли"
     case twoProportions = "Сравнение двух долей"
     case oneVariance = "Оценка и проверка одной дисперсии"
+    case onePoissonRate = "Интенсивность событий по Пуассону"
     case mannWhitney = "Критерий Манна–Уитни"
     case kruskalWallis = "Критерий Краскела–Уоллиса"
     case friedman = "Критерий Фридмана"
@@ -289,6 +290,20 @@ enum PairwiseDestination: String, CaseIterable {
 }
 
 struct AnalysisInspector: View {
+    private struct PoissonRateInputs {
+        var summarized = false
+        var columns = Set<String>()
+        var useFrequencies = false
+        var frequencies: [String: String] = [:]
+        var count = ""
+        var events = ""
+        var length = "1"
+        var hypothesis = ""
+        var confidence = "95"
+        var alternative = Alternative.twoSided
+        var normalApproximation = false
+    }
+
     private struct VarianceInputs {
         var summarized = false
         var columns = Set<String>()
@@ -347,6 +362,7 @@ struct AnalysisInspector: View {
     @State private var oneProportion = OneProportionInputs()
     @State private var proportions = ProportionInputs()
     @State private var oneVariance = VarianceInputs()
+    @State private var onePoissonRate = PoissonRateInputs()
     @State private var histogramMultiple = false
     @State private var histogramColumns = Set<String>()
     @State private var histogramGroups: [String?] = [nil, nil, nil]
@@ -869,7 +885,9 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
-        if method == .oneVariance {
+        if method == .onePoissonRate {
+            onePoissonRateFields
+        } else if method == .oneVariance {
             oneVarianceFields
         } else if method == .oneProportion {
             oneProportionFields
@@ -2328,8 +2346,44 @@ struct AnalysisInspector: View {
     private var allowsNoInputColumn: Bool {
         method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
-            || method == .oneProportion || method == .twoProportions || method == .oneVariance
+            || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .onePoissonRate
             || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private var onePoissonRateFields: some View {
+        Group {
+            Picker("Входные данные", selection: $onePoissonRate.summarized) {
+                Text("Столбцы подсчётов").tag(false)
+                Text("Объём и число событий").tag(true)
+            }
+            if onePoissonRate.summarized {
+                field("Объём выборки", text: $onePoissonRate.count, hint: "30")
+                field("Всего событий", text: $onePoissonRate.events, hint: "598")
+            } else {
+                selectVariables("Выборки", in: $onePoissonRate.columns)
+                Toggle("Использовать столбцы частот", isOn: $onePoissonRate.useFrequencies)
+                if onePoissonRate.useFrequencies {
+                    ForEach(numeric.filter { onePoissonRate.columns.contains($0.id) }) { sample in
+                        columnPicker("Частоты для \(sample.name)", selection: Binding(
+                            get: { onePoissonRate.frequencies[sample.id] },
+                            set: { onePoissonRate.frequencies[sample.id] = $0 }
+                        ), columns: numeric, emptyLabel: "Выберите столбец")
+                    }
+                }
+            }
+            field("Длительность наблюдения", text: $onePoissonRate.length, hint: "1 или по одному числу через пробел")
+            field("Интенсивность при H₀", text: $onePoissonRate.hypothesis, hint: "Необязательно")
+            field("Уровень доверия, %", text: $onePoissonRate.confidence, hint: "95")
+            Picker("Альтернатива", selection: $onePoissonRate.alternative) {
+                Text("Двусторонняя (≠)").tag(Alternative.twoSided)
+                Text("Меньше (<)").tag(Alternative.less)
+                Text("Больше (>)").tag(Alternative.greater)
+            }
+            Picker("Метод расчёта", selection: $onePoissonRate.normalApproximation) {
+                Text("Точный").tag(false)
+                Text("Нормальное приближение").tag(true)
+            }
+        }
     }
 
     private var oneVarianceFields: some View {
@@ -3113,6 +3167,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if method == .onePoissonRate { runOnePoissonRate(); return }
         if method == .oneVariance { runOneVariance(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
@@ -3592,6 +3647,45 @@ struct AnalysisInspector: View {
         do {
             onRun(try makeResult())
             error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runOnePoissonRate() {
+        do {
+            let arguments: String
+            var frequencies: [String] = []
+            if onePoissonRate.summarized {
+                let count = try integer(onePoissonRate.count, name: "Объём выборки")
+                let events = try integer(onePoissonRate.events, name: "Всего событий")
+                arguments = "\(count) \(events)"
+            } else {
+                let columns = numeric.filter { onePoissonRate.columns.contains($0.id) }
+                guard !columns.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один числовой столбец.") }
+                arguments = columns.map(\.id).joined(separator: " ")
+                if onePoissonRate.useFrequencies {
+                    frequencies = try columns.map { sample in
+                        guard let id = onePoissonRate.frequencies[sample.id], numeric.contains(where: { $0.id == id }) else {
+                            throw SigmaError.invalid("Выберите столбец частот для «\(sample.name)».")
+                        }
+                        return id
+                    }
+                }
+            }
+            let confidence = try number(onePoissonRate.confidence, name: "Уровень доверия")
+            let direction = onePoissonRate.alternative == .twoSided ? 0 : (onePoissonRate.alternative == .less ? -1 : 1)
+            let lengths = try onePoissonRate.length.split(whereSeparator: \.isWhitespace).map {
+                String(try number(String($0), name: "Длительность наблюдения"))
+            }
+            var lines = ["ONERATE \(arguments)", "CONFIDENCE \(confidence)", "ALTERNATIVE \(direction)"]
+            if !lengths.isEmpty { lines.append("LENGTH " + lengths.joined(separator: " ")) }
+            if !frequencies.isEmpty { lines.append("FREQ " + frequencies.joined(separator: " ")) }
+            if onePoissonRate.normalApproximation { lines.append("USEZ") }
+            if let hypothesis = try optionalNumber(onePoissonRate.hypothesis, name: "Интенсивность при H₀") {
+                lines.append("TEST \(hypothesis)")
+            }
+            runAnalysisCommand(lines)
         } catch {
             self.error = error.localizedDescription
         }
@@ -4565,7 +4659,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneProportion, .twoProportions, .oneVariance, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

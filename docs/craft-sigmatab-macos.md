@@ -27,7 +27,7 @@
 
 ## Проверка сборки
 
-Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 422 теста Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-variance/python-tests.log)
+Локальная сборка для Apple Silicon содержит исполняемый файл Mach-O arm64. Последний полный прогон включает 425 тестов Swift и 14 тестов на Python. Проверки охватывают импорт MTW и MPJ, экспорт MWX и MPX, расчёты по опубликованным примерам, устойчивость на NumAcc4, ZIP-пути и сохранение проекта. [Журнал Swift](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate/swift-tests.log) · [Журнал Python](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate/python-tests.log)
 
 В GUI отдельно открыт официальный `FamilyEnergyCost.MWX` и запущен двусторонний t-тест для `Energy Cost` с H₀ = 200 и уровнем доверия 95%. Результат с `t = 4,234075936` и `p = 2,9119708 × 10⁻⁴` записан в `.sigmatab` штатным окном сохранения. В новом процессе приложение снова открыло проект, показало сохранённый результат, гипотезу и обе границы доверительного интервала. [Снимок после повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-reopened.png>) · [Сохранённый проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/FamilyEnergyCost.sigmatab>) · [Свидетельство REA по финальной сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/craft-sigmatab-release-rea.evidence.json>)
 
@@ -716,6 +716,20 @@ ONET C3;
 Нативный сценарий SessionChecks выполнил восемь команд, создал семь столбцов и пять отчётов, затем остановился на строке 10. Столбец C15 из следующей строки отсутствует. После повторного открытия сохранились восемь записей истории, 136 средних Уолша с 272 индексами, попарные разности и наклоны. Численная сверка p и обоих типов интервалов совпала с ранее полученными эталонами. Пройдены 71 тест Swift и 13 тестов Python. [Пакет команд](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/example.mtb>) · [Контрольный проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/SessionChecks.sigmatab>) · [Сверка проекта](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/saved-session-check.log>) · [Проверка сборки REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/native-release.evidence.json>)
 
 После повторного открытия выбор `WINTERVAL 95 C1` в истории перенёс команду в редактор. Повторный запуск построил интервал от 9,2 до 12,6 с достигнутым доверием 94,75%. [Повтор из истории](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/session-commands/session-history-reused.png>)
+
+### Интенсивность событий по Пуассону
+
+Форма «Интенсивность событий по Пуассону» в панели «Анализ» и команда `ONERATE` принимают числовые столбцы, таблицы частот (`FREQ`) и сводные числа наблюдений и событий. `LENGTH` задаёт длительность одного наблюдения для всех выборок или отдельно для каждой. При длительности, отличной от единицы, результат содержит интенсивность на единицу наблюдения и среднее число событий за весь интервал. `TEST` задаёт интенсивность при H₀. Без `TEST` выводятся оценки и доверительные границы. `ALTERNATIVE -1` даёт верхнюю границу, `ALTERNATIVE 1` — нижнюю. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/session-command-help/) · [Ввод данных в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-poisson-rate/perform-the-analysis/enter-your-data/)
+
+Точный двусторонний критерий сравнивает целочисленные исходы по отношению правдоподобия и суммирует вероятности обоих хвостов. Точные границы рассчитываются через квантили χ². `USEZ` включает нормальное приближение. В разделе нормального приближения справка Minitab называет односторонние границы точными, хотя приводит формулы с нормальными квантилями. Craft SigmaTab рассчитывает их по формулам нормального приближения. [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-poisson-rate/methods-and-formulas/methods-and-formulas/)
+
+```text
+ONERATE 'Number of complaints';
+  TEST 10;
+  ALTERNATIVE 1.
+```
+
+На исходном `CustomerComplaints.MWX` за 30 дней зарегистрировано 598 жалоб. Интенсивность составила 19,9333 жалобы в день, нижняя 95%-я граница — 18,6118, p = 6,08824 × 10⁻⁵². Сверка со SciPy охватила девять выборок. После повторного открытия в Craft SigmaTab оба проекта сохранили восемь отчётов и историю команд. Исходный MWX сохранился побайтно. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-poisson-rate/before-you-start/example/) · [Данные MWX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate/CustomerComplaints.MWX) · [Расчёт SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate/reference.json) · [Журнал проверки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate/archive-check.log) · [Экспорт MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate/CustomerComplaints-ONERATE.mpx)
 
 ### Оценка и проверка одной дисперсии
 

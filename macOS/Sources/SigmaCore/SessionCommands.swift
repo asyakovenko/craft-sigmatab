@@ -65,7 +65,7 @@ public enum SessionCommands {
 
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE"
-        case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV"
+        case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -944,6 +944,9 @@ public enum SessionCommands {
         if [.oneT, .pairT, .twoT, .separateT].contains(verb) {
             return try tTest(command, verb: verb, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .onePoissonRate {
+            return ([try onePoissonRate(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
@@ -1008,7 +1011,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneProportion, .twoProportions, .oneVariance,
+        case .oneT, .pairT, .twoT, .separateT, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1155,6 +1158,72 @@ public enum SessionCommands {
                          ["H₀ все эффекты воздействий равны нулю", "H₁ хотя бы один эффект отличается от нуля"],
                          revision: revision, friedman: result)], ids.last)
         }
+    }
+
+    private static func onePoissonRate(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                       cancellation: () throws -> Void) throws -> AnalysisRun {
+        var options = OnePoissonRate.Options()
+        var lengths = [1.0]
+        var frequencies: [Column] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let key = String(clause.verb.prefix(4))
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для ONERATE.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            func scalar(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                return value
+            }
+            switch clause.verb {
+            case "FREQ", "FREQUENCY":
+                guard !args.isEmpty else { throw error }
+                frequencies = try expandColumns(args).map { try column($0, in: sheet) }
+            case "LENG", "LENGTH":
+                guard !args.isEmpty else { throw error }
+                lengths = try args.map(scalar)
+            case "CONF", "CONFIDENCE", "ALTE", "ALTERNATIVE", "TEST":
+                guard args.count == 1 else { throw error }
+                let value = try scalar(args[0])
+                switch key {
+                case "CONF": options.confidence = value / 100
+                case "TEST": options.hypothesis = value
+                default:
+                    guard [-1, 0, 1].contains(value) else { throw error }
+                    options.alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
+                }
+            case "USEZ":
+                guard args.isEmpty else { throw error }
+                options.normalApproximation = true
+            default: throw error
+            }
+        }
+        guard let first = arguments.first else {
+            throw SigmaError.invalid("Для ONERATE укажите столбцы подсчётов или объём выборки и число событий.")
+        }
+        let samples: [OnePoissonRate.Sample]
+        let ids: [String]
+        if try scalarArgument(first, sheet: sheet) != nil {
+            guard arguments.count >= 2, frequencies.isEmpty else {
+                throw SigmaError.invalid("После объёма выборки укажите число событий для каждой выборки.")
+            }
+            let count = try seriesInteger(first, sheet: sheet)
+            samples = try arguments.dropFirst().enumerated().map { index, token in
+                try OnePoissonRate.Sample(label: "Выборка \(index + 1)", count: count, events: seriesInteger(token, sheet: sheet))
+            }
+            ids = []
+        } else {
+            let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
+            guard frequencies.isEmpty || frequencies.count == columns.count else {
+                throw SigmaError.invalid("Укажите по одному столбцу частот для каждого столбца подсчётов.")
+            }
+            samples = try columns.enumerated().map { index, column in
+                try OnePoissonRate.Sample(column, frequency: frequencies.isEmpty ? nil : frequencies[index], cancellation: cancellation)
+            }
+            ids = columns.map(\.id) + frequencies.map(\.id)
+        }
+        return try OnePoissonRate.report(samples, lengths: lengths, options: options, sheet: sheet, columns: ids,
+                                         command: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
     private static func oneVariance(_ command: Command, arguments: [Token], sheet: Worksheet,
