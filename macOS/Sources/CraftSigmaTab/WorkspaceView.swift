@@ -720,6 +720,12 @@ private struct ResultView: View {
                     let sample = run.tTestPlots?.samples.first
                     let visibleGraphs = graphs.indices.filter { index in
                         let graph = graphs[index]
+                        if varianceSummary != nil,
+                           graph.boxplots == nil, graph.histograms == nil, graph.heatmap == nil, graph.bars == nil,
+                           let plots = graph.individualValuePlots, !plots.isEmpty,
+                           plots.allSatisfy({ $0.showsIndividualSymbols == false }) {
+                            return false
+                        }
                         if let plots = run.tTestPlots, plots.kinds.contains(.boxplot),
                            graph.title == TTestPlots.Kind.boxplot.title, graph.boxplots?.count == 1,
                            graph.boxplots?.first?.panels.first?.groups.map(\.label) == plots.samples.map(\.label) {

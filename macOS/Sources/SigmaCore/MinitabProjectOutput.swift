@@ -61,9 +61,11 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let panels: [Panel]
         public var showsMeanSymbols: Bool? = nil
         public var connectsMeans: Bool? = nil
+        public var showsIndividualSymbols: Bool? = nil
+        public var reference: Double? = nil
 
         var isValid: Bool {
-            guard (1...32).contains(panels.count) else { return false }
+            guard (1...32).contains(panels.count), reference?.isFinite != false else { return false }
             var total = 0
             for panel in panels {
                 guard (1...2_048).contains(panel.groups.count) else { return false }
@@ -225,7 +227,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 4
+    static let currentPreviewVersion = 5
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -562,11 +564,12 @@ struct MinitabProjectOutput: Decodable {
                 plot.histograms?.append(histogram)
             } else if let category = try? decoder.decode(MinitabCategoryPlotDocument.self, from: figure) {
                 let path = String(file.dropLast(5))
-                let intervals = graph.Graph.AnnotationSet?.intervals(parent: "/" + path + "/Figure/GraphModels/0") ?? [:]
+                let parent = "/" + path + "/Figure/GraphModels/0"
+                let intervals = graph.Graph.AnnotationSet?.intervals(parent: parent) ?? [:]
                 if let boxplot = category.boxplot(path: path, intervals: intervals) {
                     if plot.boxplots == nil { plot.boxplots = [] }
                     plot.boxplots?.append(boxplot)
-                } else if let individual = category.individualValuePlot(path: path) {
+                } else if let individual = category.individualValuePlot(path: path, reference: graph.Graph.AnnotationSet?.horizontalReference(parent: parent)) {
                     if plot.individualValuePlots == nil { plot.individualValuePlots = [] }
                     plot.individualValuePlots?.append(individual)
                 }

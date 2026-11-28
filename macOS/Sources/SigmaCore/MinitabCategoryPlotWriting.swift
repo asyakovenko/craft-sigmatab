@@ -35,15 +35,35 @@ enum MinitabCategoryPlotWriting {
                             worksheetID: worksheetID, worksheetName: worksheetName)
     }
 
+    static func intervalDocument(_ rows: [TwoVarianceSummary.Interval], confidence: Double, reference: Double?,
+                                 title: String, categoryAxis: String, valueAxis: String, base: String, index: Int,
+                                 worksheetID: String, worksheetName: String) throws -> MinitabGraphWriting.Documents {
+        let missing = WorkbookReading.minitabMissingNumber
+        guard !rows.isEmpty, rows.allSatisfy({
+            [$0.estimate, $0.lower, $0.upper].compactMap { $0 }.allSatisfy { abs($0) != missing }
+        }) else { throw WorkbookReading.archiveError }
+        let samples: [Sample] = rows.map {
+            // External intervals store each category in lower, estimate, upper order.
+            ($0.label, [$0.lower ?? missing, $0.estimate, $0.upper ?? missing], $0.estimate, $0.lower, $0.upper, nil)
+        }
+        return try document(kind: .interval, samples: samples, title: title, categoryAxis: categoryAxis,
+                            valueAxis: valueAxis, tTest: nil, confidence: confidence, reference: reference, base: base,
+                            index: index, worksheetID: worksheetID, worksheetName: worksheetName)
+    }
+
     private static func document(kind: MinitabGraphWriting.Kind, samples: [Sample], title: String,
                                  categoryAxis: String, valueAxis: String, tTest: TTestPlots?,
+                                 confidence: Double? = nil, reference: Double? = nil,
                                  base: String, index: Int, worksheetID: String,
                                  worksheetName: String) throws -> MinitabGraphWriting.Documents {
         let boxplot = kind == .boxplot
+        let external = kind == .interval
         let nodeClass = boxplot ? 201 : 246
         let export = MinitabGraphWriting(base: base, index: index)
         let values = samples.flatMap(\.values)
-        guard let minimum = values.min(), let maximum = values.max() else { throw WorkbookReading.archiveError }
+        let missing = WorkbookReading.minitabMissingNumber
+        let finiteValues = external ? values.filter { $0 != missing } : values
+        guard let minimum = finiteValues.min(), let maximum = finiteValues.max() else { throw WorkbookReading.archiveError }
         let groupedIntervals = tTest != nil && !boxplot && samples.count == 2
         let intervals = samples.count == 2 ? samples.flatMap { [$0.lower, $0.upper].compactMap { $0 } } : []
         let extent = min(minimum, intervals.min() ?? minimum)...max(maximum, intervals.max() ?? maximum)
@@ -53,7 +73,8 @@ enum MinitabCategoryPlotWriting {
             Array(repeating: Cell.text(sameLabels ? "\(label) (\(index + 1))" : label),
                   count: samples[index].values.count)
         }
-        let columns = [Column(id: "C1", name: "Значение", kind: .numeric, values: values.map(Cell.number)),
+        let cells = values.map { external && $0 == missing ? Cell.missing : .number($0) }
+        let columns = [Column(id: "C1", name: external ? valueAxis : "Значение", kind: .numeric, values: cells),
                        Column(id: "C2", name: categoryAxis, kind: .text, values: keys)]
         let response = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/0", index: 1)
         let grouping = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/1", index: 2)
@@ -71,17 +92,17 @@ enum MinitabCategoryPlotWriting {
             "Class_Version": boxplot ? [1, 1, 4, 3, 1] : [1, 4, 3, 1]
         ]) { _, value in value }
 
-        let missing = WorkbookReading.minitabMissingNumber
         let panelModel = ["ClassId": 0, "PanelIndex": 0, "ModelIndex": 0]
         let leafWidth = 10.0 / Double(samples.count)
         var rowStart = 0
         var leaves: [[String: Any]] = []
         for (sampleIndex, sample) in samples.enumerated() {
-            guard let low = sample.values.min(), let high = sample.values.max() else {
-                throw WorkbookReading.archiveError
-            }
             let rowEnd = rowStart + sample.values.count
             let rows = rowStart..<rowEnd
+            let observed = external ? sample.values.filter { $0 != missing } : sample.values
+            guard let low = observed.min(), let high = observed.max() else {
+                throw WorkbookReading.archiveError
+            }
             rowStart = rowEnd
             let leaf = node(classID: nodeClass, id: sampleIndex + 1, path: export.figureLink, label: sample.label,
                             leaf: true, panelModel: panelModel)
@@ -90,10 +111,14 @@ enum MinitabCategoryPlotWriting {
                 "OriginalGroupNum": sampleIndex, "NumLeafNodesAtAndBelow": 1,
                 "XValueMin": (Double(sampleIndex) + 0.25) * leafWidth,
                 "XValueMax": (Double(sampleIndex) + 0.75) * leafWidth,
-                "NonMissingSampleSizeAtNode": sample.values.count, "TotalSampleSizeAtNode": sample.values.count,
+                "NonMissingSampleSizeAtNode": observed.count, "TotalSampleSizeAtNode": sample.values.count,
                 "DataMin": low, "DataMax": high, "Mean": sample.mean,
-                "TreeRows": selection, "IndividualRows": selection
+                "TreeRows": selection, "IndividualRows": external ? rowSelection(rows.filter { values[$0] != missing }) : selection
             ]
+            if external {
+                state.merge(["ConfIntBarType": 2, "IntervalBarMin": sample.lower ?? missing,
+                             "IntervalBarMax": sample.upper ?? missing]) { _, value in value }
+            }
             if groupedIntervals {
                 state.merge([
                     "ConfIntBarType": 0,
@@ -124,7 +149,8 @@ enum MinitabCategoryPlotWriting {
         ]) { _, value in value }
         let annotations = tTest.flatMap(MinitabTTestGraphAnnotations.init)
         let xRange = 0.5...(Double(samples.count) + 0.5)
-        let yRange = annotations?.extent(in: extent) ?? extent
+        let yRange = reference.map { min($0, extent.lowerBound)...max($0, extent.upperBound) }
+            ?? annotations?.extent(in: extent) ?? extent
         let frame = MinitabGraphWriting.element(0).merging([
             "XScale": MinitabGraphWriting.scale(axis: 1, minimum: xRange.lowerBound, maximum: xRange.upperBound),
             "YScale": MinitabGraphWriting.scale(axis: 2, minimum: yRange.lowerBound, maximum: yRange.upperBound), "ZScale": NSNull(),
@@ -153,20 +179,21 @@ enum MinitabCategoryPlotWriting {
                 state: ["ClassId": 55, "UserEntered": false, "Class_Version": [2, 1, 2]],
                 version: [1, 3, 1, 3, 1, 1])
         ] : []
-        var representations = (boxplot ? boxRepresentations : [individual]) + means +
+        var representations = (boxplot ? boxRepresentations : (external ? [] : [individual])) + means +
             (annotations?.representations(startingAt: firstAvailableID, x: xRange, y: yRange) ?? [])
-        if groupedIntervals, let sample = samples.first, let tTest {
-            // INTBAR's SIDE describes the endpoint retained, independently of the t-test alternative.
-            let side = sample.upper == nil ? -1 : (sample.lower == nil ? 1 : 0)
+        if let level = external ? confidence : (groupedIntervals ? tTest?.confidence : nil) {
+            // SIDE describes the endpoint retained, including for external intervals.
+            let side = samples.allSatisfy { $0.upper == nil } ? -1 : (samples.allSatisfy { $0.lower == nil } ? 1 : 0)
             func option(_ value: Double) -> [String: Any] {
                 MinitabGraphWriting.setting(value).merging(["VarEntered": 2]) { _, entered in entered }
             }
-            let state: [String: Any] = [
+            var state: [String: Any] = [
                 "ClassId": 61, "UserEntered": false, "Class_Version": [2, 1, 2],
-                "CICoeff": option(tTest.confidence), "CIFlag": option(1), "Side": option(Double(side)),
-                "ShowSymbols": false, "VerticalBar": true, "NumOfCIBarsOnFig": samples.count
+                "CICoeff": option(level), "CIFlag": option(external ? 0 : 1), "Side": option(Double(side)),
+                "ShowSymbols": external, "VerticalBar": true, "NumOfCIBarsOnFig": samples.count
             ]
-            representations.append(representation(type: 30, id: firstAvailableID + means.count,
+            if external { state["ExternalFlag"] = option(1) }
+            representations.append(representation(type: 30, id: external ? 0 : firstAvailableID + means.count,
                 tag: "Confidence Interval Bar", state: state, version: [3, 1, 3, 1, 1],
                 settings: ["NumXValuesPerMarker": 1, "NumYValuesPerMarker": 2, "NodeIDsBeingRendered": [Int]()]))
         }
@@ -180,7 +207,7 @@ enum MinitabCategoryPlotWriting {
         var figureState: [String: Any] = ["ClassId": boxplot ? 205 : 0, "UnitDist": -1,
             "ModelDist": 0, "NoDTitle": true, "Class_Version": [1, 1, 7, 1, 7]]
         if !boxplot {
-            var active = MinitabGraphWriting.setting(1)
+            var active = MinitabGraphWriting.setting(external ? 0 : 1)
             active["VarEntered"] = 2
             figureState["IndPlotActive"] = active
         }
@@ -196,15 +223,25 @@ enum MinitabCategoryPlotWriting {
             "FigureState": figureState, "Class_Version": [1, 2, 3, 8, 1]
         ]) { _, value in value }
         let lines: [[String: Any]]
-        if boxplot, samples.count == 2, let tTest {
+        if let reference {
+            lines = [try MinitabBoxplotIntervalAnnotations.horizontalReference(reference, range: xRange,
+                                                                               parent: export.figureLink + "/GraphModels/0")]
+        } else if boxplot, samples.count == 2, let tTest {
             lines = try MinitabBoxplotIntervalAnnotations.lines(for: tTest, range: yRange,
                                                                  parent: export.figureLink + "/GraphModels/0")
         } else {
             lines = []
         }
+        let verb: String
+        switch kind {
+        case .boxplot: verb = "BOXPLOT"
+        case .individual: verb = "INDPLOT"
+        case .interval: verb = "INTPLOT"
+        case .histogram: throw WorkbookReading.archiveError
+        }
         return export.documents(figure: figure, title: title, worksheetID: worksheetID,
                                 worksheetName: worksheetName, kind: kind,
-                                statement: boxplot ? "BOXPLOT C1 * C2;" : "INDPLOT C1 * C2;",
+                                statement: "\(verb) C1 * C2;",
                                 variables: [response, grouping], annotations: lines)
     }
 

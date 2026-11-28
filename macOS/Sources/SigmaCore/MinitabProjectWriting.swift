@@ -159,6 +159,18 @@ public enum MinitabProjectWriting {
                     ))
                 }
             }
+            if let summary = run.twoVarianceSummary {
+                graphDocuments.append(try MinitabCategoryPlotWriting.intervalDocument(
+                    summary.ratios, confidence: summary.confidence, reference: summary.reference,
+                    title: "Доверительные интервалы отношения", categoryAxis: "Метод", valueAxis: "Отношение \(summary.statistic)",
+                    base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
+                ))
+                graphDocuments.append(try MinitabCategoryPlotWriting.intervalDocument(
+                    summary.samples, confidence: summary.confidence, reference: nil,
+                    title: "Доверительные интервалы выборок", categoryAxis: "Выборка", valueAxis: "Выборочное \(summary.statistic)",
+                    base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
+                ))
+            }
             for graph in varianceGraphs {
                 for histogram in graph.histograms ?? [] {
                     for panel in histogram.panels {

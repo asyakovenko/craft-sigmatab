@@ -47,9 +47,22 @@ final class TwoVariancesTests: XCTestCase {
         let reopened = try WorkbookReading.openProject(exchange)
         let restored = try XCTUnwrap(reopened.runs.first)
         XCTAssertEqual(restored.twoVarianceSummary, summary)
+        let intervals = try XCTUnwrap(restored.minitabGraphs).flatMap { $0.individualValuePlots ?? [] }
+            .filter { $0.showsIndividualSymbols == false }
+        XCTAssertEqual(intervals.count, 2)
+        XCTAssertEqual(intervals.first?.reference, 1)
+        for (plot, expected) in zip(intervals, [summary.ratios, summary.samples]) {
+            let rows = try XCTUnwrap(plot.panels.first?.groups)
+            XCTAssertEqual(rows.map(\.label), expected.map(\.label))
+            XCTAssertEqual(rows.map(\.mean), expected.map { Optional($0.estimate) })
+            XCTAssertEqual(rows.map { $0.confidenceInterval?.lower }, expected.map(\.lower))
+            XCTAssertEqual(rows.map { $0.confidenceInterval?.upper }, expected.map(\.upper))
+            XCTAssertEqual(rows.map { $0.confidenceInterval?.level }, expected.map { _ in Optional(0.95) })
+        }
         XCTAssertEqual(restored.minitabGraphs?.compactMap(\.histograms).flatMap { $0 }.flatMap(\.panels).map(\.bins),
                        histogram.panels.map(\.bins))
-        XCTAssertEqual(restored.minitabGraphs?.compactMap(\.individualValuePlots).first?.first?.panels.first?.groups, groups)
+        XCTAssertEqual(restored.minitabGraphs?.flatMap { $0.individualValuePlots ?? [] }
+            .first(where: { $0.showsIndividualSymbols != false })?.panels.first?.groups, groups)
         func boxGeometry(_ graphs: [MinitabProjectGraph]) -> [[Double]] {
             graphs.flatMap { $0.boxplots ?? [] }.flatMap(\.panels).flatMap(\.groups).compactMap(\.summary).map { box in
                 [box.low, box.lowerQuartile, box.median, box.upperQuartile, box.high] + box.outliers.sorted()
@@ -117,6 +130,29 @@ final class TwoVariancesTests: XCTestCase {
         XCTAssertEqual(summary.reports.first?.twoVarianceSummary?.ratios.first?.estimate, 5)
         let invalidGraph = try SessionCommands.execute("TWOVARIANCES 8 5 12 1;\nGHISTOGRAM.", workbook: workbook, sheetID: sheet.id)
         XCTAssertNotNil(invalidGraph.issue)
+    }
+
+    func testOneSidedVarianceIntervalExportKeepsOnlyFiniteEndpoints() throws {
+        let sheet = Worksheet(id: 1, name: "Summary", rowCount: 0, columns: [])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute(
+            "TWOVARIANCES 8 5 12 1;\nVTEST 4;\nCONFIDENCE 90;\nALTERNATIVE 1;\nNODEFAULT;\nGINTERVAL.",
+            workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let data = try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: result.reports))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let graphs = try XCTUnwrap(reopened.runs.first?.minitabGraphs)
+        let plot = try XCTUnwrap(graphs.first?.individualValuePlots?.first)
+        XCTAssertEqual(plot.showsIndividualSymbols, false)
+        XCTAssertEqual(plot.reference, 4)
+        let interval = try XCTUnwrap(plot.panels.first?.groups.first?.confidenceInterval)
+        XCTAssertEqual(try XCTUnwrap(interval.lower), 2.1353234077475682, accuracy: 1e-10)
+        XCTAssertNil(interval.upper)
+        XCTAssertEqual(interval.level, 0.9)
+        XCTAssertEqual(graphs.count, 2)
     }
 
     func testUnequalSamplesUseInvertedBonettTest() throws {

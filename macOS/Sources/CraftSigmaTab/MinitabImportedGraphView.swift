@@ -49,10 +49,12 @@ struct MinitabImportedGraphView: View {
     }
 
     private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot) -> some View {
-        ForEach(plot.panels.indices, id: \.self) { index in
+        let showsObservations = plot.showsIndividualSymbols != false
+        return ForEach(plot.panels.indices, id: \.self) { index in
             let panel = plot.panels[index]
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
             let bounds = panel.groups.flatMap { [$0.confidenceInterval?.lower, $0.confidenceInterval?.upper].compactMap { $0 } }
+                + [plot.reference].compactMap { $0 }
             let minimum = (panel.groups.compactMap { $0.values.min() } + bounds).min() ?? 0
             let maximum = (panel.groups.compactMap { $0.values.max() } + bounds).max() ?? 1
             let padding = max((maximum - minimum) * 0.04, max(minimum.ulp, maximum.ulp) * 4)
@@ -60,17 +62,31 @@ struct MinitabImportedGraphView: View {
             let high = maximum + padding
             let scale = (high - low).isFinite ? low...high : minimum...maximum
             Chart {
+                if let reference = plot.reference {
+                    RuleMark(y: .value("Отношение при H₀", reference))
+                        .foregroundStyle(.secondary)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .accessibilityLabel("Отношение при H₀")
+                        .accessibilityValue(reference.formatted())
+                }
                 ForEach(panel.groups.indices, id: \.self) { index in
                     let group = panel.groups[index]
-                    PointMark(x: .value("Выборка", Double(index)), y: .value("Значение", minimum))
-                        .opacity(0)
-                        .accessibilityLabel(group.label)
-                        .accessibilityValue("\(group.values.count) наблюдений")
+                    if showsObservations {
+                        PointMark(x: .value("Выборка", Double(index)), y: .value("Значение", minimum))
+                            .opacity(0)
+                            .accessibilityLabel(group.label)
+                            .accessibilityValue("\(group.values.count) наблюдений")
+                        groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
+                                  index: index, showsSymbol: plot.showsMeanSymbols == true, connects: plot.connectsMeans == true)
+                    } else if let estimate = group.mean {
+                        PointMark(x: .value("Выборка", Double(index)), y: .value("Оценка", estimate))
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityLabel(group.label)
+                            .accessibilityValue(estimate.formatted())
+                    }
                     if let interval = group.confidenceInterval {
                         confidenceInterval(interval, label: group.label, at: index, in: scale)
                     }
-                    groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
-                              index: index, showsSymbol: plot.showsMeanSymbols == true, connects: plot.connectsMeans == true)
                 }
             }
             .chartXScale(domain: -0.5...(Double(panel.groups.count) - 0.5))
@@ -85,8 +101,10 @@ struct MinitabImportedGraphView: View {
             .chartXAxisLabel(plot.categoryAxis)
             .chartYAxisLabel(plot.valueAxis)
             .chartOverlay {
-                ComparisonPlotPoints(groups: panel.groups.map(\.values), scale: scale, accent: .accentColor,
-                                     spread: true, proxy: $0)
+                if showsObservations {
+                    ComparisonPlotPoints(groups: panel.groups.map(\.values), scale: scale, accent: .accentColor,
+                                         spread: true, proxy: $0)
+                }
             }
             .frame(minHeight: 240)
         }

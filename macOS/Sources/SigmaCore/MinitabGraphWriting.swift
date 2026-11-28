@@ -2,7 +2,7 @@ import Foundation
 
 struct MinitabGraphWriting {
     enum Kind: String {
-        case histogram, boxplot, individual
+        case histogram, boxplot, individual, interval
     }
 
     struct Documents {
@@ -44,6 +44,7 @@ struct MinitabGraphWriting {
         case .histogram: (verb, options, keyType) = ("HIST", ["YFREQUENCY"], 3)
         case .boxplot: (verb, options, keyType) = ("BOXPLOT", ["IQRBOX", "OUTLIER"], 17)
         case .individual: (verb, options, keyType) = ("INDPLOT", ["INDIVIDUAL"], 18)
+        case .interval: (verb, options, keyType) = ("INTPLOT", ["INTBAR"], 18)
         }
         let subcommands: [[String: Any]] = options.enumerated().map { offset, name in
             ["ClassId": 10, "CmndName": name,

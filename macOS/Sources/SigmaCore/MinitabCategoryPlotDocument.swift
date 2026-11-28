@@ -139,15 +139,17 @@ struct MinitabCategoryPlotDocument: Decodable {
                         let Hinge: Option?
                         let CICoeff: Option?
                         let CIFlag: Option?
+                        let ExternalFlag: Option?
                         let Side: Option?
 
-                        private enum CodingKeys: CodingKey { case Hinge, CICoeff, CIFlag, Side }
+                        private enum CodingKeys: CodingKey { case Hinge, CICoeff, CIFlag, ExternalFlag, Side }
 
                         init(from decoder: any Decoder) throws {
                             let values = try decoder.container(keyedBy: CodingKeys.self)
                             Hinge = try? values.decode(Option.self, forKey: .Hinge)
                             CICoeff = try? values.decode(Option.self, forKey: .CICoeff)
                             CIFlag = try? values.decode(Option.self, forKey: .CIFlag)
+                            ExternalFlag = try? values.decode(Option.self, forKey: .ExternalFlag)
                             Side = try? values.decode(Option.self, forKey: .Side)
                         }
                     }
@@ -224,22 +226,31 @@ struct MinitabCategoryPlotDocument: Decodable {
         return plot.isValid ? plot : nil
     }
 
-    func individualValuePlot(path: String) -> MinitabProjectGraph.IndividualValuePlot? {
+    func individualValuePlot(path: String, reference: Double? = nil) -> MinitabProjectGraph.IndividualValuePlot? {
         let figure = Figure
         guard figure.ClassId == 248, (1...32).contains(figure.Panels.count), (1...64).contains(figure.GraphModels.count),
               figure.GraphModels.allSatisfy({ $0.ClassId == 249 }), figure.ScaleStates?.map(\.CalcScaleType) == [7, 2],
               figure.DataRepList.count == 1, let model = figure.DataRepList.first, model.GraphType == 18,
-              model.DataReps.contains(where: { $0.Key == 36 }), let categories = categoryPanels(classID: 246) else { return nil }
+              let categories = categoryPanels(classID: 246) else { return nil }
+        let individuals = model.shows(36)
         let symbols = model.shows(37)
         let connect = model.shows(16)
         let intervalState = model.DataReps.first { $0.Key == 30 && $0.Value.Show != false && $0.Value.Active != false }?
             .Value.DataRepState
-        let level = intervalState?.CIFlag?.Value == 1 ? intervalState?.CICoeff?.Value : nil
+        let hasConfidence = intervalState?.CIFlag?.Value == 1 || intervalState?.ExternalFlag?.Value == 1
+        let level = hasConfidence ? intervalState?.CICoeff?.Value : nil
+        guard individuals || level != nil else { return nil }
         var remaining = WorkbookReading.maxCells
         var panels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
         for panel in categories {
             var groups: [MinitabProjectGraph.IndividualValuePlot.Group] = []
             for (label, node) in panel.leaves {
+                let interval = level.flatMap { node.confidenceInterval(level: $0, side: intervalState?.Side?.Value ?? 0) }
+                if !individuals {
+                    guard let estimate = node.mean else { continue }
+                    groups.append(.init(label: label, values: [estimate], mean: estimate, confidenceInterval: interval))
+                    continue
+                }
                 guard let selection = node.IndividualRows, (0...remaining).contains(selection.RowCt),
                       selection.RowCt == node.NonMissingSampleSizeAtNode else { return nil }
                 if selection.RowCt == 0 {
@@ -253,16 +264,16 @@ struct MinitabCategoryPlotDocument: Decodable {
                 let observations = rows.map { column[$0] }
                 guard observations.allSatisfy({ $0 != WorkbookReading.minitabMissingNumber }) else { return nil }
                 remaining -= observations.count
-                let interval = level.flatMap { node.confidenceInterval(level: $0, side: intervalState?.Side?.Value ?? 0) }
                 groups.append(.init(label: label, values: observations, mean: symbols || connect ? node.mean : nil,
                                     confidenceInterval: interval))
             }
-            panels.append(.init(label: panel.label, groups: groups))
+            if !groups.isEmpty { panels.append(.init(label: panel.label, groups: groups)) }
         }
         let plot = MinitabProjectGraph.IndividualValuePlot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
-            showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil
+            showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
+            showsIndividualSymbols: individuals ? nil : false, reference: reference
         )
         return plot.isValid ? plot : nil
     }

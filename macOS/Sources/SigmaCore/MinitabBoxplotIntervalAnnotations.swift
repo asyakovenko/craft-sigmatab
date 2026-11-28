@@ -2,6 +2,7 @@ import Foundation
 
 enum MinitabBoxplotIntervalAnnotations {
     private static let tag = "Craft SigmaTab · Mean confidence interval "
+    private static let referenceTag = "Craft SigmaTab · Null ratio"
 
     struct Set: Decodable {
         struct Element: Decodable {
@@ -55,6 +56,13 @@ enum MinitabBoxplotIntervalAnnotations {
                 )
                 return interval.isValid ? (index - 1, interval) : nil
             }
+
+            func reference(parent: String) -> Double? {
+                guard let line, line.Parent == parent, line.Show != false, line.Tag == referenceTag,
+                      let shape = line.ShapeState, shape.ClassId == 30, shape.Unit?.Value == 1,
+                      let y = shape.YCoord?.values, y.count == 2, y[0].isFinite, y[0] == y[1] else { return nil }
+                return y[0]
+            }
         }
 
         let GraphElements: [Element]?
@@ -68,26 +76,39 @@ enum MinitabBoxplotIntervalAnnotations {
             }
             return result
         }
+
+        func horizontalReference(parent: String) -> Double? {
+            GraphElements?.lazy.compactMap { $0.reference(parent: parent) }.first
+        }
     }
 
     static func lines(for plots: TTestPlots, range: ClosedRange<Double>, parent: String) throws -> [[String: Any]] {
         try plots.samples.enumerated().map { index, sample in
             let group = Double(index + 1)
-            let data = [sample.lower ?? range.lowerBound, sample.upper ?? range.upperBound]
-            let state: [String: Any] = [
-                "ClassId": 30, "UnitDist": 2, "Unit": entered(1),
-                "XCoord": try coordinates([group, group]), "YCoord": try coordinates(data),
-                "PolylineAttrib": style(openStart: sample.lower == nil, openEnd: sample.upper == nil),
-                "Class_Version": [1, 1, 1]
-            ]
-            // Minitab attaches UNIT 1 lines to the graph model that supplies the data transform.
-            let line = MinitabGraphWriting.element(0, type: 48).merging([
-                "Index": index, "Drawable": true, "Show": true, "Active": true, "CanBeDeleted": true,
-                "Tag": tag + String(plots.confidence), "Parent": parent, "AnnotationSubType": 0,
-                "Auto": false, "ShapeState": state, "ListingOrder": 20_080, "Class_Version": [1, 1, 1, 1, 1]
-            ]) { _, value in value }
-            return ["Key": 48, "Value": line]
+            return try line(x: [group, group], y: [sample.lower ?? range.lowerBound, sample.upper ?? range.upperBound],
+                            index: index, tag: tag + String(plots.confidence), parent: parent,
+                            openStart: sample.lower == nil, openEnd: sample.upper == nil)
         }
+    }
+
+    static func horizontalReference(_ value: Double, range: ClosedRange<Double>, parent: String) throws -> [String: Any] {
+        try line(x: [range.lowerBound, range.upperBound], y: [value, value], index: 0, tag: referenceTag, parent: parent)
+    }
+
+    private static func line(x: [Double], y: [Double], index: Int, tag: String, parent: String,
+                             openStart: Bool = false, openEnd: Bool = false) throws -> [String: Any] {
+        let state: [String: Any] = [
+            "ClassId": 30, "UnitDist": 2, "Unit": entered(1),
+            "XCoord": try coordinates(x), "YCoord": try coordinates(y),
+            "PolylineAttrib": style(openStart: openStart, openEnd: openEnd), "Class_Version": [1, 1, 1]
+        ]
+        // Minitab attaches UNIT 1 lines to the graph model that supplies the data transform.
+        let line = MinitabGraphWriting.element(0, type: 48).merging([
+            "Index": index, "Drawable": true, "Show": true, "Active": true, "CanBeDeleted": true,
+            "Tag": tag, "Parent": parent, "AnnotationSubType": 0,
+            "Auto": false, "ShapeState": state, "ListingOrder": 20_080, "Class_Version": [1, 1, 1, 1, 1]
+        ]) { _, value in value }
+        return ["Key": 48, "Value": line]
     }
 
     private static func entered(_ value: Double) -> [String: Any] {
