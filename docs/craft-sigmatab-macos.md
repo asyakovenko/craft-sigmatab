@@ -1698,3 +1698,9 @@ P- и U-карты сохраняют пропуски на исходных п�
 
 
 На общем графике можно назначить выбранные ряды правой оси Y. Для двух осей отдельно учитываются значения, сглаженные линии и ориентиры. Сглаживание LOWESS использует локальную линейную регрессию, долю окна и число робастных шагов. Можно сгладить группы отдельно и записать оценки и остатки на лист. В `TSPLOT` доступны повторные `LOWESS` с `F`, `NSTEPS`, `FITS` и `RESIDUALS`, а также `SCALE 2` с `SECSCALE`. [Метод LOWESS Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/labels-lines-and-annotations/smoother-lines/) · [Правая шкала Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/graph-framework-and-scale/secondary-scale/) · [Протокол проверки](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/smoothing-and-axes/research.md>)
+
+## Статистика столбца
+
+В меню «Вычисления → Статистика столбца…» выберите числовой столбец и показатель. Чтобы использовать результат в следующих вычислениях, введите номер константы (например, K1) или её имя. При пустом поле результат появится только в отчёте.
+
+В консоли команда `STDEV C1 K1` сохраняет выборочное стандартное отклонение в K1. Команда `MEAN C1 'Среднее партии'` создаёт именованную константу или обновляет существующую. Для подсчёта строк доступны COUNT (всего), NMISS (пропущено) и N (есть значение). [Диалог Column Statistics в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/column-statistics-and-row-statistics/specify-the-options-for-column-statistics/).

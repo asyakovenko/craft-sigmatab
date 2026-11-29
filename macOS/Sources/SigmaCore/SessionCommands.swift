@@ -1,6 +1,27 @@
 import Foundation
 import os
 
+public enum ColumnStatistic: String, CaseIterable, Sendable {
+    case sum = "SUM", mean = "MEAN", deviation = "STDEV", minimum = "MINIMUM", maximum = "MAXIMUM"
+    case range = "RANGE", median = "MEDIAN", squares = "SSQ", total = "COUNT", missing = "NMISS", present = "N"
+
+    public var title: String {
+        switch self {
+        case .sum: "Сумма"
+        case .mean: "Среднее"
+        case .deviation: "Стандартное отклонение"
+        case .minimum: "Минимум"
+        case .maximum: "Максимум"
+        case .range: "Размах"
+        case .median: "Медиана"
+        case .squares: "Сумма квадратов"
+        case .total: "Всего наблюдений"
+        case .missing: "Пропущено"
+        case .present: "Непропущенные наблюдения"
+        }
+    }
+}
+
 public enum SessionCommands {
     public struct Record: Codable, Equatable, Identifiable, Sendable {
         public var id = UUID()
@@ -1252,6 +1273,41 @@ public enum SessionCommands {
     private static func evaluate(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
                                  includeRegressionConstant: Bool,
                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        if command.main.tokens.first?.quoted == false,
+           let statistic = ColumnStatistic(rawValue: command.main.verb) ?? ColumnStatistic.allCases.first(where: {
+               $0.rawValue.prefix(4) == command.main.verb
+           }) {
+            let args = Array(command.main.tokens.dropFirst())
+            guard (1...2).contains(args.count), command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                throw SigmaError.invalid("Укажите столбец и, при необходимости, константу для результата.")
+            }
+            let input = try column(args[0], in: sheet)
+            let expression = "K1 = " + statistic.rawValue + "(" + input.id + ")"
+            let value = try SessionCalculator.evaluate(expression, in: sheet, cancellation: cancellation).value
+            var run = AnalysisRun(title: statistic.title + " — " + input.name, worksheet: sheet.name,
+                                  worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+                                  inputs: [input.name], parameters: [], metrics: [])
+            run.minitabTables = [.init(section: nil, title: nil, headers: [statistic.title],
+                                       rows: [[value.scalarCell ?? .missing]])]
+            run.minitabCommandLines = [command.text]
+            run.minitabSourceColumns = [input.id]
+            if args.count == 2 {
+                let token = args[1]
+                let named = sheet.constants?.first { token.quoted && $0.value.name?.caseInsensitiveCompare(token.value) == .orderedSame }
+                if let id = try SessionCalculator.constantID(token) ?? named?.key {
+                    try sheet.storeValue(value, at: "K" + String(id))
+                } else {
+                    guard token.quoted, !token.quotedTextValue, validVariableName(token.value), !token.value.isEmpty,
+                          !sheet.displayVariables.contains(where: { $0.name.caseInsensitiveCompare(token.value) == .orderedSame }),
+                          let id = (1...1000).first(where: { sheet.constants?[$0] == nil }) else {
+                        throw SigmaError.invalid("Укажите константу K1–K1000 или допустимое имя в одинарных кавычках.")
+                    }
+                    try sheet.storeValue(value, at: "K" + String(id))
+                    sheet.constants?[id]?.name = token.value
+                }
+            }
+            return ([run], nil)
+        }
         guard command.main.tokens.first?.quoted == false, let verb = Verb(command.main.verb) else {
             throw SigmaError.invalid("Команда \(command.main.verb) пока недоступна.")
         }
@@ -1481,9 +1537,7 @@ public enum SessionCommands {
             for index in stride(from: 0, to: tokens.count, by: 2) {
                 let variable = tokens[index], label = tokens[index + 1]
                 let name = label.value == " " ? "" : label.value
-                guard label.quoted, label.value != "", name.utf16.count <= 31, !name.hasPrefix("*"),
-                      name == name.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !name.contains("'"), !name.contains("#"), !name.contains("\0") else {
+                guard label.quoted, label.value != "", validVariableName(name) else {
                     throw SigmaError.invalid("Недопустимое имя переменной для NAME.")
                 }
                 let matrix = try matrixNumber(variable, in: sheet)
@@ -12084,6 +12138,12 @@ public enum SessionCommands {
         }
         try sheet.addColumn(name: token.value, kind: .numeric)
         return sheet.columns[sheet.columns.count - 1].id
+    }
+
+    private static func validVariableName(_ name: String) -> Bool {
+        name.utf16.count <= 31 && !name.hasPrefix("*") &&
+            name == name.trimmingCharacters(in: .whitespacesAndNewlines) &&
+            !name.contains("'") && !name.contains("#") && !name.contains("\0")
     }
 
     private static func storeCalculation(_ result: SessionCalculator.Assignment, in sheet: inout Worksheet) throws -> String? {

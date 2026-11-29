@@ -67,6 +67,54 @@ struct CalculatorDialog: View {
     }
 }
 
+struct ColumnStatisticsDialog: View {
+    let workspace: Workspace
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var statistic = ColumnStatistic.mean
+    @State private var input = ""
+    @State private var destination = ""
+    @State private var submitted = false
+
+    private var columns: [Column] { workspace.activeSheet?.columns.filter { $0.kind == .numeric } ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Picker("Показатель", selection: $statistic) {
+                ForEach(ColumnStatistic.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Picker("Переменная", selection: $input) {
+                ForEach(columns) { Text($0.name).tag($0.id) }
+            }
+            TextField("Сохранить в константу", text: $destination, prompt: Text("Необязательно, например K1"))
+            if submitted, let issue = workspace.sessionIssue {
+                Text(issue).foregroundStyle(.red)
+            } else if submitted, let summary = workspace.sessionSummary {
+                Text(summary).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Закрыть", role: .cancel) { dismissWindow(id: "column-statistics") }
+                Button("Вычислить") {
+                    let text = destination.trimmingCharacters(in: .whitespaces)
+                    let isID = text.uppercased().hasPrefix("K") && text.count > 1 && text.dropFirst().allSatisfy(\.isNumber)
+                    let target = text.isEmpty ? "" : " " + (isID ? text : "'" + text + "'")
+                    submitted = true
+                    workspace.runSession(statistic.rawValue + " " + input + target + ".", action: "Статистика столбца")
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(workspace.sessionTask != nil || workspace.loading || !columns.contains(where: { $0.id == input })
+                          || destination.contains("'") || destination.contains(where: \.isNewline))
+            }
+        }
+        .padding(22)
+        .frame(width: 430)
+        .onChange(of: columns.map(\.id), initial: true) {
+            if !columns.contains(where: { $0.id == input }) { input = columns.first?.id ?? "" }
+        }
+        .onChange(of: workspace.projectID) { dismissWindow(id: "column-statistics") }
+    }
+}
+
 enum MatrixOperation: String, CaseIterable {
     case importFile = "import-matrix"
     case arithmetic = "matrix-arithmetic"

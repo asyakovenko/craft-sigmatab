@@ -3,6 +3,27 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testColumnStatisticsReportsStorageAndMissingValues() throws {
+        let book = try DelimitedWorkbook.read(Data("Mass,Run\n2,A\n,B\n4,C\n6,D\n".utf8), name: "Statistics")
+        let commands = ["SUM", "MEAN", "STDEV", "MINIMUM", "MAXIMUM", "RANGE", "MEDIAN", "SSQ", "COUNT", "NMISS", "N"]
+        let result = try execute(commands.enumerated().map { "\($1) 'Mass' K\($0 + 1)" }.joined(separator: "\n"), workbook: book)
+        XCTAssertNil(result.issue)
+        let expected: [Double] = [12, 4, 2, 2, 6, 4, 4, 56, 4, 1, 3]
+        XCTAssertEqual(result.reports.count, expected.count)
+        for (index, report) in result.reports.enumerated() {
+            let displayed = try XCTUnwrap(report.minitabTables?.first?.rows.first?.first?.number)
+            XCTAssertEqual(displayed, expected[index], accuracy: 1e-12)
+            XCTAssertEqual(result.worksheet.constants?[index + 1]?.value, displayed)
+        }
+        let named = try execute("MEAN C1 'Sample average'\nSUM C1 'Sample average'\nMEAN C1", workbook: book)
+        XCTAssertNil(named.issue)
+        XCTAssertEqual(named.worksheet.constants?[1]?.name, "Sample average")
+        XCTAssertEqual(named.worksheet.constants?[1]?.value, 12)
+        let failed = try execute("MEAN C1 C2", workbook: book)
+        XCTAssertNotNil(failed.issue)
+        XCTAssertEqual(failed.worksheet, book.sheets[0])
+    }
+
     func testTallyMultipleColumnsAndStoredStatistics() throws {
         let workbook = try DelimitedWorkbook.read(Data("Value,Group\n1,A\n2,B\n1,A\n1,\n3,B\n3,A\n1,B\n1,A\n3,B\n3,A\n".utf8), name: "Tally")
         let result = try execute("TALLY C1-C2;\nALL;\nSTORE C3-C12.", workbook: workbook)

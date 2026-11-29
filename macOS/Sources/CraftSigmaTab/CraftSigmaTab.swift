@@ -116,6 +116,10 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "calculator") }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Статистика столбца…") {
+                    if workspace.commitEditing() { openWindow(id: "column-statistics") }
+                }
+                .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
                 Menu("Создать данные по шаблону") {
                     ForEach(PatternForm.allCases, id: \.self) { form in
                         Button(form.title + "…") {
@@ -192,6 +196,10 @@ struct CraftSigmaTabApp: App {
         patternWindow(.text)
         patternWindow(.calendar)
         patternWindow(.dates)
+        Window("Статистика столбца", id: "column-statistics") {
+            ColumnStatisticsDialog(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
         }

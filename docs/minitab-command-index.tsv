@@ -84,7 +84,7 @@ CONTOURPLOT	command	1065	13	unverified
 CONVERT	command	122	13	unverified
 COPY	command	131	13	session_command_subset
 CORRELATION	command	161	13	unverified
-COUNT	command	77	13	unverified
+COUNT	command	77	13	session_command_subset
 COVARIANCE	command	163	13	unverified
 COXREGRESSION	command	811	13	session_command_subset
 CTPREDICT	command	841	13	unverified
@@ -259,9 +259,9 @@ MCONSTANT	command	1192	18	unverified
 MCONSTANT	command	1192	19	unverified
 MDESIGN	command	421	18	unverified
 MEALAB	subcommand	1124	18	unverified
-MEAN	command	77	18	unverified
+MEAN	command	77	18	session_command_subset
 MEAN	subcommand	1126	18	unverified
-MEDIAN	command	77	18	unverified
+MEDIAN	command	77	18	session_command_subset
 MEDIAN	subcommand	1127	19	unverified
 MEDLAB	subcommand	1128	19	unverified
 MERGE	command	107	19	session_command_subset
@@ -300,7 +300,7 @@ MTYPE	command	1192	18	unverified
 MTYPE	command	1192	19	unverified
 MULTIPLY	command	76	19	session_command_subset
 MVARCHART	command	429	19	unverified
-N	command	77	20	unverified
+N	command	77	20	session_command_subset
 NAME	command	56	20	session_command_subset
 NCHART	command			session_command_subset
 NESTED	command	249	20	ui_subset_no_session_command
@@ -312,7 +312,7 @@ NINTERVAL	subcommand	1087	19	unverified
 NINTERVAL	subcommand	1087	20	unverified
 NLINEAR	command	189	20	unverified
 NLOGISTIC	command	217	20	unverified
-NMISS	command	77	20	unverified
+NMISS	command	77	20	session_command_subset
 NMVARCHART	command	429	20	unverified
 NNCAPA	command	661	20	session_command_subset
 NNSIXPACK	command	711	20	session_command_subset
@@ -408,7 +408,7 @@ PTWO	command	155	22	session_command_subset
 PTWO	subcommand	999	22	unverified
 PYSC	command	55	22	unverified
 RANDOM	command	88	22	unverified
-RANGE	command	78	22	unverified
+RANGE	command	78	22	session_command_subset
 RANK	command	111	23	session_command_subset
 RBOX	subcommand	1143	23	unverified
 RCFOREST	command	871	23	unverified
@@ -484,19 +484,19 @@ SPFACTORIAL	command	322	25	unverified
 SPLIT	command	113	25	session_command_subset
 SPSIMP	command	387	25	unverified
 SSCI	command	1000	25	unverified
-SSQ	command	78	25	unverified
+SSQ	command	78	25	session_command_subset
 SSTI	command	1001	25	session_command_subset
 SSWORKSHEET	command	183	25	unverified
 STACK	command	127	25	session_command_subset
 STAMP	subcommand	1156	25	session_command_subset
 STATS	command	144	25	unverified
-STDEV	command	78	25	unverified
+STDEV	command	78	25	session_command_subset
 STEM-AND-LEAF	command	1036	25	session_command_subset
 STEST	command	979	25	session_command_subset
 STOP	command	46	25	unverified
 SUBSET	command	115	25	unverified
 SUBTITLE	subcommand	1156	25	unverified
-SUM	command	78	25	unverified
+SUM	command	78	25	session_command_subset
 SURFACEPLOT	command	1069	25	unverified
 SYMBOL	subcommand	1157	25	unverified
 SYMPLOT	command	434	25	unverified
