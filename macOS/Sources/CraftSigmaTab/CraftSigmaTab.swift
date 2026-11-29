@@ -64,6 +64,12 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "calculator") }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Создать данные по шаблону") {
+                    Button("Простой числовой ряд…") {
+                        if workspace.commitEditing() { openWindow(id: "numeric-pattern") }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
                 Menu("Матрицы") {
                     ForEach(MatrixOperation.allCases, id: \.self) { operation in
                         Button(operation.title + "…") {
@@ -95,6 +101,10 @@ struct CraftSigmaTabApp: App {
         matrixWindow(.diagonal)
         matrixWindow(.eigen)
         matrixWindow(.arithmetic)
+        Window("Простой числовой ряд", id: "numeric-pattern") {
+            NumericPatternDialog(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
         }
