@@ -54,3 +54,9 @@
 | Совместимость за пределами проверенных случаев | Открыты запуск Minitab в Windows, другие методы и варианты формата, восстановление объектов, сохранение и повторное открытие. Отдельные приложения для macOS и браузера на этом этапе не собирались. |
 
 Собранный пакет прошёл 13 тестов на Python 3.12.7 с SciPy 1.18.1 и NumPy 2.5.5. Повторная загрузка SciPy с PyPI оборвалась, поэтому для проверки пакета использованы локальные кэшированные библиотеки этих версий. Прогон контрольных данных также прошёл с SciPy 1.13.1 из установленной Anaconda. [Журнал тестов собранного пакета](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/wheel-tests.log)
+
+### TALLY — таблицы частот
+
+Команда строит отдельную таблицу для каждого выбранного столбца. Для последовательности 1, 2, 1, 1, 3, 3, 1, 1, 3, 3 частоты равны 5, 1, 4, проценты — 50, 10, 40, накопленные проценты — 50, 60, 100. Пропуски подсчитываются отдельно. STORE записывает категории и выбранные статистики в порядке подкоманд. [Формулы и числовой пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/tables/how-to/tally-individual-variables/methods-and-formulas/methods-and-formulas/). [Руководство по командам, раздел TALLY](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf).
+
+На официальном листе ChocolatePreferences.MWX (400 ответов, SHA-256 `5c47ef8d0cba5e29210239b33cdf697934c45b58b02ed34d53315380eaea937d`) расчёт Craft воспроизвёл все 12 опубликованных чисел. После сохранения и повторного открытия в Craft таблицы в проектах SigmaTab и MPX совпали с исходным расчётом. [Пример Minitab и исходный лист](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/tables/how-to/tally-individual-variables/before-you-start/example/).

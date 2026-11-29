@@ -67,7 +67,7 @@ public enum SessionCommands {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
-        case normality = "NORMTEST", stem = "STEM-AND-LEAF"
+        case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -1163,7 +1163,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.tally, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1271,6 +1271,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .tally {
+            return try tally(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .stem {
             return ([try stem(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
@@ -1350,7 +1353,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem,
+        case .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2054,6 +2057,89 @@ public enum SessionCommands {
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id) + (by.map { [$0.id] } ?? [])
         return run
+    }
+
+    private static func tally(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                              cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let inputs = try expandColumns(arguments).map { try column($0, in: sheet) }
+        guard !inputs.isEmpty else { throw SigmaError.invalid("Для TALLY укажите хотя бы один столбец.") }
+        let all = ["Count", "Percent", "CumCnt", "CumPct"]
+        var statistics: [String] = [], destinations: [Token]?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            if clause.verb == "STORE", destinations == nil, !args.isEmpty {
+                destinations = try expandColumns(args)
+                continue
+            }
+            let selected: [String]
+            switch clause.verb {
+            case "ALL": selected = all
+            case "COUNT", "COUNTS": selected = ["Count"]
+            case "PERCENT", "PERCENTS": selected = ["Percent"]
+            case "CUMCOUNT", "CUMCOUNTS": selected = ["CumCnt"]
+            case "CUMPERCENT", "CUMPERCENTS": selected = ["CumPct"]
+            default: throw SigmaError.invalid("Проверьте подкоманду " + clause.verb + " для TALLY.")
+            }
+            guard args.isEmpty, Set(selected).isDisjoint(with: statistics) else {
+                throw SigmaError.invalid("Проверьте выбор статистик TALLY.")
+            }
+            statistics += selected
+        }
+        if statistics.isEmpty { statistics = ["Count"] }
+        if let destinations, destinations.count != inputs.count * (statistics.count + 1) {
+            throw SigmaError.invalid("Для STORE укажите столбец категорий и столбец на каждую статистику каждой переменной.")
+        }
+        var run = AnalysisRun(title: "Таблица частот", worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), parameters: [], metrics: [])
+        var tables: [MinitabProjectTable] = [], output: [Column] = []
+        for input in inputs {
+            var counts: [Cell: Int] = [:], total = 0
+            for (index, value) in input.values.prefix(input.dataRowCount).enumerated() {
+                if index.isMultiple(of: 1024) { try cancellation() }
+                if value != .missing && value != .text("") {
+                    counts[value, default: 0] += 1
+                    total += 1
+                }
+            }
+            var remaining = Set(counts.keys)
+            let ordered = (input.levelOrder ?? []).filter { remaining.remove($0) != nil }
+            let levels = ordered + remaining.sorted(by: Cell.levelPrecedes)
+            var rows: [[Cell]] = [], cumulative = 0
+            let headers = [input.name] + statistics
+            for level in levels {
+                let count = counts[level, default: 0]
+                cumulative += count
+                rows.append([level] + statistics.map { statistic in
+                    let value = Double((statistic == "CumPct" || statistic == "CumCnt") ? cumulative : count)
+                    return .number((statistic == "Percent" || statistic == "CumPct") ? 100 * value / Double(total) : value)
+                })
+            }
+            if destinations != nil {
+                for (index, header) in headers.enumerated() {
+                    output.append(Column(id: "", name: header, kind: index == 0 ? input.kind : .numeric,
+                                         values: rows.map { $0[index] }, storedRowCount: rows.count,
+                                         dateDisplay: index == 0 ? input.dateDisplay : nil))
+                }
+            }
+            let padding = Array(repeating: Cell.missing, count: statistics.count - 1)
+            rows.append([.text("N="), .number(Double(total))] + padding)
+            if input.dataRowCount > total {
+                rows.append([.text("N*="), .number(Double(input.dataRowCount - total))] + padding)
+            }
+            tables.append(MinitabProjectTable(section: nil, title: input.name, headers: headers, rows: rows))
+        }
+        run.minitabTables = tables
+        run.minitabSourceColumns = inputs.map(\.id)
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        guard let destinations else { return ([run], nil) }
+        let height = output.map { $0.values.count }.max() ?? 0
+        guard height <= WorkbookReading.maxCells / output.count else { throw Statistics.rangeError }
+        for index in output.indices {
+            output[index].values += Array(repeating: .missing, count: height - output[index].values.count)
+        }
+        let ids = try destinations.map { try destination($0, in: &sheet) }
+        try sheet.storeAnalysisColumns(output, replacing: ids)
+        return ([run], ids.last)
     }
 
     private static func normality(_ command: Command, arguments: [Token], sheet: inout Worksheet,

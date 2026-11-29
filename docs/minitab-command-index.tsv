@@ -503,7 +503,7 @@ SYMPLOT	command	434	25	unverified
 TABLE	command	971	25	unverified
 TABLE	subcommand	1158	21	unverified
 TABLE	subcommand	1158	25	unverified
-TALLY	command	973	25	unverified
+TALLY	command	973	25	session_command_subset
 TBOXCOX	command	961	25	session_command_subset
 TCHART	command	627	25	ui_subset_no_session_command
 TCHISQUARE	command	974	25	unverified

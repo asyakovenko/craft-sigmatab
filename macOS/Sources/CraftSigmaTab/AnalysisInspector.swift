@@ -30,6 +30,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case principalComponents = "Метод главных компонент"
     case describe = "Описательная статистика"
     case transpose = "Транспонирование столбцов"
+    case tally = "Таблица частот"
     case stem = "Стебель и листья"
     case histogram = "Гистограмма"
     case intervalPlot = "Интервальный график"
@@ -460,6 +461,11 @@ struct AnalysisInspector: View {
     @State private var transposeInputs = Set<String>()
     @State private var transposeNames: String?
     @State private var transposeAppend = false
+    @State private var tallyInputs = Set<String>()
+    @State private var tallyCounts = true
+    @State private var tallyPercents = false
+    @State private var tallyCumCounts = false
+    @State private var tallyCumPercents = false
     @State private var stemResponses = Set<String>()
     @State private var stemBy: String?
     @State private var stemTrim = false
@@ -795,7 +801,7 @@ struct AnalysisInspector: View {
         (method == .g && geometricInput == .dates) || (method == .t && (timeInput == .dates || timeInput == .elapsedTime))
     }
     private var inputColumns: [Column] {
-        if method == .seriesLag || method == .transpose { return sheet.columns }
+        if method == .seriesLag || method == .transpose || method == .tally { return sheet.columns }
         if method == .timeSeriesPlot || method == .stem { return sheet.columns.filter { $0.kind != .text } }
         if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
         if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
@@ -1013,6 +1019,12 @@ struct AnalysisInspector: View {
                 Text("Новый лист").tag(false)
                 Text("После последнего столбца").tag(true)
             }
+        } else if method == .tally {
+            selectVariables("Переменные", in: $tallyInputs, candidates: sheet.columns)
+            Toggle("Частоты", isOn: $tallyCounts)
+            Toggle("Проценты", isOn: $tallyPercents)
+            Toggle("Накопленные частоты", isOn: $tallyCumCounts)
+            Toggle("Накопленные проценты", isOn: $tallyCumPercents)
         } else if method == .stem {
             selectVariables("Измерения", in: $stemResponses, candidates: inputColumns)
             columnPicker("По группам", selection: $stemBy, columns: inputColumns, emptyLabel: "Без группировки")
@@ -3554,6 +3566,18 @@ struct AnalysisInspector: View {
             onTranspose(lines.joined(separator: ";\n") + ".")
             return
         }
+        if method == .tally {
+            let ids = sheet.columns.filter { tallyInputs.contains($0.id) }.map(\.id)
+            guard !ids.isEmpty else { error = "Выберите хотя бы одну переменную."; return }
+            var lines = ["TALLY " + ids.joined(separator: " ")]
+            if tallyCounts { lines.append("COUNTS") }
+            if tallyPercents { lines.append("PERCENTS") }
+            if tallyCumCounts { lines.append("CUMCOUNTS") }
+            if tallyCumPercents { lines.append("CUMPERCENTS") }
+            guard lines.count > 1 else { error = "Выберите хотя бы одну статистику."; return }
+            runAnalysisCommand(lines)
+            return
+        }
         if method == .stem {
             do {
                 let ids = inputColumns.filter { stemResponses.contains($0.id) }.map(\.id)
@@ -5286,7 +5310,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .transpose, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

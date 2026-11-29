@@ -3,6 +3,20 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testTallyMultipleColumnsAndStoredStatistics() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Value,Group\n1,A\n2,B\n1,A\n1,\n3,B\n3,A\n1,B\n1,A\n3,B\n3,A\n".utf8), name: "Tally")
+        let result = try execute("TALLY C1-C2;\nALL;\nSTORE C3-C12.", workbook: workbook)
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        XCTAssertEqual(tables[0].rows[1], [.number(2), .number(1), .number(10), .number(6), .number(60)])
+        XCTAssertEqual(tables[1].rows.last?.prefix(2), [.text("N*="), .number(1)])
+        XCTAssertEqual(result.worksheet.columns[7].values.prefix(3), [.text("A"), .text("B"), .missing])
+        let reordered = try execute("TALLY C1;\nPERCENT;\nCOUNT;\nSTORE C3-C5.", workbook: workbook)
+        XCTAssertNil(reordered.issue)
+        XCTAssertEqual(reordered.worksheet.columns[3].sampleNumbers, [50, 10, 40])
+        XCTAssertEqual(reordered.worksheet.columns[4].sampleNumbers, [5, 1, 4])
+    }
+
     func testTextCalculatorValuesAndPublishedFunctionExamples() throws {
         let data = Data("Name,Rating\nDefective,0\nautocontrol,1\nITtechnician,6\n,3\nJoan Smith,2\n".utf8)
         let workbook = try DelimitedWorkbook.read(data, name: "Text")
