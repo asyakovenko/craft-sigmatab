@@ -164,3 +164,7 @@
 ### Распределение χ² в калькуляторе вероятностей
 
 CHISQUARE принимает число степеней свободы, а для CDF и INVCDF — также необязательный параметр нецентральности λ. При одной степени свободы и λ = 4 случайная величина имеет вид (Z + 2)² для стандартного нормального Z. Поэтому вероятность значения не выше 4 равна Φ(0) − Φ(−4) = 0,4999683287581669. Этот эталон и обратный расчёт проверены в Craft. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/chi-square-probability-distribution/Chi-square.mpx) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+### Распределение Фишера в калькуляторе вероятностей
+
+Подкоманда F принимает степени свободы числителя и знаменателя. Для CDF и INVCDF можно также задать нецентральность λ. При обеих степенях свободы, равных 2, накопленная вероятность выражается как z·exp(−λ(1−z)/2), где z = x/(1+x). Поэтому при x = 1 и λ = 4 результат равен 1/(2e), а центральная плотность в той же точке равна 1/4. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/fisher-probability-distribution/Ratios.mpx) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)

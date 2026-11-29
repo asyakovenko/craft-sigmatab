@@ -3,6 +3,24 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testFisherProbabilityCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n0,0\n1,0.18393972058572117\n3,1\n".utf8), name: "Ratios")
+        let run = try execute("PDF C1 C3;\nF 2 2.\nCDF C1 C4;\nF 2 2 4.\nINVCDF C2 C5;\nF 2 2 4.\nCDF 1 K1;\nF 3 3.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        XCTAssertEqual(try XCTUnwrap(cols[2].numbers[0]), 1)
+        XCTAssertEqual(try XCTUnwrap(cols[2].numbers[1]), 0.25, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(cols[3].numbers[1]), exp(-1.0) / 2, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(cols[3].numbers[2]), 0.75 * exp(-0.5), accuracy: 1e-14)
+        XCTAssertEqual(cols[4].numbers[0], 0)
+        XCTAssertEqual(try XCTUnwrap(cols[4].numbers[1]), 1, accuracy: 1e-13)
+        XCTAssertNil(cols[4].numbers[2])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 0.5, accuracy: 1e-14)
+        for command in ["CDF 1;\nF 2.", "PDF 1;\nF 2 2 4.", "CDF 1;\nF 2 0.", "CDF 1;\nF 2 2 -1."] {
+            XCTAssertNotNil(try execute(command, workbook: book).issue)
+        }
+    }
+
     func testChiSquareProbabilityCommands() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n0,0\n2,0.4999683287581669\n4,1\n".utf8), name: "Chi-square")
         let run = try execute("PDF C1 C3;\nCHIS 4.\nCDF C1 C4;\nCHISQUARE 1 4.\nINVCDF C2 C5;\nCHIS 1 4.\nCDF 1600 K1;\nCHIS 1 1600.", workbook: book)

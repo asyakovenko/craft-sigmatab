@@ -7,7 +7,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
     case geometric = "GEOMETRIC", negativeBinomial = "NEGBINOMIAL"
-    case chiSquare = "CHISQUARE"
+    case chiSquare = "CHISQUARE", fisher = "F"
     case discrete = "DISCRETE"
     case integer = "INTEGER", hypergeometric = "HYPERGEOMETRIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
@@ -22,6 +22,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
         case .chiSquare: "Распределение χ²"
+        case .fisher: "Распределение Фишера"
         case .discrete: "Дискретное по таблице"
         case .integer: "Дискретное равномерное"
         case .hypergeometric: "Гипергеометрическое"
@@ -39,7 +40,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson, .chiSquare].contains(self) ? title : title + " распределение" }
+    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson, .chiSquare, .fisher].contains(self) ? title : title + " распределение" }
 
     public var hasTrialCountMode: Bool { self == .geometric || self == .negativeBinomial }
 
@@ -49,6 +50,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         switch self {
         case .geometric: ("Вероятность события", nil)
         case .negativeBinomial: ("Вероятность события", "Требуемое число событий")
+        case .fisher: ("Степени свободы числителя", "Степени свободы знаменателя")
         case .chiSquare: ("Степени свободы", "Параметр нецентральности")
         case .discrete: ("Столбец значений", "Столбец вероятностей")
         case .poisson: ("Среднее", nil)
@@ -68,6 +70,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var thirdLabel: String? {
         switch self {
+        case .fisher: "Параметр нецентральности"
         case .hypergeometric: "Размер выборки"
         case .triangular: "Верхняя граница"
         default: hasOptionalThreshold ? "Порог" : nil
@@ -84,7 +87,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
         case .exponential: (1, 0)
-        case .weibull, .gamma, .beta: (1, 1)
+        case .weibull, .gamma, .beta, .fisher: (1, 1)
         default: (0, 1)
         }
     }
@@ -103,6 +106,10 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
             guard Int(exactly: first) != nil, Int(exactly: second) != nil, Int(exactly: third) != nil,
                   first >= 1, second >= 0, second <= first, third >= 1, third <= first else {
                 throw SigmaError.invalid("Укажите целые значения. Число событий и размер выборки должны укладываться в размер совокупности.")
+            }
+        case .fisher:
+            guard first > 0, second > 0, third >= 0 else {
+                throw SigmaError.invalid("Степени свободы должны быть положительными, параметр нецентральности — неотрицательным.")
             }
         case .chiSquare:
             guard first > 0, second >= 0 else { throw SigmaError.invalid("Степени свободы должны быть положительными, параметр нецентральности — неотрицательным.") }
@@ -198,6 +205,35 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 if try belowQuantile(middle) { low = middle + 1 } else { high = middle }
             }
             return Double(low)
+        case .fisher:
+            let a = first / 2, b = second / 2
+            if verb == "PDF" {
+                if x < 0 { return 0 }
+                if x == 0 { return a == 1 ? 1 : (a < 1 ? .infinity : 0) }
+                let logRatio = log(x) + log(first) - log(second)
+                let normalizer = lgamma(a + b) - lgamma(a) - lgamma(b)
+                let logShape = logRatio <= 0 ? a * logRatio : -b * logRatio
+                return exp(normalizer + logShape - (a + b) * log1p(exp(-abs(logRatio))) - log(x))
+            }
+            func tail(_ value: Double, upper: Bool) throws -> Double {
+                if value <= 0 { return upper ? 1 : 0 }
+                let logRatio = log(value) + log(first) - log(second)
+                let small = exp(-abs(logRatio))
+                let z = small / (1 + small)
+                return try ChiSquare.poissonMixture(mean: third / 2) { k in
+                    let shape = a + Double(k)
+                    if logRatio <= 0 {
+                        let lower = try StudentT.regularizedBeta(z, a: shape, b: b)
+                        if !upper || lower <= 0.5 || 1 - z == 1 { return upper ? 1 - lower : lower }
+                        return try StudentT.regularizedBeta(1 - z, a: b, b: shape)
+                    }
+                    let right = try StudentT.regularizedBeta(z, a: b, b: shape)
+                    if upper || right <= 0.5 || 1 - z == 1 { return upper ? right : 1 - right }
+                    return try StudentT.regularizedBeta(1 - z, a: shape, b: b)
+                }
+            }
+            if verb == "CDF" { return try tail(x, upper: false) }
+            return try ChiSquare.positiveQuantile(x, initialBound: 1 + third / first, tail: tail)
         case .chiSquare:
             if second == 0 {
                 return try Self.gamma.calculate(verb, x: x, first: first / 2, second: 2, third: 0)

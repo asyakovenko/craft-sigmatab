@@ -6,6 +6,7 @@ struct ProbabilityDistributionDialog: View {
     let distribution: ContinuousDistribution
     private var windowID: String { distribution.rawValue.lowercased() + "-distribution" }
     private var usesSecondParameter: Bool { distribution.labels.second != nil && !(distribution == .chiSquare && operation == "PDF") }
+    private var thirdLabel: String? { distribution == .fisher && operation == "PDF" ? nil : distribution.thirdLabel }
     private var title: String { distribution.fullTitle }
 
     init(workspace: Workspace, distribution: ContinuousDistribution) {
@@ -41,7 +42,7 @@ struct ProbabilityDistributionDialog: View {
             }
             TextField(distribution.labels.first, text: $firstParameter)
             if usesSecondParameter, let label = distribution.labels.second { TextField(label, text: $secondParameter) }
-            if let label = distribution.thirdLabel { TextField(label, text: $thirdParameter) }
+            if let label = thirdLabel { TextField(label, text: $thirdParameter) }
             TextField(operation == "INVCDF" ? "Вероятность или столбец" : "Значение или столбец", text: $input)
             TextField("Сохранить результат в", text: $output, prompt: Text("Оставьте пустым для вывода в отчёт"))
             if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
@@ -51,11 +52,11 @@ struct ProbabilityDistributionDialog: View {
                 Button("Вычислить") {
                     submitted = true
                     let second = usesSecondParameter && !secondParameter.isEmpty ? " " + secondParameter : ""
-                    let suffix = distribution.thirdLabel != nil && !thirdParameter.isEmpty ? " " + thirdParameter : ""
+                    let suffix = thirdLabel != nil && !thirdParameter.isEmpty ? " " + thirdParameter : ""
                     let countMode = distribution.hasTrialCountMode ? ";\n" + (countTrials ? "TOTAL" : "NONEVENT") : ""
                     workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter)\(second)\(suffix)\(countMode).", action: title)
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(input.isEmpty || firstParameter.isEmpty || (usesSecondParameter && distribution != .chiSquare && secondParameter.isEmpty) || (distribution.thirdLabel != nil && !distribution.hasOptionalThreshold && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
+                    .disabled(input.isEmpty || firstParameter.isEmpty || (usesSecondParameter && distribution != .chiSquare && secondParameter.isEmpty) || ([.triangular, .hypergeometric].contains(distribution) && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
                               [input, output, firstParameter, secondParameter, thirdParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
             }
         }.padding(20).frame(width: 540)

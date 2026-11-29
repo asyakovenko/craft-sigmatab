@@ -20,12 +20,14 @@ enum ChiSquare {
 
     static func noncentralProbability(_ x: Double, df: Double, lambda: Double, upperTail: Bool = false) throws -> Double {
         if x <= 0 { return upperTail ? 1 : 0 }
-        let mean = lambda / 2
-        guard let mode = Int(exactly: floor(mean)) else { throw Statistics.rangeError }
-        func component(_ k: Int) throws -> Double {
+        return try poissonMixture(mean: lambda / 2) { k in
             let tails = try gammaTails(x / 2, shape: df / 2 + Double(k))
             return upperTail ? tails.upper : tails.lower
         }
+    }
+
+    static func poissonMixture(mean: Double, component: (Int) throws -> Double) throws -> Double {
+        guard let mode = Int(exactly: floor(mean)) else { throw Statistics.rangeError }
         if mean == 0 { return try component(0) }
         // Relative Poisson weights avoid underflow at the origin for large noncentrality.
         var probability = try component(mode), weightSum = 1.0
@@ -48,14 +50,20 @@ enum ChiSquare {
     }
 
     static func noncentralQuantile(_ p: Double, df: Double, lambda: Double) throws -> Double {
+        try positiveQuantile(p, initialBound: df + lambda) { x, upper in
+            try noncentralProbability(x, df: df, lambda: lambda, upperTail: upper)
+        }
+    }
+
+    static func positiveQuantile(_ p: Double, initialBound: Double, tail: (Double, Bool) throws -> Double) throws -> Double {
         guard (0...1).contains(p) else { return .nan }
         if p == 0 { return 0 }
         if p == 1 { return .infinity }
         func below(_ x: Double) throws -> Bool {
-            if p <= 0.5 { return try noncentralProbability(x, df: df, lambda: lambda) < p }
-            return try noncentralProbability(x, df: df, lambda: lambda, upperTail: true) > 1 - p
+            if p <= 0.5 { return try tail(x, false) < p }
+            return try tail(x, true) > 1 - p
         }
-        var bound = max(1, df + lambda)
+        var bound = max(1, initialBound)
         while try below(bound) { bound *= 2 }
         var low: UInt64 = 0, high = bound.bitPattern
         while high - low > 1 {
