@@ -22,6 +22,30 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(file.worksheet.columns.map(\.values), [[.number(1.5), .missing, .missing], [.number(-2.5), .missing, .missing]])
     }
 
+    func testReadFixedWidthFieldsFromSessionAndFile() throws {
+        let book = Workbook(name: "Import", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let records = "A #B__0231.5 1/02/24\nZ   __  *   12/31/24"
+        let format = "FORMAT(A4,2X,2F3.1,DT8m/d/yy)."
+        let command = "READ C1-C4;\n" + format + "\n" + records + "\nEND."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.map(\.kind), [.text, .numeric, .numeric, .dateSerial])
+        XCTAssertEqual(result.worksheet.columns.map(\.values), [
+            [.text("A #B"), .text("Z")], [.number(2.3), .missing], [.number(1.5), .missing],
+            [.number(45293), .number(45657)]
+        ])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dat")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data((records + "\n").utf8).write(to: url)
+        let file = try SessionCommands.execute("READ C1-C4;\nFILE '\(url.path)';\n" + format, workbook: book, sheetID: 0)
+        XCTAssertNil(file.issue)
+        XCTAssertEqual(file.worksheet.columns, result.worksheet.columns)
+        let invalid = command.replacingOccurrences(of: "12/31/24", with: "13/31/24")
+        let failed = try SessionCommands.execute(invalid, workbook: result.workbook, sheetID: 0)
+        XCTAssertNotNil(failed.issue)
+        XCTAssertEqual(failed.workbook, result.workbook)
+    }
+
     func testReadMatrixInlineAndFileWithAtomicFailure() throws {
         let book = Workbook(name: "Import", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let inline = try SessionCommands.execute("READ 2 3 M1\n1,2,3\n4 * 6\nEND.\nPRINT M1.", workbook: book, sheetID: 0)

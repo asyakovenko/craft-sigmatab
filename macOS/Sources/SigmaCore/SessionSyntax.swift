@@ -37,6 +37,7 @@ enum SessionSyntax {
             input = String(input.dropFirst(prompt.count)).trimmingCharacters(in: .whitespaces)
             break
         }
+        if input.uppercased().hasPrefix("FORMAT(") { input.insert(" ", at: input.index(input.startIndex, offsetBy: 6)) }
         let wordLength = input.prefix { !$0.isWhitespace }.count
         let command = input.prefix(wordLength).uppercased()
         let takesCommas = ["DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST"].contains(command)
