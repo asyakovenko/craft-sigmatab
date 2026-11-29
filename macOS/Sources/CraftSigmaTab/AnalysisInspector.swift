@@ -29,6 +29,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case factorAnalysis = "Факторный анализ"
     case principalComponents = "Метод главных компонент"
     case describe = "Описательная статистика"
+    case stem = "Стебель и листья"
     case histogram = "Гистограмма"
     case intervalPlot = "Интервальный график"
     case boxplot = "Диаграмма размаха"
@@ -454,6 +455,10 @@ struct AnalysisInspector: View {
     @State private var oneVariance = VarianceInputs()
     @State private var normalityMethod = NormalityTest.Method.andersonDarling
     @State private var normalityScale = NormalityTest.Scale.percent
+    @State private var stemResponses = Set<String>()
+    @State private var stemBy: String?
+    @State private var stemTrim = false
+    @State private var stemIncrement = ""
     @State private var normalityPercentiles = ""
     @State private var normalityLabels = false
     @State private var twoVariances = VarianceComparisonInputs()
@@ -786,7 +791,7 @@ struct AnalysisInspector: View {
     }
     private var inputColumns: [Column] {
         if method == .seriesLag { return sheet.columns }
-        if method == .timeSeriesPlot { return sheet.columns.filter { $0.kind != .text } }
+        if method == .timeSeriesPlot || method == .stem { return sheet.columns.filter { $0.kind != .text } }
         if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
         if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
         return numeric
@@ -996,6 +1001,11 @@ struct AnalysisInspector: View {
             twoVariancesFields
         } else if method == .equalVariances {
             equalVariancesFields
+        } else if method == .stem {
+            selectVariables("Измерения", in: $stemResponses, candidates: inputColumns)
+            columnPicker("По группам", selection: $stemBy, columns: inputColumns, emptyLabel: "Без группировки")
+            if stemBy == nil { Toggle("Вынести выбросы в строки LO и HI", isOn: $stemTrim) }
+            field("Шаг между строками", text: $stemIncrement, hint: "Автоматически")
         } else if method == .normality {
             normalityFields
         } else if method == .oneProportion {
@@ -3523,6 +3533,18 @@ struct AnalysisInspector: View {
         if method == .oneVariance { runOneVariance(); return }
         if method == .twoVariances { runTwoVariances(); return }
         if method == .equalVariances { runEqualVariances(); return }
+        if method == .stem {
+            do {
+                let ids = inputColumns.filter { stemResponses.contains($0.id) }.map(\.id)
+                guard !ids.isEmpty else { throw SigmaError.invalid("Выберите столбец измерений.") }
+                var lines = ["STEM " + ids.joined(separator: " ")]
+                if let stemBy { lines.append("BY " + stemBy) }
+                else if stemTrim { lines.append("TRIM") }
+                if let step = try optionalNumber(stemIncrement, name: "Шаг между строками") { lines.append("INCREMENT " + String(step)) }
+                runAnalysisCommand(lines)
+            } catch { self.error = error.localizedDescription }
+            return
+        }
         if method == .normality { runNormality(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
@@ -5243,7 +5265,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

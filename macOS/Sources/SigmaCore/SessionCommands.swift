@@ -67,7 +67,7 @@ public enum SessionCommands {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
-        case normality = "NORMTEST"
+        case normality = "NORMTEST", stem = "STEM-AND-LEAF"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -959,6 +959,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .stem {
+            return ([try stem(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .normality {
             return try normality(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1035,7 +1038,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality,
+        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1530,6 +1533,41 @@ public enum SessionCommands {
         }
         let ids = try store(padded, in: &sheet, at: targets.flatMap(\.1)[...])
         return ([result.run], ids.last)
+    }
+
+    private static func stem(_ command: Command, arguments: [Token], sheet: Worksheet,
+                             cancellation: () throws -> Void) throws -> AnalysisRun {
+        let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
+        guard !columns.isEmpty, columns.allSatisfy({ $0.kind != .text }) else {
+            throw SigmaError.invalid("Для STEM укажите числовые столбцы или даты.")
+        }
+        var by: Column?, increment: Double?, trim = false
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для STEM.")
+            switch clause.verb {
+            case "BY":
+                guard args.count == 1, by == nil, !trim else { throw error }
+                by = try column(args[0], in: sheet)
+                guard by?.kind != .text else { throw error }
+            case "TRIM":
+                guard args.isEmpty, by == nil, !trim else { throw error }
+                trim = true
+            case "INCREMENT", "INCR":
+                guard args.count == 1, increment == nil, let value = try scalarArgument(args[0], sheet: sheet),
+                      value > 0, value.isFinite else { throw error }
+                increment = value
+            default: throw error
+            }
+        }
+        var run = AnalysisRun(title: StemAndLeaf.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), parameters: [], metrics: [])
+        run.minitabTables = try columns.flatMap {
+            try StemAndLeaf.tables(column: $0, by: by, trim: trim, increment: increment, cancellation: cancellation)
+        }
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabSourceColumns = columns.map(\.id) + (by.map { [$0.id] } ?? [])
+        return run
     }
 
     private static func normality(_ command: Command, arguments: [Token], sheet: inout Worksheet,

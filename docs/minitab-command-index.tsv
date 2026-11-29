@@ -491,7 +491,7 @@ STACK	command	127	25	unverified
 STAMP	subcommand	1156	25	session_command_subset
 STATS	command	144	25	unverified
 STDEV	command	78	25	unverified
-STEM-AND-LEAF	command	1036	25	unverified
+STEM-AND-LEAF	command	1036	25	session_command_subset
 STEST	command	979	25	session_command_subset
 STOP	command	46	25	unverified
 SUBSET	command	115	25	unverified

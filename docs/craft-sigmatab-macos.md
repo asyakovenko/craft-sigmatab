@@ -819,6 +819,21 @@ VARTEST 'Correction Time' 'Experience' 'RoadType';
 
 На опубликованном `FatContent.MWX` получены AD = 0,339322 и p = 0,463120 при N = 20. На упражнении Green Belt `Normality.mwx` получены AD = 0,336010 и p = 0,479577 для Data 1, RJ = 0,886996 и p < 0,01 для Data 2, KS = 0,169987 и p = 0,061754 для Data 4. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/normality-test/before-you-start/example/) · [Независимый расчёт с SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/reference.log) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/Normality-GB.mpx) · [График](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/Normality-GB.png)
 
+### Стебель и листья
+
+Выберите в форме «Стебель и листья» один или несколько столбцов. Средний столбец результата показывает старшие цифры, а каждая цифра справа представляет одно наблюдение. Единица листа указана над таблицей. Глубина считается от ближайшего края выборки. В строке, содержащей середину выборки, число в скобках показывает количество листьев.
+
+```text
+STEM 'Percent Fat'.
+STEM C2;
+  BY C1;
+  INCREMENT 1.
+```
+
+`STEM` — сокращение `STEM-AND-LEAF`. `BY` строит таблицы с общей единицей листа для целочисленных групп в диапазоне от −10000 до 10000. `TRIM` выводит значения за внутренними границами в отдельные строки LO и HI. Группировка и отсечение применяются по отдельности. Ручной шаг поддерживает значения 1, 2 или 5, умноженные на степень десяти. Для дат исходными значениями служат серийные числа. Автоматический выбор шага Craft зависит от размаха и объёма выборки.
+
+В примере с 20 измерениями жирности соуса единица листа равна 0,1. Строка стебля 12 содержит листья 348, а строка стебля 16 — 23359. Результаты хранятся в MPX в виде таблиц. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/stem-and-leaf-plot/example/) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/stem-and-leaf/FatContent-Stem.mpx)
+
 ### Диаграмма размаха и график отдельных значений
 
 `BOXPLOT` показывает квартили, медиану, усы и выбросы. Усы заканчиваются на крайних наблюдениях внутри границ в 1,5 межквартильного размаха. При повторяющихся значениях конец уса может оказаться внутри коробки. `INDPLOT` показывает каждое наблюдение. Обе формы принимают числовые столбцы и даты. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/boxplot/before-you-start/example/) · [Объяснение положения усов](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/boxplot/interpret-the-results/ingrown-or-inverted-whiskers/)
