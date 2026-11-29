@@ -44,6 +44,22 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(padded.worksheet.columns.first(where: { $0.id == "C6" })?.sampleNumbers, [nil,2,3,nil,nil])
     }
 
+    func testCalculatorSortReferenceAndAssignedFormula() throws {
+        let book = Workbook(name: "Sort", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let script = "SET C1\n1 11 7 9 4\nEND\nLET C2 = SORT(C1)\nFORMULA C3 = SORT(C1)"
+        let run = try SessionCommands.execute(script, workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.map(\.sampleNumbers), [[1,11,7,9,4],[1,4,7,9,11],[1,4,7,9,11]])
+        let edited = try SessionCommands.execute("SET C1\n4 * 7 * -3\nEND", workbook: run.workbook, sheetID: 0)
+        XCTAssertNil(edited.issue)
+        XCTAssertEqual(edited.worksheet.columns.last?.sampleNumbers, [-3,4,7,nil,nil])
+        for invalid in ["SORT(3)", "SORT(C1,C2)", "SORT(DATE(C1))"] {
+            let rejected = try SessionCommands.execute("LET C4 = " + invalid, workbook: run.workbook, sheetID: 0)
+            XCTAssertNotNil(rejected.issue)
+            XCTAssertEqual(rejected.workbook, run.workbook)
+        }
+    }
+
     func testRankSessionAndCalculatorKeepTiesAndMissingPositions() throws {
         let book = Workbook(name: "Rank", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let script = "SET C1\n0.5 1 * 1.5 1 2 0 *\nEND\nRANK C1 C2.\nLET C3 = RANK(C1)"
