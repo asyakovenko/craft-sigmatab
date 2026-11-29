@@ -88,6 +88,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var kind: Kind
     public var values: [Cell]
+    public var columnDescription: String?
     private var customLevelOrder: [Cell]?
     public internal(set) var worksheetLevelOrder: Bool?
     public var levelOrder: [Cell]? {
@@ -103,7 +104,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, currencyFormat, worksheetLevelOrder
+        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, currencyFormat, worksheetLevelOrder, columnDescription
         case customLevelOrder = "levelOrder"
     }
     public internal(set) var dateDisplay: DateDisplay?
@@ -652,6 +653,7 @@ public enum WorkbookReading {
         }
         var column = Column(id: id, name: name, kind: kind,
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
+        column.columnDescription = raw.Desc.flatMap { $0.isEmpty ? nil : $0 }
         column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
         column.currencyFormat = kind == .numeric ? raw.Format.currency : nil
         if kind == .text, raw.Ordering?.DefinedSortOrder == 1 {
@@ -979,15 +981,17 @@ private struct RawColumn: Decodable {
         let VarDataBody: Body
     }
     let Name: String
+    let Desc: String?
     let Format: Formatting
     let VarData: Variable
     let Ordering: ValueOrdering?
 
-    private enum CodingKeys: String, CodingKey { case Name, Format, VarData, Ordering }
+    private enum CodingKeys: String, CodingKey { case Name, Desc, Format, VarData, Ordering }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         Name = try fields.decode(String.self, forKey: .Name)
+        Desc = try fields.decodeIfPresent(String.self, forKey: .Desc)
         Format = try fields.decode(Formatting.self, forKey: .Format)
         VarData = try fields.decode(Variable.self, forKey: .VarData)
         Ordering = try? fields.decode(ValueOrdering.self, forKey: .Ordering)

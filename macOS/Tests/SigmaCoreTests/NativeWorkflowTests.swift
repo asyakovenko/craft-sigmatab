@@ -1358,6 +1358,7 @@ final class NativeWorkflowTests: XCTestCase {
     func testExportsSparseColumnsTextGapsAndConstants() throws {
         var category = Column(id: "C3", name: "Категория", kind: .text,
                               values: [.text("Б"), .missing, .text(" "), .missing], storedRowCount: 3)
+        category.columnDescription = "Контрольная группа\nСмена Б"
         category.levelOrder = [.text(" "), .text("Б")]
         var readings = Column(id: "C7", name: "C7", kind: .numeric, values: [.number(1), .missing, .number(-1), .missing],
                               storedRowCount: 4)

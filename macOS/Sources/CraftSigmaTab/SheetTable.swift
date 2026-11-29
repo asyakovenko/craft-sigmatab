@@ -8,6 +8,7 @@ struct SheetTable: NSViewRepresentable {
     let onEdit: (Int, String, String) -> Void
     let onSelection: (IndexSet) -> Void
     let onValueOrder: (Column) -> Void
+    let onDescription: (Column) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -49,7 +50,7 @@ struct SheetTable: NSViewRepresentable {
             coordinator.isReloading = true
             if headerChanged { coordinator.installColumns(in: table) }
             else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
-                .contains(where: { $0.dateDisplay != $1.dateDisplay }) {
+                .contains(where: { $0.dateDisplay != $1.dateDisplay || $0.columnDescription != $1.columnDescription }) {
                 for (item, column) in zip(table.tableColumns.dropFirst(), sheet.columns) {
                     coordinator.updateHeader(item, for: column)
                 }
@@ -69,17 +70,28 @@ struct SheetTable: NSViewRepresentable {
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
             guard let table, table.tableColumns.indices.contains(table.clickedColumn),
-                  let column = input.sheet.columns.first(where: { $0.id == table.tableColumns[table.clickedColumn].identifier.rawValue && $0.kind == .text }) else { return }
+                  let column = input.sheet.columns.first(where: { $0.id == table.tableColumns[table.clickedColumn].identifier.rawValue }) else { return }
             let properties = NSMenuItem(title: "Свойства столбца", action: nil, keyEquivalent: "")
             let submenu = NSMenu()
-            let item = submenu.addItem(withTitle: "Порядок значений…", action: #selector(openValueOrder(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = column.id
+            let description = submenu.addItem(withTitle: "Описание…", action: #selector(openDescription(_:)), keyEquivalent: "")
+            description.target = self
+            description.representedObject = column.id
+            if column.kind == .text {
+                let item = submenu.addItem(withTitle: "Порядок значений…", action: #selector(openValueOrder(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = column.id
+            }
             properties.submenu = submenu
             menu.addItem(properties)
         }
 
-        @objc private func openValueOrder(_ sender: NSMenuItem) {
+        @MainActor @objc private func openDescription(_ sender: NSMenuItem) {
+            if let id = sender.representedObject as? String, let column = input.sheet.columns.first(where: { $0.id == id }) {
+                input.onDescription(column)
+            }
+        }
+
+        @MainActor @objc private func openValueOrder(_ sender: NSMenuItem) {
             if let id = sender.representedObject as? String, let column = input.sheet.columns.first(where: { $0.id == id }) {
                 input.onValueOrder(column)
             }
@@ -99,6 +111,7 @@ struct SheetTable: NSViewRepresentable {
             table.addTableColumn(index)
             for column in input.sheet.columns {
                 let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.id))
+                item.headerCell = DescriptionHeaderCell(textCell: "")
                 updateHeader(item, for: column)
                 let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
                 item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
@@ -129,6 +142,10 @@ struct SheetTable: NSViewRepresentable {
                 item.title = title
                 item.headerToolTip = title
             }
+            let description = column.columnDescription ?? ""
+            (item.headerCell as? DescriptionHeaderCell)?.hasDescription = !description.isEmpty
+            if !description.isEmpty { item.headerToolTip = description + "\n" + (item.headerToolTip ?? title) }
+            item.tableView?.headerView?.needsDisplay = true
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { input.sheet.rowCount }
@@ -223,5 +240,22 @@ struct SheetTable: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
+    }
+}
+
+private final class DescriptionHeaderCell: NSTableHeaderCell {
+    var hasDescription = false
+
+    override func draw(withFrame frame: NSRect, in view: NSView) {
+        super.draw(withFrame: frame, in: view)
+        guard hasDescription else { return }
+        let top = view.isFlipped ? frame.minY : frame.maxY
+        let mark = NSBezierPath()
+        mark.move(to: NSPoint(x: frame.maxX - 8, y: top))
+        mark.line(to: NSPoint(x: frame.maxX - 1, y: top))
+        mark.line(to: NSPoint(x: frame.maxX - 1, y: top + (view.isFlipped ? 7 : -7)))
+        mark.close()
+        NSColor.systemRed.setFill()
+        mark.fill()
     }
 }

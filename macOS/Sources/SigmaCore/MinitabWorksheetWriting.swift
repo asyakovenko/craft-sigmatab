@@ -165,7 +165,7 @@ public enum MinitabWorksheetWriting {
             }
         }
         let body: [String: Any] = [
-            "ClassId": 437, "Name": name, "Desc": "", "Format": ["Key": isText ? 3 : isDate ? 2 : 1, "Value": format],
+            "ClassId": 437, "Name": name, "Desc": column.columnDescription ?? "", "Format": ["Key": isText ? 3 : isDate ? 2 : 1, "Value": format],
             "VarData": ["ClassId": 439, "VariableType": type, "Data": isText ? 2 : 1, "VarDataBody": storage,
                         "Locked": locked, "Class_Version": [2]], "Ordering": ordering,
             "FormatType": type == 4 ? 0 : 3, "GeneralVarFmt": type == 4 ? ["ClassId": 0, "Hidden": false] : ["ClassId": 0, "Hidden": false, "AutoWidening": true,

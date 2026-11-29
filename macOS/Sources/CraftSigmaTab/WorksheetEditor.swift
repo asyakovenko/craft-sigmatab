@@ -14,12 +14,13 @@ struct WorksheetEditor: View {
     @State private var kind = Column.Kind.numeric
 
     private enum NameForm: Identifiable {
-        case addColumn, renameColumn(Column), newSheet, renameSheet
+        case addColumn, renameColumn(Column), description(Column), newSheet, renameSheet
 
         var id: String {
             switch self {
             case .addColumn: "addColumn"
             case .renameColumn(let column): column.id
+            case .description(let column): "description-" + column.id
             case .newSheet: "newSheet"
             case .renameSheet: "renameSheet"
             }
@@ -29,6 +30,7 @@ struct WorksheetEditor: View {
             switch self {
             case .addColumn: "Новый столбец"
             case .renameColumn: "Переименовать столбец"
+            case .description(let column): "Описание · " + column.name
             case .newSheet: "Новый лист"
             case .renameSheet: "Переименовать лист"
             }
@@ -76,7 +78,8 @@ struct WorksheetEditor: View {
             Divider()
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
-                       onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 })
+                       onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
+                       onDescription: { show(.description($0), name: $0.columnDescription ?? "") })
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $orderColumn) { column in
@@ -94,8 +97,11 @@ struct WorksheetEditor: View {
         .sheet(item: $form) { item in
             VStack(alignment: .leading, spacing: 14) {
                 Text(item.title).font(.headline)
-                TextField("Название", text: $name)
-                    .textFieldStyle(.roundedBorder)
+                if case .description = item {
+                    TextEditor(text: $name).accessibilityLabel("Описание столбца").frame(height: 100)
+                } else {
+                    TextField("Название", text: $name).textFieldStyle(.roundedBorder)
+                }
                 if case .addColumn = item {
                     Picker("Тип данных", selection: $kind) {
                         Text("Число").tag(Column.Kind.numeric)
@@ -108,7 +114,10 @@ struct WorksheetEditor: View {
                     Button("Отменить") { form = nil }.keyboardShortcut(.cancelAction)
                     Button("Готово") { submit(item) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled({
+                            if case .description = item { return false }
+                            return name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        }())
                 }
             }
             .padding(19)
@@ -250,6 +259,11 @@ struct WorksheetEditor: View {
         case .renameColumn(let column):
             workspace.editSheet(sheet.id, action: "Переименовать столбец") {
                 try $0.renameColumn(id: column.id, name: title)
+            }
+        case .description(let column):
+            workspace.editSheet(sheet.id, action: "Описание столбца") { draft in
+                guard let i = draft.columns.firstIndex(where: { $0.id == column.id }) else { return }
+                draft.columns[i].columnDescription = title.isEmpty ? nil : title
             }
         case .newSheet:
             workspace.changeWorkbook("Новый лист") { try $0.addSheet(name: title) }
