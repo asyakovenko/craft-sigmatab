@@ -241,7 +241,7 @@ final class Workspace {
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
         if sheet.formulas?.isEmpty == false { details.append("Формулы будут записаны как значения.") }
         if sheet.factorialLayout != nil { details.append("В файл войдёт факторный план листа.") }
-        if !sheet.storedMatrixIDs.isEmpty { details.append("Для хранения матриц используйте проект Craft SigmaTab.") }
+        if !sheet.storedMatrixIDs.isEmpty { details.append("В файл войдут числовые матрицы листа.") }
         if let plan = sheet.responseSurfacePlan {
             details.append(plan.kind == .definitiveScreening ? "В файл войдёт отсеивающий план." : "В файл войдёт план поверхности отклика.")
         }
@@ -266,7 +266,7 @@ final class Workspace {
         }
         let matrixSheets = project.workbook.sheets.filter { !$0.storedMatrixIDs.isEmpty }.map(\.name)
         if !matrixSheets.isEmpty {
-            details.append("Матрицы на листах «" + matrixSheets.joined(separator: "», «") + "» сохраняются только в проекте Craft SigmaTab.")
+            details.append("Матрицы на листах «" + matrixSheets.joined(separator: "», «") + "» войдут в MPX.")
         }
         if project.workbook.sheets.contains(where: { $0.factorialLayout != nil }) {
             details.append("В файл войдут факторные планы листов.")

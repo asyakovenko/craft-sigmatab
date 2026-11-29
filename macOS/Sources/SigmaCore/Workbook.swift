@@ -104,6 +104,16 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var dataRevision: UUID?
     var constants: [Int: StoredConstant]?
     var matrices: [Int: [[Double?]]]?
+    struct MatrixIdentity: Codable, Equatable, Sendable {
+        let name: String
+        let uuid: String?
+    }
+    var unimportedMatrixCount: Int?
+    var matrixIdentities: [Int: MatrixIdentity]?
+    public func matrixName(_ id: Int) -> String? {
+        guard let name = matrixIdentities?[id]?.name, !name.isEmpty else { return nil }
+        return name
+    }
     public internal(set) var formulas: [String: Formula]?
     public internal(set) var factorialLayout: FactorialAnalysis.Layout?
     public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
@@ -111,6 +121,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity
+        case matrixIdentities, unimportedMatrixCount
         case constants = "numericConstants"
     }
 
@@ -299,6 +310,38 @@ public enum WorkbookReading {
                 worksheet.minitabIdentity = .init(uri: "/" + String(path.dropLast(".json".count)), id: link.Id,
                                                   columns: Dictionary(uniqueKeysWithValues: nativeColumnIDs),
                                                   columnOrder: columns.map(\.id))
+            }
+            for entry in sheet.Data.Matrices ?? [] {
+                guard let record = entry.variable else {
+                    worksheet.unimportedMatrixCount = (worksheet.unimportedMatrixCount ?? 0) + 1
+                    continue
+                }
+                let raw = record.WorksheetVarBody
+                let storage = raw.VarData.VarDataBody
+                guard let id = record.VarId?.number(for: 4, limit: Int.max), worksheet.matrices?[id] == nil,
+                      raw.Format.Key == 1, raw.VarData.Data == 1, storage.HasNumericData, !storage.HasTextData,
+                      storage.CellCt > 0, storage.CellCt <= budget, storage.ColCt > 0,
+                      storage.CellCt % storage.ColCt == 0, let payload = storage.NumericData else {
+                    worksheet.unimportedMatrixCount = (worksheet.unimportedMatrixCount ?? 0) + 1
+                    continue
+                }
+                let numbers: [Double]
+                switch payload {
+                case .inline(let values): numbers = values
+                case .blob(let link): numbers = try numericBlob(link, storage.CellCt)
+                }
+                guard numbers.count == storage.CellCt, numbers.allSatisfy(\.isFinite) else { throw archiveError }
+                let rows = numbers.count / storage.ColCt
+                budget -= numbers.count
+                if worksheet.matrices == nil { worksheet.matrices = [:] }
+                worksheet.matrices?[id] = stride(from: 0, to: numbers.count, by: rows).map { start in
+                    numbers[start..<(start + rows)].map { $0 == minitabMissingNumber ? nil : $0 }
+                }
+                if worksheet.matrixIdentities == nil { worksheet.matrixIdentities = [:] }
+                worksheet.matrixIdentities?[id] = .init(name: raw.Name, uuid: record.Id)
+            }
+            if let count = worksheet.unimportedMatrixCount {
+                unhandled.append("\(link.Name): матрицы без импорта (\(count))")
             }
             worksheet.factorialLayout = sheet.Data.DOE?.layout(for: columns)
             worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
@@ -584,8 +627,8 @@ private struct Sheet: Decodable {
         let HasDOE: Bool?
         let DOE: RawFactorialLayout?
         let FormulaManager: MinitabFormulaManager?
-        let Constants: [RawConstant]?
-        let Matrices: [IgnoredObject]?
+        let Constants: [OptionalWorksheetVariable]?
+        let Matrices: [OptionalWorksheetVariable]?
         let RegressionModel: MinitabStoredModel.Collection?
         let ResponseSurfaceModel: MinitabStoredModel.Collection?
         let FactorialModel: MinitabStoredModel.Collection?
@@ -598,7 +641,6 @@ private struct Sheet: Decodable {
 
         var unsupportedFeatures: [String] {
             var names: [String] = []
-            if Matrices?.isEmpty == false { names.append("матрицы") }
             let models = [StabilityStudyModel, REMLModel]
             if models.contains(where: { $0?.isEmpty == false }) { names.append("модели") }
             return names
@@ -788,7 +830,7 @@ private struct RawWorksheetVariable: Decodable {
     let Id: String?
 }
 
-private struct RawConstant: Decodable {
+private struct OptionalWorksheetVariable: Decodable {
     let variable: RawWorksheetVariable?
 
     init(from decoder: any Decoder) throws {

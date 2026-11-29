@@ -86,7 +86,7 @@ struct MatrixAnalysisDialog: View {
         VStack(alignment: .leading, spacing: 14) {
             if let sheet = workspace.activeSheet { Text(sheet.name).font(.headline) }
             Picker("Исходная матрица", selection: $source) {
-                ForEach(ids, id: \.self) { id in Text("M\(id)").tag(Optional(id)) }
+                ForEach(ids, id: \.self) { id in Text(["M\(id)", workspace.activeSheet?.matrixName(id)].compactMap { $0 }.joined(separator: " · ")).tag(Optional(id)) }
             }
             if eigen { TextField("Столбец собственных значений", text: $valueColumn) }
             TextField(eigen ? "Матрица векторов (необязательно)" : "Матрица назначения", text: $destination)

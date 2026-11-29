@@ -2,6 +2,25 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testNamedRectangularMatrixSurvivesWorksheetAndProjectExport() throws {
+        var book = try DelimitedWorkbook.read(Data("A,B\n1,4\n2,*\n3,6\n".utf8), name: "Data")
+        let matrix: [[Double?]] = [[1, 2, 3], [4, nil, 6]]
+        book.sheets[0].setMatrix(matrix, id: 7)
+        book.sheets[0].matrixIdentities = [7: .init(name: "Loadings", uuid: "5542ed65-07d5-4cf1-92af-4f8245c1267a")]
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: []).encode())
+        let mwx = try MinitabWorksheetWriting.encode(native.workbook.sheets[0])
+        let mpx = try MinitabProjectWriting.encode(native)
+        for (data, project) in [(mwx, false), (mpx, true)] {
+            let opened = try WorkbookReading.readMinitab(data, isProject: project).sheets[0]
+            XCTAssertEqual(opened.storedMatrixIDs, [7])
+            XCTAssertEqual(opened.matrices?[7], matrix)
+            XCTAssertEqual(opened.matrixIdentities, book.sheets[0].matrixIdentities)
+        }
+        book.sheets[0].unimportedMatrixCount = 1
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(book.sheets[0]))
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [])))
+    }
+
     func testEigenCommandStoresPublishedSpectrumAndRejectsAsymmetry() throws {
         let book = try DelimitedWorkbook.read(Data("X\n11\n22\n33\n44\n".utf8), name: "Eigen")
         let id = book.sheets[0].id

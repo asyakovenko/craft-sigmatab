@@ -20,6 +20,9 @@ public enum MinitabWorksheetWriting {
 
     static func document(_ sheet: Worksheet, identifier: String = UUID().uuidString.lowercased(),
                          uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:]) throws -> [String: Any] {
+        if let count = sheet.unimportedMatrixCount, count > 0 {
+            throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» есть матрицы без импорта (\(count)).")
+        }
         let columns = try sheet.columns.map { column in
             guard let match = column.id.wholeMatch(of: #/C([1-9][0-9]*)/#),
                   let number = Int(match.1), (1...2_048).contains(number) else {
@@ -36,6 +39,14 @@ public enum MinitabWorksheetWriting {
                                 values: [constant.cell], storedRowCount: 1)
             return try variable(column, number: number, type: 2)
         }
+        let matrices = try (sheet.matrices ?? [:]).sorted { $0.key < $1.key }.map { number, columns in
+            let id = "M\(number)"
+            let cells = columns.flatMap { $0.map { $0.map(Cell.number) ?? .missing } }
+            let column = Column(id: id, name: sheet.matrixName(number) ?? id, kind: .numeric,
+                                values: cells, storedRowCount: cells.count)
+            return try variable(column, number: number, type: 4, identifier: sheet.matrixIdentities?[number]?.uuid,
+                                matrixWidth: columns.count)
+        }
         let models = MinitabModelWriting.graph(runs, sheet: sheet, uri: uri)
         let design = try MinitabFactorialDesignFormat.encode(sheet, screeningResponses: models.screeningResponses)
         var payload: [String: Any] = [
@@ -47,7 +58,7 @@ public enum MinitabWorksheetWriting {
                                   "StandardColumnWidthInt": 8, "PrintJustification": 2, "DataStyle": 0, "LabelStyle": 2,
                                   "DataPointSize": 10, "LabelPointSize": 10, "StandardColumnWidthDouble": 8,
                                   "DataFaceName": "Arial", "LabelFaceName": "Arial", "MissingValue": "*"],
-            "Columns": columns, "Constants": constants, "Matrices": [], "HasDOE": design != nil, "DDE": [], "Unknown_DEP": [],
+            "Columns": columns, "Constants": constants, "Matrices": matrices, "HasDOE": design != nil, "DDE": [], "Unknown_DEP": [],
             "FormulaManager": ["ClassId": 0, "UpdateAutomatically": true, "RecalcNeeded": false,
                                "StatusUpdateNeeded": false, "SetNodes": models.nodes, "Class_Version": [1, 1]],
             "ConditionalFormatManager": ["ClassId": 0, "Formats": [], "Class_Version": [1, 1]],
@@ -62,7 +73,7 @@ public enum MinitabWorksheetWriting {
         let now = WorksheetDates.serial(local: Date())
         return [
             "Data": payload, "Word_DEP": [:], "MaxRows_DEP": sheet.rowCount, "MaxColumns_DEP": columns.count,
-            "MaxConstants_DEP": constants.count, "MaxMatrices_DEP": 0, "CreationDate": 0, "LastSavedDate": 0,
+            "MaxConstants_DEP": constants.count, "MaxMatrices_DEP": matrices.count, "CreationDate": 0, "LastSavedDate": 0,
             "Version": version, "SaveAsVersion": version, "Creator": "", "Date": "", "Comment": "",
             "OSVersion_DEP": 0, "CodePage_DEP": 0, "CreatedDate": now, "SavedDate": now, "Class_Version": [2]
         ]
@@ -91,7 +102,7 @@ public enum MinitabWorksheetWriting {
 
     private static var sizeError: SigmaError { .invalid("Экспорт превышает предельный размер архива Minitab.") }
 
-    static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil) throws -> [String: Any] {
+    static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil, matrixWidth: Int = 1) throws -> [String: Any] {
         let name = column.name == column.id ? "" : column.name
         guard name.utf16.count <= 31, !name.hasPrefix("*"),
               !name.contains("'"), !name.contains("#"), !name.contains("\0") else {
@@ -104,7 +115,7 @@ public enum MinitabWorksheetWriting {
         let missingLabel = isText ? "" : "*"
         var format: [String: Any] = ["AutoFormat": !isDate, "MissingValueLabel": missingLabel,
                                      "PrevMissingValueLabel": missingLabel, "StrToStr": [], "DataToStr": []]
-        var storage: [String: Any] = ["ClassId": 447, "CellCt": values.count, "ColCt": 1, "CharCt": isText ? 80 : 0,
+        var storage: [String: Any] = ["ClassId": 447, "CellCt": values.count, "ColCt": matrixWidth, "CharCt": isText ? 80 : 0,
                                       "HasNumericData": !isText, "HasTextData": isText]
         if isText {
             storage["TextData"] = try values.map { try textValue($0, column: column.name) }
@@ -142,12 +153,12 @@ public enum MinitabWorksheetWriting {
             "ClassId": 437, "Name": name, "Desc": "", "Format": ["Key": isText ? 3 : isDate ? 2 : 1, "Value": format],
             "VarData": ["ClassId": 439, "VariableType": type, "Data": isText ? 2 : 1, "VarDataBody": storage,
                         "Locked": false, "Class_Version": [2]], "Ordering": ordering,
-            "FormatType": 3, "GeneralVarFmt": ["ClassId": 0, "Hidden": false, "AutoWidening": true,
+            "FormatType": type == 4 ? 0 : 3, "GeneralVarFmt": type == 4 ? ["ClassId": 0, "Hidden": false] : ["ClassId": 0, "Hidden": false, "AutoWidening": true,
                                               "FormatSet": false, "DisplayedWidthDouble": 0,
                                               "DisplayedWidthInt": 0, "WidthSetIndividually": false],
             "Available": true, "Compressed": false, "HasChanged": false, "FormatDirty": false, "Class_Version": [2]
         ]
-        return ["ClassId": 434, "DefaultBody": false,
+        return ["ClassId": type == 4 ? 436 : 434, "DefaultBody": false,
                 "VarId": ["ClassId": 440, "Variable": type, "Copy": false, "Attached": true, "VarId": number],
                 "WorksheetVarBody": body, "WorksheetVar": NSNull(), "Id": identifier ?? UUID().uuidString.lowercased(),
                 "ReadOnly": false, "OriginalVarId": "", "Class_Version": [1, 4]]
