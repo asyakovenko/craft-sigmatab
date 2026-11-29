@@ -53,6 +53,13 @@ final class CategoryPlotTests: XCTestCase {
         XCTAssertEqual(box.showsMeanSymbols, true)
         XCTAssertEqual(box.connectsMeans, true)
 
+        let fixed = try reopen("INDPLOT C1;\nNOJITTER.")
+        let fixedPlot = try XCTUnwrap(fixed.first?.individualValuePlots?.first)
+        XCTAssertEqual(fixedPlot.jitter, .init(x: 0, y: 0))
+        let offset = try reopen("INDPLOT C1;\nJITTER 0.025 0.01.")
+        let offsetPlot = try XCTUnwrap(offset.first?.individualValuePlots?.first)
+        XCTAssertEqual(offsetPlot.jitter, .init(x: 0.025, y: 0.01))
+        XCTAssertEqual(offsetPlot.panels, fixedPlot.panels)
         let observations = try reopen("INDPLOT (C1 C2);\nPANEL;\nPANEL C3;\nSAME 2.")
         let plot = try XCTUnwrap(observations.first?.individualValuePlots?.first)
         XCTAssertEqual(plot.panels.map(\.label), ["Volume · A", "Volume · B", "Measure · A", "Measure · B"])

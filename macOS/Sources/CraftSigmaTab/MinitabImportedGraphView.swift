@@ -168,7 +168,7 @@ struct MinitabImportedGraphView: View {
             .chartOverlay {
                 if showsObservations {
                     ComparisonPlotPoints(groups: panel.groups.map(\.values), scale: scale, accent: .accentColor,
-                                         spread: true, proxy: $0)
+                                         spread: true, jitter: plot.jitter, proxy: $0)
                 }
             }
             .frame(minHeight: 240)

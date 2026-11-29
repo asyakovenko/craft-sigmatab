@@ -217,6 +217,18 @@ struct MinitabCategoryPlotDocument: Decodable {
                 }
                 let PanelAttr: PanelAttributes?
             }
+            struct JitterAttributes: Decodable {
+                struct Amount: Decodable { let Value: Double? }
+                let JitterState: Int?
+                let XJitter: Amount?
+                let YJitter: Amount?
+                var jitter: MinitabProjectGraph.IndividualValuePlot.Jitter? {
+                    guard JitterState == 3, let x = XJitter?.Value, let y = YJitter?.Value else { return nil }
+                    let result = MinitabProjectGraph.IndividualValuePlot.Jitter(x: x, y: y)
+                    return result.isValid ? result : nil
+                }
+            }
+            let JitterAttr: JitterAttributes?
             let RegionMgr: RegionManager?
         }
 
@@ -321,7 +333,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
             showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
-            showsIndividualSymbols: individuals ? nil : false, reference: reference,
+            jitter: figure.FigureState?.JitterAttr?.jitter, showsIndividualSymbols: individuals ? nil : false, reference: reference,
             errorBarMultiplier: multiplier, valueDateDisplay: date, valueRange: sharedYRange,
             panelLayout: layout?.isValid(for: panels.count) == true ? layout : nil
         )

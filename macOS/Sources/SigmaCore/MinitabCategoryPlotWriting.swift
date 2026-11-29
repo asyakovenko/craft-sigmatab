@@ -23,7 +23,7 @@ enum MinitabCategoryPlotWriting {
             }
             let piece = try document(kind: .individual, samples: samples, title: title, categoryAxis: plot.categoryAxis,
                 valueAxis: plot.valueAxis, tTest: nil, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
-                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset,
+                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset, jitter: plot.jitter,
                 showMeans: plot.showsMeanSymbols == true, connectMeans: plot.connectsMeans == true, base: base,
                 index: index, worksheetID: worksheetID, worksheetName: worksheetName)
             nodeOffset += samples.count + 1
@@ -137,7 +137,7 @@ enum MinitabCategoryPlotWriting {
                                  errorBarMultiplier: Double? = nil, dateDisplay: Column.DateDisplay? = nil,
                                  valueRange: ClosedRange<Double>? = nil, panelIndex: Int = 0, panelLabel: String = "",
                                  panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? = nil,
-                                 nodeOffset: Int = 0, series: [String] = [],
+                                 nodeOffset: Int = 0, series: [String] = [], jitter: MinitabProjectGraph.IndividualValuePlot.Jitter? = nil,
                                  showMeans: Bool = false, connectMeans: Bool = false,
                                  base: String, index: Int, worksheetID: String,
                                  worksheetName: String) throws -> MinitabGraphWriting.Documents {
@@ -304,6 +304,15 @@ enum MinitabCategoryPlotWriting {
         ]) { _, value in value }
         var figureState: [String: Any] = ["ClassId": boxplot ? 205 : 0, "UnitDist": -1,
             "ModelDist": 0, "NoDTitle": true, "Class_Version": [1, 1, 7, 1, 7]]
+        if let jitter {
+            func entered(_ value: Double) -> [String: Any] {
+                MinitabGraphWriting.setting(value).merging(["VarEntered": 2]) { _, entered in entered }
+            }
+            figureState["JitterAttr"] = ["ClassId": 0, "UserEntered": true, "JitterState_DEP": 0, "JitterState": 3,
+                                          "XJitter": entered(jitter.x), "YJitter": entered(jitter.y),
+                                          "ZJitter": MinitabGraphWriting.setting(0), "Base": MinitabGraphWriting.emptyAxis,
+                                          "Class_Version": [1, 2]] as [String: Any]
+        }
         if !boxplot {
             var active = MinitabGraphWriting.setting(external ? 0 : 1)
             active["VarEntered"] = 2

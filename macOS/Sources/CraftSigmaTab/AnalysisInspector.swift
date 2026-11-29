@@ -410,6 +410,7 @@ struct AnalysisInspector: View {
         var side = Alternative.twoSided
         var pooled = false
         var bonferroni = false
+        var jitterPoints = true
         var showMean = false
         var connectMeans = false
     }
@@ -3371,6 +3372,7 @@ struct AnalysisInspector: View {
             if method == .intervalPlot {
                 intervalBarFields
             } else {
+                if method == .individualPlot { Toggle("Смещать точки", isOn: $intervalPlot.jitterPoints) }
                 Toggle("Показывать средние", isOn: $intervalPlot.showMean)
                 Toggle("Соединять средние", isOn: $intervalPlot.connectMeans)
             }
@@ -4205,6 +4207,7 @@ struct AnalysisInspector: View {
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
             } else {
+                if method == .individualPlot && !input.jitterPoints { lines.append("NOJITTER") }
                 if input.showMean { lines.append("MEAN") }
                 if input.connectMeans { lines.append("CMEAN") }
             }

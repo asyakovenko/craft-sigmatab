@@ -16,6 +16,7 @@ enum CategoryPlots {
         var splitBy = false
         var sameY = false
         var omitMissing = false
+        var jitter: MinitabProjectGraph.IndividualValuePlot.Jitter?
         var mean = false
         var connectMeans = false
         var title: String?
@@ -172,7 +173,7 @@ enum CategoryPlots {
             } else {
                 graph.individualValuePlots = [.init(categoryAxis: category, valueAxis: value, panels: individualPanels,
                                                     showsMeanSymbols: showMean, connectsMeans: connect,
-                                                    valueDateDisplay: date, valueRange: range)]
+                                                    jitter: options.jitter, valueDateDisplay: date, valueRange: range)]
             }
             guard graph.isValid else { throw SigmaError.invalid("Слишком много групп или слишком широкий диапазон значений графика.") }
             graphs.append(graph)

@@ -77,6 +77,13 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let panels: [Panel]
         public var showsMeanSymbols: Bool? = nil
         public var connectsMeans: Bool? = nil
+        public struct Jitter: Codable, Equatable, Sendable {
+            public let x: Double
+            public let y: Double
+            var isValid: Bool { (0...1).contains(x) && (0...1).contains(y) }
+        }
+
+        public var jitter: Jitter? = nil
         public var showsIndividualSymbols: Bool? = nil
         public var reference: Double? = nil
         public var errorBarMultiplier: Double? = nil
@@ -85,7 +92,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public internal(set) var panelLayout: PanelLayout? = nil
 
         var isValid: Bool {
-            guard (1...32).contains(panels.count), reference?.isFinite != false,
+            guard jitter?.isValid != false, (1...32).contains(panels.count), reference?.isFinite != false,
                   errorBarMultiplier.map({ $0.isFinite && $0 > 0 }) != false,
                   valueRange.map({ ($0.upperBound - $0.lowerBound).isFinite }) != false,
                   panelLayout?.isValid(for: panels.count) != false else { return false }

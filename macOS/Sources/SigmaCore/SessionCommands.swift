@@ -8405,7 +8405,7 @@ public enum SessionCommands {
         var options = CategoryPlots.Options()
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE"]
-        let keys = flags + ["GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
+        let keys = flags + ["JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
@@ -8413,6 +8413,19 @@ public enum SessionCommands {
                   ["PANEL", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
             if flags.contains(key), !args.isEmpty { throw error }
             switch key {
+            case "JITTER", "NOJITTER":
+                guard verb == .individualPlot else { throw error }
+                if key == "NOJITTER" {
+                    guard args.isEmpty else { throw error }
+                    options.jitter = .init(x: 0, y: 0)
+                } else if args.isEmpty {
+                    options.jitter = nil
+                } else {
+                    guard args.count == 2, let x = try scalarArgument(args[0], sheet: sheet),
+                          let y = try scalarArgument(args[1], sheet: sheet),
+                          (0...1).contains(x), (0...1).contains(y) else { throw error }
+                    options.jitter = .init(x: x, y: y)
+                }
             case "GROUP":
                 guard factors.isEmpty, !args.isEmpty else { throw error }
                 factors = try expandColumns(args).map { try column($0, in: sheet) }

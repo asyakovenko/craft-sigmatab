@@ -1,4 +1,5 @@
 import Charts
+import GameplayKit
 import SigmaCore
 import SwiftUI
 
@@ -158,6 +159,7 @@ struct ComparisonPlotPoints: View {
     let scale: ClosedRange<Double>
     let accent: Color
     let spread: Bool
+    var jitter: MinitabProjectGraph.IndividualValuePlot.Jitter? = nil
     let proxy: ChartProxy
 
     var body: some View {
@@ -168,22 +170,26 @@ struct ComparisonPlotPoints: View {
                 let top = proxy.position(forY: scale.upperBound) ?? 0
                 let bottom = proxy.position(forY: scale.lowerBound) ?? frame.height
                 Canvas { context, size in
+                    let random = GKLinearCongruentialRandomSource(seed: 1)
                     for (index, values) in groups.enumerated() {
                         var marks = Path()
                         let radius = values.count > 500 ? 1.0 : 2.4
-                        let width = min(size.width / CGFloat(groups.count) * 0.13, 24)
+                        let width = jitter.map { size.width * $0.x } ?? min(size.width / CGFloat(groups.count) * 0.13, 24)
+                        let height = size.height * (jitter?.y ?? 0)
                         let span = scale.upperBound - scale.lowerBound
-                        for (row, value) in values.enumerated() {
-                            let jitter = spread ? (Double((row * 37) % 31) / 15 - 1) * width : 0
-                            let x = centers[index] + jitter
+                        for value in values {
+                            let offsetX = spread && width > 0 ? (Double(random.nextUniform()) * 2 - 1) * width : 0
+                            let offsetY = height > 0 ? (Double(random.nextUniform()) * 2 - 1) * height : 0
+                            let x = centers[index] + offsetX
                             let fraction = span > 0 ? (value - scale.lowerBound) / span : 0.5
-                            let y = bottom + (top - bottom) * fraction
+                            let y = bottom + (top - bottom) * fraction + offsetY
                             marks.addEllipse(in: CGRect(x: x - radius, y: y - radius,
                                                         width: radius * 2, height: radius * 2))
                         }
                         context.fill(marks, with: .color(accent.opacity(0.65)))
                     }
                 }
+                .clipped()
                 .frame(width: frame.width, height: frame.height)
                 .position(x: frame.midX, y: frame.midY)
                 .allowsHitTesting(false)
