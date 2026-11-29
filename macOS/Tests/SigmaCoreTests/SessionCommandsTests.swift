@@ -3,6 +3,23 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testCenterColumnModesOverlapAndRollback() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B\n1,10\n2,20\n,30\n3,40\n".utf8), name: "Center")
+        let result = try execute("CENTER C1, C3\nCENTER C1 C4;\nMINMAX 0 10.\nCENTER C1-C2, C2 C1;\nLOCATION 1 10;\nSCALE 2.", workbook: book)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns[0].sampleNumbers, [0,5,10,15])
+        XCTAssertEqual(result.worksheet.columns[1].sampleNumbers, [0,0.5,nil,1])
+        let z = result.worksheet.columns[2].sampleNumbers
+        XCTAssertEqual(try XCTUnwrap(z[0]), -1, accuracy: 1e-12)
+        XCTAssertEqual(z[1], 0)
+        XCTAssertNil(z[2])
+        XCTAssertEqual(try XCTUnwrap(z[3]), 1, accuracy: 1e-12)
+        XCTAssertEqual(result.worksheet.columns[3].sampleNumbers, [0,5,nil,10])
+        let bad = try execute("CENTER C1-C2 C3-C4;\nSCALE 1 0.", workbook: book)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.worksheet.columns.count, 2)
+    }
+
     func testCombinatorialFunctionsUseColumnsAndConstants() throws {
         let book = try DelimitedWorkbook.read(Data("Items,Choose\n10,3\n6,0\n1,1\n".utf8), name: "Choices")
         let result = try execute("FORMULA C3=COMBINATIONS(C1,C2)\nFORMULA C4=PERMUTATIONS(C1,C2)\nLET K1=FACTORIAL(6)\nLET K2=FACTORIAL(0)\nLET K3=COMBINATIONS(1000,999)\nLET K4=COMBINATIONS(56,24)", workbook: book)

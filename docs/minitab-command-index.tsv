@@ -61,7 +61,7 @@ CCF	command	941	13	session_command_subset
 CCHART	command	571	13	ui_subset_no_session_command
 CD	command	1204	13	unverified
 CDF	command	92	13	unverified
-CENTER	command	81	13	unverified
+CENTER	command	81	13	session_command_subset
 CFAUTOMATICALLY	command	136	13	session_command_subset
 CFMANUALLY	command	136	13	session_command_subset
 CFNOW	command	137	13	session_command_subset

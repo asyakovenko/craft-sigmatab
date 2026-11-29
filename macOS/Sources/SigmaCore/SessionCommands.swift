@@ -459,11 +459,13 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK", "CENTER", "CENT"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
                 if ["ROWTOC", "ROWT"].contains(command.main.verb) {
                     output = try stackRows(command, sheet: &draft, cancellation: cancellation)
+                } else if ["CENTER", "CENT"].contains(command.main.verb) {
+                    output = try centeredColumns(command, sheet: &draft, cancellation: cancellation)
                 } else if command.main.verb == "RANK" {
                     guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                         throw SigmaError.invalid("Укажите исходный столбец и столбец для рангов.")
@@ -11717,6 +11719,80 @@ public enum SessionCommands {
                 value == .missing || value == .text("") ? .missing : .number(value == level ? 1 : 0)
             }
             return Column(id: id, name: id, kind: .numeric, values: cells, storedRowCount: count)
+        }
+    }
+
+    private static func centeredColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {
+        let invalid = SigmaError.invalid("Укажите исходные столбцы и столько же столбцов назначения для CENTER.")
+        let args = try expandColumns(Array(command.main.tokens.dropFirst()))
+        let separator = Token(value: ",")
+        let inputs: ArraySlice<Token>, targets: ArraySlice<Token>
+        if let comma = args.firstIndex(of: separator) {
+            inputs = args[..<comma]
+            targets = args[(comma + 1)...]
+        } else {
+            inputs = args.prefix(args.count / 2)
+            targets = args.dropFirst(inputs.count)
+        }
+        guard !inputs.isEmpty, inputs.count == targets.count, !targets.contains(separator) else { throw invalid }
+        let sources = try inputs.map { try column($0, in: sheet) }
+        guard sources.allSatisfy({ $0.kind == .numeric }) else { throw SigmaError.invalid("Для CENTER нужны числовые столбцы.") }
+        var options = [String: [Double]]()
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let key = line.verb
+            let values = try line.tokens.dropFirst().map { token in
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else {
+                    throw SigmaError.invalid("Для \(key) нужны числовые константы.")
+                }
+                return value
+            }
+            guard ["MINMAX", "LOCATION", "SCALE"].contains(key), options[key] == nil else {
+                throw SigmaError.invalid("Проверьте подкоманду \(key) команды CENTER.")
+            }
+            if key == "MINMAX" {
+                guard values.isEmpty || (values.count == 2 && values[0] < values[1]) else {
+                    throw SigmaError.invalid("Нижняя граница MINMAX должна быть меньше верхней.")
+                }
+            } else {
+                guard values.isEmpty || values.count == 1 || values.count == sources.count,
+                      key != "SCALE" || values.allSatisfy({ $0 > 0 }) else {
+                    throw SigmaError.invalid("Проверьте число параметров \(key) и положительность масштаба.")
+                }
+            }
+            options[key] = values
+        }
+        if options.isEmpty { options = ["LOCATION": [], "SCALE": []] }
+        guard options["MINMAX"] == nil || options.count == 1 else {
+            throw SigmaError.invalid("Используйте MINMAX отдельно от LOCATION и SCALE.")
+        }
+        let ids = try targets.map { try destination($0, in: &sheet, allowBareName: true) }
+        return try sources.enumerated().map { index, source in
+            try cancellation()
+            let values = source.values.compactMap(\.number)
+            func parameter(_ list: [Double]) -> Double? { list.count > 1 ? list[index] : list.first }
+            let shift: Double, divisor: Double
+            var lower = 0.0, upper = 1.0
+            if let bounds = options["MINMAX"] {
+                guard let min = values.min(), let max = values.max() else { throw invalid }
+                shift = min
+                divisor = max - min
+                lower = bounds.first ?? -1
+                upper = bounds.last ?? 1
+            } else {
+                let location = options["LOCATION"], scale = options["SCALE"]
+                let mean = try location?.isEmpty == true || scale?.isEmpty == true ? Statistics.center(values) : 0
+                shift = location.map { parameter($0) ?? mean } ?? 0
+                divisor = try scale.map { try parameter($0) ?? sqrt(Statistics.sampleVariance(values, center: mean)) } ?? 1
+            }
+            guard divisor.isFinite, divisor > 0 else { throw SigmaError.invalid("Нулевой или недопустимый масштаб в столбце «\(source.name)».") }
+            let cells = try source.values.map { cell -> Cell in
+                guard let x = cell.number else { return .missing }
+                let scaled = (x - shift) / divisor
+                let y = options["MINMAX"] == nil ? scaled : lower * (1 - scaled) + upper * scaled
+                guard y.isFinite else { throw SigmaError.invalid("Результат CENTER вне числового диапазона.") }
+                return .number(y)
+            }
+            return Column(id: ids[index], name: ids[index], kind: .numeric, values: cells, storedRowCount: source.dataRowCount)
         }
     }
 
