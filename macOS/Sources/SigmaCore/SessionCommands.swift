@@ -11859,8 +11859,22 @@ public enum SessionCommands {
         var format: FloatingPointFormatStyle<Double> = .number.locale(Locale(identifier: "en_US_POSIX"))
             .grouping(.never).precision(.significantDigits(1...15))
         var precisionSpecified = false
+        var components: [TextDateComponent] = []
+        var shortYear: Bool?
         var missing: String?
         for clause in command.subcommands where !clause.tokens.isEmpty {
+            if let component = TextDateComponent.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
+                guard clause.tokens.count == 1, !components.contains(component), sources.allSatisfy({ $0.kind == .dateSerial && $0.dateDisplay != .elapsedHours && $0.dateDisplay != .elapsedMinutes }) else {
+                    throw SigmaError.invalid("Для извлечения компонентов TEXT нужны столбцы даты и времени и разные компоненты.")
+                }
+                components.append(component)
+                continue
+            }
+            if ["TWODIGIT", "TWOD", "FOURDIGIT", "FOUR"].contains(clause.verb) {
+                guard clause.tokens.count == 1, shortYear == nil else { throw SigmaError.invalid("Выберите один формат года.") }
+                shortYear = clause.verb.hasPrefix("TWO")
+                continue
+            }
             guard clause.tokens.count == 2 else { throw SigmaError.invalid("Укажите один параметр для " + clause.verb + ".") }
             let argument = clause.tokens[1]
             switch clause.verb {
@@ -11879,6 +11893,7 @@ public enum SessionCommands {
             default: throw SigmaError.invalid("Подкоманда TEXT " + clause.verb + " пока недоступна.")
             }
         }
+        guard shortYear == nil || components.contains(.year) else { throw SigmaError.invalid("Укажите YEAR для выбора формата года.") }
         let targets = try args.suffix(sources.count).map { try destination($0, in: &sheet, allowBareName: true) }
         guard Set(targets).count == targets.count else { throw SigmaError.invalid("Укажите разные столбцы назначения.") }
         for (source, target) in zip(sources, targets) {
@@ -11889,6 +11904,9 @@ public enum SessionCommands {
                 case .text(let text): return .text(text)
                 case .number(let number):
                     if source.kind == .dateSerial {
+                        if !components.isEmpty {
+                            return .text(try TextDateComponent.extract(components, serial: number, shortYear: shortYear ?? false))
+                        }
                         guard let text = WorksheetDates.format(number, as: source.dateDisplay ?? .dateTime) else {
                             throw SigmaError.invalid("Дата выходит за диапазон текстового представления.")
                         }

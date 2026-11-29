@@ -106,6 +106,11 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "rank-data") }
                 }
                 .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
+                Menu("Дата и время") {
+                    Button("Извлечь в текст…") {
+                        if workspace.commitEditing() { openWindow(id: "extract-date-text") }
+                    }
+                }.disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .dateSerial && $0.dateDisplay != .elapsedHours && $0.dateDisplay != .elapsedMinutes }) != true || workspace.loading || workspace.sessionTask != nil)
                 Button("Соединить текстовые столбцы…") {
                     if workspace.commitEditing() { openWindow(id: "concatenate-data") }
                 }
@@ -212,6 +217,8 @@ struct CraftSigmaTabApp: App {
         Window("Ранжировать", id: "rank-data") { RankDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Соединить текстовые столбцы", id: "concatenate-data") { ConcatenateDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
+        Window("Извлечь в текст", id: "extract-date-text") { ExtractDateTextDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         patternWindow(.simple)
         patternWindow(.numbers)

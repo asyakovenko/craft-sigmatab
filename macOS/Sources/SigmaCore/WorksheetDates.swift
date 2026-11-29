@@ -67,6 +67,9 @@ enum WorksheetDates {
 
     static func parse(_ text: String) -> Double? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})\/([0-9]{4})/#) {
+            return make(year: match.2, month: match.1, day: "1", time: nil)
+        }
         if let match = value.wholeMatch(of: #/([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})(?:[ T]+(.+))?/#) {
             return make(year: match.1, month: match.2, day: match.3, time: match.4)
         }

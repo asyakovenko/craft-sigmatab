@@ -3,6 +3,41 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionDateTests: XCTestCase {
+    func testExtractDateComponentsToText() throws {
+        let workbook = try book("Date\n08/2014\n12/2014\n01/2015\n2016-02-29 04:05:06.007\n2017-01-01\n2017-01-08\ninvalid\n")
+        let result = try run("""
+            LET C2 = WHEN(C1)
+            TEXT C2 C3;
+              QUARTER;
+              YEAR.
+            TEXT C2 C4;
+              WKDAY;
+              DAY;
+              MONTH;
+              YEAR;
+              TWODIGIT;
+              HOUR;
+              MINUTE;
+              SECOND;
+              TENTHS;
+              HUNDREDTHS;
+              THOUSANDTHS;
+              MISSING "NA".
+            TEXT C2 C5;
+              WEEK.
+            """, workbook)
+        XCTAssertNil(result.issue)
+        let columns = result.worksheet.columns
+        guard columns.count == 5 else { return XCTFail("Missing text output") }
+        XCTAssertEqual(Array(columns[2].values.prefix(3)), [.text("Q32014"), .text("Q42014"), .text("Q12015")])
+        XCTAssertEqual(columns[3].values[3], .text("Mon29Feb16040506000007"))
+        XCTAssertEqual(columns[3].values.last, .text("NA"))
+        XCTAssertEqual(Array(columns[4].values[4...5]), [.text("Wk01"), .text("Wk02")])
+        let invalid = try run("TEXT C1 C6;\nYEAR.", result.workbook)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, result.workbook)
+    }
+
     func testPublishedSerialsDateTimeAndElapsedFormatting() throws {
         let workbook = try book("Start,End\n2015-11-29 16:27,2015-11-29 16:55\n11/29/2015 4:33PM,11/29/2015 4:41PM\ninvalid,2015-11-29 17:00\n")
         let result = try run("""
