@@ -229,6 +229,7 @@ public struct Workbook: Codable, Equatable, Sendable {
     public var sheets: [Worksheet]
     public var savedCommands: Int
     public var historyEntries: Int
+    public var projectDescription: Worksheet.Description?
     public var minitabHistory: [String]?
     public internal(set) var mpxExportLosses: [String]?
     public var unhandled: [String]
@@ -603,6 +604,10 @@ public enum WorkbookReading {
         if formulaModes.count > 1 { unhandled.append("Листы используют разные режимы пересчёта. Проект открыт в ручном режиме.") }
         var workbook = Workbook(name: name, sheets: worksheetList, savedCommands: saved,
                                 historyEntries: history, unhandled: unhandled)
+        if isProject {
+            let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
+            if description != .init() { workbook.projectDescription = description }
+        }
         if !mpxExportLosses.isEmpty { workbook.mpxExportLosses = Array(Set(mpxExportLosses)).sorted() }
         if isProject, history > 0 {
             workbook.minitabHistory = meta.History
@@ -716,6 +721,9 @@ private struct Metadata: Decodable {
         let Date: String?
     }
     struct Items<T: Decodable>: Decodable { let Items: [T] }
+    let Creator: String?
+    let Date: String?
+    let Comments: String?
     let Worksheet: Link?
     let Worksheets: Items<Link>?
     let Commands: Items<MinitabProjectOutput.Command>?

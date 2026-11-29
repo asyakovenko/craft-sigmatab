@@ -83,7 +83,7 @@ struct WorksheetEditor: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $describesSheet) {
-            SheetDescriptionForm(sheet: sheet) { description in
+            DescriptionForm(title: "Описание · " + sheet.name, description: sheet.sheetDescription) { description in
                 workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
             }
         }
@@ -284,21 +284,21 @@ struct WorksheetEditor: View {
     }
 }
 
-private struct SheetDescriptionForm: View {
-    let sheet: Worksheet
+struct DescriptionForm: View {
+    let title: String
     let save: (Worksheet.Description) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var description: Worksheet.Description
 
-    init(sheet: Worksheet, save: @escaping (Worksheet.Description) -> Void) {
-        self.sheet = sheet
+    init(title: String, description: Worksheet.Description, save: @escaping (Worksheet.Description) -> Void) {
+        self.title = title
         self.save = save
-        _description = State(initialValue: sheet.sheetDescription)
+        _description = State(initialValue: description)
     }
 
     var body: some View {
         Form {
-            Text("Описание · " + sheet.name).font(.headline)
+            Text(title).font(.headline)
             TextField("Автор", text: $description.creator)
             TextField("Дата", text: $description.date)
             Text("Комментарии")

@@ -1386,6 +1386,8 @@ final class NativeWorkflowTests: XCTestCase {
         let official = try fixture("Reports.MPX")
         let originalBytes = try Data(contentsOf: official)
         var project = try WorkbookReading.openProject(official)
+        let description = Worksheet.Description("Автор проекта", "2026-11-29", "Первая строка\nВторая строка")
+        project.workbook.projectDescription = description
         _ = try project.workbook.addSheet(name: "Контроль")
         let added = try XCTUnwrap(project.workbook.sheets.last)
         let commands = try SessionCommands.execute("LET C3 = 12", workbook: project.workbook, sheetID: added.id)
@@ -1400,6 +1402,7 @@ final class NativeWorkflowTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         try MinitabProjectWriting.encode(project).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.workbook.projectDescription, description)
         XCTAssertEqual(reopened.workbook.sheets.map(\.name), ["ShippingData", "Контроль"])
         let expectedColumns = project.workbook.sheets.map { sheet in
             sheet.columns.map { column in

@@ -14,6 +14,14 @@ struct CraftSigmaTabApp: App {
         Window("Craft SigmaTab", id: "workspace") {
             WorkspaceView(workspace: workspace)
                 .frame(minWidth: 930, minHeight: 580)
+                .sheet(isPresented: $workspace.showsProjectDescription) {
+                    DescriptionForm(title: "Описание проекта", description: workspace.project?.workbook.projectDescription ?? .init()) { description in
+                        workspace.changeWorkbook("Описание проекта") { book in
+                            book.projectDescription = description == .init() ? nil : description
+                            return workspace.activeSheetID
+                        }
+                    }
+                }
                 .onOpenURL { workspace.open($0) }
         }
         .defaultSize(width: 1_200, height: 750)
@@ -43,6 +51,9 @@ struct CraftSigmaTabApp: App {
                 Button("Сохранить как…") { _ = workspace.save(asCopy: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(workspace.project == nil || workspace.loading)
+                Button("Описание проекта…") {
+                    if workspace.commitEditing() { workspace.showsProjectDescription = true }
+                }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Экспортировать лист Minitab…", action: workspace.exportMinitabWorksheet)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
                 Button("Экспортировать проект Minitab…", action: workspace.exportMinitabProject)
@@ -222,6 +233,7 @@ final class Workspace {
     var activeSheetID: Int?
     var columnToReveal: (sheetID: Int, columnID: String)?
     var analysisVisible = true
+    var showsProjectDescription = false
     var sessionVisible = false
     var sessionInput = ""
     private(set) var sessionTask: Task<Void, Never>?

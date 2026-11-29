@@ -248,7 +248,9 @@ public enum MinitabProjectWriting {
             "Version": MinitabWorksheetWriting.version,
             "Worksheets": ["Items": links, "ExtraInformation": [:]],
             "Commands": ["Items": commands, "ExtraInformation": [:], "PendingUpdates": 0, "Class_Version": [1]],
-            "History": history, "Creator": "", "Date": "", "Comments": "", "Id": uuid(), "NextSheet": highestSheet + 1,
+            "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
+            "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
+            "Id": uuid(), "NextSheet": highestSheet + 1,
             "ExtraInformation": [:], "Models": ["Items": modelPlaceholders], "Reports": ["Items": []], "Class_Version": [3]
         ]
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
