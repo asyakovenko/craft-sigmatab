@@ -45,6 +45,7 @@ struct SheetTable: NSViewRepresentable {
         coordinator.input = self
         guard let table = scroll.documentView as? NSTableView else { return }
         if previous.sheet != sheet {
+            coordinator.refreshHighlights()
             let oldColumns = previous.sheet.columns
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
                 .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind }
@@ -110,7 +111,20 @@ struct SheetTable: NSViewRepresentable {
 
         var isReloading = false
 
-        init(_ input: SheetTable) { self.input = input }
+        private var highlightThresholds: [String: Double] = [:]
+
+        init(_ input: SheetTable) {
+            self.input = input
+            super.init()
+            refreshHighlights()
+        }
+
+        func refreshHighlights() {
+            highlightThresholds.removeAll(keepingCapacity: true)
+            for column in input.sheet.columns {
+                highlightThresholds[column.id] = column.lightGreenHighlightThreshold
+            }
+        }
 
         @MainActor
         func installColumns(in table: NSTableView) {
@@ -211,7 +225,16 @@ struct SheetTable: NSViewRepresentable {
             field.textColor = value == .missing ? .tertiaryLabelColor : .labelColor
             field.stringValue = field.displayValue
             field.toolTip = field.displayValue
-            return makeCell(with: field)
+            let cell = makeCell(with: field)
+            if let threshold = highlightThresholds[id], let number = value.number, number > threshold {
+                cell.wantsLayer = true
+                cell.layer?.backgroundColor = NSColor(srgbRed: 240/255, green: 1, blue: 240/255, alpha: 1).cgColor
+                field.textColor = .black
+                let hint = "Значение больше " + String(threshold)
+                field.toolTip = field.displayValue + " · " + hint
+                field.setAccessibilityHelp(hint)
+            }
+            return cell
         }
 
         func controlTextDidBeginEditing(_ notification: Notification) {

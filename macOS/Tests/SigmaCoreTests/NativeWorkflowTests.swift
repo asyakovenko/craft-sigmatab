@@ -660,6 +660,7 @@ final class NativeWorkflowTests: XCTestCase {
         let sales = try XCTUnwrap(restored.workbook.sheets.first { $0.columns.contains { $0.name == "Difference" } })
         let originalFormat = try XCTUnwrap(project.workbook.sheets.flatMap(\.columns).first { $0.name == "Difference" }?.minitabConditionalFormat)
         XCTAssertEqual(sales.columns.first { $0.id == "C5" }?.minitabConditionalFormat, originalFormat)
+        XCTAssertEqual(sales.columns.first { $0.id == "C5" }?.lightGreenHighlightThreshold, 0)
         var standalone = sales
         try standalone.renameColumn(id: "C5", name: "Отклонение")
         let mwx = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(standalone), isProject: false)

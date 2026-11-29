@@ -89,6 +89,20 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var kind: Kind
     public var values: [Cell]
     var minitabConditionalFormat: Data?
+    public var lightGreenHighlightThreshold: Double? {
+        guard let data = minitabConditionalFormat, kind == .numeric,
+              let format = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              format["Valid"] as? [Bool] == [true],
+              let rules = format["ConditionalFormats"] as? [[String: Any]], rules.count == 1,
+              let rule = rules.first, rule["Key"] as? Int == 1,
+              let style = rule["Value"] as? [String: Any], style["Operator"] as? Int == 1,
+              style["FillColorSet"] as? Int == 1, style["FillColor"] as? Int == 64,
+              style["TextColor"] as? Int == 69,
+              ["Bold", "Italic", "Underline"].allSatisfy({ style[$0] as? Int == 0 }),
+              let threshold = style["Value"] as? Double, threshold.isFinite else { return nil }
+        return threshold
+    }
+
     public var columnDescription: String?
     private var customLevelOrder: [Cell]?
     public internal(set) var worksheetLevelOrder: Bool?
