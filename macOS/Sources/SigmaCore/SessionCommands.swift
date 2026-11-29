@@ -1300,7 +1300,8 @@ public enum SessionCommands {
             return number
         }
         guard parameters.count <= (distribution.thirdLabel == nil ? 2 : 3),
-              distribution != .poisson || parameters.count == 1, distribution != .triangular || parameters.count == 3, distribution != .binomial || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
+              distribution != .poisson || parameters.count == 1, ![.triangular, .hypergeometric].contains(distribution) || parameters.count == 3,
+              ![.binomial, .integer].contains(distribution) || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
             throw SigmaError.invalid("Проверьте число параметров распределения.")
         }
         let first = parameters.first ?? distribution.defaults.first
@@ -1347,7 +1348,8 @@ public enum SessionCommands {
                     continue
                 }
                 let upper = try distribution.calculate("CDF", x: k, first: first, second: second, third: third)
-                if k > 0, probability > 0, probability < upper {
+                let minimum = distribution == .integer ? first : (distribution == .hypergeometric ? max(0, third - (first - second)) : 0)
+                if k > minimum, probability > 0, probability < upper {
                     let lower = try distribution.calculate("CDF", x: k - 1, first: first, second: second, third: third)
                     rows.append([request, .number(k - 1), .number(lower)])
                 }

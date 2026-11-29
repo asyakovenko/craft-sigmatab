@@ -10,7 +10,7 @@ struct ProbabilityDistributionDialog: View {
     init(workspace: Workspace, distribution: ContinuousDistribution) {
         self.workspace = workspace
         self.distribution = distribution
-        _thirdParameter = State(initialValue: distribution == .triangular ? "1" : "0")
+        _thirdParameter = State(initialValue: distribution == .hypergeometric ? "5" : (distribution == .triangular ? "1" : "0"))
         _firstParameter = State(initialValue: String(distribution.defaults.first))
         _secondParameter = State(initialValue: String(distribution.defaults.second))
     }
@@ -46,7 +46,7 @@ struct ProbabilityDistributionDialog: View {
                     let suffix = distribution.thirdLabel != nil && !thirdParameter.isEmpty ? " " + thirdParameter : ""
                     workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter)\(second)\(suffix).", action: title)
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || (distribution == .triangular && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
+                    .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || (distribution.thirdLabel != nil && !distribution.hasOptionalThreshold && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
                               [input, output, firstParameter, secondParameter, thirdParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
             }
         }.padding(20).frame(width: 540)

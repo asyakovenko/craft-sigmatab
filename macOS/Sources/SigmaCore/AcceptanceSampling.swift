@@ -297,28 +297,30 @@ public enum AcceptanceSampling {
             // A fractional implied defect count is linearly interpolated between adjacent lots.
             let defects = Double(lot) * p
             let k = Int(defects)
-            let lower = hypergeometricCDF(n: n, c: c, population: lot, defects: k)
+            let lower = hypergeometricProbability(n: n, c: c, population: lot, defects: k)
             let fraction = defects - Double(k)
             if fraction == 0 { return lower }
-            let upper = hypergeometricCDF(n: n, c: c, population: lot, defects: k + 1)
+            let upper = hypergeometricProbability(n: n, c: c, population: lot, defects: k + 1)
             return lower + (upper - lower) * fraction
         }
     }
 
-    private static func hypergeometricCDF(n: Int, c: Int, population: Int, defects: Int) -> Double {
+    static func hypergeometricProbability(n: Int, c: Int, population: Int, defects: Int, exact: Bool = false) -> Double {
         let low = max(0, n - (population - defects)), high = min(n, defects)
         if c < low { return 0 }
-        if c >= high { return 1 }
-        let mode = min(high, max(low, (n + 1) * (defects + 1) / (population + 2)))
+        if c > high { return exact ? 0 : 1 }
+        if c == high && !exact { return 1 }
+        let mode = min(high, max(low, Int(((Double(n) + 1) / (Double(population) + 2)) * (Double(defects) + 1))))
+        func included(_ k: Int) -> Bool { exact ? k == c : k <= c }
         // Sum from the mode in both directions using relative probabilities, avoiding factorials.
-        var sum = 1.0, accepted = mode <= c ? 1.0 : 0.0
+        var sum = 1.0, accepted = included(mode) ? 1.0 : 0.0
         var k = mode, weight = 1.0
         while k > low {
             weight *= Double(k) * Double(population - defects - n + k)
                 / (Double(defects - k + 1) * Double(n - k + 1))
             k -= 1
             sum += weight
-            if k <= c { accepted += weight }
+            if included(k) { accepted += weight }
             if weight == 0 { break }
         }
         k = mode
@@ -328,7 +330,7 @@ public enum AcceptanceSampling {
                 / (Double(k + 1) * Double(population - defects - n + k + 1))
             k += 1
             sum += weight
-            if k <= c { accepted += weight }
+            if included(k) { accepted += weight }
             if weight == 0 { break }
         }
         return accepted / sum

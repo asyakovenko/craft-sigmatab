@@ -3,6 +3,24 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testIntegerAndHypergeometricProbabilities() throws {
+        let book = try DelimitedWorkbook.read(Data("Count,P\n0,0\n1,0.5\n2,1\n".utf8), name: "Selection")
+        let run = try execute("PDF C1 C3;\nHYPE 10 3 2.\nCDF C1 C4;\nHYPERGEOMETRIC 10 3 2.\nINVCDF C2 C5;\nHYPE 10 3 2.\nINVCDF 0.25;\nINTEGER -3 2.\nINVCDF 0.5 K1;\nINTE 1 6.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        let pdf = try XCTUnwrap(cols.first { $0.id == "C3" }).numbers
+        XCTAssertEqual(try XCTUnwrap(pdf[0]), 21.0 / 45, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(pdf[1]), 21.0 / 45, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(pdf[2]), 3.0 / 45, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(cols.first { $0.id == "C4" }?.numbers[1]), 42.0 / 45, accuracy: 1e-14)
+        XCTAssertEqual(cols.first { $0.id == "C5" }?.numbers, [0, 1, 2])
+        XCTAssertEqual(run.worksheet.constants?[1]?.value, 3)
+        XCTAssertEqual(run.reports.last?.minitabTables?.first?.rows.map { $0[1].number }, [-3, -2])
+        for clause in ["HYPE 10 3 11", "HYPE 10 2.5 1", "INTEGER 1.5 2"] {
+            XCTAssertNotNil(try execute("PDF 1;\n" + clause + ".", workbook: book).issue)
+        }
+    }
+
     func testPoissonComplaintProbabilitiesAndQuantileReport() throws {
         let book = try DelimitedWorkbook.read(Data("Complaints,P\n5,0\n10,0.5\n15,1\n".utf8), name: "Complaints")
         let run = try execute("PDF C1 C3;\nPOISSON 10.\nCDF C1 C4;\nPOIS 10.\nINVCDF C2 C5;\nPOIS 10.\nINVCDF 0.5;\nPOIS 10.", workbook: book)

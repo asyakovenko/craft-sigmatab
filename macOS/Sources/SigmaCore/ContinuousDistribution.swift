@@ -6,6 +6,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
+    case integer = "INTEGER", hypergeometric = "HYPERGEOMETRIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -17,6 +18,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
+        case .integer: "Дискретное равномерное"
+        case .hypergeometric: "Гипергеометрическое"
         case .binomial: "Биномиальное"
         case .poisson: "Распределение Пуассона"
         case .triangular: "Треугольное"
@@ -31,7 +34,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson].contains(self) ? title : title + " распределение" }
 
-    public var isDiscrete: Bool { self == .binomial || self == .poisson }
+    public var isDiscrete: Bool { [.integer, .hypergeometric, .binomial, .poisson].contains(self) }
 
     public var labels: (first: String, second: String?) {
         switch self {
@@ -41,7 +44,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull, .gamma: ("Форма", "Масштаб")
         case .normal: ("Среднее", "Стандартное отклонение")
         case .triangular: ("Нижняя граница", "Мода")
-        case .uniform: ("Нижняя граница", "Верхняя граница")
+        case .hypergeometric: ("Размер совокупности", "Число событий в совокупности")
+        case .integer, .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
         case .logistic, .laplace, .cauchy, .largestExtreme, .smallestExtreme, .lognormal, .loglogistic: ("Положение", "Масштаб")
         }
@@ -49,10 +53,18 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var hasOptionalThreshold: Bool { [.lognormal, .loglogistic, .weibull, .gamma].contains(self) }
 
-    public var thirdLabel: String? { self == .triangular ? "Верхняя граница" : (hasOptionalThreshold ? "Порог" : nil) }
+    public var thirdLabel: String? {
+        switch self {
+        case .hypergeometric: "Размер выборки"
+        case .triangular: "Верхняя граница"
+        default: hasOptionalThreshold ? "Порог" : nil
+        }
+    }
 
     public var defaults: (first: Double, second: Double) {
         switch self {
+        case .integer: (1, 6)
+        case .hypergeometric: (50, 10)
         case .poisson: (1, 0)
         case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
@@ -65,6 +77,15 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     func validate(first: Double, second: Double, third: Double) throws {
         if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
+        case .integer:
+            guard Int(exactly: first) != nil, Int(exactly: second) != nil, first <= second else {
+                throw SigmaError.invalid("Укажите целые границы в порядке возрастания.")
+            }
+        case .hypergeometric:
+            guard Int(exactly: first) != nil, Int(exactly: second) != nil, Int(exactly: third) != nil,
+                  first >= 1, second >= 0, second <= first, third >= 1, third <= first else {
+                throw SigmaError.invalid("Укажите целые значения. Число событий и размер выборки должны укладываться в размер совокупности.")
+            }
         case .poisson:
             guard first > 0 else { throw SigmaError.invalid("Среднее должно быть больше нуля.") }
         case .binomial:
@@ -110,6 +131,41 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
+        case .integer:
+            let count = second - first + 1
+            if verb == "PDF" { return x == floor(x) && (first...second).contains(x) ? 1 / count : 0 }
+            if verb == "CDF" {
+                if x < first { return 0 }
+                if x >= second { return 1 }
+                return (floor(x) - first + 1) / count
+            }
+            guard (0...1).contains(x) else { return .nan }
+            if x == 0 { return first }
+            if x == 1 { return second }
+            let offset = floor(x * count)
+            return min(second, first + (offset / count >= x ? offset - 1 : offset))
+        case .hypergeometric:
+            let population = Int(first), events = Int(second), sample = Int(third)
+            var low = max(0, sample - (population - events)), high = min(sample, events)
+            func probability(_ k: Int, exact: Bool = false) -> Double {
+                AcceptanceSampling.hypergeometricProbability(n: sample, c: k, population: population, defects: events, exact: exact)
+            }
+            if verb == "PDF" {
+                guard let k = Int(exactly: x) else { return 0 }
+                return probability(k, exact: true)
+            }
+            if verb == "CDF" {
+                if x < Double(low) { return 0 }
+                if x >= Double(high) { return 1 }
+                return probability(Int(x))
+            }
+            guard (0...1).contains(x) else { return .nan }
+            if x == 1 { return Double(high) }
+            while low < high {
+                let mid = low + (high - low) / 2
+                if probability(mid) < x { low = mid + 1 } else { high = mid }
+            }
+            return Double(low)
         case .poisson:
             let mean = first
             if verb == "PDF" {
