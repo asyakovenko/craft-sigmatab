@@ -137,9 +137,10 @@ public enum MinitabWorksheetWriting {
             let numbers = try values.map { try numericValue($0, column: column.name) }
             storage["NumericData"] = numbers
             if isDate {
-                let packed = dateFormat(display)
-                format.merge(["ClassId": 19, "TimeFmt14_DEP": packed.legacy,
-                              "TimeFmt17_DEP": packed.legacy + [0], "TimeFmt": packed.modern,
+                let packed = column.importedDateFormat ?? dateFormat(display)
+                format["TimeFmt14_DEP"] = packed.legacy14
+                format["TimeFmt17_DEP"] = packed.legacy17
+                format.merge(["ClassId": 19, "TimeFmt": packed.modern,
                               "Class_Version": [2, 1]]) { _, new in new }
             } else {
                 let present = numbers.lazy.filter { $0 != WorkbookReading.minitabMissingNumber }
@@ -212,14 +213,15 @@ public enum MinitabWorksheetWriting {
         return text
     }
 
-    private static func dateFormat(_ display: Column.DateDisplay) -> (modern: [UInt32], legacy: [UInt32]) {
+    static func dateFormat(_ display: Column.DateDisplay) -> Column.DateFormatWords {
         // Date, date-time and time words are recorded in RiverSediment, Reports and Paint Thickness.
-        switch display {
+        let words: (modern: [UInt32], legacy: [UInt32]) = switch display {
         case .date: ([1_091_113_026, 0, 0, 0, 3_801_135], [102_730, 0, 3_801_135])
         case .dateTime: ([1_091_113_028, 2_150_668, 0, 0, 3_801_135], [2_980_155_724, 2, 3_801_135])
         case .time: ([1_108_156_610, 0, 0, 0, 3_801_088], [176_810, 0, 3_801_088])
         case .elapsedMinutes: ([0x020e20d2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
         case .elapsedHours: ([0x020d20c2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
         }
+        return .init(modern: words.modern, legacy14: words.legacy, legacy17: words.legacy + [0])
     }
 }

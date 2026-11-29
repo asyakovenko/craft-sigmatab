@@ -1410,6 +1410,23 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(opened.unhandled.isEmpty)
     }
 
+    func testPreservesImportedDateFormatAcrossWorksheetProjectAndNativeSave() throws {
+        let words = Column.DateFormatWords(modern: [1107574802, 0, 0, 0, 3801133],
+                                           legacy14: [68260171, 0, 3801135], legacy17: [148506, 0, 3801133, 0])
+        var date = Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(18000)], dateDisplay: .date)
+        date.importedDateFormat = words
+        let sheet = Worksheet(id: 0, name: "AirPassengers", rowCount: 1, columns: [date])
+        let project = SigmaProject(workbook: Workbook(name: "Passengers", sheets: [sheet]))
+        let native = try JSONDecoder().decode(SigmaProject.self, from: project.encode())
+        for (data, isProject) in [(try MinitabWorksheetWriting.encode(native.workbook.sheets[0]), false),
+                                  (try MinitabProjectWriting.encode(native), true)] {
+            let read = try WorkbookReading.readMinitab(data, isProject: isProject)
+            XCTAssertEqual(read.sheets.first?.columns.first?.importedDateFormat, words)
+        }
+        date.dateDisplay = .time
+        XCTAssertNil(date.importedDateFormat)
+    }
+
     func testExportsSparseColumnsTextGapsAndConstants() throws {
         var category = Column(id: "C3", name: "Категория", kind: .text,
                               values: [.text("Б"), .missing, .text(" "), .missing], storedRowCount: 3)

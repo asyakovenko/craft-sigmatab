@@ -90,7 +90,9 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var currencyFormat: CurrencyFormat?
     public var id: String
     public var name: String
-    public var kind: Kind
+    public var kind: Kind {
+        didSet { if kind != oldValue { importedDateFormat = nil } }
+    }
     public var values: [Cell]
     var minitabConditionalFormat: Data?
     public var hasConditionalFormatting: Bool { minitabConditionalFormat != nil }
@@ -150,10 +152,18 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, numericNotation, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat
+        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, numericNotation, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat, importedDateFormat
         case customLevelOrder = "levelOrder"
     }
-    public internal(set) var dateDisplay: DateDisplay?
+    struct DateFormatWords: Codable, Equatable, Sendable {
+        let modern: [UInt32]
+        let legacy14: [UInt32]?
+        let legacy17: [UInt32]?
+    }
+    var importedDateFormat: DateFormatWords?
+    public internal(set) var dateDisplay: DateDisplay? {
+        didSet { if dateDisplay != oldValue { importedDateFormat = nil } }
+    }
     public var numbers: [Double?] { values.map(\.number) }
     public var sampleNumbers: [Double?] { values.prefix(dataRowCount).map(\.number) }
     public internal(set) var storedRowCount: Int?
@@ -760,13 +770,16 @@ public enum WorkbookReading {
         values += Array(repeating: .missing, count: rowCount - values.count)
         var display: Column.DateDisplay?
         if kind == .dateSerial {
-            display = WorksheetDates.importedDisplay(raw.Format.timeFormat)
+            display = WorksheetDates.importedDisplay(raw.Format.dateFormat?.modern)
             if display == nil {
                 display = values.contains { cell in cell.number.map { $0 != floor($0) } == true } ? .dateTime : .date
             }
         }
         var column = Column(id: id, name: name, kind: kind,
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
+        if let display, let words = raw.Format.dateFormat, words != MinitabWorksheetWriting.dateFormat(display) {
+            column.importedDateFormat = words
+        }
         column.columnDescription = raw.Desc.flatMap { $0.isEmpty ? nil : $0 }
         column.numericNotation = kind == .numeric ? raw.Format.notation : nil
         column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
@@ -1062,6 +1075,8 @@ private struct RawColumn: Decodable {
     }
     struct Formatting: Decodable {
         struct Detail: Decodable {
+            let TimeFmt14_DEP: [UInt32]?
+            let TimeFmt17_DEP: [UInt32]?
             let TimeFmt: [UInt32]?
             let Subtype: Int?
             let NumDecPlaces: Int?
@@ -1083,7 +1098,7 @@ private struct RawColumn: Decodable {
         let fixedDecimals: Int?
         let currency: Column.CurrencyFormat?
         let Key: Int
-        let timeFormat: [UInt32]?
+        let dateFormat: Column.DateFormatWords?
 
         private enum CodingKeys: String, CodingKey { case Key, Value }
 
@@ -1091,7 +1106,11 @@ private struct RawColumn: Decodable {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             Key = try fields.decode(Int.self, forKey: .Key)
             let detail = try? fields.decode(Detail.self, forKey: .Value)
-            timeFormat = Key == 2 ? detail?.TimeFmt : nil
+            if Key == 2, let detail, let modern = detail.TimeFmt {
+                dateFormat = .init(modern: modern, legacy14: detail.TimeFmt14_DEP, legacy17: detail.TimeFmt17_DEP)
+            } else {
+                dateFormat = nil
+            }
             let subtype = detail?.Subtype ?? 0
             let candidate = Column.NumericNotation(rawValue: subtype)
             let digits = candidate == .percentage ? detail?.NumericFmtSubtype?.decimals ?? detail?.NumDecPlaces : detail?.NumDecPlaces
