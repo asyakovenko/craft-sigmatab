@@ -279,12 +279,12 @@ public enum MinitabProjectWriting {
         let lines: [[String: Any]] = commandLines.map {
             let original = $0
             let rawVerb = String(original.prefix { !$0.isWhitespace })
-            let verb = isTTest ? rawVerb.uppercased() : rawVerb
+            let verb = rawVerb.uppercased()
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let hasVariables = storesTTest || tTests.contains(verb)
-                || ["HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
+                || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK"].contains(verb)
-            let matches = hasVariables ? original.matches(of: #/\b[Cc][0-9]+\b/#) : []
+            let matches = hasVariables ? original.matches(of: #/"[^"]*"|'[^']*'|\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in
                 guard let identifier = columnIDs[match.output.uppercased()] else { return nil }
                 let range = NSRange(match.range, in: original)

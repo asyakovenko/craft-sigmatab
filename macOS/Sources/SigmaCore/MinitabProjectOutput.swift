@@ -350,16 +350,18 @@ struct MinitabProjectOutput: Decodable {
 
         let Uri: String?
         let Id: String?
+        let DependentColumns: [String]?
         let InputWorksheet: String?
         let OutputGroups: [GroupLink]?
         let CommandLines: [Line]?
 
-        private enum CodingKeys: String, CodingKey { case Uri, Id, InputWorksheet, OutputGroups, CommandLines }
+        private enum CodingKeys: String, CodingKey { case Uri, Id, InputWorksheet, DependentColumns, OutputGroups, CommandLines }
 
         init(from decoder: any Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
             Uri = try? fields?.decode(String.self, forKey: .Uri)
             Id = try? fields?.decode(String.self, forKey: .Id)
+            DependentColumns = try? fields?.decode([String].self, forKey: .DependentColumns)
             InputWorksheet = try? fields?.decode(String.self, forKey: .InputWorksheet)
             OutputGroups = try? fields?.decode([GroupLink].self, forKey: .OutputGroups)
             CommandLines = try? fields?.decode([Line].self, forKey: .CommandLines)

@@ -1498,6 +1498,20 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testTableReportRetainsColumnReferencesAcrossRepeatedMPXExport() throws {
+        let book = try DelimitedWorkbook.read(Data("First,Second\n1,2\n".utf8), name: "Data")
+        let info = try SessionCommands.execute("INFO C2 C1.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(info.issue)
+        var project = SigmaProject(workbook: book, runs: info.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        for _ in 0..<2 {
+            try MinitabProjectWriting.encode(project).write(to: file)
+            project = try WorkbookReading.openProject(file)
+            XCTAssertEqual(project.runs.first?.minitabSourceColumns, ["C2", "C1"])
+        }
+    }
+
     func testExportsProjectWithSheetsHistoryAndOriginalTables() throws {
         let official = try fixture("Reports.MPX")
         let originalBytes = try Data(contentsOf: official)

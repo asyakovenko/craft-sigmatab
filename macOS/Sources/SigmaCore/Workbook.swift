@@ -582,6 +582,9 @@ public enum WorkbookReading {
         var mpxExportLosses: [String] = []
         if isProject && restoreModels {
             var tableBudget = maxCells
+            let columnReferences = worksheetList.map { sheet in
+                Dictionary(grouping: sheet.minitabIdentity?.columns ?? [:], by: { $0.value.lowercased() })
+            }
             var runIDs = Set(runs.map(\.id))
             let metadataObject = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any]
             let nativeCommands = (metadataObject?["Commands"] as? [String: Any])?["Items"] as? [Any]
@@ -601,6 +604,12 @@ public enum WorkbookReading {
                 let prefix = base + "/groups/"
                 let id = definitions.firstIndex { $0.Id != nil && $0.Id == command.InputWorksheet }
                 let source = id.map { worksheetList[$0] }
+                let dependencies = command.DependentColumns ?? []
+                let sourceColumns = dependencies.compactMap { identifier -> String? in
+                    guard let id, let matches = columnReferences[id][identifier.lowercased()],
+                          matches.count == 1 else { return nil }
+                    return matches[0].key
+                }
                 let content = try? decode(MinitabProjectOutput.CommandDocument.self, at: path + ".json")
                 var complete = content?.Cmnds.isEmpty == true
                 var output: [AnalysisRun] = []
@@ -628,6 +637,9 @@ public enum WorkbookReading {
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
                         runIDs.insert(run.id)
+                        if !sourceColumns.isEmpty, sourceColumns.count == dependencies.count {
+                            run.minitabSourceColumns = sourceColumns
+                        }
                         if !selection.tables.isEmpty { run.minitabTables = selection.tables }
                         if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
                         let lines = command.CommandLines?.compactMap(\.Original) ?? []
@@ -645,7 +657,8 @@ public enum WorkbookReading {
                     }
                 }
                 let containsGraphs = output.contains { $0.minitabGraphs != nil }
-                if (containsGraphs || recode), checkedLinks, content != nil,
+                let preserveCommand = containsGraphs || recode || (!output.isEmpty && sourceColumns.count != dependencies.count)
+                if preserveCommand, checkedLinks, content != nil,
                    let nativeCommands, nativeCommands.indices.contains(index),
                    let item = nativeCommands[index] as? [String: Any],
                    let record = try? JSONSerialization.data(withJSONObject: item,
@@ -663,7 +676,7 @@ public enum WorkbookReading {
                     output = [run]
                     complete = true
                     unpreservedGroups.removeAll()
-                } else if containsGraphs || recode {
+                } else if preserveCommand {
                     for index in output.indices { output[index].minitabGraphs = nil }
                     output.removeAll { $0.minitabTables == nil }
                     unpreservedGroups += groups.map { $0.Title ?? $0.Uri ?? "Результат Minitab" }
