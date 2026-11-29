@@ -645,6 +645,7 @@ public enum WorkbookReading {
                         }
                         if !selection.tables.isEmpty { run.minitabTables = selection.tables }
                         let actions = content.assistantActions
+                        if actions.contains(.printForm) { run.offersCollectionForm = true }
                         if actions.contains(.checklist) { run.offersExperimentChecklist = true }
                         if actions.contains(.fitScreening) { run.offersScreeningModel = true }
                         if !selection.text.isEmpty { run.minitabOutputText = selection.text }
@@ -680,6 +681,7 @@ public enum WorkbookReading {
                        runIDs.insert(identifier).inserted { run.id = identifier }
                     run.minitabTables = output.contains { $0.minitabTables != nil }
                         ? output.flatMap { $0.minitabTables ?? [] } : nil
+                    run.offersCollectionForm = output.contains { $0.offersCollectionForm == true } ? true : nil
                     run.offersExperimentChecklist = output.contains { $0.offersExperimentChecklist == true } ? true : nil
                     run.offersScreeningModel = output.contains { $0.offersScreeningModel == true } ? true : nil
                     run.minitabOutputText = containsText ? output.flatMap { $0.minitabOutputText ?? [] } : nil

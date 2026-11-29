@@ -378,6 +378,7 @@ struct WorkspaceView: View {
 
 private struct ResultView: View {
     @State private var showsExperimentChecklist = false
+    @State private var printError: String?
     let run: AnalysisRun
     let source: Worksheet?
     let outdated: Bool
@@ -772,6 +773,16 @@ private struct ResultView: View {
                             .frame(width: 490)
                             .fixedSize(horizontal: false, vertical: true)
                         }
+                }
+                if run.offersCollectionForm == true, let source,
+                   let layout = source.factorialLayout ?? source.responseSurfacePlan?.columns {
+                    Button("Печать бланка сбора данных…") {
+                        do { try CollectionForm.printForm(sheet: source, layout: layout) }
+                        catch { printError = error.localizedDescription }
+                    }
+                    .alert("Печать бланка", isPresented: Binding(get: { printError != nil }, set: {
+                        if !$0 { printError = nil }
+                    })) { Button("Закрыть", role: .cancel) {} } message: { Text(printError ?? "") }
                 }
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first

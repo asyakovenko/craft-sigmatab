@@ -265,7 +265,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 8
+    static let currentPreviewVersion = 9
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -310,6 +310,7 @@ struct MinitabProjectOutput: Decodable {
     enum AssistantAction: String {
         case fitScreening = "FITSCREENINGMODEL"
         case checklist = "PRE_EXPERIMENT_CHECKLIST.HTML"
+        case printForm = "PRINT"
     }
 
     struct CommandDocument: Decodable { let Cmnds: [String] }
