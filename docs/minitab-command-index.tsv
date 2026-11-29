@@ -567,7 +567,7 @@ WPREDICTIONS	command	825	27	session_command_subset
 WRITE	command	50	27	unverified
 WSAVE	command	52	27	unverified
 WSLOPE	command	982	27	session_command_subset
-WSTACK	command	129	27	unverified
+WSTACK	command	129	27	session_command_subset
 WTEST	command	979	27	session_command_subset
 WTITLE	subcommand	1166	27	unverified
 XBARCHART	command	457	27	unverified

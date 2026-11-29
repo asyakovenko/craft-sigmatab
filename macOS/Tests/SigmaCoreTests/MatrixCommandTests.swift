@@ -22,6 +22,34 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testStackWorksheetsByNameAndAppend() throws {
+        let a = Worksheet(id: 0, name: "Q1", rowCount: 2, columns: [
+            Column(id: "C2", name: "Sales", kind: .numeric, values: [20,22].map(Cell.number)),
+            Column(id: "C5", name: "Source", kind: .text, values: ["Old","Old"].map(Cell.text))])
+        let b = Worksheet(id: 1, name: "Q2", rowCount: 1, columns: [
+            Column(id: "C1", name: "Note", kind: .text, values: [.text("June")]),
+            Column(id: "C2", name: "Sales", kind: .numeric, values: [.number(27)])])
+        let book = Workbook(name: "Sales", sheets: [a,b])
+        let run = try SessionCommands.execute("WSTACK 'Q1' 'Q2';\nNEWWS 'All'.", workbook: book, sheetID: 1)
+        XCTAssertNil(run.issue)
+        let result = try XCTUnwrap(run.workbook.sheets.last)
+        XCTAssertEqual(result.name, "All")
+        XCTAssertEqual(result.columns[0].sampleNumbers, [20,22,27])
+        XCTAssertEqual(result.columns[2].values, [.missing,.missing,.text("June")])
+        XCTAssertEqual(result.columns[3].values, ["Q1","Q1","Q2"].map(Cell.text))
+        XCTAssertEqual(run.reports.first?.metrics.map(\.value), [2,1])
+        let appended = try SessionCommands.execute("WSTA 'Q1' 'Q2';\nAPPEND;\nSOURCE 'Source';\nNODEFAULT.", workbook: book, sheetID: 1)
+        XCTAssertNil(appended.issue)
+        XCTAssertEqual(appended.workbook.sheets.count, 2)
+        XCTAssertEqual(appended.workbook.sheets[0].columns[1].id, "C5")
+        XCTAssertEqual(appended.workbook.sheets[0].columns[1].values, ["Old","Old","Q2"].map(Cell.text))
+        XCTAssertEqual(appended.workbook.sheets[1], b)
+        XCTAssertTrue(appended.reports.isEmpty)
+        let invalid = try SessionCommands.execute("WSTACK 'Q1' 'Q2';\nAPPEND;\nSOURCE 'Sales'.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, book)
+    }
+
     func testStackColumnsAndBlocks() throws {
         let book = Workbook(name: "Stack", sheets: [Worksheet(id: 0, name: "Source", rowCount: 0, columns: [])])
         let data = try SessionCommands.execute("READ C1-C4\n66 130 70 155\n64 125 66 145\n65 115 69 160\nEND", workbook: book, sheetID: 0)

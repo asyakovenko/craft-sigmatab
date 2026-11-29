@@ -381,6 +381,15 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if ["WSTACK", "WSTA"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                if let summary = try stackWorksheets(command, active: sheet, workbook: &working, cancellation: cancellation) {
+                    reports.append(summary)
+                }
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                updatesFormulaModeOrAllSheets = true
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["SORT", "STACK", "STAC", "UNSTACK", "UNST"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 if command.main.verb == "SORT" {
                     try sortColumns(command, source: sheet, workbook: &working, cancellation: cancellation)
@@ -10668,6 +10677,134 @@ public enum SessionCommands {
         }
         guard group == nil else { throw invalid }
         return groups
+    }
+
+    private static func stackWorksheets(_ command: Command, active: Worksheet, workbook: inout Workbook,
+                                        cancellation: () throws -> Void) throws -> AnalysisRun? {
+        let invalid = SigmaError.invalid("Проверьте листы и параметры WSTACK.")
+        let sheets = try command.main.tokens.dropFirst().map { token in
+            let matches = workbook.sheets.filter { $0.name.caseInsensitiveCompare(token.value) == .orderedSame }
+            guard matches.count == 1, let sheet = matches.first else { throw invalid }
+            return sheet
+        }
+        guard sheets.count >= 2, Set(sheets.map(\.id)).count == sheets.count else { throw invalid }
+        var append = false, newName: String?, sourceName: String?, summary: Bool?
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = line.tokens.dropFirst()
+            switch line.verb {
+            case "NEWWS", "NEWW":
+                guard !append, newName == nil, args.count <= 1 else { throw invalid }
+                newName = ""
+                if let token = args.first {
+                    if token.quoted { newName = token.value }
+                    else if let k = try SessionCalculator.constantID(token), let text = active.constants?[k]?.text { newName = text }
+                    else { throw invalid }
+                }
+            case "APPEND", "APPE": guard !append, newName == nil, args.isEmpty else { throw invalid }; append = true
+            case "SOURCE", "SOUR":
+                guard sourceName == nil, args.count <= 1 else { throw invalid }
+                sourceName = args.first?.value ?? ""
+            case "TSUMMARY", "TSUM", "NODEFAULT", "NODE":
+                guard args.isEmpty, summary == nil else { throw invalid }
+                summary = line.verb.hasPrefix("TSUM")
+            default: throw invalid
+            }
+        }
+        guard append || sourceName == nil || sourceName == "" else { throw invalid }
+        var output: [Column] = [], offsets: [String: Int] = [:]
+        var lengths: [Int] = [], total = 0, usedIDs = Set<String>(), next = 1
+        func freeID() -> String {
+            while usedIDs.contains("C" + String(next)) { next += 1 }
+            let id = "C" + String(next)
+            next += 1
+            return id
+        }
+        for (index, sheet) in sheets.enumerated() {
+            try cancellation()
+            let length = sheet.columns.map(\.dataRowCount).max() ?? 0
+            guard length <= WorkbookReading.maxCells - total else { throw invalid }
+            lengths.append(length)
+            total += length
+            var seen = Set<String>()
+            for col in sheet.columns {
+                let key = col.name.lowercased()
+                guard seen.insert(key).inserted else { throw SigmaError.invalid("На листе «" + sheet.name + "» повторяется имя столбца «" + col.name + "».") }
+                if let existing = offsets[key] {
+                    guard col.kind == output[existing].kind else { throw SigmaError.invalid("В столбце «" + col.name + "» на разных листах различаются типы данных.") }
+                } else {
+                    var template = col
+                    template.id = append && index == 0 ? col.id : freeID()
+                    usedIDs.insert(template.id)
+                    template.values = []
+                    offsets[key] = output.count
+                    output.append(template)
+                }
+            }
+        }
+        var sourceIndex: Int?
+        let hadSource: Bool
+        if append, let name = sourceName, !name.isEmpty {
+            guard let i = offsets[name.lowercased()], sheets[0].columns.contains(where: { $0.name.lowercased() == name.lowercased() }),
+                  output[i].kind == .text else { throw invalid }
+            sourceIndex = i
+            hadSource = true
+        } else {
+            hadSource = false
+            if !append || sourceName != nil {
+                var label = "Source", suffix = 1
+                while offsets[label.lowercased()] != nil { suffix += 1; label = "Source_" + String(suffix) }
+                sourceIndex = output.count
+                output.append(Column(id: freeID(), name: label, kind: .text, values: []))
+            }
+        }
+        let height = append ? max(sheets[0].rowCount, total) : total
+        guard (1...2048).contains(output.count), height <= WorkbookReading.maxCells / output.count else { throw invalid }
+        if append {
+            for col in sheets[0].columns { try sheets[0].requireUnassigned(col.id) }
+        }
+        for i in output.indices {
+            output[i].values = Array(repeating: .missing, count: height)
+            output[i].storedRowCount = 0
+        }
+        var start = 0
+        for (index, sheet) in sheets.enumerated() {
+            let end = start + lengths[index]
+            for col in sheet.columns {
+                try cancellation()
+                guard let i = offsets[col.name.lowercased()] else { throw invalid }
+                let n = col.dataRowCount
+                if n > 0 {
+                    output[i].values.replaceSubrange(start..<(start + n), with: col.values.prefix(n))
+                    output[i].storedRowCount = start + n
+                }
+            }
+            if let i = sourceIndex, !hadSource || index > 0, end > start {
+                output[i].values.replaceSubrange(start..<end, with: repeatElement(.text(sheet.name), count: end - start))
+                output[i].storedRowCount = end
+            }
+            start = end
+        }
+        let dest: Worksheet
+        if append {
+            var master = sheets[0]
+            master.columns = output
+            master.rowCount = height
+            master.dataRevision = UUID()
+            try workbook.replaceSheet(master, cancellation: cancellation)
+            dest = master
+        } else {
+            var name = newName ?? ""
+            if name.isEmpty {
+                var i = workbook.sheets.count + 1
+                repeat { name = "Лист " + String(i); i += 1 } while workbook.sheets.contains(where: { $0.name == name })
+            }
+            _ = try workbook.addSheet(name: name, columns: output)
+            dest = workbook.sheets[workbook.sheets.count - 1]
+        }
+        guard summary != false else { return nil }
+        return AnalysisRun(title: "Объединение листов по строкам", worksheet: dest.name, worksheetID: dest.id,
+                           worksheetRevision: dest.dataRevision, inputs: sheets.map(\.name),
+                           metrics: zip(sheets, lengths).map { AnalysisMetric($0.name, Double($1)) })
     }
 
     private static func stackColumns(_ command: Command, source: Worksheet, workbook: inout Workbook,
