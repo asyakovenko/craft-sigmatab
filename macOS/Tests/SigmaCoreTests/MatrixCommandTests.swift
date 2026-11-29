@@ -77,6 +77,25 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testSideBySideMergeKeepsWorksheetOrderAndLengths() throws {
+        let sources = [[2.0,1],[3],[4,5,6]].enumerated().map { i, values in
+            Worksheet(id: i, name: "Site " + String(i), rowCount: values.count,
+                      columns: [Column(id: "C1", name: "Reading", kind: .numeric, values: values.map(Cell.number))])
+        }
+        let book = Workbook(name: "Sites", sheets: sources)
+        let run = try SessionCommands.execute("LET K2=\"Site 2\"\nLET K3=\"Combined\"\nRMERGE K2 'Site 0' 'Site 1';\nNAME K3.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let output = try XCTUnwrap(run.workbook.sheets.last)
+        XCTAssertEqual(output.name, "Combined")
+        XCTAssertEqual(output.columns.map(\.name), ["Reading:Site 2","Reading:Site 0","Reading:Site 1"])
+        XCTAssertEqual(output.columns.map(\.numbers), [[4,5,6],[2,1,nil],[3,nil,nil]])
+        XCTAssertEqual(output.columns.map(\.dataRowCount), [3,2,1])
+        XCTAssertNil(output.constants)
+        let rejected = try SessionCommands.execute("RMERGE 'Site 1' 'Site 0';\nBY C1.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertEqual(rejected.workbook, book)
+    }
+
     func testMergeWorksheetKeysAndRepeatedObservations() throws {
         func sheet(_ id: Int, _ names: [String], _ values: [[Double]]) -> Worksheet {
             Worksheet(id: id, name: "Plant" + String(id), rowCount: 4, columns: names.indices.map {

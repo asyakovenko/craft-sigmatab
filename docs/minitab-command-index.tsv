@@ -434,7 +434,7 @@ RMAXIMUM	command	78	23	unverified
 RMCONTOUR	command	1190	23	unverified
 RMEAN	command	79	23	unverified
 RMEDIAN	command	79	23	unverified
-RMERGE	command	132	23	unverified
+RMERGE	command	132	23	session_command_subset
 RMINIMUM	command	79	23	unverified
 RN	command	79	23	unverified
 RNGAGE	command	729	23	session_command_subset

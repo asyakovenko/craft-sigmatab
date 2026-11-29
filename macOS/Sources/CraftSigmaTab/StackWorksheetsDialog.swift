@@ -2,6 +2,8 @@ import SwiftUI
 
 struct StackWorksheetsDialog: View {
     let workspace: Workspace
+    var sideBySide = false
+    private var windowID: String { sideBySide ? "side-by-side" : "stack-sheets" }
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var selected: [Int] = []
     @State private var append = false
@@ -19,9 +21,11 @@ struct StackWorksheetsDialog: View {
         let sheets = workspace.project?.workbook.sheets ?? []
         let chosen = selected.compactMap { id in sheets.first { $0.id == id } }
         Form {
-            Picker("Объединить", selection: $append) {
-                Text("На новом листе").tag(false)
-                Text("Добавить в первый выбранный лист").tag(true)
+            if !sideBySide {
+                Picker("Объединить", selection: $append) {
+                    Text("На новом листе").tag(false)
+                    Text("Добавить в первый выбранный лист").tag(true)
+                }
             }
             HStack(alignment: .top) {
                 VStack(alignment: .leading) {
@@ -42,6 +46,9 @@ struct StackWorksheetsDialog: View {
                                 Button("↑") {
                                     if let i = selected.firstIndex(of: sheet.id), i > 0 { selected.swapAt(i, i - 1) }
                                 }.disabled(selected.first == sheet.id).accessibilityLabel("Поднять " + sheet.name)
+                                Button("↓") {
+                                    if let i = selected.firstIndex(of: sheet.id), i + 1 < selected.count { selected.swapAt(i, i + 1) }
+                                }.disabled(selected.last == sheet.id).accessibilityLabel("Опустить " + sheet.name)
                                 Button("×") { selected.removeAll { $0 == sheet.id } }.accessibilityLabel("Убрать " + sheet.name)
                             }
                         }
@@ -57,29 +64,29 @@ struct StackWorksheetsDialog: View {
                     }
                 }
             } else { TextField("Название нового листа", text: $name) }
-            Toggle("Показать сводку", isOn: $summary)
+            if !sideBySide { Toggle("Показать сводку", isOn: $summary) }
             if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("Закрыть", role: .cancel) { dismissWindow(id: "stack-sheets") }
+                Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Объединить") {
-                    var lines = ["WSTACK " + chosen.map { quoted($0.name) }.joined(separator: " ")]
+                    var lines = [(sideBySide ? "RMERGE " : "WSTACK ") + chosen.map { quoted($0.name) }.joined(separator: " ")]
                     if append {
                         lines.append("APPEND")
                         if updateSource { lines.append(source.isEmpty ? "SOURCE" : "SOURCE " + quoted(source)) }
-                    } else if !name.isEmpty { lines.append("NEWWS " + quoted(name)) }
-                    if !summary { lines.append("NODEFAULT") }
+                    } else if !name.isEmpty { lines.append((sideBySide ? "NAME " : "NEWWS ") + quoted(name)) }
+                    if !sideBySide && !summary { lines.append("NODEFAULT") }
                     submitted = true
-                    workspace.runSession(lines.joined(separator: ";\n") + ".", action: "Объединить листы по строкам")
+                    workspace.runSession(lines.joined(separator: ";\n") + ".", action: sideBySide ? "Расположить листы рядом" : "Объединить листы по строкам")
                 }.keyboardShortcut(.defaultAction)
                     .disabled(chosen.count < 2 || name.contains(where: \.isNewline) || workspace.loading || workspace.sessionTask != nil)
             }
         }.padding(20).frame(width: 570)
         .onAppear { submitted = false }
         .onChange(of: selected.first) { source = "" }
-        .onChange(of: workspace.projectID) { dismissWindow(id: "stack-sheets") }
+        .onChange(of: workspace.projectID) { dismissWindow(id: windowID) }
         .onChange(of: workspace.sessionTask == nil) {
-            if submitted, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismissWindow(id: "stack-sheets") }
+            if submitted, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismissWindow(id: windowID) }
         }
     }
 }

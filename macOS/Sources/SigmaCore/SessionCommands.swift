@@ -381,7 +381,7 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["MERGE", "MERG"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["MERGE", "MERG", "RMERGE", "RMER"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 if let note = try mergeWorksheets(command, active: sheet, workbook: &working, cancellation: cancellation) {
                     reports.append(note)
                 }
@@ -10694,24 +10694,38 @@ public enum SessionCommands {
             var keys: [Column] = [], columns: [Column] = []
             var multiples = true, unmatched = true
         }
-        let invalid = SigmaError.invalid("Проверьте листы, пары ключей и параметры MERGE.")
-        guard command.main.tokens.count == 1 else { throw invalid }
+        let sideBySide = ["RMERGE", "RMER"].contains(command.main.verb)
+        let invalid = SigmaError.invalid("Проверьте листы и параметры команды " + command.main.verb + ".")
+        func textArgument(_ token: Token) throws -> String {
+            if let k = try SessionCalculator.constantID(token) {
+                guard let text = active.constants?[k]?.text else { throw invalid }
+                return text
+            }
+            return token.value
+        }
+        func resolve(_ label: String) throws -> Worksheet {
+            let matches = workbook.sheets.filter { $0.name.caseInsensitiveCompare(label) == .orderedSame }
+            guard matches.count == 1, let sheet = matches.first else { throw invalid }
+            return sheet
+        }
         var sides: [Side] = [], name: String?, missings = false
+        if sideBySide {
+            sides = try command.main.tokens.dropFirst().map { Side(sheet: try resolve(textArgument($0))) }
+            guard sides.count >= 2, Set(sides.map { $0.sheet.id }).count == sides.count else { throw invalid }
+        } else if command.main.tokens.count != 1 { throw invalid }
         for line in command.subcommands where !line.tokens.isEmpty {
             let args = Array(line.tokens.dropFirst())
+            guard !sideBySide || line.verb == "NAME" else { throw invalid }
             switch line.verb {
             case "NAME", "WORKSHEET", "WORK":
                 guard args.count == 1 else { throw invalid }
-                let label: String
-                if args[0].quoted { label = args[0].value }
-                else if let k = try SessionCalculator.constantID(args[0]), let text = active.constants?[k]?.text { label = text }
-                else { label = args[0].value }
+                let label = try textArgument(args[0])
                 if line.verb == "NAME" {
                     guard name == nil, !label.isEmpty else { throw invalid }
                     name = label
                 } else {
-                    let matches = workbook.sheets.filter { $0.name.caseInsensitiveCompare(label) == .orderedSame }
-                    guard sides.count < 2, matches.count == 1, let sheet = matches.first, sides.first?.sheet.id != sheet.id else { throw invalid }
+                    let sheet = try resolve(label)
+                    guard sides.count < 2, sides.first?.sheet.id != sheet.id else { throw invalid }
                     sides.append(Side(sheet: sheet))
                 }
             case "MISSINGS", "MISS": guard args.isEmpty, !missings else { throw invalid }; missings = true
@@ -10734,7 +10748,7 @@ public enum SessionCommands {
                 }
             }
         }
-        guard sides.count == 2, sides[0].keys.count == sides[1].keys.count else { throw invalid }
+        guard sides.count >= 2, sides[0].keys.count == sides[1].keys.count else { throw invalid }
         for (a,b) in zip(sides[0].keys, sides[1].keys) {
             guard a.kind == b.kind, a.kind != .text || a.levelOrder ?? [] == b.levelOrder ?? [] else { throw invalid }
         }
