@@ -10,6 +10,17 @@ final class MatrixCommandTests: XCTestCase {
         let fixed = try SessionCommands.execute("FNUM C1-C2;\nFIXED 1.", workbook: book, sheetID: 0)
         XCTAssertNil(fixed.issue)
         XCTAssertEqual(fixed.worksheet.columns.compactMap(\.fixedDecimalPlaces), [1, 1])
+        let notation = try SessionCommands.execute("FNUM C1;\nPERCENTAGE 2.\nFNUM C2;\nEXPONENTIAL 2.", workbook: fixed.workbook, sheetID: 0)
+        XCTAssertNil(notation.issue)
+        for project in [true, false] {
+            let bytes = project ? try MinitabProjectWriting.encode(SigmaProject(workbook: notation.workbook)) : try MinitabWorksheetWriting.encode(notation.worksheet)
+            let sheet = try WorkbookReading.readMinitab(bytes, isProject: project).sheets[0]
+            XCTAssertEqual(sheet.columns.map(\.numericNotation), [.percentage, .exponential])
+            XCTAssertEqual(sheet.columns[0].displayText(for: .number(0.12)), 0.12.formatted(.percent.precision(.fractionLength(2))))
+            let separator = Locale.current.decimalSeparator ?? "."
+            XCTAssertEqual(sheet.columns[1].displayText(for: .number(0.12)), "1" + separator + "20E-01")
+            XCTAssertEqual(sheet.columns.map(\.values), columns.map(\.values))
+        }
         let money = try SessionCommands.execute("FNUMERIC 'Cost';\nCURRENCY 30;\nSYMBOL \"€\";\nNEGATIVE 2.", workbook: fixed.workbook, sheetID: 0)
         XCTAssertNil(money.issue)
         let saved = try SigmaProject.decode(SigmaProject(workbook: money.workbook).encode())

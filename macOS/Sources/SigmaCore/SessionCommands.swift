@@ -10705,7 +10705,7 @@ public enum SessionCommands {
         let targets = try expandColumns(Array(command.main.tokens.dropFirst()))
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         guard !targets.isEmpty, let mode = clauses.first else {
-            throw SigmaError.invalid("Для FNUMERIC укажите столбцы и формат AUTO, FIXED или CURRENCY.")
+            throw SigmaError.invalid("Для FNUMERIC укажите столбцы и формат AUTO, FIXED, EXPONENTIAL, CURRENCY или PERCENTAGE.")
         }
         func integer(_ line: SessionSyntax.Line, range: ClosedRange<Int>) throws -> Int {
             guard line.tokens.count == 2, let value = try scalarArgument(line.tokens[1], sheet: sheet),
@@ -10715,12 +10715,15 @@ public enum SessionCommands {
             return number
         }
         var places: Int?
+        var notation: Column.NumericNotation?
         var currency: Column.CurrencyFormat?
         switch mode.verb {
         case "AUTO" where mode.tokens.count == 1 && clauses.count == 1: break
-        case "FIXED", "FIXE":
-            guard clauses.count == 1 else { throw SigmaError.invalid("Для FIXED достаточно числа знаков.") }
-            places = try integer(mode, range: 0...16)
+        case "FIXED", "FIXE", "EXPONENTIAL", "EXPO", "PERCENTAGE", "PERC":
+            guard clauses.count == 1 else { throw SigmaError.invalid("После формата укажите только число десятичных знаков.") }
+            if mode.verb.hasPrefix("EXPO") { notation = .exponential }
+            if mode.verb.hasPrefix("PERC") { notation = .percentage }
+            places = notation == .exponential && mode.tokens.count == 1 ? 2 : try integer(mode, range: 0...16)
         case "CURRENCY", "CURR":
             var format = Column.CurrencyFormat(locale: .current)
             if mode.tokens.count > 1 { format.decimals = try integer(mode, range: 0...30) }
@@ -10739,11 +10742,12 @@ public enum SessionCommands {
                 }
             }
             currency = format
-        default: throw AtLine(number: mode.number, detail: "Для FNUMERIC доступны AUTO, FIXED и CURRENCY.")
+        default: throw AtLine(number: mode.number, detail: "Для FNUMERIC доступны AUTO, FIXED, EXPONENTIAL, CURRENCY и PERCENTAGE.")
         }
         let ids = Set(try targets.map { try column($0, in: sheet).id })
         for index in sheet.columns.indices where ids.contains(sheet.columns[index].id) {
             guard sheet.columns[index].kind == .numeric else { throw SigmaError.invalid("Для FNUMERIC выберите числовые столбцы.") }
+            sheet.columns[index].numericNotation = notation
             sheet.columns[index].fixedDecimalPlaces = places
             sheet.columns[index].currencyFormat = currency
         }
@@ -11507,6 +11511,7 @@ public enum SessionCommands {
                 if let index = draft.columns.firstIndex(where: { $0.id == id }) {
                     draft.columns[index].levelOrder = col.levelOrder
                     draft.columns[index].currencyFormat = col.currencyFormat
+                    draft.columns[index].numericNotation = col.numericNotation
                     draft.columns[index].fixedDecimalPlaces = col.fixedDecimalPlaces
                 }
             }

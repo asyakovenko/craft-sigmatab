@@ -82,6 +82,10 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    public enum NumericNotation: Int, Codable, Sendable {
+        case exponential = 2, percentage = 4
+    }
+    public var numericNotation: NumericNotation?
     public var fixedDecimalPlaces: Int?
     public var currencyFormat: CurrencyFormat?
     public var id: String
@@ -146,7 +150,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat
+        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, numericNotation, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat
         case customLevelOrder = "levelOrder"
     }
     public internal(set) var dateDisplay: DateDisplay?
@@ -764,6 +768,7 @@ public enum WorkbookReading {
         var column = Column(id: id, name: name, kind: kind,
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
         column.columnDescription = raw.Desc.flatMap { $0.isEmpty ? nil : $0 }
+        column.numericNotation = kind == .numeric ? raw.Format.notation : nil
         column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
         column.currencyFormat = kind == .numeric ? raw.Format.currency : nil
         if kind == .text, raw.Ordering?.DefinedSortOrder == 1 {
@@ -1062,8 +1067,19 @@ private struct RawColumn: Decodable {
             let NumDecPlaces: Int?
             let ShowFullPrecision: Bool?
             let AutoFormat: Bool?
-            let NumericFmtSubtype: Column.CurrencyFormat?
+            struct SubtypeSettings: Decodable {
+                let decimals: Int?
+                let currency: Column.CurrencyFormat?
+                private enum CodingKeys: String, CodingKey { case DecimalPlaces }
+                init(from decoder: Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    decimals = try fields.decodeIfPresent(Int.self, forKey: .DecimalPlaces)
+                    currency = try? Column.CurrencyFormat(from: decoder)
+                }
+            }
+            let NumericFmtSubtype: SubtypeSettings?
         }
+        let notation: Column.NumericNotation?
         let fixedDecimals: Int?
         let currency: Column.CurrencyFormat?
         let Key: Int
@@ -1076,13 +1092,18 @@ private struct RawColumn: Decodable {
             Key = try fields.decode(Int.self, forKey: .Key)
             let detail = try? fields.decode(Detail.self, forKey: .Value)
             timeFormat = Key == 2 ? detail?.TimeFmt : nil
-            if Key == 1, detail?.AutoFormat == false, detail?.Subtype == 1, detail?.ShowFullPrecision != true,
-               let places = detail?.NumDecPlaces, (0...16).contains(places) {
+            let subtype = detail?.Subtype ?? 0
+            let candidate = Column.NumericNotation(rawValue: subtype)
+            let digits = candidate == .percentage ? detail?.NumericFmtSubtype?.decimals ?? detail?.NumDecPlaces : detail?.NumDecPlaces
+            if Key == 1, detail?.AutoFormat == false, subtype == 1 || candidate != nil, detail?.ShowFullPrecision != true,
+               let places = digits, (0...16).contains(places) {
                 fixedDecimals = places
+                notation = candidate
             } else {
                 fixedDecimals = nil
+                notation = nil
             }
-            currency = Key == 1 && detail?.AutoFormat == false && detail?.Subtype == 3 ? detail?.NumericFmtSubtype : nil
+            currency = Key == 1 && detail?.AutoFormat == false && detail?.Subtype == 3 ? detail?.NumericFmtSubtype?.currency : nil
         }
     }
     struct Variable: Decodable {

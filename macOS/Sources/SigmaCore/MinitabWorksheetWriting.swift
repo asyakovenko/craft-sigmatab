@@ -159,7 +159,10 @@ public enum MinitabWorksheetWriting {
         if column.kind == .numeric, column.currencyFormat == nil, let places = column.fixedDecimalPlaces {
             guard (0...16).contains(places) else { throw SigmaError.invalid("Недопустимое число десятичных знаков.") }
             format["AutoFormat"] = false
-            format["Subtype"] = 1
+            format["Subtype"] = column.numericNotation?.rawValue ?? 1
+            if column.numericNotation == .percentage {
+                format["NumericFmtSubtype"] = ["ClassId": 0, "DecimalPlaces": places, "Class_Version": [1, 1]] as [String: Any]
+            }
             format["NumDecPlaces"] = places
         }
         let worksheetOrder = isText && column.worksheetLevelOrder == true

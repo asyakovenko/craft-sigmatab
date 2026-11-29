@@ -225,6 +225,7 @@ extension Worksheet {
                 index = draft.columns.count - 1
             }
             if values.fixedDecimalPlaces != nil || values.currencyFormat != nil || values.kind != .numeric {
+                draft.columns[index].numericNotation = values.numericNotation
                 draft.columns[index].fixedDecimalPlaces = values.fixedDecimalPlaces
                 draft.columns[index].currencyFormat = values.currencyFormat
             }
@@ -278,6 +279,7 @@ extension Worksheet {
         }
         try insertRows(count: max(0, row - rowCount), at: rowCount)
         if changesKind {
+            columns[index].numericNotation = nil
             columns[index].fixedDecimalPlaces = nil
             columns[index].currencyFormat = nil
             columns[index].kind = kind

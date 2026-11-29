@@ -120,10 +120,11 @@ struct WorksheetEditor: View {
             }.padding(19).frame(width: 380)
         }
         .sheet(item: $formatColumn) { column in
-            NumericFormatForm(column: column) { currency, places in
+            NumericFormatForm(column: column) { currency, places, notation in
                 workspace.editSheet(sheet.id, action: "Формат чисел") { draft in
                     guard let index = draft.columns.firstIndex(where: { $0.id == column.id && $0.kind == .numeric }) else { return }
                     draft.columns[index].currencyFormat = currency
+                    draft.columns[index].numericNotation = notation
                     draft.columns[index].fixedDecimalPlaces = places
                 }
             }
@@ -387,17 +388,22 @@ private struct ColumnDescriptionForm: View {
 
 private struct NumericFormatForm: View {
     let column: Column
-    let save: (Column.CurrencyFormat?, Int?) -> Void
+    let save: (Column.CurrencyFormat?, Int?, Column.NumericNotation?) -> Void
     @Environment(\.dismiss) private var dismiss
-    private enum Mode { case automatic, fixed, currency }
+    private enum Mode { case automatic, fixed, exponential, currency, percentage }
     @State private var mode: Mode
     @State private var places: Int
     @State private var format: Column.CurrencyFormat
 
-    init(column: Column, save: @escaping (Column.CurrencyFormat?, Int?) -> Void) {
+    init(column: Column, save: @escaping (Column.CurrencyFormat?, Int?, Column.NumericNotation?) -> Void) {
         self.column = column
         self.save = save
-        _mode = State(initialValue: column.currencyFormat != nil ? .currency : (column.fixedDecimalPlaces == nil ? .automatic : .fixed))
+        let initialMode: Mode = switch column.numericNotation {
+        case .exponential: .exponential
+        case .percentage: .percentage
+        case nil: column.currencyFormat != nil ? .currency : (column.fixedDecimalPlaces == nil ? .automatic : .fixed)
+        }
+        _mode = State(initialValue: initialMode)
         _places = State(initialValue: column.fixedDecimalPlaces ?? 2)
         _format = State(initialValue: column.currencyFormat ?? Column.CurrencyFormat(locale: .current))
     }
@@ -408,9 +414,11 @@ private struct NumericFormatForm: View {
             Picker("Формат чисел", selection: $mode) {
                 Text("Автоматический").tag(Mode.automatic)
                 Text("Фиксированное число знаков").tag(Mode.fixed)
+                Text("Экспоненциальный").tag(Mode.exponential)
                 Text("Денежный").tag(Mode.currency)
+                Text("Процентный").tag(Mode.percentage)
             }
-            if mode == .fixed {
+            if mode == .fixed || mode == .exponential || mode == .percentage {
                 Stepper("Десятичных знаков: " + String(places), value: $places, in: 0...16)
             }
             if mode == .currency {
@@ -429,7 +437,8 @@ private struct NumericFormatForm: View {
                 Spacer()
                 Button("Отменить") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Готово") {
-                    save(mode == .currency ? format : nil, mode == .fixed ? places : nil)
+                    save(mode == .currency ? format : nil, mode == .currency || mode == .automatic ? nil : places,
+                         mode == .percentage ? .percentage : (mode == .exponential ? .exponential : nil))
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
             }

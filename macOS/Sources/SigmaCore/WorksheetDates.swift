@@ -6,6 +6,13 @@ extension Column {
             return currencyFormat.display(value) ?? cell.text
         }
         if kind == .numeric, let places = fixedDecimalPlaces, (0...16).contains(places), let number = cell.number {
+            if numericNotation == .percentage {
+                return number.formatted(.percent.precision(.fractionLength(places)))
+            }
+            if numericNotation == .exponential {
+                let value = String(format: "%.*E", places, number)
+                return value.replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
+            }
             return number.formatted(.number.grouping(.never).precision(.fractionLength(places)))
         }
         guard kind == .dateSerial, let serial = cell.number else { return cell.text }
