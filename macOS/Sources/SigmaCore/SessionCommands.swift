@@ -1330,7 +1330,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let heading = verb == "PDF" ? "Плотность" : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
-        var report = AnalysisRun(title: heading + " — " + distribution.title.lowercased() + " распределение", worksheet: sheet.name, worksheetID: sheet.id,
+        var report = AnalysisRun(title: heading + " — " + (distribution == .laplace ? "распределение Лапласа" : distribution.fullTitle.lowercased()), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
         report.minitabTables = [.init(section: nil, title: distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first), \(distribution.labels.second.lowercased()) = \(second)",
                                       headers: [verb.hasPrefix("INV") ? "Вероятность" : "x", heading],

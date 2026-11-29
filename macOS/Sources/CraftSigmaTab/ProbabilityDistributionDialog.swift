@@ -5,7 +5,7 @@ struct ProbabilityDistributionDialog: View {
     let workspace: Workspace
     let distribution: ContinuousDistribution
     private var windowID: String { distribution.rawValue.lowercased() + "-distribution" }
-    private var title: String { distribution.title + " распределение" }
+    private var title: String { distribution.fullTitle }
 
     init(workspace: Workspace, distribution: ContinuousDistribution) {
         self.workspace = workspace

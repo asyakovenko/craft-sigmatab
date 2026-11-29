@@ -3,6 +3,28 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testLogisticAndLaplaceLocationScale() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n8,0.25\n10,0.5\n12,0.75\n,1\n".utf8), name: "Location")
+        for (name, density, leftCDF, lowerQuartile) in [
+            ("LOGISTIC", 0.125, 0.2689414213699951, 10 - 2 * log(3.0)),
+            ("LAPLACE", 0.25, 0.1839397205857212, 10 - 2 * log(2.0))
+        ] {
+            let clause = ";\n" + name + " 10 2."
+            let run = try execute(["PDF C1 C3", "CDF C1 C4", "INVCDF C2 C5"].map { $0 + clause }.joined(separator: "\n"), workbook: book)
+            XCTAssertNil(run.issue)
+            let columns = run.worksheet.columns
+            XCTAssertEqual(try XCTUnwrap(columns.first { $0.id == "C3" }?.numbers[1]), density, accuracy: 1e-14)
+            let probabilities = try XCTUnwrap(columns.first { $0.id == "C4" }).numbers
+            XCTAssertEqual(try XCTUnwrap(probabilities[0]), leftCDF, accuracy: 1e-14)
+            XCTAssertEqual(try XCTUnwrap(probabilities[2]), 1 - leftCDF, accuracy: 1e-14)
+            let quantiles = try XCTUnwrap(columns.first { $0.id == "C5" }).numbers
+            XCTAssertEqual(try XCTUnwrap(quantiles[0]), lowerQuartile, accuracy: 1e-14)
+            XCTAssertEqual(quantiles[1], 10)
+            XCTAssertNil(quantiles[3])
+            XCTAssertNotNil(try execute("CDF 0;\n" + name + " 0 -1.", workbook: book).issue)
+        }
+    }
+
     func testExponentialDistributionParameterOrderAndEndpoints() throws {
         let book = try DelimitedWorkbook.read(Data("Hours,P\n4,0\n5,0.5\n7,1\n,0.95\n".utf8), name: "Lifetimes")
         let run = try execute("PDF C1 C3;\nEXPONENTIAL 2 5.\nCDF C1 C4;\nEXPO 2 5.\nINVCDF C2 C5;\nEXPO 2 5.\nCDF 1e-20 K1;\nEXPO.\nINVCDF 0.5;\nEXPO 2.", workbook: book)

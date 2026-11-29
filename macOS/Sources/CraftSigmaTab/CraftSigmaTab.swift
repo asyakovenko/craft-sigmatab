@@ -223,6 +223,8 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.normal)
         distributionWindow(.uniform)
         distributionWindow(.exponential)
+        distributionWindow(.logistic)
+        distributionWindow(.laplace)
         Window("Стандартизация столбцов", id: "standardize") {
             StandardizeDialog(workspace: workspace)
         }
@@ -234,7 +236,7 @@ struct CraftSigmaTabApp: App {
     }
 
     private func distributionWindow(_ distribution: ContinuousDistribution) -> some Scene {
-        Window(distribution.title + " распределение", id: distribution.rawValue.lowercased() + "-distribution") {
+        Window(distribution.fullTitle, id: distribution.rawValue.lowercased() + "-distribution") {
             ProbabilityDistributionDialog(workspace: workspace, distribution: distribution)
         }
         .windowResizability(.contentSize)

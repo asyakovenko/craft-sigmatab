@@ -2,20 +2,26 @@ import Foundation
 
 public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
+    case logistic = "LOGISTIC", laplace = "LAPLACE"
 
     public var title: String {
         switch self {
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
         case .exponential: "Экспоненциальное"
+        case .logistic: "Логистическое"
+        case .laplace: "Распределение Лапласа"
         }
     }
+
+    public var fullTitle: String { self == .laplace ? title : title + " распределение" }
 
     public var labels: (first: String, second: String) {
         switch self {
         case .normal: ("Среднее", "Стандартное отклонение")
         case .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
+        case .logistic, .laplace: ("Положение", "Масштаб")
         }
     }
 
@@ -25,7 +31,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         switch self {
         case .normal where second <= 0: throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.")
         case .uniform where first >= second: throw SigmaError.invalid("Нижняя граница должна быть меньше верхней.")
-        case .exponential where first <= 0: throw SigmaError.invalid("Масштаб должен быть больше нуля.")
+        case .laplace where second <= 0, .logistic where second <= 0, .exponential where first <= 0: throw SigmaError.invalid("Масштаб должен быть больше нуля.")
         default: break
         }
     }
@@ -50,10 +56,26 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 else if x == 1 { result = upper }
                 else { result = width.isFinite ? lower.addingProduct(x, width) : lower * (1 - x) + upper * x }
             }
+        case .logistic, .laplace:
+            if verb == "PDF" || verb == "CDF" {
+                let z = Self.standardize(x, location: first, scale: second)
+                let tail = exp(-abs(z))
+                if self == .logistic {
+                    result = verb == "PDF" ? exp(-abs(z) - 2 * log1p(tail) - log(second))
+                        : (z < 0 ? tail : 1) / (1 + tail)
+                } else {
+                    result = verb == "PDF" ? exp(-abs(z) - log(2.0) - log(second))
+                        : (z < 0 ? tail / 2 : 1 - tail / 2)
+                }
+            } else {
+                guard x > 0, x < 1 else { return .nan }
+                let quantile = self == .logistic ? log(x) - log1p(-x)
+                    : (x <= 0.5 ? log(2 * x) : -log(2 * (1 - x)))
+                result = first.addingProduct(second, quantile)
+            }
         case .normal:
             if verb == "PDF" || verb == "CDF" {
-                let difference = x - first
-                let z = difference.isFinite ? difference / second : x / second - first / second
+                let z = Self.standardize(x, location: first, scale: second)
                 result = verb == "PDF" ? exp(-z * z / 2 - log(second) - log(2 * Double.pi) / 2) : erfc(-z / sqrt(2)) / 2
             } else {
                 guard x > 0, x < 1 else { return .nan }
@@ -63,8 +85,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
             let scale = first, threshold = second
             if verb == "PDF" || verb == "CDF" {
                 guard x >= threshold else { return 0 }
-                let difference = x - threshold
-                let z = difference.isFinite ? difference / scale : x / scale - threshold / scale
+                let z = Self.standardize(x, location: threshold, scale: scale)
                 result = verb == "PDF" ? exp(-z - log(scale)) : -expm1(-z)
             } else {
                 guard x >= 0, x < 1 else { return .nan }
@@ -72,5 +93,10 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
             }
         }
         return result
+    }
+
+    private static func standardize(_ value: Double, location: Double, scale: Double) -> Double {
+        let difference = value - location
+        return difference.isFinite ? difference / scale : value / scale - location / scale
     }
 }
