@@ -1285,9 +1285,73 @@ public enum SessionCommands {
         }
     }
 
+    private static func normalDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let verb = command.main.verb
+        let args = Array(command.main.tokens.dropFirst())
+        guard (1...2).contains(args.count) else { throw SigmaError.invalid("Укажите значение или столбец и, при необходимости, куда сохранить результат.") }
+        var mean = 0.0, deviation = 1.0
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        if let normal = clauses.first {
+            guard clauses.count == 1, ["NORMAL", "NORM"].contains(normal.verb), normal.tokens.count <= 3 else {
+                throw SigmaError.invalid("Для этой команды доступно нормальное распределение. Укажите NORMAL, среднее и стандартное отклонение.")
+            }
+            let parameters = try normal.tokens.dropFirst().map {
+                guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр NORMAL должен быть числом.") }
+                return number
+            }
+            mean = parameters.first ?? 0
+            deviation = parameters.count == 2 ? parameters[1] : 1
+            guard deviation > 0 else { throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.") }
+        }
+        let input: SessionCalculator.Value
+        var sources: [String] = []
+        if let scalar = try scalarArgument(args[0], sheet: sheet) {
+            input = .scalar(scalar)
+        } else {
+            let source = try column(args[0], in: sheet)
+            guard source.kind == .numeric else { throw SigmaError.invalid("Выберите числовой столбец.") }
+            sources = [source.id]
+            input = .init(cells: Array(source.values.prefix(source.dataRowCount)), kind: .numeric, isScalar: false)
+        }
+        let output = try SessionCalculator.Value.rows([input], kind: .numeric, cancellation: cancellation) { row in
+            guard let x = row[0].number else { return .missing }
+            let result: Double
+            if verb == "PDF" || verb == "CDF" {
+                let difference = x - mean
+                let z = difference.isFinite ? difference / deviation : x / deviation - mean / deviation
+                result = verb == "PDF" ? exp(-z * z / 2 - log(deviation) - log(2 * Double.pi) / 2) : erfc(-z / sqrt(2)) / 2
+            } else {
+                guard x > 0, x < 1 else { return .missing }
+                result = mean.addingProduct(deviation, Statistics.normalQuantile(x))
+            }
+            return result.isFinite ? .number(result) : .missing
+        }
+        if args.count == 2 {
+            if let k = try SessionCalculator.constantID(args[1]) {
+                try sheet.storeValue(output, at: "K\(k)")
+                return ([], nil)
+            }
+            let id = try destination(args[1], in: &sheet)
+            try sheet.storeValue(output, at: id)
+            return ([], id)
+        }
+        let heading = verb == "PDF" ? "Плотность" : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
+        var report = AnalysisRun(title: heading + " — нормальное распределение", worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
+        report.minitabTables = [.init(section: nil, title: "Среднее = \(mean), стандартное отклонение = \(deviation)",
+                                      headers: [verb.hasPrefix("INV") ? "Вероятность" : "x", heading],
+                                      rows: zip(input.cells, output.cells).map { [$0, $1] })]
+        report.minitabCommandLines = [command.text]
+        report.minitabSourceColumns = sources
+        return ([report], nil)
+    }
+
     private static func evaluate(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
                                  includeRegressionConstant: Bool,
                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        if command.main.tokens.first?.quoted == false, ["PDF", "CDF", "INVCDF", "INVC"].contains(command.main.verb) {
+            return try normalDistribution(command, sheet: &sheet, cancellation: cancellation)
+        }
         if command.main.tokens.first?.quoted == false, let statistic = ColumnStatistic.rowStatistic(command.main.verb) {
             let args = command.main.tokens.dropFirst()
             guard args.count >= 2, let output = args.last, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {

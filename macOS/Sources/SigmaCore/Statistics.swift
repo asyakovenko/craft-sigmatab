@@ -300,7 +300,8 @@ public enum Statistics {
 
     public static func normalQuantile(_ probability: Double) -> Double {
         let tail = min(probability, 1 - probability)
-        var lower = 0.0, upper = 12.0
+        if probability == 0.5 { return 0 }
+        var lower = 0.0, upper = tail < 1e-32 ? 40.0 : 12.0
         for _ in 0..<48 {
             let mid = (lower + upper) / 2
             if erfc(mid / sqrt(2)) / 2 > tail { lower = mid } else { upper = mid }

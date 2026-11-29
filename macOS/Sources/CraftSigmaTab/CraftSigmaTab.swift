@@ -128,6 +128,12 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "standardize") }
                 }
                 .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
+                Menu("Распределения вероятностей") {
+                    Button("Нормальное…") {
+                        if workspace.commitEditing() { openWindow(id: "normal-distribution") }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
                 Menu("Создать данные по шаблону") {
                     ForEach(PatternForm.allCases, id: \.self) { form in
                         Button(form.title + "…") {
@@ -210,6 +216,10 @@ struct CraftSigmaTabApp: App {
         .windowResizability(.contentSize)
         Window("Статистика строк", id: "row-statistics") {
             WorksheetStatisticsDialog(workspace: workspace, byRow: true)
+        }
+        .windowResizability(.contentSize)
+        Window("Нормальное распределение", id: "normal-distribution") {
+            NormalDistributionDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
         Window("Стандартизация столбцов", id: "standardize") {

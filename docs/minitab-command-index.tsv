@@ -60,7 +60,7 @@ CCDESIGN	command	345	13	unverified
 CCF	command	941	13	session_command_subset
 CCHART	command	571	13	ui_subset_no_session_command
 CD	command	1204	13	unverified
-CDF	command	92	13	unverified
+CDF	command	92	13	session_command_subset
 CENTER	command	81	13	session_command_subset
 CFAUTOMATICALLY	command	136	13	session_command_subset
 CFMANUALLY	command	136	13	session_command_subset
@@ -212,7 +212,7 @@ INTBAR	subcommand	1110	17	unverified
 INTERACT	command	255	17	unverified
 INTLAB	subcommand	1112	17	unverified
 INTPLOT	command	251	17	session_command_subset
-INVCDF	command	95	17	unverified
+INVCDF	command	95	17	session_command_subset
 INVERT	command	106	17	session_command_subset
 IQRBOX	subcommand	1114	17	unverified
 ITEMANALYSIS	command	924	17	session_command_subset
@@ -383,7 +383,7 @@ PBDESIGN	subcommand	995	22	unverified
 PCA	command	911	22	session_command_subset
 PCAPA	command	719	22	session_command_subset
 PCHART	command	544	22	ui_subset_no_session_command
-PDF	command	90	22	unverified
+PDF	command	90	22	session_command_subset
 PDIAGNOSTIC	command	543	22	ui_subset_no_session_command
 PGOODNESS	command	167	22	unverified
 PGROWTH	command	800	22	session_command_subset

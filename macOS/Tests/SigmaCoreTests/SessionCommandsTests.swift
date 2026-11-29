@@ -3,6 +3,27 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testNormalDistributionCommandsReportStoreAndInvert() throws {
+        let book = try DelimitedWorkbook.read(Data("Weight,P\n11.5,0.05\n12.5,0.95\n,0\n12,0.5\n".utf8), name: "Fill weights")
+        let run = try execute("CDF C1;\nNORMAL 12 0.25.\nINVCDF C2 C3;\nNORMAL 1000 300.\nPDF 0 K1\nINVCDF 1e-100 K2", workbook: book)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.reports.count, 1)
+        let rows = try XCTUnwrap(run.reports.first?.minitabTables?.first?.rows)
+        XCTAssertEqual(try XCTUnwrap(rows[0][1].number), 0.02275013, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(rows[1][1].number), 0.97724987, accuracy: 1e-8)
+        XCTAssertEqual(rows[2][1], .missing)
+        let times = try XCTUnwrap(run.worksheet.columns.last(where: { $0.id == "C3" })).numbers
+        XCTAssertEqual(try XCTUnwrap(times[0]), 506.54391, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(times[1]), 1493.45609, accuracy: 1e-5)
+        XCTAssertNil(times[2])
+        XCTAssertEqual(times[3], 1000)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 1 / sqrt(2 * .pi), accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[2]?.value), -21.2734535609653, accuracy: 1e-12)
+        let bad = try execute("PDF C1 C3;\nNORMAL 0 0.", workbook: book)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.worksheet.columns.count, 2)
+    }
+
     func testGammaFunctionsUseUnnormalizedIntegralAndPreserveDomain() throws {
         let book = try DelimitedWorkbook.read(Data("Shape,Limit\n0.5,1\n2,1\n3.5,0\n3,2\n-0.5,1\n0,1\n200,1\n".utf8), name: "Gamma")
         let run = try execute("FORMULA C3=GAMMA(C1)\nFORMULA C4=IGAMMA(C2,C1)\nFORMULA C5=LNGAMMA(C1)", workbook: book)
