@@ -1351,7 +1351,9 @@ final class NativeWorkflowTests: XCTestCase {
         let archive = try Archive(data: data, accessMode: .read)
         XCTAssertEqual(archive.map(\.path), ["/sheet_metadata_20.json", "/sheets/0/sheet.json"])
         let opened = try WorkbookReading.readMinitab(data, isProject: false)
-        XCTAssertEqual(opened.sheets, [source])
+        var standalone = source
+        standalone.minitabIdentity = nil
+        XCTAssertEqual(opened.sheets, [standalone])
         XCTAssertTrue(opened.unhandled.isEmpty)
     }
 
@@ -1380,6 +1382,25 @@ final class NativeWorkflowTests: XCTestCase {
         sheet.columns[0] = category
         sheet.columns[1].values[0] = .number(WorkbookReading.minitabMissingNumber)
         XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))
+    }
+
+    func testSparseProjectRetainsSheetPathsIDsAndNextNumberWithoutGraphs() throws {
+        let id = UUID().uuidString.lowercased()
+        let uri = "/sheets/6/sheet"
+        let link = ["Name": "Source", "Uri": uri, "Id": id]
+        let root: [String: Any] = ["Worksheets": ["Items": [link]], "NextSheet": 12]
+        let sheet: [String: Any] = ["MaxRows_DEP": 0, "Data": ["Columns": []]]
+        let data = try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root), (uri + ".json", sheet)])
+        var book = try WorkbookReading.readMinitab(data, isProject: true)
+        let discarded = try book.duplicateSheet(id: book.sheets[0].id)
+        try book.deleteSheet(id: discarded)
+        _ = try book.addSheet(name: "New")
+        let native = try SigmaProject.decode(SigmaProject(workbook: book).encode())
+        let exported = try MinitabProjectWriting.encode(native)
+        let reopened = try WorkbookReading.readMinitab(exported, isProject: true)
+        XCTAssertEqual(reopened.sheets.compactMap { $0.minitabIdentity?.uri }, [uri, "/sheets/13/sheet"])
+        XCTAssertEqual(reopened.sheets.first?.minitabIdentity?.id, id)
+        XCTAssertEqual(reopened.nextSheetID, 14)
     }
 
     func testMPXExportProtectsProjectReportsAndModelCollections() throws {

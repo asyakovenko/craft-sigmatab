@@ -370,6 +370,7 @@ public enum WorkbookReading {
         catch { throw SigmaError.invalid("Неподдерживаемая структура Minitab: \(metadataPath).") }
         let definitions = isProject ? meta.Worksheets?.Items : meta.Worksheet.map { [$0] }
         guard let definitions, !definitions.isEmpty else { throw SigmaError.invalid("В файле нет листов.") }
+        var nextArchiveSheet = max(0, meta.NextSheet ?? 0)
         var worksheetList: [Worksheet] = []
         var runs: [AnalysisRun] = []
         var modelBudget = 128
@@ -402,7 +403,9 @@ public enum WorkbookReading {
             let bodyDescription = Worksheet.Description(sheet.Creator, sheet.Date, sheet.Comment)
             if listed != Worksheet.Description() { worksheet.listingDescription = listed }
             if bodyDescription != Worksheet.Description() { worksheet.documentDescription = bodyDescription }
-            if isProject && restoreModels {
+            if isProject {
+                guard let number = Int(path.split(separator: "/")[1]), number < Int.max else { throw archiveError }
+                nextArchiveSheet = max(nextArchiveSheet, number + 1)
                 let nativeColumnIDs = zip(columns, rawColumns).compactMap { column, record in
                     record.Id.map { (column.id, $0) }
                 }
@@ -595,9 +598,6 @@ public enum WorkbookReading {
                 if !complete { incomplete += 1 }
             }
         }
-        if !runs.contains(where: { $0.minitabGraphCommand != nil }) {
-            for index in worksheetList.indices { worksheetList[index].minitabIdentity = nil }
-        }
         if incomplete != 0 { unhandled.append("Сохранённые результаты Minitab без полного импорта: \(incomplete)") }
         if meta.Models?.Items.contains(where: { !$0.Items.isEmpty }) == true {
             unhandled.append(Workbook.unsupportedModels)
@@ -608,6 +608,7 @@ public enum WorkbookReading {
         var workbook = Workbook(name: name, sheets: worksheetList, savedCommands: saved,
                                 historyEntries: history, unhandled: unhandled)
         if isProject {
+            workbook.nextSheetID = nextArchiveSheet
             workbook.minitabProjectID = meta.Id.flatMap(UUID.init(uuidString:))
             let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
             if description != .init() { workbook.projectDescription = description }
@@ -729,6 +730,7 @@ private struct Metadata: Decodable {
     let Date: String?
     let Comments: String?
     let Id: String?
+    let NextSheet: Int?
     let Worksheet: Link?
     let Worksheets: Items<Link>?
     let Commands: Items<MinitabProjectOutput.Command>?

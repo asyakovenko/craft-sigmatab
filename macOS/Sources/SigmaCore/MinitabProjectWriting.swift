@@ -47,26 +47,31 @@ public enum MinitabProjectWriting {
         var identifiers: [Int: String] = [:]
         var sourceColumnIDs: [Int: [String: String]] = [:]
         let prefixes = Set(metadata.keys)
-        let originalSheets = metadata.isEmpty ? [] : sheets.compactMap(\.minitabIdentity)
+        let originalSheets = sheets.compactMap(\.minitabIdentity)
         let originalPaths = Set(originalSheets.map(\.uri))
         let originalIDs = Set(originalSheets.compactMap(\.id))
         guard originalPaths.count == originalSheets.count,
               originalIDs.count == originalSheets.compactMap(\.id).count else { throw WorkbookReading.archiveError }
-        var nextSheet = 0
-        var highestSheet = 0
+        var allocatedPaths = originalPaths
+        var nextSheet = max(0, project.workbook.nextSheetID ?? 0)
         for sheet in sheets {
-            let original = metadata.isEmpty ? nil : sheet.minitabIdentity
+            let original = sheet.minitabIdentity
             let uri: String
             if let original {
                 guard let path = original.uri.wholeMatch(of: #/\/sheets\/([0-9]+)\/sheet/#),
                       let index = Int(path.1), index < Int.max else { throw WorkbookReading.archiveError }
-                highestSheet = max(highestSheet, index)
+                nextSheet = max(nextSheet, index + 1)
                 uri = original.uri
             } else {
-                while originalPaths.contains("/sheets/\(nextSheet)/sheet") { nextSheet += 1 }
-                uri = "/sheets/\(nextSheet)/sheet"
-                highestSheet = max(highestSheet, nextSheet)
-                nextSheet += 1
+                var index = max(0, sheet.id)
+                while allocatedPaths.contains("/sheets/\(index)/sheet") {
+                    guard index < Int.max else { throw WorkbookReading.archiveError }
+                    index = max(index + 1, nextSheet)
+                }
+                guard index < Int.max else { throw WorkbookReading.archiveError }
+                uri = "/sheets/\(index)/sheet"
+                allocatedPaths.insert(uri)
+                nextSheet = max(nextSheet, index + 1)
             }
             let identifier = original?.id ?? uuid()
             let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, original?.columns[$0.id] ?? uuid()) })
@@ -252,7 +257,7 @@ public enum MinitabProjectWriting {
             "Commands": ["Items": commands, "ExtraInformation": [:], "PendingUpdates": 0, "Class_Version": [1]],
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
-            "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": highestSheet + 1,
+            "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
             "ExtraInformation": [:], "Models": ["Items": modelPlaceholders], "Reports": ["Items": []], "Class_Version": [3]
         ]
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
