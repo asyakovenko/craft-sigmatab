@@ -265,7 +265,7 @@ MEDIAN	command	77	18	unverified
 MEDIAN	subcommand	1127	19	unverified
 MEDLAB	subcommand	1128	19	unverified
 MERGE	command	107	19	unverified
-MESH	command	85	19	unverified
+MESH	command	85	19	session_command_subset
 MEWMA	command	617	19	session_command_subset
 MFFCUBE	command	337	19	unverified
 MFREE	command	1193	19	unverified

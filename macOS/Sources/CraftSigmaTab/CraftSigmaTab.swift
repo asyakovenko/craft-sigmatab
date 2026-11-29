@@ -72,6 +72,10 @@ struct CraftSigmaTabApp: App {
                         .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     }
                 }
+                Button("Создать сетку координат…") {
+                    if workspace.commitEditing() { openWindow(id: "mesh-data") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Матрицы") {
                     ForEach(MatrixOperation.allCases, id: \.self) { operation in
                         Button(operation.title + "…") {
@@ -103,6 +107,8 @@ struct CraftSigmaTabApp: App {
         matrixWindow(.diagonal)
         matrixWindow(.eigen)
         matrixWindow(.arithmetic)
+        Window("Создать сетку координат", id: "mesh-data") { MeshDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
         patternWindow(.simple)
         patternWindow(.numbers)
         patternWindow(.text)

@@ -22,6 +22,27 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testMeshGridOrderAndEggCartonReference() throws {
+        let book = Workbook(name: "Mesh", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let result = try SessionCommands.execute("MESH X Y;\nEGGCARTON Z.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let cols = result.worksheet.columns
+        XCTAssertEqual(cols.map(\.name), ["X", "Y", "Z"])
+        guard cols.count == 3 else { return }
+        XCTAssertEqual(cols[0].dataRowCount, 121)
+        XCTAssertEqual(Array(cols[0].numbers.prefix(3)), [-5,-4,-3])
+        XCTAssertEqual(Array(cols[1].numbers.prefix(3)), [-5,-5,-5])
+        for (index, expected) in [0.544021,-0.222669,0.411718].enumerated() {
+            XCTAssertEqual(try XCTUnwrap(cols[2].numbers[index]), expected, accuracy: 0.0000005)
+        }
+        let grid = try SessionCommands.execute("MESH C1 C2;\nXMESH 0 2 3;\nYMESH -1 1 2;\nBOWL C3;\nPARAMS 2 1 2.", workbook: book, sheetID: 0)
+        XCTAssertNil(grid.issue)
+        XCTAssertEqual(grid.worksheet.columns.last?.numbers, [0.5,0.625,1,0.5,0.625,1])
+        let bad = try SessionCommands.execute("MESH X Y;\nBOWL X.", workbook: result.workbook, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, result.workbook)
+    }
+
     func testCalendarPatternsUseCalendarAndClockSteps() throws {
         let book = Workbook(name: "Calendar", sheets: [Worksheet(id: 0, name: "Dates", rowCount: 0, columns: [])])
         func dates(_ start: String, _ end: String, _ step: String) throws -> [Double?] {

@@ -367,15 +367,20 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
-            if command.main.verb == "DSET", command.main.tokens.first?.quoted == false {
-                guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец для DSET.") }
+            if ["DSET", "MESH"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
-                let id = try destination(command.main.tokens[1], in: &draft)
-                let column = try datePattern(command, id: id, sheet: sheet, cancellation: cancellation)
-                try draft.storeAnalysisColumns([column], replacing: [id])
+                let output: [Column]
+                if command.main.verb == "MESH" {
+                    output = try meshColumns(command, sheet: &draft, cancellation: cancellation)
+                } else {
+                    guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец для DSET.") }
+                    let id = try destination(command.main.tokens[1], in: &draft)
+                    output = [try datePattern(command, id: id, sheet: sheet, cancellation: cancellation)]
+                }
+                try draft.storeAnalysisColumns(output, replacing: output.map(\.id))
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
                 sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
-                lastColumnID = id
+                lastColumnID = output.last?.id
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -10602,6 +10607,62 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func meshColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {
+        let invalid = SigmaError.invalid("Проверьте границы сетки, число точек и столбцы назначения MESH.")
+        var destinations = Array(command.main.tokens.dropFirst())
+        guard destinations.count == 2 else { throw invalid }
+        var x = (low: -5.0, high: 5.0, count: 11), y = x
+        var function: MeshFunction?
+        var parameters: [Double]?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = clause.tokens.dropFirst()
+            guard seen.insert(clause.verb).inserted else { throw invalid }
+            if let selected = MeshFunction(rawValue: clause.verb) {
+                guard function == nil, args.count == 1, let target = args.first else { throw invalid }
+                function = selected
+                destinations.append(target)
+                continue
+            }
+            guard clause.verb == "PARAMS" || (["XMESH", "YMESH"].contains(clause.verb) && args.count == 3) else { throw invalid }
+            let values = try args.map { token in
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            if clause.verb == "PARAMS" {
+                parameters = values
+            } else {
+                guard values[0] < values[1], let n = Int(exactly: values[2]), n >= 2 else { throw invalid }
+                if clause.verb == "XMESH" { x = (values[0], values[1], n) } else { y = (values[0], values[1], n) }
+            }
+        }
+        let coefficients = parameters ?? function?.defaults ?? []
+        guard function?.accepts(coefficients) ?? (parameters == nil) else { throw invalid }
+        let ids = try destinations.map { try destination($0, in: &sheet, allowBareName: true) }
+        guard Set(ids).count == ids.count, y.count <= WorkbookReading.maxCells / sheet.columns.count / x.count else { throw invalid }
+        func axis(_ low: Double, _ high: Double, _ count: Int) -> [Double] {
+            (0..<count).map { index in
+                let fraction = Double(index) / Double(count - 1)
+                return low * (1 - fraction) + high * fraction
+            }
+        }
+        let xs = axis(x.low, x.high, x.count)
+        var columns = ids.map { Column(id: $0, name: $0, kind: .numeric, values: [], storedRowCount: x.count * y.count) }
+        for v in axis(y.low, y.high, y.count) {
+            try cancellation()
+            for u in xs {
+                columns[0].values.append(.number(u))
+                columns[1].values.append(.number(v))
+                if let function {
+                    let z = function.value(x: u, y: v, parameters: coefficients)
+                    guard z.isFinite else { throw invalid }
+                    columns[2].values.append(.number(z))
+                }
+            }
+        }
+        return columns
     }
 
     private static func datePattern(_ command: Command, id: String, sheet: Worksheet,
