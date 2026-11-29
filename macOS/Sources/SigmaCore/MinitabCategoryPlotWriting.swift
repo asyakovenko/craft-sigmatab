@@ -23,13 +23,13 @@ enum MinitabCategoryPlotWriting {
             }
             let piece = try document(kind: .individual, samples: samples, title: title, categoryAxis: plot.categoryAxis,
                 valueAxis: plot.valueAxis, tTest: nil, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
-                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset, jitter: plot.jitter,
+                panelIndex: i, panelLabel: panel.label, panelLayout: plot.panelLayout, nodeOffset: nodeOffset, jitter: plot.jitter,
                 showMeans: plot.showsMeanSymbols == true, connectMeans: plot.connectsMeans == true, base: base,
                 index: index, worksheetID: worksheetID, worksheetName: worksheetName)
             nodeOffset += samples.count + 1
             return piece
         }
-        return try combine(pieces)
+        return try combine(pieces, autoPosition: plot.panelLayout?.rows == nil)
     }
 
     static func document(_ plot: MinitabProjectGraph.Boxplot, title: String, base: String, index: Int,
@@ -43,13 +43,13 @@ enum MinitabCategoryPlotWriting {
             }
             let piece = try document(kind: .boxplot, samples: samples, title: title, categoryAxis: plot.categoryAxis,
                 valueAxis: plot.valueAxis, tTest: nil, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
-                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset,
+                panelIndex: i, panelLabel: panel.label, panelLayout: plot.panelLayout, nodeOffset: nodeOffset,
                 showMeans: plot.showsMeanSymbols == true, connectMeans: plot.connectsMeans == true, base: base,
                 index: index, worksheetID: worksheetID, worksheetName: worksheetName)
             nodeOffset += samples.count + 1
             return piece
         }
-        return try combine(pieces)
+        return try combine(pieces, autoPosition: plot.panelLayout?.rows == nil)
     }
 
     static func intervalDocument(_ rows: [TwoVarianceSummary.Interval], confidence: Double, reference: Double?,

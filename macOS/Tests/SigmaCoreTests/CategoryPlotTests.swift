@@ -60,6 +60,17 @@ final class CategoryPlotTests: XCTestCase {
         let offsetPlot = try XCTUnwrap(offset.first?.individualValuePlots?.first)
         XCTAssertEqual(offsetPlot.jitter, .init(x: 0.025, y: 0.01))
         XCTAssertEqual(offsetPlot.panels, fixedPlot.panels)
+        for verb in ["BOXPLOT", "INDPLOT"] {
+            let command = verb + " (C1 C2);\nPANEL;\nPANEL C3;\nVLAST;\nRC 2 2;\nMARGIN 0.05."
+            let graph = try XCTUnwrap(reopen(command).first)
+            let labels = graph.boxplots?.first?.panels.map(\.label) ?? graph.individualValuePlots?.first?.panels.map(\.label)
+            XCTAssertEqual(labels, ["Volume · A", "Measure · A", "Volume · B", "Measure · B"])
+            let layout = try XCTUnwrap(graph.boxplots?.first?.panelLayout ?? graph.individualValuePlots?.first?.panelLayout)
+            XCTAssertEqual(layout, .init(rows: 2, columns: 2, margin: 0.05, variablesFirst: false))
+            let issue = try SessionCommands.execute(command.replacingOccurrences(of: "RC 2 2", with: "RC 1 2"),
+                                                    workbook: workbook, sheetID: sheet.id).issue
+            XCTAssertTrue(issue?.contains("не вмещает") == true)
+        }
         let observations = try reopen("INDPLOT (C1 C2);\nPANEL;\nPANEL C3;\nSAME 2.")
         let plot = try XCTUnwrap(observations.first?.individualValuePlots?.first)
         XCTAssertEqual(plot.panels.map(\.label), ["Volume · A", "Volume · B", "Measure · A", "Measure · B"])

@@ -51,9 +51,16 @@ struct MinitabImportedGraphView: View {
     @ViewBuilder
     private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot) -> some View {
         let seriesNames = Set(plot.panels.flatMap(\.groups).compactMap(\.series)).sorted()
-        if let layout = plot.panelLayout {
-            let columns = layout.columns ?? Int(ceil(sqrt(Double(plot.panels.count))))
-            let rows = layout.rows ?? (plot.panels.count + columns - 1) / columns
+        panelGrid(count: plot.panels.count, layout: plot.panelLayout) { index in
+            individualChart(plot.panels[index], plot: plot, seriesNames: seriesNames)
+        }
+    }
+
+    @ViewBuilder private func panelGrid<Content: View>(count: Int, layout: MinitabProjectGraph.IndividualValuePlot.PanelLayout?,
+                                                       @ViewBuilder panel: @escaping (Int) -> Content) -> some View {
+        if let layout {
+            let columns = layout.columns ?? Int(ceil(sqrt(Double(count))))
+            let rows = layout.rows ?? (count + columns - 1) / columns
             let horizontal = layout.margin.map { $0 * 480 } ?? 14
             let vertical = layout.margin.map { $0 * 320 } ?? 14
             let minimumWidth = 220 * Double(columns) + horizontal * Double(columns - 1)
@@ -62,9 +69,9 @@ struct MinitabImportedGraphView: View {
                     GridRow {
                         ForEach(0..<columns, id: \.self) { column in
                             let index = row * columns + column
-                            if plot.panels.indices.contains(index) {
+                            if index < count {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    individualChart(plot.panels[index], plot: plot, seriesNames: seriesNames)
+                                    panel(index)
                                 }
                                 .frame(minWidth: 220, maxWidth: .infinity, alignment: .topLeading)
                             } else {
@@ -80,8 +87,8 @@ struct MinitabImportedGraphView: View {
                 ScrollView(.horizontal) { grid }
             }
         } else {
-            ForEach(plot.panels.indices, id: \.self) { index in
-                individualChart(plot.panels[index], plot: plot, seriesNames: seriesNames)
+            ForEach(0..<count, id: \.self) { index in
+                panel(index)
             }
         }
     }
@@ -176,7 +183,7 @@ struct MinitabImportedGraphView: View {
     }
 
     private func boxplotCharts(_ boxplot: MinitabProjectGraph.Boxplot) -> some View {
-        ForEach(boxplot.panels.indices, id: \.self) { panelIndex in
+        panelGrid(count: boxplot.panels.count, layout: boxplot.panelLayout) { panelIndex in
             let panel = boxplot.panels[panelIndex]
             let range = boxplot.valueRange ?? panel.dataRange
             let dateColumn = boxplot.valueDateDisplay.map {

@@ -8385,6 +8385,37 @@ public enum SessionCommands {
                                              stacked: stacked, cancellation: cancellation)]
     }
 
+    private static func validatePanelLayout(_ layout: MinitabProjectGraph.IndividualValuePlot.PanelLayout,
+                                            byVariable: Bool, byCategory: Bool) throws {
+        if layout.variablesFirst != nil && !(byVariable && byCategory) {
+            throw SigmaError.invalid("VFIRST и VLAST требуют панелей по переменным и категориям.")
+        }
+        if (layout.rows != nil || layout.margin != nil) && !(byVariable || byCategory) {
+            throw SigmaError.invalid("Для RC или MARGIN включите панели.")
+        }
+    }
+
+    private static func setPanelLayout(_ layout: inout MinitabProjectGraph.IndividualValuePlot.PanelLayout,
+                                       key: String, args: [Token], sheet: Worksheet, error: AtLine) throws {
+        switch key {
+        case "VFIRST", "VLAST":
+            guard layout.variablesFirst == nil else { throw error }
+            layout.variablesFirst = key == "VFIRST"
+        case "RC":
+            guard args.count == 2, let rows = try scalarArgument(args[0], sheet: sheet),
+                  let columns = try scalarArgument(args[1], sheet: sheet),
+                  (1...32).contains(rows), (1...32).contains(columns),
+                  let rowCount = Int(exactly: rows), let columnCount = Int(exactly: columns) else { throw error }
+            layout.rows = rowCount
+            layout.columns = columnCount
+        case "MARGIN":
+            guard args.count == 1, let margin = try scalarArgument(args[0], sheet: sheet),
+                  (0...0.25).contains(margin) else { throw error }
+            layout.margin = margin
+        default: throw error
+        }
+    }
+
     private static func categoryPlot(_ command: Command, arguments: [Token], sheet: Worksheet, verb: Verb,
                                       cancellation: () throws -> Void) throws -> AnalysisRun {
         func matches(_ token: Token, _ symbol: String) -> Bool { !token.quoted && token.value == symbol }
@@ -8404,8 +8435,8 @@ public enum SessionCommands {
         var frequencies: [Column] = []
         var options = CategoryPlots.Options()
         var seen = Set<String>()
-        let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE"]
-        let keys = flags + ["JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
+        let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE", "VFIRST", "VLAST"]
+        let keys = flags + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
@@ -8413,6 +8444,8 @@ public enum SessionCommands {
                   ["PANEL", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
             if flags.contains(key), !args.isEmpty { throw error }
             switch key {
+            case "VFIRST", "VLAST", "RC", "MARGIN":
+                try setPanelLayout(&options.panelLayout, key: key, args: args, sheet: sheet, error: error)
             case "JITTER", "NOJITTER":
                 guard verb == .individualPlot else { throw error }
                 if key == "NOJITTER" {
@@ -8465,6 +8498,8 @@ public enum SessionCommands {
               !options.splitBy || !by.isEmpty else {
             throw SigmaError.invalid("Укажите отдельные столбцы для измерений, групп и панелей. Для SEPARATE нужны столбцы панелей.")
         }
+        try validatePanelLayout(options.panelLayout, byVariable: options.layout == .panels && responses.count > 1,
+                                byCategory: !by.isEmpty && !options.splitBy)
         return try CategoryPlots.report(verb == .boxplot ? .boxplot : .individual, responses: responses, factors: factors,
                                         by: by, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
                                         cancellation: cancellation)
@@ -8529,20 +8564,8 @@ public enum SessionCommands {
                     options.layout = .panels
                 }
                 if key == "SEPARATE" { options.splitBy = true }
-            case "VFIRST", "VLAST":
-                guard options.panelLayout.variablesFirst == nil else { throw error }
-                options.panelLayout.variablesFirst = key == "VFIRST"
-            case "RC":
-                guard args.count == 2, let rows = try scalarArgument(args[0], sheet: sheet),
-                      let columns = try scalarArgument(args[1], sheet: sheet),
-                      (1...32).contains(rows), (1...32).contains(columns),
-                      let rowCount = Int(exactly: rows), let columnCount = Int(exactly: columns) else { throw error }
-                options.panelLayout.rows = rowCount
-                options.panelLayout.columns = columnCount
-            case "MARGIN":
-                guard args.count == 1, let margin = try scalarArgument(args[0], sheet: sheet),
-                      (0...0.25).contains(margin) else { throw error }
-                options.panelLayout.margin = margin
+            case "VFIRST", "VLAST", "RC", "MARGIN":
+                try setPanelLayout(&options.panelLayout, key: key, args: args, sheet: sheet, error: error)
             case "SAME":
                 guard args.count == 1, try scalarArgument(args[0], sheet: sheet) == 2,
                       responses.allSatisfy({ $0.kind == .numeric }) else { throw error }
@@ -8579,14 +8602,8 @@ public enum SessionCommands {
         guard factors.count <= 4, Set(grouping.map(\.id)).count == grouping.count, !options.splitBy || !by.isEmpty else {
             throw SigmaError.invalid("Укажите до четырёх факторов, отдельные столбцы панелей и столбцы для SEPARATE.")
         }
-        if options.panelLayout.variablesFirst != nil,
-           (options.layout != .panels || responses.count < 2 || by.isEmpty || options.splitBy) {
-            throw SigmaError.invalid("VFIRST и VLAST требуют панелей по переменным и категориям.")
-        }
-        if (options.panelLayout.rows != nil || options.panelLayout.margin != nil),
-           !(options.layout == .panels && responses.count > 1 || !by.isEmpty && !options.splitBy) {
-            throw SigmaError.invalid("Для RC или MARGIN включите панели.")
-        }
+        try validatePanelLayout(options.panelLayout, byVariable: options.layout == .panels && responses.count > 1,
+                                byCategory: !by.isEmpty && !options.splitBy)
         return try IntervalPlot.report(responses, factors: factors, by: by, frequencies: frequencies, sheet: sheet,
                                        command: command.text.components(separatedBy: .newlines),
                                        options: options, cancellation: cancellation)

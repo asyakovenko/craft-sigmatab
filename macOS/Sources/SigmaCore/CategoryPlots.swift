@@ -16,6 +16,7 @@ enum CategoryPlots {
         var splitBy = false
         var sameY = false
         var omitMissing = false
+        var panelLayout = MinitabProjectGraph.IndividualValuePlot.PanelLayout()
         var jitter: MinitabProjectGraph.IndividualValuePlot.Jitter?
         var mean = false
         var connectMeans = false
@@ -124,7 +125,15 @@ enum CategoryPlots {
                 if let date, let text = WorksheetDates.format(value, as: date) { return .text(text) }
                 return .number(value)
             }
-            for panel in panelKeys where seenPanels.insert(panel).inserted {
+            var orderedPanels = panelKeys.filter { seenPanels.insert($0).inserted }
+            if options.panelLayout.variablesFirst == false {
+                orderedPanels.sort { precedes($0.by, $1.by) }
+            }
+            guard options.panelLayout.isValid(for: orderedPanels.count) else {
+                throw SigmaError.invalid("Выбранная сетка не вмещает все панели.")
+            }
+            let layout = options.panelLayout == .init() ? nil : options.panelLayout
+            for panel in orderedPanels {
                 try cancellation()
                 guard let positions = groupsByPanel[panel], let start = positions.first else { continue }
                 let panelName = [hasModelPanels ? samples[indices[start]].response.name : "", label(panel.by, by)]
@@ -168,12 +177,12 @@ enum CategoryPlots {
             var headers = ["Панель", "Группа", "N", "Среднее"]
             if kind == .boxplot {
                 graph.boxplots = [.init(categoryAxis: category, valueAxis: value, panels: boxPanels,
-                                        showsMeanSymbols: showMean, connectsMeans: connect, valueRange: range, valueDateDisplay: date)]
+                                        showsMeanSymbols: showMean, connectsMeans: connect, valueRange: range, valueDateDisplay: date, panelLayout: layout)]
                 headers += ["Q1", "Медиана", "Q3", "Нижний ус", "Верхний ус", "Выбросы"]
             } else {
                 graph.individualValuePlots = [.init(categoryAxis: category, valueAxis: value, panels: individualPanels,
                                                     showsMeanSymbols: showMean, connectsMeans: connect,
-                                                    jitter: options.jitter, valueDateDisplay: date, valueRange: range)]
+                                                    jitter: options.jitter, valueDateDisplay: date, valueRange: range, panelLayout: layout)]
             }
             guard graph.isValid else { throw SigmaError.invalid("Слишком много групп или слишком широкий диапазон значений графика.") }
             graphs.append(graph)

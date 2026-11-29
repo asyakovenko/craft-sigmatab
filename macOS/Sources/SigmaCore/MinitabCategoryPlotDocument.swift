@@ -268,6 +268,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             return groups.count == panel.leaves.count ? .init(label: panel.label, groups: groups) : nil
         }
         guard panels.count == categories.count else { return nil }
+        let layout = figure.FigureState?.RegionMgr?.PanelAttr?.layout
         let plot = MinitabProjectGraph.Boxplot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
@@ -275,7 +276,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             valueRange: sharedYRange,
             valueDateDisplay: categories.first.flatMap {
                 columnBody(panel: $0.index, model: 0, path: path, allowingUnmodified: true)?.dateDisplay
-            }
+            }, panelLayout: layout?.isValid(for: panels.count) == true ? layout : nil
         )
         return plot.isValid ? plot : nil
     }

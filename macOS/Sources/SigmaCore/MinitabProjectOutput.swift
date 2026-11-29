@@ -161,8 +161,10 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public internal(set) var valueRange: ClosedRange<Double>? = nil
         public internal(set) var valueDateDisplay: Column.DateDisplay? = nil
 
+        public internal(set) var panelLayout: IndividualValuePlot.PanelLayout? = nil
+
         var isValid: Bool {
-            (1...32).contains(panels.count) && panels.allSatisfy(\.isValid)
+            panelLayout?.isValid(for: panels.count) != false && (1...32).contains(panels.count) && panels.allSatisfy(\.isValid)
                 && valueRange.map { ($0.upperBound - $0.lowerBound).isFinite } != false
         }
     }
