@@ -3,6 +3,26 @@ import XCTest
 @testable import SigmaCore
 
 final class CategoryPlotTests: XCTestCase {
+    func testFrequencyColumnsMatchExpandedObservations() throws {
+        let columns = [[4, 10, 20, 100], [1, 2, 3, 4], [2, 0, 3, 0], [0, 1, 1, 2]]
+        let sheet = Worksheet(id: 1, name: "Frequency", rowCount: 4, columns: columns.enumerated().map { index, values in
+            Column(id: "C" + String(index + 1), name: "V" + String(index + 1), kind: .numeric,
+                   values: values.map { .number(Double($0)) })
+        })
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        func execute(_ command: String) throws -> [MinitabProjectGraph] {
+            let result = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first?.minitabGraphs)
+        }
+        let points = try execute("INDPLOT C1 C2;\nFREQUENCY C3 C4.")
+        XCTAssertEqual(points.compactMap { $0.individualValuePlots?.first?.panels.first?.groups.first?.values },
+                       [[4, 4, 20, 20, 20], [2, 3, 4, 4]])
+        let boxes = try execute("BOXPLOT C1 C2;\nFREQUENCY C3.")
+        XCTAssertEqual(boxes.compactMap { $0.boxplots?.first?.panels.first?.groups.first?.count }, [5, 5])
+        XCTAssertEqual(boxes.compactMap { $0.boxplots?.first?.panels.first?.groups.first?.summary?.median }, [20, 3])
+    }
+
     func testStandalonePlotsAndNativePanels() throws {
         let sheet = Worksheet(id: 1, name: "Production", rowCount: 12, columns: [
             Column(id: "C1", name: "Volume", kind: .numeric, values: [0, 10, 10, 10, 10, 10, 2, 3, 4, 5, 6, 7].map(Cell.number)),

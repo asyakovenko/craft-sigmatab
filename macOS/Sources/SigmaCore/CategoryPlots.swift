@@ -35,7 +35,7 @@ enum CategoryPlots {
         let observations: [Double]
     }
 
-    static func report(_ kind: Kind, responses: [Column], factors: [Column], by: [Column], options: Options,
+    static func report(_ kind: Kind, responses: [Column], factors: [Column], by: [Column], frequencies: [Column], options: Options,
                        source: Worksheet, command: [String], cancellation: () throws -> Void) throws -> AnalysisRun {
         let grouping = by + factors
         let orders = grouping.map {
@@ -50,7 +50,9 @@ enum CategoryPlots {
         func label(_ values: [Cell], _ columns: [Column]) -> String {
             zip(columns, values).map { $1 == .missing ? "*" : $0.displayText(for: $1) }.joined(separator: " · ")
         }
-        let samples = try responses.flatMap { response -> [Sample] in
+        var weightedCount = 0
+        let samples = try responses.enumerated().flatMap { index, response -> [Sample] in
+            let frequency = frequencies.count <= 1 ? frequencies.first : frequencies[index]
             var groups: [[Cell]: [Double]] = [:]
             for (i, cell) in response.values.enumerated() {
                 if i.isMultiple(of: 1024) { try cancellation() }
@@ -60,7 +62,20 @@ enum CategoryPlots {
                     return column.values[i]
                 }
                 if options.omitMissing, levels.contains(.missing) { continue }
-                groups[levels, default: []].append(value)
+                if let frequency {
+                    guard frequency.values.indices.contains(i), let number = frequency.values[i].number else { continue }
+                    guard let weight = Int(exactly: number), weight >= 0 else {
+                        throw SigmaError.invalid("Частоты должны быть неотрицательными целыми числами.")
+                    }
+                    if weight == 0 { continue }
+                    guard weight <= WorkbookReading.maxCells - weightedCount else {
+                        throw SigmaError.invalid("Сумма частот превышает лимит наблюдений проекта.")
+                    }
+                    weightedCount += weight
+                    groups[levels, default: []].append(contentsOf: repeatElement(value, count: weight))
+                } else {
+                    groups[levels, default: []].append(value)
+                }
             }
             guard !groups.isEmpty else { throw SigmaError.invalid("В столбце «\(response.name)» нет наблюдений для графика.") }
             return groups.keys.sorted(by: precedes).map { levels in
@@ -167,7 +182,7 @@ enum CategoryPlots {
                               worksheetRevision: source.dataRevision, inputs: responses.map(\.name), parameters: [], metrics: [])
         run.minitabGraphs = graphs
         run.minitabTables = tables
-        run.minitabSourceColumns = (responses + grouping).map(\.id)
+        run.minitabSourceColumns = (responses + grouping + frequencies).map(\.id)
         run.minitabCommandLines = command
         return run
     }

@@ -402,6 +402,8 @@ struct AnalysisInspector: View {
         var panelColumns = ""
         var panelMargin = ""
         var frequency: String?
+        var separateFrequencies = false
+        var frequenciesByResponse: [String: String] = [:]
         var standardError = false
         var confidence = "95"
         var multiplier = "1"
@@ -3353,6 +3355,19 @@ struct AnalysisInspector: View {
                intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
                 Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
             }
+            if intervalPlot.responses.count > 1 {
+                Toggle("Отдельные частоты для каждой переменной", isOn: $intervalPlot.separateFrequencies)
+            }
+            if intervalPlot.responses.count > 1 && intervalPlot.separateFrequencies {
+                ForEach(sheet.columns.filter { intervalPlot.responses.contains($0.id) }) { response in
+                    columnPicker("Частоты для «" + response.name + "»", selection: Binding(
+                        get: { intervalPlot.frequenciesByResponse[response.id] },
+                        set: { intervalPlot.frequenciesByResponse[response.id] = $0 }
+                    ), columns: numeric, emptyLabel: "Выберите столбец")
+                }
+            } else {
+                columnPicker("Частоты", selection: $intervalPlot.frequency, columns: numeric, emptyLabel: "Без частот")
+            }
             if method == .intervalPlot {
                 intervalBarFields
             } else {
@@ -3364,7 +3379,6 @@ struct AnalysisInspector: View {
 
     private var intervalBarFields: some View {
         Group {
-            columnPicker("Частоты", selection: $intervalPlot.frequency, columns: numeric, emptyLabel: "Без частот")
             Picker("Вид интервала", selection: $intervalPlot.standardError) {
                 Text("Доверительный интервал").tag(false)
                 Text("Стандартная ошибка").tag(true)
@@ -4190,10 +4204,18 @@ struct AnalysisInspector: View {
                 }
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
-                if let frequency = input.frequency { lines.append("FREQUENCY \(frequency)") }
             } else {
                 if input.showMean { lines.append("MEAN") }
                 if input.connectMeans { lines.append("CMEAN") }
+            }
+            if responses.count > 1 && input.separateFrequencies {
+                let frequencies = responses.compactMap { input.frequenciesByResponse[$0] }
+                guard frequencies.count == responses.count else {
+                    throw SigmaError.invalid("Выберите столбец частот для каждой переменной.")
+                }
+                lines.append("FREQUENCY " + frequencies.joined(separator: " "))
+            } else if let frequency = input.frequency {
+                lines.append("FREQUENCY " + frequency)
             }
             if responses.count > 1 {
                 switch input.layout {

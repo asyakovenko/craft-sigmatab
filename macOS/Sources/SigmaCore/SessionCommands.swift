@@ -8401,10 +8401,11 @@ public enum SessionCommands {
         }
         var factors = try expandColumns(groupTokens).map { try column($0, in: sheet) }
         var by: [Column] = []
+        var frequencies: [Column] = []
         var options = CategoryPlots.Options()
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE"]
-        let keys = flags + ["GROUP", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
+        let keys = flags + ["GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
@@ -8415,6 +8416,10 @@ public enum SessionCommands {
             case "GROUP":
                 guard factors.isEmpty, !args.isEmpty else { throw error }
                 factors = try expandColumns(args).map { try column($0, in: sheet) }
+            case "FREQUENCY":
+                frequencies = try expandColumns(args).map { try column($0, in: sheet) }
+                guard (frequencies.count == 1 || frequencies.count == responses.count),
+                      frequencies.allSatisfy({ $0.kind == .numeric }) else { throw error }
             case "PANEL", "SEPARATE":
                 if args.isEmpty {
                     if key == "PANEL" { options.layout = .panels }
@@ -8448,7 +8453,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Укажите отдельные столбцы для измерений, групп и панелей. Для SEPARATE нужны столбцы панелей.")
         }
         return try CategoryPlots.report(verb == .boxplot ? .boxplot : .individual, responses: responses, factors: factors,
-                                        by: by, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
+                                        by: by, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
                                         cancellation: cancellation)
     }
 
