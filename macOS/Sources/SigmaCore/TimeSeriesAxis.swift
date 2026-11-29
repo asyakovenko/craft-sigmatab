@@ -214,8 +214,10 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
                 throw SigmaError.invalid("Выберите от одного до трёх разных столбцов меток одинаковой длины, покрывающих весь ряд.")
             }
             let copied = columns.map { source in
-                Column(id: source.id, name: source.name, kind: source.kind, values: Array(source.values.prefix(min(length, lastPeriod))),
-                       dateDisplay: source.dateDisplay)
+                var column = Column(id: source.id, name: source.name, kind: source.kind,
+                                    values: Array(source.values.prefix(min(length, lastPeriod))), dateDisplay: source.dateDisplay)
+                column.importedDateFormat = source.importedDateFormat
+                return column
             }
             let snapshot = Self.stamps(copied)
             guard snapshot.isValid(observations: observations, through: lastPeriod) else {

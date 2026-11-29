@@ -1,0 +1,108 @@
+import Foundation
+
+enum MinitabTimeSeriesWriting {
+    static func validate(_ plot: TimeSeriesPlot.Result) throws {
+        try plot.validate()
+        var supported = TimeSeriesPlot.Options()
+        supported.title = plot.options.title
+        supported.windowTitle = plot.options.windowTitle
+        supported.connect = plot.options.connect
+        supported.symbols = plot.options.symbols
+        supported.timeAxis = plot.options.timeAxis
+        let hasStamp: Bool
+        switch supported.timeAxis.scale {
+        case nil: hasStamp = true
+        case .stamps(let columns): hasStamp = columns.count == 1 && columns[0].kind == .dateSerial
+            && !columns[0].name.isEmpty && columns[0].values.count == plot.rowCount
+            && columns[0].values.allSatisfy { cell in
+                cell.number.flatMap { WorksheetDates.format($0, as: columns[0].dateDisplay ?? .dateTime) } != nil
+            }
+        case .calendar: hasStamp = false
+        }
+        guard plot.options == supported, hasStamp, plot.grouping.isEmpty, plot.smoothers?.isEmpty != false,
+              plot.facets.count == 1, plot.facets[0].title.isEmpty, plot.facets[0].rows.count == plot.rowCount,
+              plot.series.allSatisfy({ $0.kind == .numeric && $0.values.count == plot.rowCount
+                  && $0.values.allSatisfy { $0.number != nil } }) else {
+            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или одним столбцом дат. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
+        }
+    }
+
+    static func document(_ plot: TimeSeriesPlot.Result, series: Column, title: String, base: String,
+                         index: Int, sheet: String, name: String) throws -> MinitabGraphWriting.Documents {
+        let export = MinitabGraphWriting(base: base, index: index)
+        let graphsheet = export.figureLink + "/GraphModels/0/YCol/Graphsheet"
+        let positions = (1...plot.rowCount).map { Double(plot.options.timeAxis.index(for: $0)) }
+        let xName: String
+        var columns: [Column] = []
+        if case .stamps(let dates) = plot.options.timeAxis.scale {
+            columns = dates
+            xName = dates[0].name
+        } else {
+            xName = "Index"
+        }
+        let yIndex = columns.count
+        columns.append(series)
+        // Graphsheet references are local to this snapshot, independent of the current worksheet.
+        columns = columns.enumerated().map { index, original in
+            var column = original
+            column.id = "C" + String(index + 1)
+            return column
+        }
+        let yRef = MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(yIndex), index: yIndex + 1)
+        var y = MinitabGraphWriting.emptyAxis
+        y["Graphsheet"] = try MinitabGraphWriting.graphsheet(columns, rows: plot.rowCount)
+        y["WorksheetVar"] = yRef
+        var x = MinitabGraphWriting.emptyAxis
+        let xColumn = Column(id: "C1", name: "", kind: .numeric, values: positions.map(Cell.number))
+        x["WorksheetVar"] = try MinitabWorksheetWriting.variable(xColumn, number: 0, type: 3)
+        let values = series.values.compactMap(\.number)
+        guard let low = values.min(), let high = values.max(), let first = positions.first, let last = positions.last else {
+            throw WorkbookReading.archiveError
+        }
+        let model = MinitabGraphWriting.element(381).merging([
+            "XCol": x, "YCol": y, "ZCol": MinitabGraphWriting.emptyAxis,
+            "ShowData": true, "GroupIndex": -1, "PanelColGroupNumber": -1,
+            "XDataMin": first, "XDataMax": last, "YDataMin": low, "YDataMax": high,
+            "Rows": ["ClassId": 433, "UseAllRows": true, "RowCt": plot.rowCount, "Rows": [],
+                     "BlockSize": 0, "Blocks": [], "Class_Version": [2]], "Class_Version": [1, 2, 3, 1]
+        ]) { _, value in value }
+        let reps: [[String: Any]] = [(50, 63, "Connect Line", plot.options.connect), (33, 176, "Symbols", plot.options.symbols)].map { key, state, tag, show in
+            ["Key": key, "Value": MinitabGraphWriting.element(0).merging([
+                "DataRepType": key, "Tag": tag, "Show": show, "Active": true,
+                "DataRepState": ["ClassId": state, "UserEntered": true, "Class_Version": key == 50 ? [1, 2, 1, 2] : [1, 2, 2]],
+                "Class_Version": key == 50 ? [1, 1, 3, 1, 3, 1, 1] : [1, 4, 1, 3, 1, 1]
+            ]) { _, value in value }]
+        }
+        let frame = MinitabGraphWriting.element(0).merging([
+            "XScale": MinitabGraphWriting.scale(axis: 1, minimum: first, maximum: last),
+            "YScale": MinitabGraphWriting.scale(axis: 2, minimum: low, maximum: high), "Class_Version": [1, 2, 1, 1]
+        ]) { _, value in value }
+        var xState = MinitabGraphWriting.scaleState(axis: 1, type: 5)
+        xState["ClassId"] = 52
+        xState["StateType"] = 4
+        xState["Class_Version"] = [1, 2, 3]
+        var figureState: [String: Any] = ["ClassId": 0, "Class_Version": [1, 3, 1, 7],
+            "StartPerModel": [first], "Increment": MinitabGraphWriting.setting(Double(plot.options.timeAxis.increment))]
+        if case .stamps = plot.options.timeAxis.scale {
+            var stamp = MinitabGraphWriting.emptyAxis
+            stamp["VarEntered"] = 1
+            stamp["Graphsheet"] = graphsheet
+            stamp["WorksheetVar"] = MinitabGraphWriting.reference(to: graphsheet + "/Columns/0", index: 1)
+            figureState["StampVars"] = ["ClassId": 135, "UserEntered": true, "GraphVarGroup": [stamp]]
+            figureState["TimeUnitsBitMask"] = 128
+        }
+        let figure = MinitabGraphWriting.element(380, type: 2).merging([
+            "GraphModels": [model], "ScaleStates": [xState,
+                                                    MinitabGraphWriting.scaleState(axis: 2, type: 2)],
+            "AxisLabelStates": [try MinitabGraphWriting.axisLabel(xName, axis: 1),
+                                try MinitabGraphWriting.axisLabel(series.name, axis: 2)],
+            "Panels": [MinitabGraphWriting.element(160).merging(["GraphModels": [0], "Frame": frame,
+                                                                 "FrameType": 1, "Class_Version": [1, 1]]) { _, value in value }],
+            "DataRepList": [MinitabGraphWriting.element(110).merging(["GraphType": 8, "PanelIndices": [0],
+                                                                      "DataReps": reps, "Class_Version": [1, 1, 1]]) { _, value in value }],
+            "FigureStateType": 7, "FigureState": figureState, "Class_Version": [1, 1, 8, 1]
+        ]) { _, value in value }
+        return export.documents(figure: figure, title: title, worksheetID: sheet, worksheetName: name,
+                                kind: .timeSeries, statement: "TSPLOT " + series.id + ".", variables: [yRef], sourceSheet: graphsheet)
+    }
+}

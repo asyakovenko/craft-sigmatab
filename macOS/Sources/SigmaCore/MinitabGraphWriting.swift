@@ -2,7 +2,7 @@ import Foundation
 
 struct MinitabGraphWriting {
     enum Kind: String {
-        case histogram, boxplot, individual, interval
+        case histogram, boxplot, individual, interval, timeSeries
     }
 
     struct Documents {
@@ -42,6 +42,7 @@ struct MinitabGraphWriting {
         let options: [String]
         let keyType: Int
         switch kind {
+        case .timeSeries: (verb, options, keyType) = ("TSPLOT", [], 8)
         case .histogram: (verb, options, keyType) = ("HIST", ["YFREQUENCY"], 3)
         case .boxplot: (verb, options, keyType) = ("BOXPLOT", ["IQRBOX", "OUTLIER"], 17)
         case .individual: (verb, options, keyType) = ("INDPLOT", ["INDIVIDUAL"], 18)
@@ -54,7 +55,7 @@ struct MinitabGraphWriting {
              "Class_Version": [1, 1, 1]]
         }
         let commandKey: [String: Any] = [
-            "ClassId": histogram ? 238 : 202, "CommandType": 0,
+            "ClassId": kind == .timeSeries ? 379 : (histogram ? 238 : 202), "CommandType": 0,
             "Frequencies": ["ClassId": 57, "FreqencyCols": [], "VarFreqs": [], "Class_Version": [1, 1]],
             "MiniCmnd": ["ClassId": 5, "CmndName": verb,
                          "CompleteCmnd": statement + "\n", "ArgPatternName": "", "SubCmnds": subcommands,
@@ -63,7 +64,7 @@ struct MinitabGraphWriting {
                          "Class_Version": [1, 1]],
             "WorksheetId": worksheetID, "OriginatingWorksheetTitle": worksheetName, "LiveLinked": false,
             "FigureList": [graphPath + "/Graph/FigureList/0"], "IsInteractive": histogram,
-            "Class_Version": histogram ? [1, 2, 1, 4] : [1, 1, 1, 2, 1, 4]
+            "Class_Version": histogram || kind == .timeSeries ? [1, 2, 1, 4] : [1, 1, 1, 2, 1, 4]
         ]
         let links: [[String: Any]] = attached ? [
             ["KeyType_DEP": 0, "Key": 0, "Value": attachedSheet],

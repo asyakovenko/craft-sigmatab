@@ -37,6 +37,27 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertEqual(exported, graph)
         let project = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(project))
+        let separate = SigmaProject(workbook: book, runs: [try XCTUnwrap(run.reports.last)])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(separate).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let lines = reopened.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap(\.timeSeries)
+        XCTAssertEqual(lines.map(\.valueAxis), graph.series.map(\.name))
+        XCTAssertEqual(lines.map(\.values), graph.series.map { $0.values.compactMap(\.number) })
+        XCTAssertEqual(lines.first?.stamps, (1...24).map(String.init))
+        var options = TimeSeriesPlot.Options()
+        let dates = Column(id: "C3", name: "Date", kind: .dateSerial,
+                           values: (0..<24).map { .number(43101 + Double($0)) }, dateDisplay: .date)
+        options.timeAxis.scale = .stamps([dates])
+        options.connect = false
+        let stamped = try TimeSeriesPlot.build([sheet.columns[0]], options: options).report(in: sheet)
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [stamped])).write(to: url)
+        let dated = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabGraphs?.first?.timeSeries)
+        XCTAssertEqual(dated.stamps, dates.values.map { dates.displayText(for: $0) })
+        XCTAssertFalse(dated.connected)
+        XCTAssertTrue(dated.symbols)
         XCTAssertEqual(run.workbook, book)
     }
 

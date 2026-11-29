@@ -289,6 +289,13 @@ struct MinitabCategoryPlotDocument: Decodable {
             guard case .embedded(let body) = element.WorksheetVarBody, body.name == axis, body.dateDisplay != nil else { return nil }
             return body
         }
+        if dates.isEmpty, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
+           let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
+            let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
+                stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
+                connected: layer.shows(50), symbols: layer.shows(33))
+            return result.isValid ? result : nil
+        }
         guard dates.count == 1, let date = dates.first,
               let stamps = date.VarData.VarDataBody.NumericData, stamps.count == values.count else { return nil }
         var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",

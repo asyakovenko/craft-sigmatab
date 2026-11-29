@@ -16,7 +16,10 @@ public enum MinitabProjectWriting {
         let originalIDs = Set(sheets.compactMap { $0.minitabIdentity?.id })
         var commands: [String: [String: Any]] = [:]
         for run in project.runs {
-            guard let saved = run.minitabGraphCommand else { continue }
+            guard let saved = run.minitabGraphCommand else {
+                if let plot = run.timeSeriesPlot { try MinitabTimeSeriesWriting.validate(plot) }
+                continue
+            }
             try saved.validate()
             guard let info = try JSONSerialization.jsonObject(with: saved.metadata) as? [String: Any],
                   info["Uri"] as? String == "/" + saved.prefix + "/command"
@@ -125,7 +128,7 @@ public enum MinitabProjectWriting {
             let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
                                   CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
                 ? run.minitabGraphs ?? [] : []
-            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty else { continue }
+            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty || run.timeSeriesPlot != nil else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -138,6 +141,13 @@ public enum MinitabProjectWriting {
             let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
             var record = run
             var graphDocuments: [MinitabGraphWriting.Documents] = []
+            if let plot = run.timeSeriesPlot {
+                for series in plot.series {
+                    graphDocuments.append(try MinitabTimeSeriesWriting.document(plot, series: series,
+                        title: plot.series.count > 1 ? plot.options.title + " · " + series.name : plot.options.title,
+                        base: base, index: index + graphDocuments.count, sheet: source, name: run.worksheet))
+                }
+            }
             if !run.histogram.isEmpty {
                 let input = run.inputs.first ?? "Значение"
                 let sheet = sheets.first { identifiers[$0.id] == source }

@@ -214,13 +214,17 @@ public enum MinitabWorksheetWriting {
     }
 
     static func dateFormat(_ display: Column.DateDisplay) -> Column.DateFormatWords {
-        // Date, date-time and time words are recorded in RiverSediment, Reports and Paint Thickness.
-        let words: (modern: [UInt32], legacy: [UInt32]) = switch display {
-        case .date: ([1_091_113_026, 0, 0, 0, 3_801_135], [102_730, 0, 3_801_135])
-        case .dateTime: ([1_091_113_028, 2_150_668, 0, 0, 3_801_135], [2_980_155_724, 2, 3_801_135])
-        case .time: ([1_108_156_610, 0, 0, 0, 3_801_088], [176_810, 0, 3_801_088])
-        case .elapsedMinutes: ([0x020e20d2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
-        case .elapsedHours: ([0x020d20c2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
+        // The yyyy-mm-dd mask in Visualizing Data.mwx has different legacy encodings.
+        let words: (modern: [UInt32], legacy: [UInt32])
+        switch display {
+        case .date:
+            return .init(modern: [1_107_574_803, 521, 0, 0, 3_801_133],
+                         legacy14: [68_305_563, 0, 3_801_134], legacy17: [43_140_123, 0, 3_801_133, 0])
+
+        case .dateTime: words = ([1_091_113_028, 2_150_668, 0, 0, 3_801_135], [2_980_155_724, 2, 3_801_135])
+        case .time: words = ([1_108_156_610, 0, 0, 0, 3_801_088], [176_810, 0, 3_801_088])
+        case .elapsedMinutes: words = ([0x020e20d2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
+        case .elapsedHours: words = ([0x020d20c2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
         }
         return .init(modern: words.modern, legacy14: words.legacy, legacy17: words.legacy + [0])
     }

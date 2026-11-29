@@ -364,7 +364,7 @@ enum MinitabCategoryPlotWriting {
         case .boxplot: verb = "BOXPLOT"
         case .individual: verb = "INDPLOT"
         case .interval: verb = "INTPLOT"
-        case .histogram: throw WorkbookReading.archiveError
+        case .histogram, .timeSeries: throw WorkbookReading.archiveError
         }
         return export.documents(figure: figure, title: title, worksheetID: worksheetID,
                                 worksheetName: worksheetName, kind: kind,
