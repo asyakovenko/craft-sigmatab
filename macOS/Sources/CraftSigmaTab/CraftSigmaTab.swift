@@ -65,10 +65,12 @@ struct CraftSigmaTabApp: App {
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Создать данные по шаблону") {
-                    Button("Простой числовой ряд…") {
-                        if workspace.commitEditing() { openWindow(id: "numeric-pattern") }
+                    ForEach(PatternForm.allCases, id: \.self) { form in
+                        Button(form.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: form.rawValue) }
+                        }
+                        .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     }
-                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Матрицы") {
                     ForEach(MatrixOperation.allCases, id: \.self) { operation in
@@ -101,12 +103,18 @@ struct CraftSigmaTabApp: App {
         matrixWindow(.diagonal)
         matrixWindow(.eigen)
         matrixWindow(.arithmetic)
-        Window("Простой числовой ряд", id: "numeric-pattern") {
-            NumericPatternDialog(workspace: workspace)
-        }
-        .windowResizability(.contentSize)
+        patternWindow(.simple)
+        patternWindow(.numbers)
+        patternWindow(.text)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+    }
+
+    private func patternWindow(_ form: PatternForm) -> some Scene {
+        Window(form.title, id: form.rawValue) {
+            PatternDialog(form: form, workspace: workspace)
         }
         .windowResizability(.contentSize)
     }
