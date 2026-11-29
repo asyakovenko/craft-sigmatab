@@ -67,6 +67,7 @@ public enum SessionCommands {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
+        case normality = "NORMTEST"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -957,6 +958,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .normality {
+            return try normality(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .twoVariances {
             return ([try twoVariances(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
@@ -1027,7 +1031,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances,
+        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1522,6 +1526,77 @@ public enum SessionCommands {
         }
         let ids = try store(padded, in: &sheet, at: targets.flatMap(\.1)[...])
         return ([result.run], ids.last)
+    }
+
+    private static func normality(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        guard arguments.count == 1 else { throw SigmaError.invalid("Для NORMTEST укажите один числовой столбец.") }
+        let input = try column(arguments[0], in: sheet)
+        var method: NormalityTest.Method = .andersonDarling
+        var scale: NormalityTest.Scale = .percent
+        var graphTitle: String?, outputTitle: String?, storage: Token?
+        var percentiles: [Double] = [], labels = false
+        var sources = [input.id], seen = Set<String>()
+        let options = ["RJTEST", "KSTEST", "PERCENT", "PROBABILITY", "SCORES", "TITLE", "WTITLE", "SPVALUE", "PTILES", "DVALUE"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для NORMTEST.")
+            guard !clause.tokens[0].quoted, let key = options.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            if let axis = NormalityTest.Scale(rawValue: key) {
+                guard args.isEmpty, seen.isDisjoint(with: NormalityTest.Scale.allCases.map(\.rawValue).filter { $0 != key }) else { throw error }
+                scale = axis
+                continue
+            }
+            switch key {
+            case "RJTEST", "KSTEST":
+                guard args.isEmpty, method == .andersonDarling else { throw error }
+                method = key == "RJTEST" ? .ryanJoiner : .kolmogorovSmirnov
+            case "TITLE", "WTITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                if key == "TITLE" { graphTitle = args[0].value } else { outputTitle = args[0].value }
+            case "SPVALUE":
+                guard args.count == 1 else { throw error }
+                storage = args[0]
+            case "PTILES":
+                guard let first = args.first else { throw error }
+                if args.count == 1, try scalarArgument(first, sheet: sheet) == nil {
+                    let column = try column(first, in: sheet)
+                    guard column.kind == .numeric else { throw error }
+                    sources.append(column.id)
+                    percentiles = column.sampleNumbers.compactMap { $0 }
+                } else {
+                    percentiles = try args.map { token in
+                        guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return value
+                    }
+                }
+            case "DVALUE":
+                guard args.isEmpty else { throw error }
+                labels = true
+            default: throw error
+            }
+        }
+        guard !labels || !percentiles.isEmpty else { throw SigmaError.invalid("Для DVALUE задайте процентили в PTILES.") }
+        let probabilities = scale == .probability ? percentiles : percentiles.map { $0 / 100 }
+        let result = try NormalityTest.fit(input, method: method, scale: scale, graphTitle: graphTitle,
+                                           probabilities: probabilities, labelsReferenceValues: labels, cancellation: cancellation)
+        var updated = sheet
+        let last: String?
+        if let storage {
+            let column = Column(id: "", name: "PValue", kind: .numeric, values: [.number(result.plot.test.pValue)])
+            last = try store([column], in: &updated, at: [storage][...]).last
+        } else {
+            last = nil
+        }
+        var run = AnalysisRun(title: outputTitle ?? NormalityTest.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sources.contains(last ?? "") ? sheet.dataRevision : updated.dataRevision,
+                              inputs: [input.name], parameters: [], metrics: [])
+        run.minitabTables = result.tables
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabSourceColumns = sources
+        sheet = updated
+        return ([run], last)
     }
 
     private static func oneVariance(_ command: Command, arguments: [Token], sheet: Worksheet,

@@ -341,7 +341,7 @@ NOOUTFILE	command	41	21	unverified
 NOPERFOOTNOTE	subcommand	1131	20	unverified
 NOPROPORTIONAL	subcommand	1139	20	unverified
 NOPROPORTIONAL	subcommand	1139	22	unverified
-NORMTEST	command	164	20	unverified
+NORMTEST	command	164	20	session_command_subset
 NOSEPSUBTITLE	subcommand	1131	20	unverified
 NOTABLE	subcommand	1158	21	unverified
 NOTABLE	subcommand	1158	25	unverified

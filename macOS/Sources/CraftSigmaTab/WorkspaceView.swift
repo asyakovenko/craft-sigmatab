@@ -716,6 +716,11 @@ private struct ResultView: View {
                 if let varianceSummary {
                     TwoVarianceSummaryView(summary: varianceSummary)
                 }
+                let normality = run.minitabTables.flatMap(NormalityTest.read)
+                if let normality {
+                    NormalProbabilityPlotView(plot: normality.plot, count: normality.count, title: normality.graphTitle,
+                                              accent: accent, confidence: nil, normality: normality)
+                }
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first
                     let visibleGraphs = graphs.indices.filter { index in
@@ -764,6 +769,7 @@ private struct ResultView: View {
                         if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
                         if varianceSummary != nil && TwoVarianceSummary.isPlotTable(tables[index]) { return false }
                         let title = tables[index].title ?? ""
+                        if normality != nil && title == NormalityTest.pointsTitle { return false }
                         if run.processRunChart != nil && title == ProcessRunChart.pointsTitle { return false }
                         if run.mixedTablesOnly == false {
                             return ["Условная диагностика", "Маргинальная диагностика", "Ковариации компонентов дисперсии"].contains(title)

@@ -63,6 +63,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case oneVariance = "Оценка и проверка одной дисперсии"
     case twoVariances = "Сравнение двух дисперсий"
     case equalVariances = "Проверка равенства дисперсий"
+    case normality = "Проверка нормальности"
     case onePoissonRate = "Интенсивность событий по Пуассону"
     case twoPoissonRates = "Сравнение пуассоновских интенсивностей"
     case mannWhitney = "Критерий Манна–Уитни"
@@ -442,6 +443,10 @@ struct AnalysisInspector: View {
     @State private var oneProportion = OneProportionInputs()
     @State private var proportions = TwoSampleInputs()
     @State private var oneVariance = VarianceInputs()
+    @State private var normalityMethod = NormalityTest.Method.andersonDarling
+    @State private var normalityScale = NormalityTest.Scale.percent
+    @State private var normalityPercentiles = ""
+    @State private var normalityLabels = false
     @State private var twoVariances = VarianceComparisonInputs()
     @State private var equalVariances = EqualVarianceInputs()
     @State private var intervalPlot = IntervalPlotInputs()
@@ -982,6 +987,8 @@ struct AnalysisInspector: View {
             twoVariancesFields
         } else if method == .equalVariances {
             equalVariancesFields
+        } else if method == .normality {
+            normalityFields
         } else if method == .oneProportion {
             oneProportionFields
         } else if method == .twoProportions {
@@ -2513,6 +2520,25 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var normalityFields: some View {
+        Group {
+            columnPicker("Переменная", selection: $firstID, columns: numeric, emptyLabel: "Выберите столбец")
+            Picker("Критерий", selection: $normalityMethod) {
+                ForEach(NormalityTest.Method.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            DisclosureGroup("Вероятностный график") {
+                Picker("Шкала Y", selection: $normalityScale) {
+                    ForEach(NormalityTest.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                field("Опорные процентили через пробел", text: $normalityPercentiles,
+                      hint: normalityScale == .probability ? "0,1 0,5 0,9" : "10 50 90")
+                if !normalityPercentiles.isEmpty {
+                    Toggle("Подписать процентили на оси X", isOn: $normalityLabels)
+                }
+            }
+        }
+    }
+
     private var oneVarianceFields: some View {
         Group {
             Picker("Входные данные", selection: $oneVariance.summarized) {
@@ -3449,6 +3475,7 @@ struct AnalysisInspector: View {
         if method == .oneVariance { runOneVariance(); return }
         if method == .twoVariances { runTwoVariances(); return }
         if method == .equalVariances { runEqualVariances(); return }
+        if method == .normality { runNormality(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
@@ -4085,6 +4112,28 @@ struct AnalysisInspector: View {
             if input.summaryPlot { lines.append("GINTERVAL") }
             if input.histograms && input.layout != .summary { lines.append("GHISTOGRAM") }
             if input.individualPlot && input.layout != .summary { lines.append("GINDPLOT") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runNormality() {
+        do {
+            guard let id = firstID, numeric.contains(where: { $0.id == id }) else {
+                throw SigmaError.invalid("Выберите числовой столбец.")
+            }
+            var lines = ["NORMTEST \(id)", normalityScale.rawValue]
+            switch normalityMethod {
+            case .andersonDarling: break
+            case .ryanJoiner: lines.append("RJTEST")
+            case .kolmogorovSmirnov: lines.append("KSTEST")
+            }
+            let percentiles = try normalityPercentiles.split(whereSeparator: \.isWhitespace).map {
+                try number(String($0), name: "Опорные процентили")
+            }
+            if !percentiles.isEmpty {
+                lines.append("PTILES " + percentiles.map { String($0) }.joined(separator: " "))
+                if normalityLabels { lines.append("DVALUE") }
+            }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }
@@ -5113,7 +5162,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneZ, .oneProportion, .twoProportions, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneZ, .oneProportion, .twoProportions, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
