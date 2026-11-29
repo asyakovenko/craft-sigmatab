@@ -12,10 +12,17 @@ enum MinitabTimeSeriesWriting {
         let hasStamp: Bool
         switch supported.timeAxis.scale {
         case nil: hasStamp = true
-        case .stamps(let columns): hasStamp = columns.count == 1 && columns[0].kind == .dateSerial
+        case .stamps(let columns): hasStamp = columns.count == 1
             && !columns[0].name.isEmpty && columns[0].values.count == plot.rowCount
             && columns[0].values.allSatisfy { cell in
-                cell.number.flatMap { WorksheetDates.format($0, as: columns[0].dateDisplay ?? .dateTime) } != nil
+                switch cell {
+                case .number(let value):
+                    return columns[0].kind == .dateSerial
+                        ? WorksheetDates.format(value, as: columns[0].dateDisplay ?? .dateTime) != nil
+                        : value != WorkbookReading.minitabMissingNumber
+                case .text(let value): return !value.isEmpty
+                case .missing: return false
+                }
             }
         case .calendar: hasStamp = false
         }
@@ -23,7 +30,7 @@ enum MinitabTimeSeriesWriting {
               plot.facets.count == 1, plot.facets[0].title.isEmpty, plot.facets[0].rows.count == plot.rowCount,
               plot.series.allSatisfy({ $0.kind == .numeric && $0.values.count == plot.rowCount
                   && $0.values.allSatisfy { $0.number != nil } }) else {
-            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или одним столбцом дат. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
+            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или одним столбцом меток. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
         }
     }
 
@@ -34,9 +41,9 @@ enum MinitabTimeSeriesWriting {
         let positions = (1...plot.rowCount).map { Double(plot.options.timeAxis.index(for: $0)) }
         let xName: String
         var columns: [Column] = []
-        if case .stamps(let dates) = plot.options.timeAxis.scale {
-            columns = dates
-            xName = dates[0].name
+        if case .stamps(let stamps) = plot.options.timeAxis.scale {
+            columns = stamps
+            xName = stamps[0].name
         } else {
             xName = "Index"
         }

@@ -247,6 +247,15 @@ struct MinitabCategoryPlotDocument: Decodable {
                     return result.isValid ? result : nil
                 }
             }
+            struct StampVariables: Decodable {
+                let axes: [GraphModel.Axis]?
+                private enum CodingKeys: CodingKey { case GraphVarGroup }
+                init(from decoder: any Decoder) throws {
+                    let fields = try? decoder.container(keyedBy: CodingKeys.self)
+                    axes = try? fields?.decode([GraphModel.Axis].self, forKey: .GraphVarGroup)
+                }
+            }
+            let StampVars: StampVariables?
             let JitterAttr: JitterAttributes?
             let RegionMgr: RegionManager?
         }
@@ -285,31 +294,50 @@ struct MinitabCategoryPlotDocument: Decodable {
               let values = sales.VarData.VarDataBody.NumericData, values.count <= WorkbookReading.maxCells,
               let rows = model.Rows?.indices(in: values.count, allowingAllRows: true),
               let axis = Figure.AxisLabelStates?.first?.text, !axis.isEmpty else { return nil }
-        let dates = columns.compactMap { element -> FigureStorage.Column.Body? in
-            guard case .embedded(let body) = element.WorksheetVarBody, body.name == axis, body.dateDisplay != nil else { return nil }
-            return body
+        let stamp: FigureStorage.Column.Body?
+        if let links = Figure.FigureState?.StampVars?.axes, !links.isEmpty {
+            let prefix = "/" + String(match.1) + "/Figure/GraphModels/0/YCol/Graphsheet/Columns/"
+            guard links.count == 1, case .reference(let link) = links[0].variable?.WorksheetVarBody,
+                  link.hasPrefix(prefix),
+                  let tail = link.dropFirst(prefix.count).wholeMatch(of: #/([0-9]+)/WorksheetVarBody/#),
+                  let index = Int(tail.1), columns.indices.contains(index),
+                  case .embedded(let body) = columns[index].WorksheetVarBody else { return nil }
+            stamp = body
+        } else {
+            let dates = columns.compactMap { element -> FigureStorage.Column.Body? in
+                guard case .embedded(let body) = element.WorksheetVarBody, body.name == axis, body.dateDisplay != nil else { return nil }
+                return body
+            }
+            guard dates.count <= 1 else { return nil }
+            stamp = dates.first
         }
-        if dates.isEmpty, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
+        if stamp == nil, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
            let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
             let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
                 stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
                 connected: layer.shows(50), symbols: layer.shows(33))
             return result.isValid ? result : nil
         }
-        guard dates.count == 1, let date = dates.first,
-              let stamps = date.VarData.VarDataBody.NumericData, stamps.count == values.count else { return nil }
+        guard let stamp else { return nil }
+        let data = stamp.VarData.VarDataBody
+        guard (data.TextData?.count ?? data.NumericData?.count) == values.count else { return nil }
+        func label(_ row: Int) -> String? {
+            if let text = data.TextData { return text[row] }
+            guard let number = data.NumericData?[row], number != WorkbookReading.minitabMissingNumber else { return nil }
+            return stamp.dateDisplay == nil ? Cell.number(number).text : stamp.dateLabel(number)
+        }
         var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
-            stamps: rows.compactMap { date.dateLabel(stamps[$0]) }, values: rows.map { values[$0] },
+            stamps: rows.compactMap(label), values: rows.map { values[$0] },
             connected: layer.shows(50), symbols: layer.shows(33))
         let frame = Figure.Panels.first?.Frame
         if let x = frame?.XScale?.CalcScale, let y = frame?.YScale?.CalcScale,
            let xMin = x.AdjScaleMin, let xMax = x.AdjScaleMax, let yMin = y.AdjScaleMin, let yMax = y.AdjScaleMax,
-           let ticks = x.StampIndices, (1...2048).contains(ticks.count), ticks.allSatisfy({ $0 > 0 && $0 <= stamps.count }),
+           let ticks = x.StampIndices, (1...2048).contains(ticks.count), ticks.allSatisfy({ $0 > 0 && $0 <= values.count }),
            case .embedded(let time) = model.XCol?.variable?.WorksheetVarBody,
            let positions = time.VarData.VarDataBody.NumericData, positions.count == values.count {
             let axes = MinitabProjectGraph.TimeSeries.Axes(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax,
                 positions: rows.map { positions[$0] }, ticks: ticks.map { positions[$0 - 1] },
-                labels: ticks.compactMap { date.dateLabel(stamps[$0 - 1]) })
+                labels: ticks.compactMap { label($0 - 1) })
             if axes.valid(count: rows.count) { result.axes = axes }
         }
         return result.isValid ? result : nil

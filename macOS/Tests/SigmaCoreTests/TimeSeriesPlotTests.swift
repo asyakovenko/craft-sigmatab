@@ -58,6 +58,20 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertEqual(dated.stamps, dates.values.map { dates.displayText(for: $0) })
         XCTAssertFalse(dated.connected)
         XCTAssertTrue(dated.symbols)
+        for mark in [
+            Column(id: "C3", name: "Company A", kind: .text,
+                   values: (0..<24).map { .text($0.isMultiple(of: 2) ? "Смена А" : "Смена Б") }),
+            Column(id: "C3", name: "Index", kind: .numeric,
+                   values: (0..<24).map { .number(Double(12 - $0) * 0.25) })
+        ] {
+            options.timeAxis.scale = .stamps([mark])
+            let run = try TimeSeriesPlot.build([sheet.columns[0]], options: options).report(in: sheet)
+            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [run])).write(to: url)
+            let imported = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabGraphs?.first?.timeSeries)
+            XCTAssertEqual(imported.timeAxis, mark.name)
+            XCTAssertEqual(imported.stamps, mark.values.map { mark.displayText(for: $0) })
+            XCTAssertEqual(imported.values, lines.first?.values)
+        }
         XCTAssertEqual(run.workbook, book)
     }
 
