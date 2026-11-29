@@ -61,18 +61,32 @@ extension Worksheet {
         dataRevision = UUID()
     }
 
-    public mutating func deleteRows(_ rows: IndexSet) throws {
+    public mutating func deleteRows(_ rows: IndexSet, in columnIDs: [String]? = nil) throws {
         guard let last = rows.last else { return }
         guard last < rowCount else { throw SigmaError.invalid("Выбранные строки отсутствуют на листе.") }
+        let indices: [Int]
+        if let columnIDs {
+            guard !columnIDs.isEmpty, Set(columnIDs).count == columnIDs.count else {
+                throw SigmaError.invalid("Выберите столбцы для удаления без повторов.")
+            }
+            indices = try columnIDs.map { id in
+                try requireUnassigned(id)
+                return try columnIndex(id)
+            }
+        } else {
+            indices = Array(columns.indices)
+        }
         let keep = (0..<rowCount).filter { !rows.contains($0) }
-        for index in columns.indices {
+        let wholeSheet = indices.count == columns.count
+        let padding = wholeSheet ? [] : Array(repeating: Cell.missing, count: rows.count)
+        for index in indices {
             let values = columns[index].values
             if let end = columns[index].storedRowCount {
-                columns[index].storedRowCount = keep.prefix { $0 < end }.count
+                columns[index].storedRowCount = end - rows.count(in: 0..<end)
             }
-            columns[index].values = keep.map { values[$0] }
+            columns[index].values = keep.map { values[$0] } + padding
         }
-        rowCount -= rows.count
+        if wholeSheet { rowCount -= rows.count }
         dataRevision = UUID()
     }
 

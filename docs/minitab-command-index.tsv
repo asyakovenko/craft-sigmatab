@@ -101,7 +101,7 @@ DECOMP	command	942	14	session_command_subset
 DEFAULT	subcommand	1195	14	unverified
 DEFINE	command	105	14	session_command_subset
 DEFTEST	command	632	14	unverified
-DELETE	command	112	14	ui_subset_no_session_command
+DELETE	command	112	14	session_command_subset
 DES	command	946	14	session_command_subset
 DESCRIBE	command	140	14	ui_subset_no_session_command
 DIAGONAL	command	105	14	session_command_subset

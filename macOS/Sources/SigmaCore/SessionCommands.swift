@@ -367,6 +367,14 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if ["DELETE", "DELE"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                var draft = sheet
+                try deleteRows(command, sheet: &draft)
+                try working.replaceSheet(draft, cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if command.main.verb == "SORT", command.main.tokens.first?.quoted == false {
                 try sortColumns(command, source: sheet, workbook: &working, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
@@ -10625,6 +10633,31 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func deleteRows(_ command: Command, sheet: inout Worksheet) throws {
+        let error = SigmaError.invalid("После DELETE укажите номера строк или диапазоны, затем столбцы.")
+        guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else { throw error }
+        var arguments = command.main.tokens.dropFirst()
+        var rows = IndexSet()
+        while let token = arguments.first {
+            if token.quoted { break }
+            let bounds = token.value.split(separator: ":", omittingEmptySubsequences: false)
+            guard let first = bounds.first, let start = try scalarArgument(Token(value: String(first)), sheet: sheet) else { break }
+            guard bounds.count <= 2, let lower = Int(exactly: start), lower >= 1 else { throw error }
+            var upper = lower
+            if bounds.count == 2 {
+                guard let end = try scalarArgument(Token(value: String(bounds[1])), sheet: sheet),
+                      let last = Int(exactly: end), last >= lower else { throw error }
+                upper = last
+            }
+            guard upper <= sheet.rowCount else { throw error }
+            rows.insert(integersIn: (lower - 1)..<upper)
+            arguments = arguments.dropFirst()
+        }
+        guard !rows.isEmpty, !arguments.isEmpty else { throw error }
+        let ids = try expandColumns(Array(arguments)).map { try column($0, in: sheet).id }
+        try sheet.deleteRows(rows, in: ids)
     }
 
     private static func sortColumns(_ command: Command, source: Worksheet, workbook: inout Workbook,

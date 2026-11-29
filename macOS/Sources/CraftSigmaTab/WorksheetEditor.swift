@@ -135,6 +135,17 @@ struct WorksheetEditor: View {
             }
             .disabled(validSelection.isEmpty)
 
+            Menu("Удалить ячейки со сдвигом вверх") {
+                ForEach(sheet.columns) { column in
+                    Button(columnTitle(column), role: .destructive) {
+                        let rows = validSelection
+                        workspace.editSheet(sheet.id, action: "Удалить ячейки") {
+                            try $0.deleteRows(rows, in: [column.id])
+                        }
+                    }.disabled(sheet.formulas?[column.id] != nil)
+                }
+            }.disabled(validSelection.isEmpty || sheet.columns.isEmpty)
+
             Divider()
             Button("Добавить столбец…") { show(.addColumn, name: "") }
             Menu("Переименовать столбец") {

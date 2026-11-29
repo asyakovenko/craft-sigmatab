@@ -22,6 +22,22 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testDeleteReferenceAndSelectedColumnRanges() throws {
+        let book = Workbook(name: "Delete", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let source = try SessionCommands.execute("READ C2-C4\n23 4 154\n31 5 175\n22 4 143\n26 3 153\n32 6 167\n30 6 158\n24 4 155\nEND", workbook: book, sheetID: 0)
+        let run = try SessionCommands.execute("DELETE 2 5 6 C2-C4", workbook: source.workbook, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.map(\.sampleNumbers), [[23,22,26,24],[4,4,3,4],[154,143,153,155]])
+        let partial = try SessionCommands.execute("LET K1=5\nDELE 2 K1:6 C2", workbook: source.workbook, sheetID: 0)
+        XCTAssertNil(partial.issue)
+        XCTAssertEqual(partial.worksheet.rowCount, 7)
+        XCTAssertEqual(partial.worksheet.columns[0].sampleNumbers, [23,22,26,24])
+        XCTAssertEqual(partial.worksheet.columns.suffix(2), source.worksheet.columns.suffix(2))
+        let invalid = try SessionCommands.execute("DELETE 1:8 C2", workbook: source.workbook, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, source.workbook)
+    }
+
     func testSortReferenceAndMixedDirectionStorage() throws {
         let book = Workbook(name: "Sort", sheets: [Worksheet(id: 0, name: "Input", rowCount: 0, columns: [])])
         let script = "READ C2-C4\n2 10 -1\n3 11 -1\n1 12 -3\n4 13 -1\n5 14 -1\nEND\nSORT C2-C4 C12-C14."
