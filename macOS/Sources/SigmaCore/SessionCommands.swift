@@ -367,6 +367,13 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if command.main.verb == "SORT", command.main.tokens.first?.quoted == false {
+                try sortColumns(command, source: sheet, workbook: &working, cancellation: cancellation)
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                updatesFormulaModeOrAllSheets = true
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["DSET", "MESH", "INDICATOR", "RANK"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
@@ -10618,6 +10625,82 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func sortColumns(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                    cancellation: () throws -> Void) throws {
+        let invalid = SigmaError.invalid("Проверьте исходные столбцы, ключи и назначение SORT.")
+        var inputs = try expandColumns(Array(command.main.tokens.dropFirst()))
+        var keys: [Column] = [], descending = Set<String>(), seen = Set<String>()
+        var storage: String?, sheetName: String?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            guard seen.insert(clause.verb).inserted else { throw invalid }
+            switch clause.verb {
+            case "BY", "DESCENDING":
+                let columns = try expandColumns(args).map { try column($0, in: source) }
+                guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else { throw invalid }
+                if clause.verb == "BY" { keys = columns } else { descending = Set(columns.map(\.id)) }
+            case "UNEQUAL": guard args.isEmpty else { throw invalid }
+            case "ORIGINAL", "NEWWS", "AFTER":
+                guard storage == nil, args.count <= (clause.verb == "ORIGINAL" ? 0 : 1) else { throw invalid }
+                storage = clause.verb
+                if let token = args.first {
+                    if token.quoted { sheetName = token.value }
+                    else if let id = try SessionCalculator.constantID(token) { sheetName = source.constants?[id]?.text }
+                    guard let sheetName, !sheetName.isEmpty else { throw invalid }
+                }
+            default: throw invalid
+            }
+        }
+        var targets: [Token] = []
+        if storage == nil {
+            guard !inputs.isEmpty, inputs.count.isMultiple(of: 2) else { throw invalid }
+            targets = Array(inputs.suffix(inputs.count / 2))
+            inputs.removeLast(targets.count)
+        }
+        let columns = try inputs.isEmpty ? source.columns : inputs.map { try column($0, in: source) }
+        guard let first = columns.first else { throw invalid }
+        if keys.isEmpty { keys = [first] }
+        guard descending.isSubset(of: Set(keys.map(\.id))) else { throw invalid }
+        let lengths = (columns + keys).map(\.dataRowCount)
+        guard let count = lengths.max(), seen.contains("UNEQUAL") || lengths.allSatisfy({ $0 == count }),
+              columns.count <= 2048, count <= WorkbookReading.maxCells / columns.count else { throw invalid }
+        try cancellation()
+        let rows = Worksheet.sortedRowIndices(count: count, keys: keys, descending: descending)
+        let output = try columns.enumerated().map { index, col in
+            try cancellation()
+            var result = Column(id: "C" + String(index + 1), name: col.name, kind: col.kind, values: rows.map { col.values[$0] },
+                                storedRowCount: count, dateDisplay: col.dateDisplay)
+            result.levelOrder = col.levelOrder
+            return result
+        }
+        if storage == "NEWWS" {
+            var name = sheetName ?? ""
+            if name.isEmpty {
+                var index = workbook.sheets.count + 1
+                repeat { name = "Лист " + String(index); index += 1 } while workbook.sheets.contains(where: { $0.name == name })
+            }
+            _ = try workbook.addSheet(name: name, columns: output)
+            return
+        }
+        var draft = source
+        if storage == "AFTER" {
+            if let sheetName {
+                let matches = workbook.sheets.filter { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }
+                guard matches.count == 1, let other = matches.first else { throw invalid }
+                draft = other
+            }
+            try draft.storeAnalysisColumns(output)
+        } else {
+            let ids = try storage == "ORIGINAL" ? columns.map(\.id) : targets.map { try destination($0, in: &draft, allowBareName: true) }
+            guard ids.count == Set(ids).count else { throw invalid }
+            try draft.storeAnalysisColumns(output, replacing: ids)
+            for (id, col) in zip(ids, columns) {
+                if let index = draft.columns.firstIndex(where: { $0.id == id }) { draft.columns[index].levelOrder = col.levelOrder }
+            }
+        }
+        try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
     }
 
     private static func indicatorColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {

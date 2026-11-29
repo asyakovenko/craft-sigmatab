@@ -22,6 +22,28 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testSortReferenceAndMixedDirectionStorage() throws {
+        let book = Workbook(name: "Sort", sheets: [Worksheet(id: 0, name: "Input", rowCount: 0, columns: [])])
+        let script = "READ C2-C4\n2 10 -1\n3 11 -1\n1 12 -3\n4 13 -1\n5 14 -1\nEND\nSORT C2-C4 C12-C14."
+        let run = try SessionCommands.execute(script, workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.suffix(3).map(\.sampleNumbers), [[1,2,3,4,5],[12,10,11,13,14],[-3,-1,-1,-1,-1]])
+        let sorted = try SessionCommands.execute("SORT C2-C4;\nBY C4 C2;\nDESCENDING C2;\nNEWWS 'Sorted'.", workbook: run.workbook, sheetID: 0)
+        XCTAssertNil(sorted.issue)
+        XCTAssertEqual(sorted.workbook.sheets.last?.name, "Sorted")
+        XCTAssertEqual(sorted.workbook.sheets.last?.columns.first?.sampleNumbers, [1,5,4,3,2])
+        let after = try SessionCommands.execute("SORT C3;\nBY C2;\nDESCENDING C2;\nAFTER 'Sorted'.", workbook: sorted.workbook, sheetID: 0)
+        XCTAssertNil(after.issue)
+        XCTAssertEqual(after.workbook.sheets.last?.columns.last?.sampleNumbers, [14,13,11,10,12])
+        let short = try SessionCommands.execute("SET C5\n2 3\nEND", workbook: run.workbook, sheetID: 0)
+        let bad = try SessionCommands.execute("SORT C5 C6;\nBY C2.", workbook: short.workbook, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, short.workbook)
+        let padded = try SessionCommands.execute("SORT C5 C6;\nBY C2;\nUNEQUAL.", workbook: short.workbook, sheetID: 0)
+        XCTAssertNil(padded.issue)
+        XCTAssertEqual(padded.worksheet.columns.first(where: { $0.id == "C6" })?.sampleNumbers, [nil,2,3,nil,nil])
+    }
+
     func testRankSessionAndCalculatorKeepTiesAndMissingPositions() throws {
         let book = Workbook(name: "Rank", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let script = "SET C1\n0.5 1 * 1.5 1 2 0 *\nEND\nRANK C1 C2.\nLET C3 = RANK(C1)"

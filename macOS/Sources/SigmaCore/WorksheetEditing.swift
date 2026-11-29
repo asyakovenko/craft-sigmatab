@@ -267,29 +267,38 @@ extension Worksheet {
         writeCell(cell, row: row - 1, column: index, explicitMissing: cell == .missing)
     }
 
+    static func sortedRowIndices(count: Int, keys: [Column], descending: Set<String>) -> [Int] {
+        let locale = Locale(identifier: "en_US_POSIX")
+        let orders = keys.map { key in
+            Dictionary((key.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        }
+        return (0..<count).sorted { left, right in
+            for (index, key) in keys.enumerated() {
+                let a = key.values[left], b = key.values[right]
+                if a == b { continue }
+                let ascending = !descending.contains(key.id)
+                if a == .missing || b == .missing {
+                    return key.kind == .text && ascending ? a == .missing : b == .missing
+                }
+                let order: ComparisonResult
+                switch (a, b) {
+                case let (.number(x), .number(y)): order = x < y ? .orderedAscending : .orderedDescending
+                case let (.text(x), .text(y)):
+                    let ai = orders[index][a] ?? Int.max, bi = orders[index][b] ?? Int.max
+                    if ai != bi { return ascending ? ai < bi : ai > bi }
+                    let folded = x.compare(y, options: .caseInsensitive, locale: locale)
+                    order = folded == .orderedSame ? y.compare(x, options: .literal) : folded
+                default: continue
+                }
+                if order != .orderedSame { return ascending ? order == .orderedAscending : order == .orderedDescending }
+            }
+            return left < right
+        }
+    }
+
     public mutating func sortRows(by columnID: String, ascending: Bool) throws {
         let column = columns[try columnIndex(columnID)]
-        let textColumn = column.kind == .text
-        let locale = Locale(identifier: "en_US_POSIX")
-        let rows = column.values.indices.sorted { left, right in
-            let a = column.values[left], b = column.values[right]
-            if a == b { return left < right }
-            if a == .missing || b == .missing {
-                return textColumn && ascending ? a == .missing : b == .missing
-            }
-            let order: ComparisonResult
-            switch (a, b) {
-            case let (.number(x), .number(y)):
-                order = x < y ? .orderedAscending : .orderedDescending
-            case let (.text(x), .text(y)):
-                let folded = x.compare(y, options: .caseInsensitive, locale: locale)
-                order = folded == .orderedSame ? y.compare(x, options: .literal) : folded
-            default:
-                return left < right
-            }
-            if order == .orderedSame { return left < right }
-            return ascending ? order == .orderedAscending : order == .orderedDescending
-        }
+        let rows = Self.sortedRowIndices(count: rowCount, keys: [column], descending: ascending ? [] : [columnID])
         guard !rows.elementsEqual(0..<rowCount) else { return }
         for index in columns.indices {
             let values = columns[index].values

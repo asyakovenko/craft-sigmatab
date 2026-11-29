@@ -54,6 +54,10 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading)
             }
             CommandMenu("Данные") {
+                Button("Сортировать…") {
+                    if workspace.commitEditing() { openWindow(id: "sort-data") }
+                }
+                .disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 Button("Ранжировать…") {
                     if workspace.commitEditing() { openWindow(id: "rank-data") }
                 }
@@ -118,6 +122,8 @@ struct CraftSigmaTabApp: App {
         Window("Создать сетку координат", id: "mesh-data") { MeshDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Создать индикаторные переменные", id: "indicator-variables") { IndicatorDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
+        Window("Сортировать лист", id: "sort-data") { SortDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Ранжировать", id: "rank-data") { RankDialog(workspace: workspace) }
             .windowResizability(.contentSize)

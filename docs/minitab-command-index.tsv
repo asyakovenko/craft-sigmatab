@@ -477,7 +477,7 @@ SLABEL	subcommand	1153	24	unverified
 SLDESIGN	command	374	25	unverified
 SLICE	subcommand	1154	25	unverified
 SOFFSET	subcommand	1155	25	unverified
-SORT	command	109	25	ui_subset_no_session_command
+SORT	command	109	25	session_command_subset
 SPCONT	command	395	25	unverified
 SPDESIGN	command	285	25	unverified
 SPFACTORIAL	command	322	25	unverified
