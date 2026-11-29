@@ -6,6 +6,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
+    case geometric = "GEOMETRIC", negativeBinomial = "NEGBINOMIAL"
     case integer = "INTEGER", hypergeometric = "HYPERGEOMETRIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
@@ -20,6 +21,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .beta: "Бета-распределение"
         case .integer: "Дискретное равномерное"
         case .hypergeometric: "Гипергеометрическое"
+        case .geometric: "Геометрическое"
+        case .negativeBinomial: "Отрицательное биномиальное"
         case .binomial: "Биномиальное"
         case .poisson: "Распределение Пуассона"
         case .triangular: "Треугольное"
@@ -34,10 +37,14 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson].contains(self) ? title : title + " распределение" }
 
-    public var isDiscrete: Bool { [.integer, .hypergeometric, .binomial, .poisson].contains(self) }
+    public var hasTrialCountMode: Bool { self == .geometric || self == .negativeBinomial }
+
+    public var isDiscrete: Bool { [.geometric, .negativeBinomial, .integer, .hypergeometric, .binomial, .poisson].contains(self) }
 
     public var labels: (first: String, second: String?) {
         switch self {
+        case .geometric: ("Вероятность события", nil)
+        case .negativeBinomial: ("Вероятность события", "Требуемое число событий")
         case .poisson: ("Среднее", nil)
         case .binomial: ("Число испытаний", "Вероятность события")
         case .beta: ("Первый параметр формы", "Второй параметр формы")
@@ -65,6 +72,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         switch self {
         case .integer: (1, 6)
         case .hypergeometric: (50, 10)
+        case .geometric: (0.5, 1)
+        case .negativeBinomial: (0.5, 5)
         case .poisson: (1, 0)
         case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
@@ -77,6 +86,9 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     func validate(first: Double, second: Double, third: Double) throws {
         if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
+        case .geometric, .negativeBinomial:
+            guard first > 0, first <= 1 else { throw SigmaError.invalid("Вероятность события должна быть больше 0 и не больше 1.") }
+            guard second >= 1, Int(exactly: second) != nil else { throw SigmaError.invalid("Требуемое число событий должно быть целым положительным числом.") }
         case .integer:
             guard Int(exactly: first) != nil, Int(exactly: second) != nil, first <= second else {
                 throw SigmaError.invalid("Укажите целые границы в порядке возрастания.")
@@ -131,6 +143,53 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
+        case .geometric, .negativeBinomial:
+            // x counts failures here. The command handler converts total trials at the boundary.
+            let p = first, events = second
+            if verb == "PDF" {
+                guard x >= 0, x == floor(x) else { return 0 }
+                if p == 1 { return x == 0 ? 1 : 0 }
+                if events == 1 { return p * exp(x * log1p(-p)) }
+                if x == 0 { return pow(p, events) }
+                return exp(lgamma(x + events) - lgamma(events) - lgamma(x + 1) + events * log(p) + x * log1p(-p))
+            }
+            func tails(_ k: Double) throws -> (lower: Double, upper: Double) {
+                if events == 1 {
+                    let logTail = (k + 1) * log1p(-p)
+                    return (-expm1(logTail), exp(logTail))
+                }
+                if p == 0.5, k + 1 == events { return (0.5, 0.5) }
+                let lower = try StudentT.regularizedBeta(p, a: events, b: k + 1)
+                if lower < 0.5 || 1 - p == 1 { return (lower, 1 - lower) }
+                return (lower, try StudentT.regularizedBeta(1 - p, a: k + 1, b: events))
+            }
+            if verb == "CDF" {
+                if x < 0 { return 0 }
+                if p == 1 { return 1 }
+                return try tails(floor(x)).lower
+            }
+            guard (0...1).contains(x) else { return .nan }
+            if x == 0 || p == 1 { return 0 }
+            if x == 1 { return .nan }
+            if events == 1 {
+                let candidate = max(0, ceil(log1p(-x) / log1p(-p)) - 1)
+                if candidate > 0, try tails(candidate - 1).lower >= x { return candidate - 1 }
+                return try tails(candidate).lower < x ? candidate + 1 : candidate
+            }
+            func belowQuantile(_ k: Int) throws -> Bool {
+                let t = try tails(Double(k))
+                return x <= 0.5 ? t.lower < x : t.upper > 1 - x && t.lower != x
+            }
+            var low = 0, high = 1
+            while try belowQuantile(high) {
+                guard high <= Int.max / 2 else { throw Statistics.rangeError }
+                high *= 2
+            }
+            while low < high {
+                let middle = low + (high - low) / 2
+                if try belowQuantile(middle) { low = middle + 1 } else { high = middle }
+            }
+            return Double(low)
         case .integer:
             let count = second - first + 1
             if verb == "PDF" { return x == floor(x) && (first...second).contains(x) ? 1 / count : 0 }

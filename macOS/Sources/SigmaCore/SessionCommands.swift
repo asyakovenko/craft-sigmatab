@@ -1292,22 +1292,36 @@ public enum SessionCommands {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         let clause = clauses.first
         let name = clause?.verb ?? "NORMAL"
-        guard clauses.count <= 1, let distribution = ContinuousDistribution.allCases.first(where: {
+        guard let distribution = ContinuousDistribution.allCases.first(where: {
             $0.rawValue == name || $0.rawValue.prefix(4) == name
         }) else { throw SigmaError.invalid("Выберите одно из доступных распределений.") }
+        let countMode = clauses.dropFirst().first
+        if let countMode {
+            guard clauses.count == 2, distribution.hasTrialCountMode, countMode.tokens.count == 1,
+                  ["TOTAL", "TOTA", "NONEVENT", "NONE"].contains(countMode.verb) else {
+                throw SigmaError.invalid("Проверьте подкоманду способа подсчёта испытаний.")
+            }
+        }
+        let countTrials = distribution.hasTrialCountMode && !(countMode?.verb.hasPrefix("NONE") ?? false)
         let parameters = try (clause?.tokens.dropFirst() ?? []).map {
             guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр распределения должен быть числом.") }
             return number
         }
         guard parameters.count <= (distribution.thirdLabel == nil ? 2 : 3),
-              distribution != .poisson || parameters.count == 1, ![.triangular, .hypergeometric].contains(distribution) || parameters.count == 3,
-              ![.binomial, .integer].contains(distribution) || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
+              ![.poisson, .geometric].contains(distribution) || parameters.count == 1, ![.triangular, .hypergeometric].contains(distribution) || parameters.count == 3,
+              ![.negativeBinomial, .binomial, .integer].contains(distribution) || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
             throw SigmaError.invalid("Проверьте число параметров распределения.")
         }
         let first = parameters.first ?? distribution.defaults.first
         let second = parameters.count >= 2 ? parameters[1] : distribution.defaults.second
         let third = parameters.count == 3 ? parameters[2] : 0
         try distribution.validate(first: first, second: second, third: third)
+        let offset = countTrials ? second : 0
+        func calculate(_ operation: String, _ value: Double) throws -> Double {
+            let inverse = operation == "INVCDF"
+            let result = try distribution.calculate(operation, x: inverse ? value : value - offset, first: first, second: second, third: third)
+            return inverse ? result + offset : result
+        }
         let input: SessionCalculator.Value
         var sources: [String] = []
         if let scalar = try scalarArgument(args[0], sheet: sheet) {
@@ -1320,7 +1334,7 @@ public enum SessionCommands {
         }
         let output = try SessionCalculator.Value.rows([input], kind: .numeric, cancellation: cancellation) { row in
             guard let x = row[0].number else { return .missing }
-            let result = try distribution.calculate(verb, x: x, first: first, second: second, third: third)
+            let result = try calculate(verb, x)
             return result.isFinite ? .number(result) : .missing
         }
         if args.count == 2 {
@@ -1335,7 +1349,8 @@ public enum SessionCommands {
         let heading = verb == "PDF" ? (distribution.isDiscrete ? "Вероятность" : "Плотность") : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
         var report = AnalysisRun(title: heading + " — " + (distribution.fullTitle.prefix(1).lowercased() + distribution.fullTitle.dropFirst()), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
-        let description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first)" + (distribution.labels.second.map { ", \($0.lowercased()) = \(second)" } ?? "")
+        var description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first)" + (distribution.labels.second.map { ", \($0.lowercased()) = \(second)" } ?? "")
+        if distribution.hasTrialCountMode { description += countTrials ? ", все испытания" : ", только неудачи" }
         var headers = [verb.hasPrefix("INV") ? "Вероятность" : "x", heading]
         var rows = zip(input.cells, output.cells).map { [$0, $1] }
         if distribution.isDiscrete && verb == "INVCDF" {
@@ -1347,10 +1362,10 @@ public enum SessionCommands {
                     rows.append([request, .missing, .missing])
                     continue
                 }
-                let upper = try distribution.calculate("CDF", x: k, first: first, second: second, third: third)
-                let minimum = distribution == .integer ? first : (distribution == .hypergeometric ? max(0, third - (first - second)) : 0)
+                let upper = try calculate("CDF", k)
+                let minimum = distribution == .integer ? first : (distribution == .hypergeometric ? max(0, third - (first - second)) : offset)
                 if k > minimum, probability > 0, probability < upper {
-                    let lower = try distribution.calculate("CDF", x: k - 1, first: first, second: second, third: third)
+                    let lower = try calculate("CDF", k - 1)
                     rows.append([request, .number(k - 1), .number(lower)])
                 }
                 rows.append([request, result, .number(upper)])

@@ -3,6 +3,23 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testWaitingTrialDistributionsCountModes() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n1,0.5\n2,0.6\n3,0.875\n".utf8), name: "Trials")
+        for (name, events) in [("GEOMETRIC 0.5", 1), ("NEGBINOMIAL 0.5 2", 2)] {
+            let run = try execute("INVCDF C2 C3;\n" + name + ";\nTOTAL.\nINVCDF C2 C4;\n" + name + ";\nNONEVENT.\nPDF C1 C5;\n" + name + ".\nCDF C1 C6;\n" + name + ";\nNONE.\nINVCDF 0.6;\n" + name + ";\nTOTA.", workbook: book)
+            XCTAssertNil(run.issue)
+            let cols = run.worksheet.columns
+            XCTAssertEqual(cols[3].numbers, events == 1 ? [0, 1, 2] : [1, 2, 4])
+            XCTAssertEqual(cols[2].numbers, cols[3].numbers.map { $0.map { $0 + Double(events) } })
+            XCTAssertEqual(try XCTUnwrap(cols[4].numbers[2]), events == 1 ? 0.125 : 0.25, accuracy: 1e-14)
+            XCTAssertEqual(try XCTUnwrap(cols[5].numbers[0]), events == 1 ? 0.75 : 0.5, accuracy: 1e-14)
+            XCTAssertEqual(run.reports.last?.minitabTables?.first?.rows.map { $0[1].number }, events == 1 ? [1, 2] : [3, 4])
+        }
+        for clause in ["GEOM 0", "NEGB 0.4 1.5", "NORMAL;\nNONEVENT", "GEOM 0.5;\nTOTAL;\nNONEVENT"] {
+            XCTAssertNotNil(try execute("CDF 1;\n" + clause + ".", workbook: book).issue)
+        }
+    }
+
     func testIntegerAndHypergeometricProbabilities() throws {
         let book = try DelimitedWorkbook.read(Data("Count,P\n0,0\n1,0.5\n2,1\n".utf8), name: "Selection")
         let run = try execute("PDF C1 C3;\nHYPE 10 3 2.\nCDF C1 C4;\nHYPERGEOMETRIC 10 3 2.\nINVCDF C2 C5;\nHYPE 10 3 2.\nINVCDF 0.25;\nINTEGER -3 2.\nINVCDF 0.5 K1;\nINTE 1 6.", workbook: book)

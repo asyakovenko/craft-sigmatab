@@ -16,6 +16,7 @@ struct ProbabilityDistributionDialog: View {
     }
 
     @Environment(\.dismissWindow) private var dismissWindow
+    @State private var countTrials = true
     @State private var operation = "CDF"
     @State private var firstParameter: String
     @State private var secondParameter: String
@@ -31,6 +32,12 @@ struct ProbabilityDistributionDialog: View {
                 Text("Накопленная вероятность").tag("CDF")
                 Text("Обратная накопленная вероятность").tag("INVCDF")
             }
+            if distribution.hasTrialCountMode {
+                Picker("Подсчёт", selection: $countTrials) {
+                    Text("Все испытания").tag(true)
+                    Text("Только неудачи").tag(false)
+                }
+            }
             TextField(distribution.labels.first, text: $firstParameter)
             if let label = distribution.labels.second { TextField(label, text: $secondParameter) }
             if let label = distribution.thirdLabel { TextField(label, text: $thirdParameter) }
@@ -44,7 +51,8 @@ struct ProbabilityDistributionDialog: View {
                     submitted = true
                     let second = distribution.labels.second == nil ? "" : " " + secondParameter
                     let suffix = distribution.thirdLabel != nil && !thirdParameter.isEmpty ? " " + thirdParameter : ""
-                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter)\(second)\(suffix).", action: title)
+                    let countMode = distribution.hasTrialCountMode ? ";\n" + (countTrials ? "TOTAL" : "NONEVENT") : ""
+                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter)\(second)\(suffix)\(countMode).", action: title)
                 }.keyboardShortcut(.defaultAction)
                     .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || (distribution.thirdLabel != nil && !distribution.hasOptionalThreshold && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
                               [input, output, firstParameter, secondParameter, thirdParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })

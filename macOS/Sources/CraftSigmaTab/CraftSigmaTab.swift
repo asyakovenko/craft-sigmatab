@@ -226,6 +226,8 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.exponential)
         distributionWindow(.logistic)
         distributionWindow(.integer)
+        distributionWindow(.geometric)
+        distributionWindow(.negativeBinomial)
         distributionWindow(.hypergeometric)
         distributionWindow(.binomial)
         distributionWindow(.poisson)
