@@ -174,11 +174,45 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var formulas: [String: Formula]?
     public internal(set) var factorialLayout: FactorialAnalysis.Layout?
     public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
+    public struct Description: Codable, Equatable, Sendable {
+        public var creator = ""
+        public var date = ""
+        public var comments = ""
+        public init() {}
+        init(_ creator: String?, _ date: String?, _ comments: String?) {
+            self.creator = creator ?? ""
+            self.date = date ?? ""
+            self.comments = comments ?? ""
+        }
+    }
+
+    var documentDescription: Description?
+    var listingDescription: Description?
+    public var sheetDescription: Description {
+        get {
+            let body = documentDescription ?? Description()
+            let link = listingDescription ?? Description()
+            return Description(body.creator.isEmpty ? link.creator : body.creator,
+                               body.date.isEmpty ? link.date : body.date,
+                               body.comments.isEmpty ? link.comments : body.comments)
+        }
+        set {
+            let prior = sheetDescription
+            var body = documentDescription ?? Description()
+            var link = listingDescription ?? Description()
+            for key in [\Description.creator, \Description.date, \Description.comments] where prior[keyPath: key] != newValue[keyPath: key] {
+                body[keyPath: key] = newValue[keyPath: key]
+                link[keyPath: key] = newValue[keyPath: key]
+            }
+            documentDescription = body == Description() ? nil : body
+            listingDescription = link == Description() ? nil : link
+        }
+    }
     var minitabIdentity: MinitabIdentity?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity
-        case matrixIdentities, unimportedMatrixCount
+        case matrixIdentities, unimportedMatrixCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
 
@@ -360,6 +394,10 @@ public enum WorkbookReading {
                 try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount, numericBlob: numericBlob)
             }
             var worksheet = Worksheet(id: index, name: link.Name, rowCount: rowCount, columns: columns)
+            let listed = Worksheet.Description(link.Creator, link.Date, link.Comments)
+            let bodyDescription = Worksheet.Description(sheet.Creator, sheet.Date, sheet.Comment)
+            if listed != Worksheet.Description() { worksheet.listingDescription = listed }
+            if bodyDescription != Worksheet.Description() { worksheet.documentDescription = bodyDescription }
             if isProject && restoreModels {
                 let nativeColumnIDs = zip(columns, rawColumns).compactMap { column, record in
                     record.Id.map { (column.id, $0) }
@@ -669,7 +707,14 @@ public enum WorkbookReading {
 }
 
 private struct Metadata: Decodable {
-    struct Link: Decodable { let Name: String; let Uri: String; let Id: String? }
+    struct Link: Decodable {
+        let Name: String
+        let Uri: String
+        let Id: String?
+        let Comments: String?
+        let Creator: String?
+        let Date: String?
+    }
     struct Items<T: Decodable>: Decodable { let Items: [T] }
     let Worksheet: Link?
     let Worksheets: Items<Link>?
@@ -708,6 +753,9 @@ private struct Sheet: Decodable {
             return names
         }
     }
+    let Creator: String?
+    let Date: String?
+    let Comment: String?
     let MaxRows_DEP: Int
     let Data: Payload
 }

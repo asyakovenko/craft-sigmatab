@@ -9,6 +9,7 @@ struct WorksheetEditor: View {
     @State private var selectedRows = IndexSet()
     @State private var form: NameForm?
     @State private var name = ""
+    @State private var describesSheet = false
     @State private var describedColumn: Column?
     @State private var formatColumn: Column?
     @State private var orderColumn: Column?
@@ -78,9 +79,14 @@ struct WorksheetEditor: View {
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
-                       onDescription: { describedColumn = $0 })
+                       onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true })
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $describesSheet) {
+            SheetDescriptionForm(sheet: sheet) { description in
+                workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
+            }
+        }
         .sheet(item: $describedColumn) { column in
             ColumnDescriptionForm(column: column) { text in
                 workspace.editSheet(sheet.id, action: "Описание столбца") { draft in
@@ -208,6 +214,7 @@ struct WorksheetEditor: View {
             .disabled(sheet.rowCount < 2 || sheet.columns.isEmpty)
 
             Divider()
+            Button("Описание листа…") { describesSheet = true }
             Button("Новый лист…") { show(.newSheet, name: "Новый лист") }
             Button("Переименовать текущий лист…") { show(.renameSheet, name: sheet.name) }
             Button("Дублировать текущий лист") {
@@ -274,6 +281,34 @@ struct WorksheetEditor: View {
             }
         }
         form = nil
+    }
+}
+
+private struct SheetDescriptionForm: View {
+    let sheet: Worksheet
+    let save: (Worksheet.Description) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var description: Worksheet.Description
+
+    init(sheet: Worksheet, save: @escaping (Worksheet.Description) -> Void) {
+        self.sheet = sheet
+        self.save = save
+        _description = State(initialValue: sheet.sheetDescription)
+    }
+
+    var body: some View {
+        Form {
+            Text("Описание · " + sheet.name).font(.headline)
+            TextField("Автор", text: $description.creator)
+            TextField("Дата", text: $description.date)
+            Text("Комментарии")
+            TextEditor(text: $description.comments).accessibilityLabel("Комментарии").frame(height: 100)
+            HStack {
+                Spacer()
+                Button("Отменить") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Готово") { save(description); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(19).frame(width: 420)
     }
 }
 

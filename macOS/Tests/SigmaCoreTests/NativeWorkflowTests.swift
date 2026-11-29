@@ -1370,6 +1370,7 @@ final class NativeWorkflowTests: XCTestCase {
                    storedRowCount: 3, dateDisplay: display)
         }
         var sheet = Worksheet(id: 0, name: "Контроль", rowCount: 4, columns: [category, readings] + dates)
+        sheet.sheetDescription = .init("Команда", "29.11.2026", "Линия 1\nСмена Б")
         sheet.constants = [5: .init(value: -1.25, name: "Scale"), 9: .init(value: nil, text: "🔧", name: "Label")]
         let saved = try MinitabWorksheetWriting.encode(sheet)
         let opened = try WorkbookReading.readMinitab(saved, isProject: false)

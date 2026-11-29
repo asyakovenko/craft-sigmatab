@@ -12,7 +12,8 @@ public enum MinitabWorksheetWriting {
     }
 
     static func metadataLink(_ sheet: Worksheet, uri: String, identifier: String? = nil) -> [String: Any] {
-        var link: [String: Any] = ["Name": sheet.name, "Uri": uri, "Comments": "", "Creator": "", "Date": "",
+        var link: [String: Any] = ["Name": sheet.name, "Uri": uri, "Comments": sheet.listingDescription?.comments ?? "",
+                                  "Creator": sheet.listingDescription?.creator ?? "", "Date": sheet.listingDescription?.date ?? "",
                                   "ExtraInformation": [String: String]()]
         link["Id"] = identifier
         return link
@@ -74,7 +75,8 @@ public enum MinitabWorksheetWriting {
         return [
             "Data": payload, "Word_DEP": [:], "MaxRows_DEP": sheet.rowCount, "MaxColumns_DEP": columns.count,
             "MaxConstants_DEP": constants.count, "MaxMatrices_DEP": matrices.count, "CreationDate": 0, "LastSavedDate": 0,
-            "Version": version, "SaveAsVersion": version, "Creator": "", "Date": "", "Comment": "",
+            "Version": version, "SaveAsVersion": version, "Creator": sheet.documentDescription?.creator ?? "",
+            "Date": sheet.documentDescription?.date ?? "", "Comment": sheet.documentDescription?.comments ?? "",
             "OSVersion_DEP": 0, "CodePage_DEP": 0, "CreatedDate": now, "SavedDate": now, "Class_Version": [2]
         ]
     }

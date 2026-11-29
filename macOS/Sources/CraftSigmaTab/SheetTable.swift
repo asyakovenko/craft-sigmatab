@@ -9,6 +9,7 @@ struct SheetTable: NSViewRepresentable {
     let onSelection: (IndexSet) -> Void
     let onValueOrder: (Column) -> Void
     let onDescription: (Column) -> Void
+    let onSheetDescription: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -55,6 +56,9 @@ struct SheetTable: NSViewRepresentable {
                     coordinator.updateHeader(item, for: column)
                 }
             }
+            if previous.sheet.sheetDescription != sheet.sheetDescription, let index = table.tableColumns.first {
+                coordinator.updateRowHeader(index)
+            }
             table.reloadData()
             coordinator.isReloading = false
         }
@@ -69,6 +73,11 @@ struct SheetTable: NSViewRepresentable {
         var input: SheetTable
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
+            let propertiesOfSheet = NSMenuItem(title: "Свойства листа", action: nil, keyEquivalent: "")
+            let sheetMenu = NSMenu()
+            sheetMenu.addItem(withTitle: "Описание…", action: #selector(openSheetDescription), keyEquivalent: "").target = self
+            propertiesOfSheet.submenu = sheetMenu
+            menu.addItem(propertiesOfSheet)
             guard let table, table.tableColumns.indices.contains(table.clickedColumn),
                   let column = input.sheet.columns.first(where: { $0.id == table.tableColumns[table.clickedColumn].identifier.rawValue }) else { return }
             let properties = NSMenuItem(title: "Свойства столбца", action: nil, keyEquivalent: "")
@@ -84,6 +93,8 @@ struct SheetTable: NSViewRepresentable {
             properties.submenu = submenu
             menu.addItem(properties)
         }
+
+        @MainActor @objc private func openSheetDescription() { input.onSheetDescription() }
 
         @MainActor @objc private func openDescription(_ sender: NSMenuItem) {
             if let id = sender.representedObject as? String, let column = input.sheet.columns.first(where: { $0.id == id }) {
@@ -105,7 +116,8 @@ struct SheetTable: NSViewRepresentable {
         func installColumns(in table: NSTableView) {
             for column in table.tableColumns { table.removeTableColumn(column) }
             let index = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
-            index.title = "№"
+            index.headerCell = DescriptionHeaderCell(textCell: "")
+            updateRowHeader(index)
             index.width = 54
             index.minWidth = 44
             table.addTableColumn(index)
@@ -118,6 +130,16 @@ struct SheetTable: NSViewRepresentable {
                 item.minWidth = 90
                 table.addTableColumn(item)
             }
+        }
+
+        @MainActor
+        func updateRowHeader(_ item: NSTableColumn) {
+            let description = input.sheet.sheetDescription
+            let details = [description.creator, description.date, description.comments].filter { !$0.isEmpty }
+            item.title = "№"
+            item.headerToolTip = details.isEmpty ? nil : details.joined(separator: "\n")
+            (item.headerCell as? DescriptionHeaderCell)?.hasDescription = !details.isEmpty
+            item.tableView?.headerView?.needsDisplay = true
         }
 
         @MainActor
