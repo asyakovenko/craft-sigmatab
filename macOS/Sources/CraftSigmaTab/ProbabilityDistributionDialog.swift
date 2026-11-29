@@ -1,14 +1,23 @@
+import SigmaCore
 import SwiftUI
 
 struct ProbabilityDistributionDialog: View {
     let workspace: Workspace
-    let uniform: Bool
-    private var windowID: String { uniform ? "uniform-distribution" : "normal-distribution" }
-    private var title: String { uniform ? "Равномерное распределение" : "Нормальное распределение" }
+    let distribution: ContinuousDistribution
+    private var windowID: String { distribution.rawValue.lowercased() + "-distribution" }
+    private var title: String { distribution.title + " распределение" }
+
+    init(workspace: Workspace, distribution: ContinuousDistribution) {
+        self.workspace = workspace
+        self.distribution = distribution
+        _firstParameter = State(initialValue: String(distribution.defaults.first))
+        _secondParameter = State(initialValue: String(distribution.defaults.second))
+    }
+
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var operation = "CDF"
-    @State private var firstParameter = "0"
-    @State private var secondParameter = "1"
+    @State private var firstParameter: String
+    @State private var secondParameter: String
     @State private var input = ""
     @State private var output = ""
     @State private var submitted = false
@@ -20,8 +29,8 @@ struct ProbabilityDistributionDialog: View {
                 Text("Накопленная вероятность").tag("CDF")
                 Text("Обратная накопленная вероятность").tag("INVCDF")
             }
-            TextField(uniform ? "Нижняя граница" : "Среднее", text: $firstParameter)
-            TextField(uniform ? "Верхняя граница" : "Стандартное отклонение", text: $secondParameter)
+            TextField(distribution.labels.first, text: $firstParameter)
+            TextField(distribution.labels.second, text: $secondParameter)
             TextField(operation == "INVCDF" ? "Вероятность или столбец" : "Значение или столбец", text: $input)
             TextField("Сохранить результат в", text: $output, prompt: Text("Оставьте пустым для вывода в отчёт"))
             if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
@@ -30,7 +39,7 @@ struct ProbabilityDistributionDialog: View {
                 Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Вычислить") {
                     submitted = true
-                    workspace.runSession("\(operation) \(input) \(output);\n\(uniform ? "UNIFORM" : "NORMAL") \(firstParameter) \(secondParameter).", action: title)
+                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter) \(secondParameter).", action: title)
                 }.keyboardShortcut(.defaultAction)
                     .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || workspace.loading || workspace.sessionTask != nil ||
                               [input, output, firstParameter, secondParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })

@@ -129,14 +129,12 @@ struct CraftSigmaTabApp: App {
                 }
                 .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
                 Menu("Распределения вероятностей") {
-                    Button("Нормальное…") {
-                        if workspace.commitEditing() { openWindow(id: "normal-distribution") }
+                    ForEach(ContinuousDistribution.allCases, id: \.self) { distribution in
+                        Button(distribution.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: distribution.rawValue.lowercased() + "-distribution") }
+                        }
+                        .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     }
-                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
-                    Button("Равномерное…") {
-                        if workspace.commitEditing() { openWindow(id: "uniform-distribution") }
-                    }
-                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Создать данные по шаблону") {
                     ForEach(PatternForm.allCases, id: \.self) { form in
@@ -222,20 +220,22 @@ struct CraftSigmaTabApp: App {
             WorksheetStatisticsDialog(workspace: workspace, byRow: true)
         }
         .windowResizability(.contentSize)
-        Window("Нормальное распределение", id: "normal-distribution") {
-            ProbabilityDistributionDialog(workspace: workspace, uniform: false)
-        }
-        .windowResizability(.contentSize)
-        Window("Равномерное распределение", id: "uniform-distribution") {
-            ProbabilityDistributionDialog(workspace: workspace, uniform: true)
-        }
-        .windowResizability(.contentSize)
+        distributionWindow(.normal)
+        distributionWindow(.uniform)
+        distributionWindow(.exponential)
         Window("Стандартизация столбцов", id: "standardize") {
             StandardizeDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+    }
+
+    private func distributionWindow(_ distribution: ContinuousDistribution) -> some Scene {
+        Window(distribution.title + " распределение", id: distribution.rawValue.lowercased() + "-distribution") {
+            ProbabilityDistributionDialog(workspace: workspace, distribution: distribution)
         }
         .windowResizability(.contentSize)
     }

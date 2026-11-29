@@ -3,6 +3,29 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testExponentialDistributionParameterOrderAndEndpoints() throws {
+        let book = try DelimitedWorkbook.read(Data("Hours,P\n4,0\n5,0.5\n7,1\n,0.95\n".utf8), name: "Lifetimes")
+        let run = try execute("PDF C1 C3;\nEXPONENTIAL 2 5.\nCDF C1 C4;\nEXPO 2 5.\nINVCDF C2 C5;\nEXPO 2 5.\nCDF 1e-20 K1;\nEXPO.\nINVCDF 0.5;\nEXPO 2.", workbook: book)
+        XCTAssertNil(run.issue)
+        let pdf = try XCTUnwrap(run.worksheet.columns.first { $0.id == "C3" }).numbers
+        let cdf = try XCTUnwrap(run.worksheet.columns.first { $0.id == "C4" }).numbers
+        let inverse = try XCTUnwrap(run.worksheet.columns.first { $0.id == "C5" }).numbers
+        XCTAssertEqual(pdf[0], 0)
+        XCTAssertEqual(pdf[1], 0.5)
+        XCTAssertEqual(try XCTUnwrap(pdf[2]), 0.183939720585721, accuracy: 1e-14)
+        XCTAssertEqual(cdf[1], 0)
+        XCTAssertEqual(try XCTUnwrap(cdf[2]), 0.632120558828558, accuracy: 1e-14)
+        XCTAssertNil(cdf[3])
+        XCTAssertEqual(inverse[0], 5)
+        XCTAssertEqual(try XCTUnwrap(inverse[1]), 6.38629436111989, accuracy: 1e-14)
+        XCTAssertNil(inverse[2])
+        XCTAssertEqual(run.worksheet.constants?[1]?.value, 1e-20)
+        XCTAssertEqual(try XCTUnwrap(run.reports.first?.minitabTables?.first?.rows.first?.last?.number), 2 * log(2.0), accuracy: 1e-14)
+        let invalid = try execute("PDF C1 C3;\nEXPO 0.", workbook: book)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.worksheet.columns.count, 2)
+    }
+
     func testUniformDistributionBoundariesStorageAndReport() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n-1,0\n2,0.25\n3,0.5\n4,1\n6,1.1\n".utf8), name: "Uniform")
         let run = try execute("PDF C1 C3;\nUNIFORM 2 4.\nCDF C1 C4;\nUNIFORM 2 4.\nINVCDF C2 C5;\nUNIFORM 2 4.\nCDF 0.75;\nUNIFORM.\nPDF 0 K1;\nUNIFORM -1e308 1e308.", workbook: book)
