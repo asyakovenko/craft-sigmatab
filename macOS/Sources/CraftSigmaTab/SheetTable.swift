@@ -248,7 +248,8 @@ private final class DescriptionHeaderCell: NSTableHeaderCell {
 
     override func draw(withFrame frame: NSRect, in view: NSView) {
         super.draw(withFrame: frame, in: view)
-        guard hasDescription else { return }
+        guard hasDescription, let header = view as? NSTableHeaderView,
+              header.column(at: NSPoint(x: frame.midX, y: frame.midY)) >= 0 else { return }
         let top = view.isFlipped ? frame.minY : frame.maxY
         let mark = NSBezierPath()
         mark.move(to: NSPoint(x: frame.maxX - 8, y: top))
