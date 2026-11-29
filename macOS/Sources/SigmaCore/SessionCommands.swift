@@ -381,9 +381,13 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["VORDER", "VORD"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["VORDER", "VORD", "CFORMAT", "CFOR"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
-                try setValueOrder(command, sheet: &draft)
+                if command.main.verb.hasPrefix("CFOR") {
+                    try applyConditionalFormat(command, sheet: &draft)
+                } else {
+                    try setValueOrder(command, sheet: &draft)
+                }
                 try working.replaceSheet(draft, cancellation: cancellation)
                 sheet = draft
                 history.append(Record(text: command.text, worksheet: sheet.name))
@@ -10693,6 +10697,37 @@ public enum SessionCommands {
         }
         guard group == nil else { throw invalid }
         return groups
+    }
+
+    private static func applyConditionalFormat(_ command: Command, sheet: inout Worksheet) throws {
+        let arguments = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard !arguments.isEmpty else { throw SigmaError.invalid("Для CFORMAT укажите числовой столбец.") }
+        var threshold: Double?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Для CFORMAT поддерживаются GT, COLOR 121, TCOLOR 9, NOBOLD, NOITALIC и NOUNDERLINE.")
+            guard seen.insert(clause.verb).inserted else { throw error }
+            let args = clause.tokens.dropFirst()
+            switch clause.verb {
+            case "GT", "COLOR", "TCOLOR":
+                guard args.count == 1, let token = args.first, let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                if clause.verb == "GT" { threshold = value }
+                else if value != (clause.verb == "COLOR" ? 121 : 9) { throw error }
+            case "NOBOLD", "NOITALIC", "NOUNDERLINE":
+                guard args.isEmpty else { throw error }
+            default: throw error
+            }
+        }
+        guard let threshold, seen.contains("COLOR"), seen.contains("TCOLOR") else {
+            throw SigmaError.invalid("Для светло-зелёной подсветки укажите GT, COLOR 121 и TCOLOR 9.")
+        }
+        let ids = Set(try arguments.map { try column($0, in: sheet).id })
+        for index in sheet.columns.indices where ids.contains(sheet.columns[index].id) {
+            guard !sheet.columns[index].hasConditionalFormatting else {
+                throw SigmaError.invalid("На столбце «" + sheet.columns[index].name + "» уже есть правило. Совмещение правил CFORMAT пока недоступно.")
+            }
+            try sheet.columns[index].setLightGreenHighlightThreshold(threshold)
+        }
     }
 
     private static func setValueOrder(_ command: Command, sheet: inout Worksheet) throws {
