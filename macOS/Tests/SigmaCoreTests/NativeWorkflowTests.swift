@@ -747,6 +747,22 @@ final class NativeWorkflowTests: XCTestCase {
         let url = URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX")
         let source = try Data(contentsOf: url)
         var project = try WorkbookReading.openProject(url)
+        let timeIndex = try XCTUnwrap(project.runs.firstIndex { $0.minitabGraphCommand?.prefix == "commands/16" })
+        let timeGraphs = try XCTUnwrap(project.runs[timeIndex].minitabGraphs)
+        let series = timeGraphs.compactMap(\.timeSeries)
+        XCTAssertEqual(series.compactMap(\.subtitle), ["Anne", "David", "Jane", "Jose"].map { "Associate = " + $0 })
+        let quotas = try XCTUnwrap(project.workbook.sheets.first { $0.name == "Quotas" })
+        let sales = try XCTUnwrap(quotas.columns.first { $0.name == "Sales" })
+        for (line, offset) in zip(series, [2, 0, 1, 3]) {
+            XCTAssertEqual(line.timeAxis, "Month")
+            XCTAssertEqual(line.valueAxis, "Sales")
+            XCTAssertTrue(line.connected && line.symbols)
+            XCTAssertEqual(line.stamps.count, 24)
+            XCTAssertEqual(Set(line.stamps).count, 24)
+            XCTAssertEqual(line.values, stride(from: offset, to: 96, by: 4).compactMap { sales.values[$0].number })
+        }
+        project.runs[timeIndex].minitabGraphs = timeGraphs.map { .init(title: $0.title) }
+        project.runs[timeIndex].minitabGraphCommand?.previewVersion = 12
         let boxIndex = try XCTUnwrap(project.runs.firstIndex { $0.minitabGraphCommand?.prefix == "commands/8" })
         let boxRun = project.runs[boxIndex]
         let boxGraph = try XCTUnwrap(boxRun.minitabGraphs?.first)
@@ -798,6 +814,8 @@ final class NativeWorkflowTests: XCTestCase {
         try MinitabProjectWriting.encode(migrated).write(to: exportedURL)
         let reopened = try WorkbookReading.openProject(exportedURL)
         let restored = try XCTUnwrap(reopened.runs.first { $0.minitabGraphCommand?.prefix == "commands/8" })
+        XCTAssertEqual(migrated.runs[timeIndex].minitabGraphs, timeGraphs)
+        XCTAssertEqual(reopened.runs.first { $0.minitabGraphCommand?.prefix == "commands/16" }?.minitabGraphs, timeGraphs)
         XCTAssertEqual(restored.minitabGraphs, boxRun.minitabGraphs)
         XCTAssertEqual(restored.minitabGraphCommand?.members, boxRun.minitabGraphCommand?.members)
         XCTAssertEqual(try Data(contentsOf: url), source)

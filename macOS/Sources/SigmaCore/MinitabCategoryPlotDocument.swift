@@ -38,6 +38,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         let ClassId: Int
         let XCol: Axis?
         let YCol: Axis?
+        let Rows: RowSelection?
         let NewModifiedYCol: Variable?
     }
 
@@ -245,6 +246,38 @@ struct MinitabCategoryPlotDocument: Decodable {
     }
 
     private let Figure: FigureData
+
+    func timeSeries(path: String, command: String, read: (String) -> Data?, subtitle: String?) -> MinitabProjectGraph.TimeSeries? {
+        guard Figure.GraphModels.count == 1, Figure.Panels.count == 1,
+              Figure.DataRepList.count == 1, let layer = Figure.DataRepList.first, layer.GraphType == 8,
+              let model = Figure.GraphModels.first, model.ClassId == 381,
+              case .reference(let reference) = model.YCol?.variable?.WorksheetVarBody,
+              let match = reference.wholeMatch(of: #//(commands/[0-9]+/figures/[0-9]+/figure)/Figure/GraphModels/0/YCol/Graphsheet/Columns/([0-9]+)/WorksheetVarBody/#),
+              let column = Int(match.2), match.1.hasPrefix(command + "/figures/") else { return nil }
+        let source: Self
+        if match.1 == path {
+            source = self
+        } else {
+            guard let bytes = read(String(match.1) + ".json"),
+                  let other = try? JSONDecoder().decode(Self.self, from: bytes) else { return nil }
+            source = other
+        }
+        guard let columns = source.Figure.GraphModels.first?.YCol?.sheet?.Columns, columns.indices.contains(column),
+              case .embedded(let sales) = columns[column].WorksheetVarBody,
+              let values = sales.VarData.VarDataBody.NumericData, values.count <= WorkbookReading.maxCells,
+              let rows = model.Rows?.indices(in: values.count, allowingAllRows: true),
+              let axis = Figure.AxisLabelStates?.first?.text, !axis.isEmpty else { return nil }
+        let dates = columns.compactMap { element -> FigureStorage.Column.Body? in
+            guard case .embedded(let body) = element.WorksheetVarBody, body.name == axis, body.dateDisplay != nil else { return nil }
+            return body
+        }
+        guard dates.count == 1, let date = dates.first, let format = date.dateDisplay,
+              let stamps = date.VarData.VarDataBody.NumericData, stamps.count == values.count else { return nil }
+        let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
+            stamps: rows.compactMap { WorksheetDates.format(stamps[$0], as: format) }, values: rows.map { values[$0] },
+            connected: layer.shows(50), symbols: layer.shows(33))
+        return result.isValid ? result : nil
+    }
 
     func boxplot(path: String, intervals: [Int: MinitabProjectGraph.ConfidenceInterval] = [:]) -> MinitabProjectGraph.Boxplot? {
         let figure = Figure

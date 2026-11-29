@@ -45,7 +45,23 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         }
     }
 
+    public struct TimeSeries: Codable, Equatable, Sendable {
+        public let subtitle: String?
+        public let timeAxis: String
+        public let valueAxis: String
+        public let stamps: [String]
+        public let values: [Double]
+        public let connected: Bool
+        public let symbols: Bool
+
+        var isValid: Bool {
+            (connected || symbols) && !values.isEmpty && values.count <= WorkbookReading.maxCells
+                && stamps.count == values.count && values.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }
+        }
+    }
+
     public let title: String
+    public internal(set) var timeSeries: TimeSeries?
     public internal(set) var reportCard: ReportCard?
     public internal(set) var detectionScale: DetectionScale?
     public internal(set) var tables: [MinitabProjectTable]? = nil
@@ -56,7 +72,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
 
     var isValid: Bool {
-        reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
+        timeSeries?.isValid != false && reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
             && bars?.isValid != false && heatmap?.isValid != false
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
@@ -299,7 +315,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 12
+    static let currentPreviewVersion = 13
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -742,7 +758,10 @@ struct MinitabProjectOutput: Decodable {
                 let path = String(file.dropLast(5))
                 let parent = "/" + path + "/Figure/GraphModels/0"
                 let intervals = graph.Graph.AnnotationSet?.intervals(parent: parent) ?? [:]
-                if let boxplot = category.boxplot(path: path, intervals: intervals) {
+                if let series = category.timeSeries(path: path, command: command, read: read,
+                                                    subtitle: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle).first) {
+                    plot.timeSeries = series
+                } else if let boxplot = category.boxplot(path: path, intervals: intervals) {
                     if plot.boxplots == nil { plot.boxplots = [] }
                     plot.boxplots?.append(boxplot)
                 } else if let individual = category.individualValuePlot(path: path, reference: graph.Graph.AnnotationSet?.horizontalReference(parent: parent)) {

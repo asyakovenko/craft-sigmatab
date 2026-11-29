@@ -29,11 +29,29 @@ enum MinitabBoxplotIntervalAnnotations {
                 let ShapeState: Shape?
             }
 
+            private struct Caption: Decodable {
+                struct State: Decodable {
+                    struct TextField: Decodable { let Value: String }
+                    let Text: TextField
+                }
+                let Tag: String
+                let Show: Bool?
+                let StateObject: State
+            }
+
+            let subtitle: String?
             private let line: Line?
 
             init(from decoder: any Decoder) throws {
                 let fields = try decoder.container(keyedBy: CodingKeys.self)
-                if (try? fields.decode(Int.self, forKey: .Key)) == 48 {
+                let key = try? fields.decode(Int.self, forKey: .Key)
+                if key == 44, let caption = try? fields.decode(Caption.self, forKey: .Value),
+                   caption.Tag.hasPrefix("Subtitle:"), caption.Show != false {
+                    subtitle = caption.StateObject.Text.Value
+                } else {
+                    subtitle = nil
+                }
+                if key == 48 {
                     line = try? fields.decode(Line.self, forKey: .Value)
                 } else {
                     line = nil

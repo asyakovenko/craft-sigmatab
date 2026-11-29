@@ -21,7 +21,28 @@ struct MinitabImportedGraphView: View {
         }
         if let card = graph.reportCard { AssistantReportCardView(card: card) }
         if let scale = graph.detectionScale { DetectionScaleView(scale: scale) }
-        if let bars = graph.bars {
+        if let series = graph.timeSeries {
+            if let subtitle = series.subtitle { Text(verbatim: subtitle).font(.subheadline) }
+            Chart(series.values.indices, id: \.self) { i in
+                if series.connected {
+                    LineMark(x: .value(series.timeAxis, i), y: .value(series.valueAxis, series.values[i]))
+                }
+                if series.symbols {
+                    PointMark(x: .value(series.timeAxis, i), y: .value(series.valueAxis, series.values[i]))
+                }
+            }
+            .chartXAxis {
+                AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in
+                    AxisTick()
+                    if let i = tick.as(Int.self), series.stamps.indices.contains(i) {
+                        AxisValueLabel { Text(verbatim: series.stamps[i]) }
+                    }
+                }
+            }
+            .chartXAxisLabel(series.timeAxis)
+            .chartYAxisLabel(series.valueAxis)
+            .frame(minHeight: 240)
+        } else if let bars = graph.bars {
             Chart {
                 ForEach(bars.categories.indices, id: \.self) { category in
                     ForEach(bars.labels.indices, id: \.self) { series in
