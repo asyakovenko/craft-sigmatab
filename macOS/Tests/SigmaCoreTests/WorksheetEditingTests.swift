@@ -2,6 +2,28 @@ import XCTest
 @testable import SigmaCore
 
 final class WorksheetEditingTests: XCTestCase {
+    func testDelimitedPercentageColumnsMatchManualInput() throws {
+        for separator in [";", "\t", ","] {
+            let records = [
+                ["Доля", "Число", "Код", "Комментарий"],
+                ["*", "", "007", "12%"], ["12%", "0.12", "008", "скидка"],
+                ["\"−1\u{202F}234,5 %\"", "50%", "009", "12%%"], ["0.5", "*", "010", ""]
+            ]
+            let input = records.map { $0.joined(separator: separator) }.joined(separator: "\r\n")
+            let book = try DelimitedWorkbook.read(Data(input.utf8), name: "Доли", tabSeparated: separator == "\t")
+            let sheet = book.sheets[0]
+            XCTAssertEqual(sheet.columns[0].numbers, [nil, 0.12, -12.345, 0.5])
+            XCTAssertEqual(sheet.columns[0].numericNotation, .percentage)
+            XCTAssertEqual(sheet.columns[1].numbers, [nil, 0.12, 0.5, nil])
+            XCTAssertNil(sheet.columns[1].numericNotation)
+            XCTAssertEqual(sheet.columns[2].values.first, .text("007"))
+            XCTAssertEqual(sheet.columns[3].values, [.text("12%"), .text("скидка"), .text("12%%"), .missing])
+            let exported = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(sheet), isProject: false)
+            XCTAssertEqual(exported.sheets[0].columns[0].numbers, sheet.columns[0].numbers)
+            XCTAssertEqual(exported.sheets[0].columns[0].numericNotation, .percentage)
+        }
+    }
+
     func testPercentageEntryAndFormulaRoundTrip() throws {
         let sheet = Worksheet(id: 0, name: "Доли", rowCount: 3, columns: [
             Column(id: "C1", name: "Доля", kind: .numeric, values: [.missing, .missing, .missing])

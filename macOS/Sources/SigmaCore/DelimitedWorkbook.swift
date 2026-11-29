@@ -19,8 +19,14 @@ public enum DelimitedWorkbook {
             let values = isNumeric ? numeric.map { $0.map(Cell.number) ?? .missing }
                 : fields.map { $0.isEmpty ? .missing : .text($0) }
             let explicitEnd = fields.lastIndex { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            return Column(id: id, name: title.isEmpty ? id : title, kind: isNumeric ? .numeric : .text,
-                          values: values, storedRowCount: explicitEnd.map { $0 + 1 })
+            var column = Column(id: id, name: title.isEmpty ? id : title, kind: isNumeric ? .numeric : .text,
+                                values: values, storedRowCount: explicitEnd.map { $0 + 1 })
+            if isNumeric, let first = fields.first(where: { !isMissingNumber($0) }),
+               first.trimmingCharacters(in: .whitespacesAndNewlines).last == "%" {
+                column.numericNotation = .percentage
+                column.fixedDecimalPlaces = 2
+            }
+            return column
         }
         return Workbook(name: name, sheets: [Worksheet(id: 0, name: name, rowCount: records.count, columns: columns)])
     }
@@ -30,6 +36,18 @@ public enum DelimitedWorkbook {
         guard !token.contains("x"), !token.contains("X"),
               let value = Double(token.replacingOccurrences(of: ",", with: ".")), value.isFinite else { return nil }
         return value
+    }
+
+    static func percentage(_ text: String) -> Double? {
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.last == "%" else { return nil }
+        var amount = token.dropLast().trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "−", with: "-")
+        // Percentage labels in French and Russian use spaces between groups of three digits.
+        if amount.wholeMatch(of: #/[+-]?[0-9]{1,3}(?:[ \u{00A0}\u{202F}][0-9]{3})+(?:[.,][0-9]+)?/#) != nil {
+            amount.removeAll(where: \.isWhitespace)
+        }
+        return number(amount).map { $0 / 100 }
     }
 
     static func isMissingNumber(_ text: String) -> Bool {
@@ -43,7 +61,7 @@ public enum DelimitedWorkbook {
         // Keep zero-padded identifiers as text when importing.
         if unsigned.first == "0", unsigned.dropFirst().first?.isASCII == true,
            unsigned.dropFirst().first?.isNumber == true, unsigned.allSatisfy(\.isNumber) { return nil }
-        return number(token)
+        return token.last == "%" ? percentage(token) : number(token)
     }
 
     private static func detectDelimiter(_ text: String) -> Character {
