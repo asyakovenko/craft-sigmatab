@@ -235,36 +235,69 @@ public enum SessionCommands {
             Verb(record.text.trimmingCharacters(in: historyTrim).uppercased())
         }.first { $0 == .regressionConstant || $0 == .noRegressionConstant }
         var includeRegressionConstant = lastConstantMode != .noRegressionConstant
-        func readMatrix(_ header: SessionSyntax.Line, rows: ArraySlice<Substring>, historyText: String) throws {
+        func readData(_ header: SessionSyntax.Line, rows: ArraySlice<Substring>, historyText: String,
+                      skip: Int = 0, limit: Int? = nil, decimalComma: Bool = false) throws {
             currentLine = header.number
-            let args = header.tokens
-            guard args.count == 4,
-                  let height = try scalarArgument(args[1], sheet: sheet).flatMap(Int.init(exactly:)),
-                  let width = try scalarArgument(args[2], sheet: sheet).flatMap(Int.init(exactly:)),
-                  height > 0, width > 0, height <= WorkbookReading.maxCells / width,
-                  let id = try matrixNumber(args[3], in: sheet) else {
-                throw SigmaError.invalid("Для READ укажите число строк, число столбцов и матрицу назначения.")
+            let args = Array(header.tokens.dropFirst())
+            var draft = sheet
+            let matrix = args.count == 3 ? try matrixNumber(args[2], in: sheet) : nil
+            var destinations: [String] = []
+            let height: Int?
+            let width: Int
+            if matrix != nil {
+                guard let r = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      let c = try scalarArgument(args[1], sheet: sheet).flatMap(Int.init(exactly:)),
+                      r > 0, c > 0, r <= WorkbookReading.maxCells / c else {
+                    throw SigmaError.invalid("Укажите допустимые размеры матрицы.")
+                }
+                height = r
+                width = c
+            } else {
+                let columns = try expandColumns(args)
+                guard (1...2048).contains(columns.count) else { throw SigmaError.invalid("Укажите столбцы назначения.") }
+                destinations = try columns.map { try destination($0, in: &draft) }
+                guard Set(destinations).count == destinations.count else { throw SigmaError.invalid("Столбцы назначения READ должны различаться.") }
+                height = nil
+                width = destinations.count
             }
             var values = Array(repeating: [Double?](), count: width)
             var row = 0
-            for raw in rows {
+            for raw in rows.dropFirst(skip) {
                 try cancellation()
-                let line = raw.trimmingCharacters(in: .whitespaces)
+                if let limit, row == limit { break }
+                let line = raw.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
                 if line.isEmpty { continue }
-                let fields = line.split { $0.isWhitespace || $0 == "," }
-                guard row < height, fields.count == width else {
-                    throw SigmaError.invalid("Строка данных \(row + 1) не соответствует размеру \(height) × \(width).")
+                if line.uppercased() == "END" || line.uppercased() == "END." { break }
+                let fields = line.split { $0.isWhitespace || (!decimalComma && $0 == ",") }
+                var numbers: [Double?] = []
+                for field in fields {
+                    if field == "*" { numbers.append(nil) }
+                    else if let number = Double(decimalComma ? field.replacingOccurrences(of: ",", with: ".") : String(field)) {
+                        guard number.isFinite else { throw SigmaError.invalid("Нечисловое значение в строке данных \(row + 1).") }
+                        numbers.append(number)
+                    } else if try matrix != nil || SessionCalculator.constantID(.init(value: String(field))) != nil {
+                        throw SigmaError.invalid("Ожидается число или * в строке данных \(row + 1).")
+                    } else if numbers.isEmpty, field == fields.first, Verb(String(field).uppercased()) != nil {
+                        throw SigmaError.invalid("Строка данных READ начинается с команды.")
+                    }
                 }
-                for (col, field) in fields.enumerated() {
-                    if field == "*" { values[col].append(nil) }
-                    else if let number = Double(field), number.isFinite { values[col].append(number) }
-                    else { throw SigmaError.invalid("Ожидается число или * в строке данных \(row + 1), столбце \(col + 1).") }
+                if numbers.isEmpty && matrix == nil { continue }
+                guard numbers.count <= width, row < WorkbookReading.maxCells / width,
+                      height.map({ row < $0 && numbers.count == width }) ?? true else {
+                    throw SigmaError.invalid("Размер строки данных \(row + 1) или объём ввода не соответствует READ.")
                 }
+                for col in 0..<width { values[col].append(col < numbers.count ? numbers[col] : nil) }
                 row += 1
             }
-            guard row == height else { throw SigmaError.invalid("Прочитано строк: \(row). Ожидалось: \(height).") }
-            var draft = sheet
-            draft.setMatrix(values, id: id)
+            if let matrix, let height {
+                guard row == height else { throw SigmaError.invalid("Прочитано строк: \(row). Ожидалось: \(height).") }
+                draft.setMatrix(values, id: matrix)
+            } else {
+                let output = zip(destinations, values).map { id, cells in
+                    Column(id: id, name: id, kind: .numeric, values: cells.map { $0.map(Cell.number) ?? .missing }, storedRowCount: row)
+                }
+                try draft.storeAnalysisColumns(output, replacing: destinations)
+            }
             try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
             if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
             history.append(Record(text: historyText, worksheet: sheet.name))
@@ -274,10 +307,24 @@ public enum SessionCommands {
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
             if command.main.verb == "READ", command.main.tokens.first?.quoted == false {
                 let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
-                guard clauses.count == 1, clauses[0].verb == "FILE", clauses[0].tokens.count == 2 else {
-                    throw SigmaError.invalid("Для чтения матрицы из файла используйте подкоманду FILE.")
+                var fileToken: Token?, skipped: Int?, limit: Int?, decimal: String?
+                for clause in clauses {
+                    guard clause.tokens.count == 2 else { throw SigmaError.invalid("Для \(clause.verb) укажите один аргумент.") }
+                    let value = clause.tokens[1]
+                    switch clause.verb {
+                    case "FILE" where fileToken == nil: fileToken = value
+                    case "NOBS" where limit == nil, "SKIP" where skipped == nil:
+                        guard let count = try scalarArgument(value, sheet: sheet).flatMap(Int.init(exactly:)), count >= 0 else {
+                            throw SigmaError.invalid("Укажите неотрицательное целое число для \(clause.verb).")
+                        }
+                        if clause.verb == "NOBS" { limit = count } else { skipped = count }
+                    case "DECIMAL" where decimal == nil, "DECI" where decimal == nil:
+                        guard value.quoted, [".", ","].contains(value.value) else { throw SigmaError.invalid("Укажите десятичный знак в кавычках.") }
+                        decimal = value.value
+                    default: throw SigmaError.invalid("Неподдерживаемая или повторная подкоманда READ: \(clause.verb).")
+                    }
                 }
-                let token = clauses[0].tokens[1]
+                guard let token = fileToken else { throw SigmaError.invalid("Для чтения данных из файла укажите FILE.") }
                 let path: String
                 if token.quoted { path = token.value }
                 else if let id = try SessionCalculator.constantID(token), let text = sheet.constants?[id]?.text { path = text }
@@ -290,7 +337,8 @@ public enum SessionCommands {
                     throw SigmaError.invalid("Ожидается текстовый файл UTF-8.")
                 }
                 if text.first == "\u{FEFF}" { text.removeFirst() }
-                try readMatrix(command.main, rows: text.split(whereSeparator: \.isNewline)[...], historyText: command.text)
+                try readData(command.main, rows: text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)[...],
+                             historyText: command.text, skip: skipped ?? 0, limit: limit, decimalComma: decimal == ",")
                 return
             }
             if let verb, verb == .regressionConstant || verb == .noRegressionConstant {
@@ -1000,10 +1048,10 @@ public enum SessionCommands {
                             if text == "END" || text == "END." { break }
                             offset += 1
                         }
-                        guard offset < lines.count else { throw SigmaError.invalid("Завершите ввод матрицы строкой END.") }
+                        guard offset < lines.count else { throw SigmaError.invalid("Завершите ввод данных строкой END.") }
                         let rows = lines[start..<offset]
                         offset += 1
-                        try readMatrix(line, rows: rows, historyText: lines[(start - 1)..<offset].joined(separator: "\n"))
+                        try readData(line, rows: rows, historyText: lines[(start - 1)..<offset].joined(separator: "\n"))
                         continue
                     }
                     if line.ending == .subcommand { pending = command }

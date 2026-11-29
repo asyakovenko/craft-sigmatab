@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testReadColumnsReplacesTargetsPadsShortRowsAndReadsFileOptions() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B\n9,10\n8,11\n7,12\n".utf8), name: "Columns")
+        let id = book.sheets[0].id
+        let inline = try SessionCommands.execute("READ C1 C5.\n1 2 # pair\n3,4\n5\nEND.", workbook: book, sheetID: id)
+        XCTAssertNil(inline.issue)
+        XCTAssertEqual(inline.worksheet.columns.map(\.id), ["C1", "C2", "C5"])
+        XCTAssertEqual(inline.worksheet.columns[0].values, [.number(1), .number(3), .number(5)])
+        XCTAssertEqual(inline.worksheet.columns[1], book.sheets[0].columns[1])
+        XCTAssertEqual(inline.worksheet.columns[2].values, [.number(2), .number(4), .missing])
+        let bad = try SessionCommands.execute("READ C1 C6.\n1 2\n3 4 5\nEND.", workbook: inline.workbook, sheetID: id)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, inline.workbook)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dat")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("\r\nLabels\r\n1,5\t-2,5\r\n9,8 7,6\r\n".utf8).write(to: url)
+        let file = try SessionCommands.execute("READ C1-C2;\nFILE '\(url.path)';\nSKIP 2;\nNOBS 1;\nDECIMAL ','.", workbook: book, sheetID: id)
+        XCTAssertNil(file.issue)
+        XCTAssertEqual(file.worksheet.columns.map(\.values), [[.number(1.5), .missing, .missing], [.number(-2.5), .missing, .missing]])
+    }
+
     func testReadMatrixInlineAndFileWithAtomicFailure() throws {
         let book = Workbook(name: "Import", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let inline = try SessionCommands.execute("READ 2 3 M1\n1,2,3\n4 * 6\nEND.\nPRINT M1.", workbook: book, sheetID: 0)
