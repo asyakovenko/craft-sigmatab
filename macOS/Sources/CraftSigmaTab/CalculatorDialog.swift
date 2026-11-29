@@ -12,6 +12,35 @@ struct CalculatorDialog: View {
 
     private var running: Bool { workspace.sessionTask != nil }
 
+    @State private var expressionField = NSTextField()
+    @State private var category = "Статистика"
+
+    private static let functions: [(category: String, templates: [String])] = [
+        ("Статистика", ColumnStatistic.allCases.map { $0.rawValue + "(C1)" }
+            + ["VARIANCE(C1)", "GMEAN(C1)", "NSCORES(C1)", "PERCENTILE(C1, 0.25)"]),
+        ("Статистика строк", ColumnStatistic.allCases.map { $0.rowCommand + "(C1, C2)" }),
+        ("Арифметика", ["ABS(C1)", "CEIL(C1)", "FLOOR(C1)", "MOD(C1, 2)", "PARP(C1)", "PARS(C1)", "ROUND(C1, 2)", "SIGN(C1)", "SQRT(C1)"]),
+        ("Столбцы", ["DIFFERENCES(C1)", "LAG(C1, 1)", "RANK(C1)", "SORT(C1)"]),
+        ("Дата и время", ["CTIME()", "DATE(C1)", "ELAPSED(C1)", "NETWORKDAYS(C1, C2)", "NOW()", "TIME(C1)", "TODAY()", "WDAYS(C1, 1)", "WHEN(C1)"]),
+        ("Логарифмы", ["ANTILOG(C1)", "EXP(C1)", "LN(C1)", "LOGTEN(C1)"]),
+        ("Логические", ["ANY(C1, 1, 2)", "IF(C1 > 0, 1, 0)"]),
+        ("Текст", ["CLEAN(C1)", "CONCATENATE(C1, C2)", #"FIND("a", C1)"#, "FIXED(C1, 2)", "HTOD(C1)", "ITEM(C1, 1)", "LEFT(C1, 1)", "LEN(C1)", "LOWER(C1)", "MID(C1, 1, 2)", "PAD(C1, 8)", "PROPER(C1)", #"REPLACE(C1, 1, 1, "a")"#, "REPT(C1, 2)", "RIGHT(C1, 1)", #"SEARCH("a", C1)"#, #"SUBSTITUTE(C1, "a", "b")"#, "TEXT(C1)", "TRIM(C1)", "UPPER(C1)", "VALUE(C1)", "WORD(C1, 1)"]),
+        ("Тригонометрия", ["COS(C1)", "SIN(C1)", "TAN(C1)"]),
+        ("Константы", ["PI()"])
+    ]
+
+    private func insert(_ text: String, selectArgument: Bool = false) {
+        let previous = expressionField.currentEditor()?.selectedRange
+        guard let window = expressionField.window, window.makeFirstResponder(expressionField),
+              let editor = expressionField.currentEditor() as? NSTextView else { return }
+        let range = previous ?? NSRange(location: (editor.string as NSString).length, length: 0)
+        editor.insertText(text, replacementRange: range)
+        if selectArgument, let start = text.firstIndex(of: "(") {
+            let argument = text[text.index(after: start)...].prefix { $0 != "," && $0 != ")" }
+            editor.setSelectedRange(NSRange(location: range.location + text[...start].utf16.count, length: argument.utf16.count))
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let sheet = workspace.activeSheet {
@@ -26,10 +55,32 @@ struct CalculatorDialog: View {
                 }
                 GridRow {
                     Text("Выражение")
-                    TextField("Например, C1 - MEAN(C1)", text: $expression)
-                        .accessibilityLabel("Выражение")
-                        .help("Заключайте текст в двойные кавычки, а имена столбцов с пробелами — в одинарные")
-                        .font(.body.monospaced())
+                    CalculatorExpressionField(field: expressionField, text: $expression)
+                }
+                GridRow {
+                    Text("Функции")
+                    HStack {
+                        Picker("Категория функций", selection: $category) {
+                            ForEach(Self.functions, id: \.category) { Text($0.category).tag($0.category) }
+                        }
+                        .labelsHidden()
+                        Menu("Вставить функцию") {
+                            ForEach(Self.functions.first { $0.category == category }?.templates ?? [], id: \.self) { template in
+                                Button(template) { insert(template, selectArgument: true) }
+                            }
+                        }
+                    }
+                }
+                if let sheet = workspace.activeSheet {
+                    GridRow {
+                        Text("Переменные")
+                        Menu("Вставить переменную") {
+                            ForEach(sheet.displayVariables.filter { !$0.id.hasPrefix("M") }, id: \.id) { item in
+                                Button(item.name == item.id ? item.id : item.id + " · " + item.name) { insert(item.id) }
+                            }
+                        }
+                        .disabled(sheet.columns.isEmpty && sheet.displayVariables.allSatisfy { !$0.id.hasPrefix("K") })
+                    }
                 }
             }
             .disabled(running)
@@ -64,6 +115,44 @@ struct CalculatorDialog: View {
 
     private func valid(_ input: String) -> Bool {
         !input.trimmingCharacters(in: .whitespaces).isEmpty && !input.contains(where: \.isNewline)
+    }
+}
+
+private struct CalculatorExpressionField: NSViewRepresentable {
+    let field: NSTextField
+    @Binding var text: String
+    @Environment(\.isEnabled) private var enabled
+
+    init(field: NSTextField, text: Binding<String>) {
+        self.field = field
+        self._text = text
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        field.placeholderString = "Например, C1 - MEAN(C1)"
+        field.setAccessibilityLabel("Выражение")
+        field.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        field.toolTip = "Заключайте текст в двойные кавычки, а имена столбцов с пробелами — в одинарные"
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.lineBreakMode = .byClipping
+        field.usesSingleLineMode = true
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        field.isEnabled = enabled
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        let text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func controlTextDidChange(_ notification: Notification) {
+            if let field = notification.object as? NSTextField { text.wrappedValue = field.stringValue }
+        }
     }
 }
 

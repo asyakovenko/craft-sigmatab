@@ -1035,6 +1035,8 @@ PTWO 80 72 100 79;
 
 Откройте «Вычисления → Калькулятор…». В поле «Куда сохранить» введите номер или имя столбца, ячейку или константу от `K1` до `K1000`. Если имя содержит пробел, заключите его в одинарные кавычки. В поле «Выражение» введите формулу, а текстовые значения заключите в двойные кавычки. Результат записывается на лист, а команда `LET` появляется в истории. Константы хранятся отдельно для каждого листа в `.sigmatab`. [Калькулятор Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/create-a-formula-with-the-calculator/) · [Константы листа Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/manipulate-data-in-worksheets-columns-and-rows/how-to/using-worksheets/work-with-worksheets/)
 
+В строке «Функции» выберите категорию и откройте «Вставить функцию». Калькулятор вставит шаблон в выражение и выделит первый аргумент. Чтобы подставить столбец или константу текущего листа, выберите их через «Вставить переменную».
+
 ```text
 LET K1 = MEAN(C1)
 LET C3 = C1 - K1
