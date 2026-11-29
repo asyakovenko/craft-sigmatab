@@ -12,6 +12,12 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(fixed.worksheet.columns.compactMap(\.fixedDecimalPlaces), [1, 1])
         let notation = try SessionCommands.execute("FNUM C1;\nPERCENTAGE 2.\nFNUM C2;\nEXPONENTIAL 2.", workbook: fixed.workbook, sheetID: 0)
         XCTAssertNil(notation.issue)
+        let nativeColumn = try MinitabWorksheetWriting.variable(notation.worksheet.columns[1], number: 2, type: 3)
+        let body = try XCTUnwrap(nativeColumn["WorksheetVarBody"] as? [String: Any])
+        let format = try XCTUnwrap(body["Format"] as? [String: Any])
+        let detail = try XCTUnwrap(format["Value"] as? [String: Any])
+        XCTAssertEqual(detail["Numeric"] as? Int, 1)
+        XCTAssertEqual(detail["Subtype"] as? Int, 2)
         for project in [true, false] {
             let bytes = project ? try MinitabProjectWriting.encode(SigmaProject(workbook: notation.workbook)) : try MinitabWorksheetWriting.encode(notation.worksheet)
             let sheet = try WorkbookReading.readMinitab(bytes, isProject: project).sheets[0]
