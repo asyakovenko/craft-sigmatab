@@ -6,7 +6,9 @@ public enum MinitabProjectWriting {
     }
 
     private static func savedCommandMetadata(_ project: SigmaProject) throws -> [String: [String: Any]] {
-        if let losses = project.workbook.mpxExportLosses, !losses.isEmpty {
+        let unsupported = project.workbook.unhandled.filter { $0 == Workbook.unsupportedModels || $0 == Workbook.unsupportedReports }
+        let losses = (project.workbook.mpxExportLosses ?? []) + unsupported
+        if !losses.isEmpty {
             throw SigmaError.invalid("Экспорт MPX остановлен. При записи будут потеряны результаты: \(losses.joined(separator: ", ")).")
         }
         let sheets = project.workbook.sheets
@@ -250,7 +252,7 @@ public enum MinitabProjectWriting {
             "Commands": ["Items": commands, "ExtraInformation": [:], "PendingUpdates": 0, "Class_Version": [1]],
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
-            "Id": uuid(), "NextSheet": highestSheet + 1,
+            "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": highestSheet + 1,
             "ExtraInformation": [:], "Models": ["Items": modelPlaceholders], "Reports": ["Items": []], "Class_Version": [3]
         ]
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)

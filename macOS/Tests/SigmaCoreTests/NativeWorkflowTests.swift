@@ -1382,6 +1382,24 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))
     }
 
+    func testMPXExportProtectsProjectReportsAndModelCollections() throws {
+        let link = ["Name": "Data", "Uri": "/sheets/0/sheet"]
+        for (key, items, warning) in [
+            ("Reports", [["Name": "Отчёт"]], "Отчёты Minitab"),
+            ("Models", [["Items": [["Name": "Модель"]]]], "Сохранённые модели Minitab")
+        ] as [(String, [[String: Any]], String)] {
+            let root: [String: Any] = ["Worksheets": ["Items": [link]], key: ["Items": items]]
+            let sheet: [String: Any] = ["MaxRows_DEP": 0, "Data": ["Columns": []]]
+            let input = try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root), ("/sheets/0/sheet.json", sheet)])
+            let workbook = try WorkbookReading.readMinitab(input, isProject: true)
+            let project = try SigmaProject.decode(SigmaProject(workbook: workbook).encode())
+            XCTAssertThrowsError(try MinitabProjectWriting.validateExport(project)) {
+                XCTAssertTrue($0.localizedDescription.contains(warning))
+            }
+            XCTAssertThrowsError(try MinitabProjectWriting.encode(project))
+        }
+    }
+
     func testExportsProjectWithSheetsHistoryAndOriginalTables() throws {
         let official = try fixture("Reports.MPX")
         let originalBytes = try Data(contentsOf: official)
@@ -1402,6 +1420,8 @@ final class NativeWorkflowTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         try MinitabProjectWriting.encode(project).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
+        let originalID = try XCTUnwrap(project.workbook.minitabProjectID)
+        XCTAssertEqual(reopened.workbook.minitabProjectID, originalID)
         XCTAssertEqual(reopened.workbook.projectDescription, description)
         XCTAssertEqual(reopened.workbook.sheets.map(\.name), ["ShippingData", "Контроль"])
         let expectedColumns = project.workbook.sheets.map { sheet in

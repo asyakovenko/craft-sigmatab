@@ -229,6 +229,9 @@ public struct Workbook: Codable, Equatable, Sendable {
     public var sheets: [Worksheet]
     public var savedCommands: Int
     public var historyEntries: Int
+    var minitabProjectID: UUID?
+    static let unsupportedModels = "Сохранённые модели Minitab"
+    static let unsupportedReports = "Отчёты Minitab"
     public var projectDescription: Worksheet.Description?
     public var minitabHistory: [String]?
     public internal(set) var mpxExportLosses: [String]?
@@ -597,14 +600,15 @@ public enum WorkbookReading {
         }
         if incomplete != 0 { unhandled.append("Сохранённые результаты Minitab без полного импорта: \(incomplete)") }
         if meta.Models?.Items.contains(where: { !$0.Items.isEmpty }) == true {
-            unhandled.append("Сохранённые модели Minitab")
+            unhandled.append(Workbook.unsupportedModels)
         }
-        if meta.Reports?.Items.isEmpty == false { unhandled.append("Отчёты Minitab") }
+        if meta.Reports?.Items.isEmpty == false { unhandled.append(Workbook.unsupportedReports) }
         unhandled += entries.keys.filter { !used.contains($0) }.sorted()
         if formulaModes.count > 1 { unhandled.append("Листы используют разные режимы пересчёта. Проект открыт в ручном режиме.") }
         var workbook = Workbook(name: name, sheets: worksheetList, savedCommands: saved,
                                 historyEntries: history, unhandled: unhandled)
         if isProject {
+            workbook.minitabProjectID = meta.Id.flatMap(UUID.init(uuidString:))
             let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
             if description != .init() { workbook.projectDescription = description }
         }
@@ -724,6 +728,7 @@ private struct Metadata: Decodable {
     let Creator: String?
     let Date: String?
     let Comments: String?
+    let Id: String?
     let Worksheet: Link?
     let Worksheets: Items<Link>?
     let Commands: Items<MinitabProjectOutput.Command>?
