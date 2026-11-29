@@ -23,6 +23,13 @@ struct MinitabHistogramDocument: Decodable {
                     return WorksheetDates.importedDisplay(Format?.Value.TimeFmt) ?? .dateTime
                 }
 
+                func dateLabel(_ serial: Double) -> String? {
+                    guard let display = dateDisplay else { return nil }
+                    if display == .date, let packed = Format?.Value.TimeFmt,
+                       let label = WorksheetDates.calendarDate(serial, format: packed) { return label }
+                    return WorksheetDates.format(serial, as: display)
+                }
+
                 private enum CodingKeys: CodingKey { case VarData, Format, Name }
 
                 init(from decoder: any Decoder) throws {

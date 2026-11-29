@@ -17,7 +17,7 @@ extension Column {
         }
         guard kind == .dateSerial, let serial = cell.number else { return cell.text }
         if dateDisplay == .date, let format = importedDateFormat,
-           let rendered = WorksheetDates.numericCalendarDate(serial, format: format.modern) {
+           let rendered = WorksheetDates.calendarDate(serial, format: format.modern) {
             return rendered
         }
         return WorksheetDates.format(serial, as: dateDisplay ?? .dateTime) ?? cell.text
@@ -70,7 +70,7 @@ enum WorksheetDates {
     }
 
     // Minitab packs the first two calendar fields at bit 4 and 16, then continues in the next word.
-    static func numericCalendarDate(_ serial: Double, format: [UInt32]) -> String? {
+    static func calendarDate(_ serial: Double, format: [UInt32]) -> String? {
         guard contains(serial), format.count == 5, format[0] & (1 << 30) != 0 else { return nil }
         let count = Int(format[0] & 15)
         guard (1...3).contains(count) else { return nil }
@@ -79,6 +79,10 @@ enum WorksheetDates {
         var values: [String] = []
         for field in fields.prefix(count) {
             let unit = field & 255, width = Int((field >> 8) & 15)
+            if unit == 6, width == 4 {
+                values.append(monthNames[date.month - 1])
+                continue
+            }
             let value: Int
             switch (unit, width) {
             case (1, 4): value = date.year
@@ -95,6 +99,9 @@ enum WorksheetDates {
 
     static func parse(_ text: String) -> Double? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let match = value.wholeMatch(of: #/([a-zA-Z]{3,9}) +([0-9]{4})/#), let month = month(named: match.1) {
+            return make(year: match.2, month: Substring(String(month)), day: "1", time: nil)
+        }
         if let match = value.wholeMatch(of: #/([0-9]{1,2})\/([0-9]{4})/#) {
             return make(year: match.2, month: match.1, day: "1", time: nil)
         }
@@ -204,11 +211,15 @@ enum WorksheetDates {
         return (value.first == "-" ? -seconds : seconds) / 86_400
     }
 
+    private static let monthNames = ["January", "February", "March", "April", "May", "June",
+                                     "July", "August", "September", "October", "November", "December"]
+
     private static func month(named text: Substring) -> Int? {
-        let names = ["january", "february", "march", "april", "may", "june",
-                     "july", "august", "september", "october", "november", "december"]
         let name = text.lowercased()
-        return names.firstIndex { $0 == name || String($0.prefix(3)) == name }.map { $0 + 1 }
+        return monthNames.firstIndex {
+            let full = $0.lowercased()
+            return full == name || full.prefix(3) == name
+        }.map { $0 + 1 }
     }
 
     private static func ordinal(_ year: Int, _ month: Int, _ day: Int) -> Int {

@@ -333,7 +333,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 14
+    static let currentPreviewVersion = 15
     let prefix: String
     let metadata: Data
     let members: [String: Data]

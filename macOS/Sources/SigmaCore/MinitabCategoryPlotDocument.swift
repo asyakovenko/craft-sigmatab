@@ -289,10 +289,10 @@ struct MinitabCategoryPlotDocument: Decodable {
             guard case .embedded(let body) = element.WorksheetVarBody, body.name == axis, body.dateDisplay != nil else { return nil }
             return body
         }
-        guard dates.count == 1, let date = dates.first, let format = date.dateDisplay,
+        guard dates.count == 1, let date = dates.first,
               let stamps = date.VarData.VarDataBody.NumericData, stamps.count == values.count else { return nil }
         var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
-            stamps: rows.compactMap { WorksheetDates.format(stamps[$0], as: format) }, values: rows.map { values[$0] },
+            stamps: rows.compactMap { date.dateLabel(stamps[$0]) }, values: rows.map { values[$0] },
             connected: layer.shows(50), symbols: layer.shows(33))
         let frame = Figure.Panels.first?.Frame
         if let x = frame?.XScale?.CalcScale, let y = frame?.YScale?.CalcScale,
@@ -302,7 +302,7 @@ struct MinitabCategoryPlotDocument: Decodable {
            let positions = time.VarData.VarDataBody.NumericData, positions.count == values.count {
             let axes = MinitabProjectGraph.TimeSeries.Axes(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax,
                 positions: rows.map { positions[$0] }, ticks: ticks.map { positions[$0 - 1] },
-                labels: ticks.compactMap { WorksheetDates.format(stamps[$0 - 1], as: format) })
+                labels: ticks.compactMap { date.dateLabel(stamps[$0 - 1]) })
             if axes.valid(count: rows.count) { result.axes = axes }
         }
         return result.isValid ? result : nil
