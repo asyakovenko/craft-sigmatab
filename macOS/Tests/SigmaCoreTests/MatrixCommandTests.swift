@@ -2,6 +2,23 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testStackRowsCitySales() throws {
+        let names = ["Quarter", "Seattle", "Boston", "New York", "Advertising"]
+        let values: [[Double]] = [[1,2,3,4], [63,71,68,66], [36,32,35,29], [52,46,51,50], [63,75,68,79]]
+        let columns = names.indices.map { Column(id: "C\($0 + 1)", name: names[$0], kind: .numeric, values: values[$0].map(Cell.number)) }
+        let book = Workbook(name: "Sales", sheets: [Worksheet(id: 0, name: "Cities", rowCount: 4, columns: columns)])
+        let run = try SessionCommands.execute("ROWTOC C2-C4 C6;\nSUBSCRIPTS C7;\nCSUBS C8;\nEXPAND C5;\nEXSTORE C9.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let output = Array(run.worksheet.columns.suffix(4))
+        XCTAssertEqual(output[0].sampleNumbers, [63,36,52,71,32,46,68,35,51,66,29,50])
+        XCTAssertEqual(output[1].sampleNumbers, [1,1,1,2,2,2,3,3,3,4,4,4])
+        XCTAssertEqual(output[2].values, Array(repeating: ["Seattle","Boston","New York"].map(Cell.text), count: 4).flatMap { $0 })
+        XCTAssertEqual(output[3].sampleNumbers, [63,63,63,75,75,75,68,68,68,79,79,79])
+        let invalid = try SessionCommands.execute("ROWTOC C2-C4 C6;\nSUBS C6.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, book)
+    }
+
     func testSetRangeRepeatAndFixedWidthFile() throws {
         let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let script = "LET K1 = 2\nLET K2 = 4\nSET C3\n4:1 1:3/.5\nK1(1:3)2 K1-K2 *\nEND"

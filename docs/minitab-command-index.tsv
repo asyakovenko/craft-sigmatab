@@ -443,7 +443,7 @@ RNMN	command	101	23	unverified
 RNPR	command	102	23	unverified
 RNTM	command	103	23	unverified
 ROBUST	command	416	23	unverified
-ROWTOC	command	114	24	unverified
+ROWTOC	command	114	24	session_command_subset
 RRANGE	command	80	24	unverified
 RRFOREST	command	866	24	unverified
 RRPREDICT	command	870	24	unverified

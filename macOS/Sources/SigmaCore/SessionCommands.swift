@@ -388,10 +388,12 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["DSET", "MESH", "INDICATOR", "RANK"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
-                if command.main.verb == "RANK" {
+                if ["ROWTOC", "ROWT"].contains(command.main.verb) {
+                    output = try stackRows(command, sheet: &draft, cancellation: cancellation)
+                } else if command.main.verb == "RANK" {
                     guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                         throw SigmaError.invalid("Укажите исходный столбец и столбец для рангов.")
                     }
@@ -10639,6 +10641,59 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func stackRows(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {
+        let invalid = SigmaError.invalid("Проверьте исходные столбцы и назначения ROWTOC.")
+        let args = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard args.count >= 2, args.count <= 2049, let target = args.last else { throw invalid }
+        let inputs = try args.dropLast().map { try column($0, in: sheet) }
+        let first = inputs[0]
+        guard inputs.allSatisfy({ $0.kind == first.kind }) else { throw SigmaError.invalid("Для укладки выберите столбцы одного типа.") }
+        var expand: [Column] = [], extraTargets: [Token] = [], rowIndex: Token?, colIndex: Token?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let key = String(clause.verb.prefix(4))
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw invalid }
+            let tokens = try expandColumns(Array(clause.tokens.dropFirst()))
+            guard !tokens.isEmpty else { throw invalid }
+            switch clause.verb {
+            case "EXPAND", "EXPA": expand = try tokens.map { try column($0, in: sheet) }
+            case "EXSTORE", "EXST": extraTargets = tokens
+            case "SUBSCRIPTS", "SUBS": guard tokens.count == 1 else { throw invalid }; rowIndex = tokens[0]
+            case "CSUBS", "CSUB": guard tokens.count == 1 else { throw invalid }; colIndex = tokens[0]
+            default: throw invalid
+            }
+        }
+        let rows = inputs.map(\.dataRowCount).max() ?? 0
+        guard rows > 0, expand.count == extraTargets.count, expand.allSatisfy({ $0.dataRowCount <= rows }) else { throw invalid }
+        let targets = [target] + [rowIndex, colIndex].compactMap { $0 } + extraTargets
+        let ids = try targets.map { try destination($0, in: &sheet, allowBareName: true) }
+        guard Set(ids).count == ids.count, rows <= WorkbookReading.maxCells / sheet.columns.count / inputs.count else { throw invalid }
+        var output = [first]
+        if rowIndex != nil { output.append(Column(id: "", name: "", kind: .numeric, values: [])) }
+        if colIndex != nil { output.append(Column(id: "", name: "", kind: .text, values: [])) }
+        output += expand
+        let count = rows * inputs.count
+        for i in output.indices {
+            output[i].id = ids[i]
+            output[i].values = []
+            output[i].values.reserveCapacity(count)
+            output[i].storedRowCount = count
+        }
+        for row in 0..<rows {
+            if row.isMultiple(of: 256) { try cancellation() }
+            for input in inputs {
+                output[0].values.append(row < input.values.count ? input.values[row] : .missing)
+                var i = 1
+                if rowIndex != nil { output[i].values.append(.number(Double(row + 1))); i += 1 }
+                if colIndex != nil { output[i].values.append(.text(input.name)); i += 1 }
+                for (offset, col) in expand.enumerated() {
+                    output[i + offset].values.append(row < col.values.count ? col.values[row] : .missing)
+                }
+            }
+        }
+        return output
     }
 
     private static func splitWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,

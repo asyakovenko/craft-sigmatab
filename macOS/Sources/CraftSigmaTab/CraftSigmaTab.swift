@@ -54,6 +54,11 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading)
             }
             CommandMenu("Данные") {
+                Menu("Укладка") {
+                    Button("Строки…") {
+                        if workspace.commitEditing() { openWindow(id: "stack-rows") }
+                    }
+                }.disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 Button("Разделить лист…") {
                     if workspace.commitEditing() { openWindow(id: "split-data") }
                 }
@@ -126,6 +131,8 @@ struct CraftSigmaTabApp: App {
         Window("Создать сетку координат", id: "mesh-data") { MeshDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Создать индикаторные переменные", id: "indicator-variables") { IndicatorDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
+        Window("Уложить строки", id: "stack-rows") { StackRowsDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Разделить лист", id: "split-data") { SplitDialog(workspace: workspace) }
             .windowResizability(.contentSize)
