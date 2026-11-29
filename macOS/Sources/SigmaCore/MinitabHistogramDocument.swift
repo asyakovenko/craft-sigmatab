@@ -9,6 +9,7 @@ struct MinitabHistogramDocument: Decodable {
                     let VarDataBody: Values
                 }
                 let VarData: Storage
+                let name: String?
                 private let Format: DateFormat?
 
                 private struct DateFormat: Decodable {
@@ -22,11 +23,12 @@ struct MinitabHistogramDocument: Decodable {
                     return WorksheetDates.importedDisplay(Format?.Value.TimeFmt) ?? .dateTime
                 }
 
-                private enum CodingKeys: CodingKey { case VarData, Format }
+                private enum CodingKeys: CodingKey { case VarData, Format, Name }
 
                 init(from decoder: any Decoder) throws {
                     let fields = try decoder.container(keyedBy: CodingKeys.self)
                     VarData = try fields.decode(Storage.self, forKey: .VarData)
+                    name = try? fields.decode(String.self, forKey: .Name)
                     Format = try? fields.decode(DateFormat.self, forKey: .Format)
                 }
             }

@@ -49,6 +49,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let values: [Double]
             public var mean: Double? = nil
             public var confidenceInterval: ConfidenceInterval? = nil
+            public var series: String? = nil
         }
 
         public struct Panel: Codable, Equatable, Sendable {
@@ -65,10 +66,12 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public var reference: Double? = nil
         public var errorBarMultiplier: Double? = nil
         public var valueDateDisplay: Column.DateDisplay? = nil
+        public internal(set) var valueRange: ClosedRange<Double>? = nil
 
         var isValid: Bool {
             guard (1...32).contains(panels.count), reference?.isFinite != false,
-                  errorBarMultiplier.map({ $0.isFinite && $0 > 0 }) != false else { return false }
+                  errorBarMultiplier.map({ $0.isFinite && $0 > 0 }) != false,
+                  valueRange.map({ ($0.upperBound - $0.lowerBound).isFinite }) != false else { return false }
             var total = 0
             for panel in panels {
                 guard (1...2_048).contains(panel.groups.count) else { return false }

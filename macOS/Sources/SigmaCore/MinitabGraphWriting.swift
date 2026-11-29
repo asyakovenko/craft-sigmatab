@@ -23,7 +23,8 @@ struct MinitabGraphWriting {
 
     func documents(figure: [String: Any], title: String, worksheetID: String, worksheetName: String,
                    kind: Kind, statement: String, variables: [[String: Any]],
-                   annotations: [[String: Any]] = []) -> Documents {
+                   annotations: [[String: Any]] = [], sourceSheet: String? = nil) -> Documents {
+        let attachedSheet = sourceSheet ?? graphsheetLink
         let figureList = Self.element(77, type: 3).merging([
             "AutoSpace": true, "AutoPosition": true, "NumFigRows": 1, "NumFigCols": 1, "FigureNextID": 1,
             "Figures": [figureLink], "XMin": 0, "XMax": 1, "YMin": 0, "YMax": 1, "Class_Version": [1, 6, 1]
@@ -31,7 +32,7 @@ struct MinitabGraphWriting {
         let attached = !variables.isEmpty
         let body = Self.element(131).merging([
             "Title": title, "Type_DEP": 1213223495, "FitWindow": true, "FigureListNextID": 1,
-            "Graphsheets": attached ? [graphsheetLink] : [], "WorksheetDependencies": worksheetID.isEmpty ? [] : [worksheetID],
+            "Graphsheets": attached ? [attachedSheet] : [], "WorksheetDependencies": worksheetID.isEmpty ? [] : [worksheetID],
             "FigureList": [figureList], "GraphicsLinkID": index, "GraphMagPercent": 100, "UseOpenGLDriver": true,
             "AnnotationSet": ["ClassId": 0, "UseDataCoordinates": true,
                               "ElementCt": annotations.count, "GraphElements": annotations], "Class_Version": [1, 7, 1]
@@ -65,8 +66,8 @@ struct MinitabGraphWriting {
             "Class_Version": histogram ? [1, 2, 1, 4] : [1, 1, 1, 2, 1, 4]
         ]
         let links: [[String: Any]] = attached ? [
-            ["KeyType_DEP": 0, "Key": 0, "Value": graphsheetLink],
-            ["KeyType_DEP": keyType, "Key": commandKey, "Value": graphsheetLink]
+            ["KeyType_DEP": 0, "Key": 0, "Value": attachedSheet],
+            ["KeyType_DEP": keyType, "Key": commandKey, "Value": attachedSheet]
         ] : []
         let commandLinks = attached ? [graphPath + "/CmndsToGraphsheets/1/Key"] : []
         let graph: [String: Any] = [

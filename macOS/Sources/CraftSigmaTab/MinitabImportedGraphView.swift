@@ -50,6 +50,7 @@ struct MinitabImportedGraphView: View {
 
     private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot) -> some View {
         let showsObservations = plot.showsIndividualSymbols != false
+        let seriesNames = Set(plot.panels.flatMap(\.groups).compactMap(\.series)).sorted()
         return ForEach(plot.panels.indices, id: \.self) { index in
             let panel = plot.panels[index]
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
@@ -61,8 +62,8 @@ struct MinitabImportedGraphView: View {
             }
             let bounds = panel.groups.flatMap { [$0.confidenceInterval?.lower, $0.confidenceInterval?.upper].compactMap { $0 } }
                 + [plot.reference].compactMap { $0 }
-            let minimum = (panel.groups.compactMap { $0.values.min() } + bounds).min() ?? 0
-            let maximum = (panel.groups.compactMap { $0.values.max() } + bounds).max() ?? 1
+            let minimum = plot.valueRange?.lowerBound ?? (panel.groups.compactMap { $0.values.min() } + bounds).min() ?? 0
+            let maximum = plot.valueRange?.upperBound ?? (panel.groups.compactMap { $0.values.max() } + bounds).max() ?? 1
             let padding = max((maximum - minimum) * 0.04, max(minimum.ulp, maximum.ulp) * 4)
             let low = minimum - padding
             let high = maximum + padding
@@ -85,20 +86,22 @@ struct MinitabImportedGraphView: View {
                         groupMean(group.mean, previous: index > 0 ? panel.groups[index - 1].mean : nil,
                                   index: index, showsSymbol: plot.showsMeanSymbols == true, connects: plot.connectsMeans == true)
                     } else if let estimate = group.mean {
-                        PointMark(x: .value("Выборка", Double(index)), y: .value("Оценка", estimate))
-                            .foregroundStyle(Color.accentColor)
+                        let point = PointMark(x: .value("Выборка", Double(index)), y: .value("Оценка", estimate))
                             .accessibilityLabel(group.label)
                             .accessibilityValue(dateColumn?.displayText(for: .number(estimate)) ?? estimate.formatted())
+                        if let series = group.series { point.foregroundStyle(by: .value("Ряд", series)) }
+                        else { point.foregroundStyle(Color.accentColor) }
                     }
                     if let interval = group.confidenceInterval {
                         confidenceInterval(interval, label: group.label, at: index, in: scale,
                                            description: showsObservations ? "доверительный интервал" : "интервал",
-                                           errorBarMultiplier: plot.errorBarMultiplier)
+                                           errorBarMultiplier: plot.errorBarMultiplier, series: group.series)
                     }
                 }
             }
             .chartXScale(domain: -0.5...(Double(panel.groups.count) - 0.5))
             .chartYScale(domain: scale)
+            .chartForegroundStyleScale(domain: seriesNames)
             .chartXAxis {
                 AxisMarks(values: panel.groups.indices.map(Double.init)) { value in
                     if let position = value.as(Double.self), let index = Int(exactly: position), panel.groups.indices.contains(index) {
@@ -176,18 +179,20 @@ struct MinitabImportedGraphView: View {
         }
     }
 
+    @ChartContentBuilder
     private func confidenceInterval(_ interval: MinitabProjectGraph.ConfidenceInterval, label: String,
                                     at index: Int, in range: ClosedRange<Double>,
                                     description: String = "доверительный интервал",
-                                    errorBarMultiplier: Double? = nil) -> some ChartContent {
+                                    errorBarMultiplier: Double? = nil, series: String? = nil) -> some ChartContent {
         let kind = errorBarMultiplier.map { "стандартная ошибка × \($0.formatted())" }
             ?? "\(description) \(interval.level.formatted(.percent))"
-        return RuleMark(x: .value("Выборка", Double(index)),
+        let mark = RuleMark(x: .value("Выборка", Double(index)),
                         yStart: .value("Граница ДИ", interval.lower ?? range.lowerBound),
                         yEnd: .value("Граница ДИ", interval.upper ?? range.upperBound))
-            .foregroundStyle(Color.orange)
             .lineStyle(StrokeStyle(lineWidth: 2))
             .accessibilityLabel("\(label), \(kind)")
+        if let series { mark.foregroundStyle(by: .value("Ряд", series)) }
+        else { mark.foregroundStyle(Color.orange) }
     }
 
     @ChartContentBuilder

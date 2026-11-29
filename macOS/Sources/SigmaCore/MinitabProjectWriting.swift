@@ -183,18 +183,10 @@ public enum MinitabProjectWriting {
                     }
                 }
                 for plot in graph.individualValuePlots ?? [] {
-                    if plot.showsIndividualSymbols == false, plot.panels.count == 1 {
-                        let groups = plot.panels[0].groups
-                        let rows = try groups.map { group -> TwoVarianceSummary.Interval in
-                            guard let estimate = group.mean else { throw WorkbookReading.archiveError }
-                            return .init(label: group.label, estimate: estimate, lower: group.confidenceInterval?.lower,
-                                         upper: group.confidenceInterval?.upper, p: nil)
-                        }
+                    if plot.showsIndividualSymbols == false {
                         graphDocuments.append(try MinitabCategoryPlotWriting.intervalDocument(
-                            rows, confidence: groups.compactMap(\.confidenceInterval).first?.level ?? 0.95,
-                            reference: plot.reference, title: graph.title, categoryAxis: plot.categoryAxis, valueAxis: plot.valueAxis,
-                            base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet,
-                            errorBarMultiplier: plot.errorBarMultiplier, dateDisplay: plot.valueDateDisplay
+                            plot, title: graph.title,
+                            base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
                         ))
                     } else {
                         graphDocuments.append(try MinitabCategoryPlotWriting.document(

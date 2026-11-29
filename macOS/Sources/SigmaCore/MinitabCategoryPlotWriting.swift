@@ -1,6 +1,7 @@
 import Foundation
 
 enum MinitabCategoryPlotWriting {
+    static let seriesColumn = "Craft SigmaTab · Ряд"
     private typealias Sample = (label: String, values: [Double], mean: Double, lower: Double?, upper: Double?, box: BoxPlotSummary?)
 
     static func document(kind: MinitabGraphWriting.Kind, plots: TTestPlots, base: String, index: Int, worksheetID: String,
@@ -53,16 +54,75 @@ enum MinitabCategoryPlotWriting {
                             index: index, worksheetID: worksheetID, worksheetName: worksheetName)
     }
 
+    static func intervalDocument(_ plot: MinitabProjectGraph.IndividualValuePlot, title: String, base: String, index: Int,
+                                 worksheetID: String, worksheetName: String) throws -> MinitabGraphWriting.Documents {
+        guard plot.isValid else { throw WorkbookReading.archiveError }
+        let missing = WorkbookReading.minitabMissingNumber
+        let confidence = plot.panels.flatMap(\.groups).compactMap(\.confidenceInterval).first?.level ?? 0.95
+        var nodeOffset = 0
+        let pieces = try plot.panels.enumerated().map { i, panel in
+            let samples: [Sample] = try panel.groups.map { group in
+                guard let estimate = group.mean, abs(estimate) != missing else { throw WorkbookReading.archiveError }
+                let lower = group.confidenceInterval?.lower, upper = group.confidenceInterval?.upper
+                guard lower != missing, upper != missing else { throw WorkbookReading.archiveError }
+                return (group.label, [lower ?? missing, estimate, upper ?? missing], estimate, lower, upper, nil)
+            }
+            let series = panel.groups.map { $0.series ?? "" }
+            let output = try document(kind: .interval, samples: samples, title: title, categoryAxis: plot.categoryAxis,
+                valueAxis: plot.valueAxis, tTest: nil, confidence: confidence, reference: plot.reference,
+                errorBarMultiplier: plot.errorBarMultiplier, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
+                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset, series: series,
+                base: base, index: index, worksheetID: worksheetID, worksheetName: worksheetName)
+            nodeOffset += samples.count + 1
+            return output
+        }
+        guard let first = pieces.first else { throw WorkbookReading.archiveError }
+        if pieces.count == 1 { return first }
+        let figures = pieces.compactMap { $0.figure["Figure"] as? [String: Any] }
+        let graphs = pieces.compactMap { $0.graph["Graph"] as? [String: Any] }
+        guard figures.count == pieces.count, graphs.count == pieces.count, var figure = figures.first,
+              var body = graphs.first, var representation = (figure["DataRepList"] as? [[String: Any]])?.first else {
+            throw WorkbookReading.archiveError
+        }
+        for key in ["Panels", "GraphModels", "PanelCategoryTrees", "GraphicsGroups"] {
+            figure[key] = figures.flatMap { $0[key] as? [[String: Any]] ?? [] }
+        }
+        representation["PanelIndices"] = Array(pieces.indices)
+        figure["DataRepList"] = [representation]
+        figure["PanelNextID"] = pieces.count
+        figure["PanelAutoPosition"] = true
+        figure["PanelResetRequired"] = true
+        figure["ShowPanelLabels"] = true
+        body["Graphsheets"] = graphs.flatMap { $0["Graphsheets"] as? [String] ?? [] }
+        let annotations = graphs.compactMap { $0["AnnotationSet"] as? [String: Any] }
+            .flatMap { $0["GraphElements"] as? [[String: Any]] ?? [] }
+        body["AnnotationSet"] = ["ClassId": 0, "UseDataCoordinates": true,
+                                 "ElementCt": annotations.count, "GraphElements": annotations]
+        var graph = first.graph
+        let links = pieces.flatMap { $0.graph["CmndsToGraphsheets"] as? [[String: Any]] ?? [] }
+        let commandLinks = links.indices.filter { links[$0]["KeyType_DEP"] as? Int != 0 }
+            .map { first.graphPath + "/CmndsToGraphsheets/\($0)/Key" }
+        graph["Graph"] = body
+        graph["CmndsToGraphsheets"] = links
+        graph["FigureCmnds"] = commandLinks
+        return .init(kind: .interval, graphPath: first.graphPath, graph: graph, figurePath: first.figurePath,
+                     figure: ["Figure": figure], commandLinks: commandLinks)
+    }
+
     private static func document(kind: MinitabGraphWriting.Kind, samples: [Sample], title: String,
                                  categoryAxis: String, valueAxis: String, tTest: TTestPlots?,
                                  confidence: Double? = nil, reference: Double? = nil,
                                  errorBarMultiplier: Double? = nil, dateDisplay: Column.DateDisplay? = nil,
+                                 valueRange: ClosedRange<Double>? = nil, panelIndex: Int = 0, panelLabel: String = "",
+                                 nodeOffset: Int = 0, series: [String] = [],
                                  base: String, index: Int, worksheetID: String,
                                  worksheetName: String) throws -> MinitabGraphWriting.Documents {
         let boxplot = kind == .boxplot
         let external = kind == .interval
         let nodeClass = boxplot ? 201 : 246
         let export = MinitabGraphWriting(base: base, index: index)
+        let modelPath = export.figureLink + "/GraphModels/\(panelIndex)"
+        let graphsheet = modelPath + "/XCol/Graphsheet"
         let values = samples.flatMap(\.values)
         let missing = WorkbookReading.minitabMissingNumber
         let finiteValues = external ? values.filter { $0 != missing } : values
@@ -77,26 +137,30 @@ enum MinitabCategoryPlotWriting {
                   count: samples[index].values.count)
         }
         let cells = values.map { external && $0 == missing ? Cell.missing : .number($0) }
-        let columns = [Column(id: "C1", name: external ? valueAxis : "Значение", kind: dateDisplay == nil ? .numeric : .dateSerial,
+        var columns = [Column(id: "C1", name: external ? valueAxis : "Значение", kind: dateDisplay == nil ? .numeric : .dateSerial,
                               values: cells, dateDisplay: dateDisplay),
                        Column(id: "C2", name: categoryAxis, kind: .text, values: keys)]
-        let response = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/0", index: 1)
-        let grouping = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/1", index: 2)
+        if series.contains(where: { !$0.isEmpty }) {
+            let values = zip(samples, series).flatMap { Array(repeating: Cell.text($1), count: $0.values.count) }
+            columns.append(Column(id: "C3", name: seriesColumn, kind: .text, values: values))
+        }
+        let response = MinitabGraphWriting.reference(to: graphsheet + "/Columns/0", index: 1)
+        let grouping = MinitabGraphWriting.reference(to: graphsheet + "/Columns/1", index: 2)
         let xAxis = MinitabGraphWriting.emptyAxis.merging([
             "Graphsheet": try MinitabGraphWriting.graphsheet(columns, rows: values.count), "WorksheetVar": grouping
         ]) { _, value in value }
         let yAxis = MinitabGraphWriting.emptyAxis.merging([
-            "Graphsheet": export.graphsheetLink, "WorksheetVar": response
+            "Graphsheet": graphsheet, "WorksheetVar": response
         ]) { _, value in value }
         let model = MinitabGraphWriting.element(boxplot ? 204 : 249).merging([
-            "ShowData": true, "GroupIndex": -1, "PanelColGroupNumber": -1, "XDataMin": 0, "XDataMax": 10,
+            "ShowData": true, "GroupIndex": -1, "PanelColGroupNumber": panelLabel.isEmpty ? -1 : panelIndex, "XDataMin": 0, "XDataMax": 10,
             "YDataMin": minimum, "YDataMax": maximum, "XCol": xAxis, "YCol": yAxis,
             "ZCol": MinitabGraphWriting.emptyAxis, "NewModifiedYColExists": true, "NewModifiedYCol": response,
             "Rows": rowSelection(0..<values.count, all: true),
             "Class_Version": boxplot ? [1, 1, 4, 3, 1] : [1, 4, 3, 1]
         ]) { _, value in value }
 
-        let panelModel = ["ClassId": 0, "PanelIndex": 0, "ModelIndex": 0]
+        let panelModel = ["ClassId": 0, "PanelIndex": panelIndex, "ModelIndex": 0]
         let leafWidth = 10.0 / Double(samples.count)
         var rowStart = 0
         var leaves: [[String: Any]] = []
@@ -108,7 +172,7 @@ enum MinitabCategoryPlotWriting {
                 throw WorkbookReading.archiveError
             }
             rowStart = rowEnd
-            let leaf = node(classID: nodeClass, id: sampleIndex + 1, path: export.figureLink, label: sample.label,
+            let leaf = node(classID: nodeClass, id: nodeOffset + sampleIndex + 1, path: export.figureLink, label: sample.label,
                             leaf: true, panelModel: panelModel)
             let selection = rowSelection(rows)
             var state: [String: Any] = [
@@ -146,14 +210,14 @@ enum MinitabCategoryPlotWriting {
             }
             leaves.append(["Key": 2, "Value": leaf.merging(state) { _, value in value }])
         }
-        let tree = node(classID: nodeClass, id: samples.count + 1, path: export.figureLink, label: valueAxis,
+        let tree = node(classID: nodeClass, id: nodeOffset + samples.count + 1, path: export.figureLink, label: valueAxis,
                         leaf: false, panelModel: panelModel).merging([
             "SubCategories": leaves, "NumNonEmptySubCat": samples.count, "NumLeafNodesAtAndBelow": samples.count,
             "XValueMin": 0.25 * leafWidth, "XValueMax": (Double(samples.count) - 0.25) * leafWidth
         ]) { _, value in value }
         let annotations = tTest.flatMap(MinitabTTestGraphAnnotations.init)
         let xRange = 0.5...(Double(samples.count) + 0.5)
-        let yRange = reference.map { min($0, extent.lowerBound)...max($0, extent.upperBound) }
+        let yRange = valueRange ?? reference.map { min($0, extent.lowerBound)...max($0, extent.upperBound) }
             ?? annotations?.extent(in: extent) ?? extent
         let frame = MinitabGraphWriting.element(0).merging([
             "XScale": MinitabGraphWriting.scale(axis: 1, minimum: xRange.lowerBound, maximum: xRange.upperBound),
@@ -161,7 +225,8 @@ enum MinitabCategoryPlotWriting {
             "XReference": [], "YReference": [], "XPtile": [], "YPtile": [], "Class_Version": [1, 2, 1, 1]
         ]) { _, value in value }
         let panel = MinitabGraphWriting.element(160).merging([
-            "PanelLabel": ["PanelLabel": "", "Show": false], "GraphModels": [0], "Frame": frame,
+            "Index": panelIndex, "PanelLabel": ["PanelLabel": panelLabel, "Show": !panelLabel.isEmpty],
+            "GraphModels": [panelIndex], "Frame": frame,
             "FrameType": 1, "ShowDataRegion": true, "Class_Version": [1, 1]
         ]) { _, value in value }
         let boxState: [String: Any] = ["ClassId": 146, "Hinge": MinitabGraphWriting.setting(0),
@@ -203,7 +268,7 @@ enum MinitabCategoryPlotWriting {
                 settings: ["NumXValuesPerMarker": 1, "NumYValuesPerMarker": 2, "NodeIDsBeingRendered": [Int]()]))
         }
         let dataRepList = MinitabGraphWriting.element(boxplot ? 105 : 128).merging([
-            "GraphType": boxplot ? 17 : 18, "PanelIndices": [0],
+            "GraphType": boxplot ? 17 : 18, "PanelIndices": [panelIndex],
             "DataReps": representations, "Class_Version": [1, 1, 1]
         ]) { _, value in value }
         let categoryScale = MinitabGraphWriting.scaleState(axis: 1, type: 7).merging([
@@ -224,13 +289,13 @@ enum MinitabCategoryPlotWriting {
             "OverallTreeType": 2, "OverallCategoryTree": tree, "PanelCategoryTrees": [["Key": 2, "Value": tree]],
             "Legends": [], "OutputElements": [], "GraphicsGroups": [MinitabGraphWriting.graphicsGroup([response, grouping])],
             "FigMaxSampleSize": samples.map { $0.values.count }.max() ?? 0,
-            "ScalesShared": true, "ShowPanelLabels": false, "FigureStateType": boxplot ? 36 : 37,
+            "ScalesShared": !external || valueRange != nil, "YScaleShared": valueRange != nil,
+            "ShowPanelLabels": !panelLabel.isEmpty, "FigureStateType": boxplot ? 36 : 37,
             "FigureState": figureState, "Class_Version": [1, 2, 3, 8, 1]
         ]) { _, value in value }
         let lines: [[String: Any]]
         if let reference {
-            lines = [try MinitabBoxplotIntervalAnnotations.horizontalReference(reference, range: xRange,
-                                                                               parent: export.figureLink + "/GraphModels/0")]
+            lines = [try MinitabBoxplotIntervalAnnotations.horizontalReference(reference, range: xRange, parent: modelPath)]
         } else if boxplot, samples.count == 2, let tTest {
             lines = try MinitabBoxplotIntervalAnnotations.lines(for: tTest, range: yRange,
                                                                  parent: export.figureLink + "/GraphModels/0")
@@ -247,7 +312,7 @@ enum MinitabCategoryPlotWriting {
         return export.documents(figure: figure, title: title, worksheetID: worksheetID,
                                 worksheetName: worksheetName, kind: kind,
                                 statement: "\(verb) C1 * C2;",
-                                variables: [response, grouping], annotations: lines)
+                                variables: [response, grouping], annotations: lines, sourceSheet: graphsheet)
     }
 
     private static func node(classID: Int, id: Int, path: String, label: String, leaf: Bool,

@@ -8321,17 +8321,18 @@ public enum SessionCommands {
             throw SigmaError.invalid("Для INTPLOT укажите числовые столбцы или даты и при необходимости столбцы групп после *.")
         }
         var factors = try expandColumns(groupTokens).map { try column($0, in: sheet) }
+        var by: [Column] = []
         var frequencies: [Column] = []
         var options = IntervalPlot.Options()
         var seen = Set<String>()
-        let flags = ["INTBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "NOMISS", "NOEMPTY", "NODTITLE"]
-        let supported = flags + ["CIBAR", "ERRBAR", "SIDE", "GROUP", "FREQUENCY", "TITLE", "AXLABEL", "REFERENCE"]
+        let flags = ["INTBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "NOMISS", "NOEMPTY", "NODTITLE", "OVERLAY"]
+        let supported = flags + ["CIBAR", "ERRBAR", "SIDE", "GROUP", "FREQUENCY", "TITLE", "AXLABEL", "REFERENCE", "PANEL", "SEPARATE", "SAME"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для INTPLOT.")
             guard !clause.tokens[0].quoted,
                   let key = supported.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw error }
-            if !["CIBAR", "ERRBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "AXLABEL"].contains(key),
+            if !["CIBAR", "ERRBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "AXLABEL", "PANEL"].contains(key),
                !seen.insert(key).inserted { throw error }
             if flags.contains(key) { guard args.isEmpty else { throw error } }
             switch key {
@@ -8351,6 +8352,21 @@ public enum SessionCommands {
             case "GROUP":
                 guard factors.isEmpty, !args.isEmpty else { throw error }
                 factors = try expandColumns(args).map { try column($0, in: sheet) }
+            case "OVERLAY":
+                options.layout = .overlay
+            case "PANEL", "SEPARATE":
+                if !args.isEmpty {
+                    guard by.isEmpty else { throw error }
+                    by = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard !by.isEmpty else { throw error }
+                } else if key == "PANEL" {
+                    options.layout = .panels
+                }
+                if key == "SEPARATE" { options.splitBy = true }
+            case "SAME":
+                guard args.count == 1, try scalarArgument(args[0], sheet: sheet) == 2,
+                      responses.allSatisfy({ $0.kind == .numeric }) else { throw error }
+                options.sameY = true
             case "FREQUENCY":
                 frequencies = try expandColumns(args).map { try column($0, in: sheet) }
                 guard (frequencies.count == 1 || frequencies.count == responses.count),
@@ -8379,10 +8395,11 @@ public enum SessionCommands {
             default: break
             }
         }
-        guard factors.count <= 4, Set(factors.map(\.id)).count == factors.count else {
-            throw SigmaError.invalid("Для INTPLOT укажите до четырёх разных столбцов группировки.")
+        let grouping = factors + by
+        guard factors.count <= 4, Set(grouping.map(\.id)).count == grouping.count, !options.splitBy || !by.isEmpty else {
+            throw SigmaError.invalid("Укажите до четырёх факторов, отдельные столбцы панелей и столбцы для SEPARATE.")
         }
-        return try IntervalPlot.report(responses, factors: factors, frequencies: frequencies, sheet: sheet,
+        return try IntervalPlot.report(responses, factors: factors, by: by, frequencies: frequencies, sheet: sheet,
                                        command: command.text.components(separatedBy: .newlines),
                                        options: options, cancellation: cancellation)
     }

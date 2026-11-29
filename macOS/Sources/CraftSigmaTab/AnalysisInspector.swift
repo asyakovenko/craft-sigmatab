@@ -383,8 +383,17 @@ struct AnalysisInspector: View {
     }
 
     private struct IntervalPlotInputs {
+        enum Layout: String, CaseIterable {
+            case separate = "Отдельные графики"
+            case panels = "Панели по переменным"
+            case overlay = "Наложение"
+        }
         var responses = Set<String>()
         var groups = Set<String>()
+        var by = Set<String>()
+        var layout = Layout.separate
+        var splitBy = false
+        var sameY = false
         var frequency: String?
         var standardError = false
         var confidence = "95"
@@ -3285,6 +3294,21 @@ struct AnalysisInspector: View {
             selectVariables("Измерения", in: $intervalPlot.responses, candidates: sheet.columns.filter { $0.kind != .text })
             selectVariables("Группировка", in: $intervalPlot.groups,
                             candidates: sheet.columns.filter { !intervalPlot.responses.contains($0.id) })
+            if intervalPlot.responses.count > 1 {
+                Picker("Переменные", selection: $intervalPlot.layout) {
+                    ForEach(IntervalPlotInputs.Layout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            }
+            selectVariables("Панели по категориям", in: $intervalPlot.by, candidates: sheet.columns.filter {
+                !intervalPlot.responses.contains($0.id) && !intervalPlot.groups.contains($0.id)
+            })
+            if !intervalPlot.by.isEmpty {
+                Toggle("Отдельный график на категорию", isOn: $intervalPlot.splitBy)
+            }
+            if sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
+               intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
+                Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
+            }
             columnPicker("Частоты", selection: $intervalPlot.frequency, columns: numeric, emptyLabel: "Без частот")
             Picker("Вид интервала", selection: $intervalPlot.standardError) {
                 Text("Доверительный интервал").tag(false)
@@ -4048,6 +4072,9 @@ struct AnalysisInspector: View {
             let input = intervalPlot
             let responses = sheet.columns.filter { input.responses.contains($0.id) && $0.kind != .text }.map(\.id)
             let groups = sheet.columns.filter { input.groups.contains($0.id) && !input.responses.contains($0.id) }.map(\.id)
+            let by = sheet.columns.filter {
+                input.by.contains($0.id) && !input.responses.contains($0.id) && !groups.contains($0.id)
+            }.map(\.id)
             guard !responses.isEmpty, groups.count <= 4 else {
                 throw SigmaError.invalid("Выберите столбцы измерений и до четырёх группирующих столбцов.")
             }
@@ -4067,6 +4094,20 @@ struct AnalysisInspector: View {
             if input.pooled { lines.append("POOL") }
             if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
             if let frequency = input.frequency { lines.append("FREQUENCY \(frequency)") }
+            if responses.count > 1 {
+                switch input.layout {
+                case .separate: break
+                case .panels: lines.append("PANEL")
+                case .overlay: lines.append("OVERLAY")
+                }
+            }
+            if !by.isEmpty {
+                let mode = input.splitBy ? "SEPARATE" : "PANEL"
+                lines.append("\(mode) " + by.joined(separator: " "))
+            }
+            if input.sameY, sheet.columns.filter({ input.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }) {
+                lines.append("SAME 2")
+            }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }

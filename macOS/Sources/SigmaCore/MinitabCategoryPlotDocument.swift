@@ -173,8 +173,13 @@ struct MinitabCategoryPlotDocument: Decodable {
         }
         struct PanelTree: Decodable { let Value: Node }
         struct Panel: Decodable {
+            struct Frame: Decodable {
+                struct Scale: Decodable { let DataMin: Double?; let DataMax: Double? }
+                let YScale: Scale?
+            }
             let PanelLabel: FigureStorage.Panel.Label?
             let GraphModels: [Int]?
+            let Frame: Frame?
         }
         struct AxisLabels: Decodable {
             let AxisLabel: FigureStorage.AxisLabelState.Label?
@@ -196,6 +201,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         let AxisLabelStates: [AxisLabels]?
         let OverallCategoryTree: Node?
         let PanelCategoryTrees: [PanelTree]?
+        let YScaleShared: Bool?
     }
 
     private let Figure: FigureData
@@ -255,7 +261,8 @@ struct MinitabCategoryPlotDocument: Decodable {
                 let interval = level.flatMap { node.confidenceInterval(level: $0, side: intervalState?.Side?.Value ?? 0) }
                 if !individuals {
                     guard let estimate = node.mean else { continue }
-                    groups.append(.init(label: label, values: [estimate], mean: estimate, confidenceInterval: interval))
+                    let series = intervalSeries(panel: panel.index, node: node)
+                    groups.append(.init(label: label, values: [estimate], mean: estimate, confidenceInterval: interval, series: series))
                     continue
                 }
                 guard let selection = node.IndividualRows, (0...remaining).contains(selection.RowCt),
@@ -277,14 +284,30 @@ struct MinitabCategoryPlotDocument: Decodable {
             if !groups.isEmpty { panels.append(.init(label: panel.label, groups: groups)) }
         }
         let date = categories.first.flatMap { columnBody(panel: $0.index, model: 0, path: path, allowingUnmodified: true)?.dateDisplay }
+        var valueRange: ClosedRange<Double>?
+        if !individuals, figure.YScaleShared == true, let scale = figure.Panels.first?.Frame?.YScale,
+           let minimum = scale.DataMin, let maximum = scale.DataMax, minimum <= maximum, (maximum - minimum).isFinite {
+            valueRange = minimum...maximum
+        }
         let plot = MinitabProjectGraph.IndividualValuePlot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
             showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
             showsIndividualSymbols: individuals ? nil : false, reference: reference,
-            errorBarMultiplier: multiplier, valueDateDisplay: date
+            errorBarMultiplier: multiplier, valueDateDisplay: date, valueRange: valueRange
         )
         return plot.isValid ? plot : nil
+    }
+
+    private func intervalSeries(panel: Int, node: Node) -> String? {
+        guard let index = Figure.Panels[panel].GraphModels?.first, Figure.GraphModels.indices.contains(index),
+              let columns = Figure.GraphModels[index].XCol?.sheet?.Columns, columns.indices.contains(2),
+              case .embedded(let body) = columns[2].WorksheetVarBody,
+              body.name == MinitabCategoryPlotWriting.seriesColumn,
+              let labels = body.VarData.VarDataBody.TextData,
+              let row = node.IndividualRows?.indices(in: labels.count, allowingAllRows: true)?.first,
+              !labels[row].isEmpty else { return nil }
+        return labels[row]
     }
 
     private func categoryPanels(classID: Int) -> [(index: Int, label: String, leaves: [(label: String, node: Node)])]? {
