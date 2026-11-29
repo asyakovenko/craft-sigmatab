@@ -2,6 +2,29 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testEigenCommandStoresPublishedSpectrumAndRejectsAsymmetry() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n11\n22\n33\n44\n".utf8), name: "Eigen")
+        let id = book.sheets[0].id
+        let run = try SessionCommands.execute("DIAG C1 M1.\nEIGEN M1 C1 M1.", workbook: book, sheetID: id)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns[0].values, [44, 33, 22, 11].map(Cell.number))
+        XCTAssertEqual(run.worksheet.matrices?[1], [[0, 0, 0, 1], [0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0]])
+        let mixed = try DelimitedWorkbook.read(Data("X,Y\n-3,1\n1,-3\n".utf8), name: "Mixed")
+        let values = try SessionCommands.execute("COPY C1-C2 M1.\nEIGEN M1 C3.", workbook: mixed, sheetID: mixed.sheets[0].id)
+        XCTAssertNil(values.issue)
+        let numbers = values.worksheet.columns.last?.values.compactMap { cell -> Double? in
+            if case let .number(value) = cell { return value }
+            return nil
+        }
+        XCTAssertEqual(try XCTUnwrap(numbers?.first), -4, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(numbers?.last), -2, accuracy: 1e-12)
+        let asymmetric = try SessionCommands.execute("COPY C1 C1 M2.", workbook: values.workbook, sheetID: mixed.sheets[0].id)
+        XCTAssertNil(asymmetric.issue)
+        let invalid = try SessionCommands.execute("EIGEN M2 C3 M1.", workbook: asymmetric.workbook, sheetID: mixed.sheets[0].id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, asymmetric.workbook)
+    }
+
     func testPublishedInverseAndAtomicFailure() throws {
         let book = try DelimitedWorkbook.read(Data("A,B,C\n1,3,3\n1,4,3\n1,3,4\n".utf8), name: "Inverse")
         let sheetID = book.sheets[0].id

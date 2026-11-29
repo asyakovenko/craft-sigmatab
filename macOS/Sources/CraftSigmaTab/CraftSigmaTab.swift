@@ -63,6 +63,10 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "invert-matrix") }
                     }
                     .disabled(workspace.activeSheet?.storedMatrixIDs.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
+                    Button("Собственные значения и векторы…") {
+                        if workspace.commitEditing() { openWindow(id: "eigen-matrix") }
+                    }
+                    .disabled(workspace.activeSheet?.storedMatrixIDs.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 }
                 Divider()
                 Toggle("Пересчитывать формулы автоматически", isOn: Binding(
@@ -77,7 +81,11 @@ struct CraftSigmaTabApp: App {
             }
         }
         Window("Обратить матрицу", id: "invert-matrix") {
-            InvertMatrixDialog(workspace: workspace)
+            MatrixAnalysisDialog(workspace: workspace, eigen: false)
+        }
+        .windowResizability(.contentSize)
+        Window("Собственные значения и векторы", id: "eigen-matrix") {
+            MatrixAnalysisDialog(workspace: workspace, eigen: true)
         }
         .windowResizability(.contentSize)
         Window("Калькулятор", id: "calculator") {

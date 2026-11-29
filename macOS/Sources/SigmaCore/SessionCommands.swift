@@ -168,7 +168,7 @@ public enum SessionCommands {
             default: nil
             }
         }
-        case invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
+        case eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
         case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
         case formula = "FORMULA", removeFormula = "RFORMULA"
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
@@ -890,7 +890,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1036,7 +1036,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -1115,22 +1115,42 @@ public enum SessionCommands {
             }
             sheet.removeFormulas(for: ids)
             return ([], nil)
-        case .invert:
-            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }), tokens.count == 2,
-                  let source = matrixNumber(tokens[0]), let target = matrixNumber(tokens[1]) else {
-                throw SigmaError.invalid("Для INVERT укажите исходную матрицу и матрицу назначения.")
+        case .invert, .eigen:
+            let isEigen = verb == .eigen
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }),
+                  (isEigen ? (2...3) : (2...2)).contains(tokens.count),
+                  let source = matrixNumber(tokens[0]) else {
+                throw SigmaError.invalid("Формат команды: " + (isEigen ? "EIGEN M1 C1 [M2]." : "INVERT M1 M2."))
             }
             guard let stored = sheet.matrices?[source] else { throw SigmaError.invalid("На листе нет матрицы M\(source).") }
             let n = stored.count
-            guard n > 0, stored.allSatisfy({ $0.count == n }) else { throw SigmaError.invalid("Для обращения нужна квадратная матрица.") }
+            guard n > 0, stored.allSatisfy({ $0.count == n }) else { throw SigmaError.invalid("Нужна квадратная матрица.") }
             var matrix = MixedMatrix(rows: n, columns: n)
             for (j, column) in stored.enumerated() {
                 try cancellation()
                 for (i, cell) in column.enumerated() {
-                    guard let value = cell else { throw SigmaError.invalid("В исходной матрице есть пропуски.") }
+                    guard let value = cell, value.isFinite else { throw SigmaError.invalid("В исходной матрице есть пропуски или бесконечные значения.") }
+                    if isEigen && i > j && stored[i][j] != value { throw SigmaError.invalid("Для EIGEN нужна симметричная матрица.") }
                     matrix[i, j] = value
                 }
             }
+            if isEigen {
+                let target = tokens.count == 3 ? matrixNumber(tokens[2]) : nil
+                guard tokens.count == 2 || target != nil else { throw SigmaError.invalid("Укажите матрицу для собственных векторов.") }
+                guard let spectrum = matrix.spectralDecomposition(), spectrum.values.allSatisfy(\.isFinite) else {
+                    throw SigmaError.invalid("Не удалось вычислить собственные значения.")
+                }
+                try cancellation()
+                let order = spectrum.values.indices.sorted { abs(spectrum.values[$0]) > abs(spectrum.values[$1]) }
+                let output = Column(id: "", name: "Собственные значения", kind: .numeric,
+                                    values: order.map { .number(spectrum.values[$0]) }, storedRowCount: n)
+                let id = try store([output], in: &sheet, at: tokens[1...1]).last
+                if let target {
+                    sheet.setMatrix(order.map { j in (0..<n).map { i in spectrum.vectors[i, j] } }, id: target)
+                }
+                return ([], id)
+            }
+            guard let target = matrixNumber(tokens[1]) else { throw SigmaError.invalid("Укажите матрицу назначения.") }
             guard let inverse = matrix.solve(MixedMatrix.identity(n).values, rightHandSides: n) else {
                 throw SigmaError.invalid("Не удалось обратить матрицу. Она вырождена или результат вне числового диапазона.")
             }

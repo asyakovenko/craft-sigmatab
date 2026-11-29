@@ -66,8 +66,11 @@ struct CalculatorDialog: View {
     }
 }
 
-struct InvertMatrixDialog: View {
+struct MatrixAnalysisDialog: View {
     let workspace: Workspace
+    let eigen: Bool
+    private var windowID: String { eigen ? "eigen-matrix" : "invert-matrix" }
+    @State private var valueColumn = ""
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var source: Int?
     @State private var destination = ""
@@ -76,14 +79,17 @@ struct InvertMatrixDialog: View {
     var body: some View {
         let ids = workspace.activeSheet?.storedMatrixIDs ?? []
         let target = destination.trimmingCharacters(in: .whitespaces).uppercased()
+        let column = valueColumn.trimmingCharacters(in: .whitespaces).uppercased()
         let digits = target.dropFirst()
         let valid = target.first == "M" && digits.allSatisfy { $0.isASCII && $0.isNumber } && (Int(digits) ?? 0) > 0
+        let columnValid = column.first == "C" && column.dropFirst().allSatisfy { $0.isASCII && $0.isNumber } && (Int(column.dropFirst()) ?? 0) > 0
         VStack(alignment: .leading, spacing: 14) {
             if let sheet = workspace.activeSheet { Text(sheet.name).font(.headline) }
             Picker("Исходная матрица", selection: $source) {
                 ForEach(ids, id: \.self) { id in Text("M\(id)").tag(Optional(id)) }
             }
-            TextField("Матрица назначения", text: $destination)
+            if eigen { TextField("Столбец собственных значений", text: $valueColumn) }
+            TextField(eigen ? "Матрица векторов (необязательно)" : "Матрица назначения", text: $destination)
             if submitted, let issue = workspace.sessionIssue {
                 Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
             } else if submitted, workspace.sessionTask == nil, let summary = workspace.sessionSummary {
@@ -91,25 +97,31 @@ struct InvertMatrixDialog: View {
             }
             HStack {
                 Spacer()
-                Button("Закрыть", role: .cancel) { dismissWindow(id: "invert-matrix") }
-                Button("Обратить") {
+                Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
+                Button(eigen ? "Вычислить" : "Обратить") {
                     guard let source else { return }
                     submitted = true
-                    workspace.runSession("INVERT M\(source) " + target + ".", action: "Обратить матрицу")
+                    let instruction = eigen ? "EIGEN M\(source) " + column : "INVERT M\(source)"
+                    workspace.runSession(instruction + (target.isEmpty ? "" : " " + target) + ".",
+                                         action: eigen ? "Собственные значения и векторы" : "Обратить матрицу")
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!valid || source.map(ids.contains) != true || workspace.loading || workspace.sessionTask != nil)
+                .disabled(!(valid || (eigen && target.isEmpty)) || (eigen && !columnValid) || source.map(ids.contains) != true || workspace.loading || workspace.sessionTask != nil)
             }
         }
         .padding(22)
         .frame(width: 380)
         .onAppear {
             source = ids.first
+            let columns = Set(workspace.activeSheet?.columns.map(\.id) ?? [])
+            var free = 1
+            while columns.contains("C\(free)") { free += 1 }
+            valueColumn = "C\(free)"
             var next = 1
             for id in ids where id == next { next += 1 }
             destination = "M\(next)"
         }
-        .onChange(of: workspace.projectID) { dismissWindow(id: "invert-matrix") }
-        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: "invert-matrix") }
+        .onChange(of: workspace.projectID) { dismissWindow(id: windowID) }
+        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: windowID) }
     }
 }
