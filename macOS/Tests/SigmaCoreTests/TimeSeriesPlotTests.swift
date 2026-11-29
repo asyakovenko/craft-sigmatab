@@ -99,6 +99,28 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertEqual(run.workbook, book)
     }
 
+    func testExportedIndexCommandRecreatesStartAndIncrement() throws {
+        let sheet = fixture()
+        let book = Workbook(name: "Процесс", sheets: [sheet])
+        let run = try SessionCommands.execute("TSPLOT C2;\n START -5;\n INCREMENT 3.", workbook: book, sheetID: sheet.id)
+        let original = try XCTUnwrap(run.reports.first?.timeSeriesPlot)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        let graph = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.timeSeries)
+        XCTAssertEqual(graph.stamps, (1...original.rowCount).map { String(original.options.timeAxis.index(for: $0)) })
+        let saved = try XCTUnwrap(restored.runs.first?.minitabGraphCommand?.members.first { $0.key.hasSuffix("/graph.json") })
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: saved.value) as? [String: Any])
+        let links = try XCTUnwrap(payload["CmndsToGraphsheets"] as? [[String: Any]])
+        let key = try XCTUnwrap(links.last?["Key"] as? [String: Any])
+        let command = try XCTUnwrap(key["MiniCmnd"] as? [String: Any])
+        let subcommands = try XCTUnwrap(command["SubCmnds"] as? [[String: Any]])
+        let text = try XCTUnwrap(command["CompleteCmnd"] as? String) + subcommands.compactMap { $0["CompleteCmnd"] as? String }.joined()
+        let replay = try SessionCommands.execute(text, workbook: restored.workbook, sheetID: restored.workbook.sheets[0].id)
+        XCTAssertEqual(replay.reports.first?.timeSeriesPlot, original)
+    }
+
     func testGroupsPanelsStampAndGapsKeepOriginalRowPositions() throws {
         let sheet = fixture()
         let book = Workbook(name: "Процесс", sheets: [sheet])

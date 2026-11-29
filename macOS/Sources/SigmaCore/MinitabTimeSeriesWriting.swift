@@ -38,7 +38,10 @@ enum MinitabTimeSeriesWriting {
                          index: Int, sheet: String, name: String) throws -> MinitabGraphWriting.Documents {
         let export = MinitabGraphWriting(base: base, index: index)
         let graphsheet = export.figureLink + "/GraphModels/0/YCol/Graphsheet"
-        let positions = (1...plot.rowCount).map { Double(plot.options.timeAxis.index(for: $0)) }
+        let positions = try (1...plot.rowCount).map { row in
+            guard let position = Double(exactly: plot.options.timeAxis.index(for: row)) else { throw Statistics.rangeError }
+            return position
+        }
         let xName: String
         var columns: [Column] = []
         if case .stamps(let stamps) = plot.options.timeAxis.scale {
@@ -99,6 +102,33 @@ enum MinitabTimeSeriesWriting {
         if plot.options.connect != plot.options.symbols {
             let visible = plot.options.connect ? "CONNECT" : "SYMBOL"
             clauses.append((visible, visible, []))
+        }
+        if plot.options.timeAxis.scale == nil {
+            for (verb, value) in [("START", plot.options.timeAxis.start), ("INCREMENT", plot.options.timeAxis.increment)] where value != 1 {
+                guard let number = Double(exactly: value) else { throw Statistics.rangeError }
+                let literal = Column(id: "K1", name: "", kind: .numeric, values: [.number(number)])
+                let variable = try MinitabWorksheetWriting.variable(literal, number: -1, type: 1, identifier: "")
+                guard let body = variable["WorksheetVarBody"] as? [String: Any] else { throw WorkbookReading.archiveError }
+                let argument: [String: Any] = [
+                    "ClassId": 435, "DefaultBody": false,
+                    "VarId": ["ClassId": 440, "Variable": 1, "Copy": true, "Attached": false, "VarId": -1],
+                    "WorksheetVarBody": body, "WorksheetVar": NSNull(),
+                    "Id": "", "Class_Version": [1, 2]
+                ]
+                clauses.append((verb, verb + " " + String(value),
+                                [["ClassId": 0, "ArgType": 2, "RangeArg": NSNull(), "WorksheetVar": argument]]))
+                if verb == "START" {
+                    var start = MinitabGraphWriting.emptyAxis
+                    start["VarEntered"] = 2
+                    let column = Column(id: "C1", name: "", kind: .numeric, values: [.number(number)])
+                    start["WorksheetVar"] = try MinitabWorksheetWriting.variable(column, number: 0, type: 3, identifier: "")
+                    figureState["Start"] = start
+                } else {
+                    var increment = MinitabGraphWriting.setting(number)
+                    increment["VarEntered"] = 2
+                    figureState["Increment"] = increment
+                }
+            }
         }
         var xLabel = try MinitabGraphWriting.axisLabel(xName, axis: 1)
         if case .stamps(let stamps) = plot.options.timeAxis.scale {
