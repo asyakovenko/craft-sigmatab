@@ -441,6 +441,7 @@ struct AnalysisInspector: View {
     }
 
     let sheet: Worksheet
+    @Binding var screeningRequest: Int?
     let onRun: (AnalysisRun) -> Void
     let onTranspose: (String) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
@@ -1271,6 +1272,12 @@ struct AnalysisInspector: View {
         .onAppear {
             updateColumns()
             applyDesignDefaults(for: method)
+        }
+        .onChange(of: screeningRequest, initial: true) { _, requested in
+            if requested == sheet.id {
+                method = .definitiveScreening
+                screeningRequest = nil
+            }
         }
         .onDisappear { analysisTask?.cancel() }
         .onChange(of: sheet.dataRevision) { _, _ in updateColumns() }

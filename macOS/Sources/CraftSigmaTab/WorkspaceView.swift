@@ -14,6 +14,7 @@ private extension Color {
 }
 
 struct WorkspaceView: View {
+    @State private var screeningRequest: Int?
     @Bindable var workspace: Workspace
 
     var body: some View {
@@ -76,7 +77,7 @@ struct WorkspaceView: View {
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             if workspace.analysisVisible, let sheet = workspace.activeSheet {
                 let projectID = workspace.projectID
-                AnalysisInspector(sheet: sheet) { run in
+                AnalysisInspector(sheet: sheet, screeningRequest: $screeningRequest) { run in
                     guard workspace.projectID == projectID else { return }
                     workspace.addResult(run)
                 } onTranspose: { command in
@@ -253,7 +254,14 @@ struct WorkspaceView: View {
                        addSheet: saveResultSheet, storePrediction: storePrediction,
                        storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
                        storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
-                       chooseARIMA: { choice in chooseARIMA(choice, from: run) }) {
+                       chooseARIMA: { choice in chooseARIMA(choice, from: run) },
+                       fitScreeningModel: {
+                           guard let source, workspace.commitEditing() else { return }
+                           workspace.activeSheetID = source.id
+                           workspace.selection = .sheet(source.id)
+                           screeningRequest = source.id
+                           workspace.analysisVisible = true
+                       }) {
                 workspace.selection = source.map { .sheet($0.id) }
             }
             .id(run.id)
@@ -380,6 +388,7 @@ private struct ResultView: View {
     let storeAnalysisColumns: ([Column]) -> Void
     let storeAnalysisMatrix: ([Column], Int) -> Void
     let chooseARIMA: (AutomaticARIMA.Outcome) -> Void
+    let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
 
     var body: some View {
@@ -730,6 +739,10 @@ private struct ResultView: View {
                         Text(verbatim: paragraphs[index]).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                if run.offersScreeningModel == true, let source,
+                   ResponseSurfaceAnalysis.designColumns(for: source, screening: true) != nil {
+                    Button("Подобрать модель отсеивающего плана…", action: fitScreeningModel)
                 }
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first

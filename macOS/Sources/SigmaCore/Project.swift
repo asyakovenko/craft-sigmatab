@@ -29,6 +29,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var tTestPlots: TTestPlots? = nil
     public var minitabTables: [MinitabProjectTable]? = nil
     public var minitabCommandLines: [String]? = nil
+    public internal(set) var offersScreeningModel: Bool?
     public internal(set) var minitabOutputText: [String]?
     var minitabSourceColumns: [String]? = nil
     public internal(set) var minitabGraphs: [MinitabProjectGraph]? = nil
@@ -339,6 +340,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try command.validate()
             let preview = command.rebuildPreview()
             if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
+            if preview.fitScreening { project.runs[index].offersScreeningModel = true }
             if !preview.text.isEmpty { project.runs[index].minitabOutputText = preview.text }
             command.previewVersion = MinitabGraphCommand.currentPreviewVersion
             project.runs[index].minitabGraphCommand = command

@@ -17,6 +17,7 @@ final class PlackettBurmanTests: XCTestCase {
         for (name, key) in [("PlackettBurman.MPX", "training"), ("Assistant_PlackettBurman.MPX", "assistant")] {
             let original = try WorkbookReading.openProject(root.appending(path: name))
             if key == "assistant" {
+                XCTAssertTrue(original.runs.contains { $0.offersScreeningModel == true })
                 let instruction = try XCTUnwrap(original.runs.compactMap(\.minitabOutputText).first?.first)
                 XCTAssertTrue(instruction.contains("3. Enter the response data in column C14."))
                 XCTAssertTrue(instruction.contains("5. Identify the critical few factors"))

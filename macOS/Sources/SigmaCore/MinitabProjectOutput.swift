@@ -265,7 +265,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 6
+    static let currentPreviewVersion = 7
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -285,11 +285,12 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
               }) else { throw WorkbookReading.archiveError }
     }
 
-    func rebuildPreview() -> (graphs: [MinitabProjectGraph], text: [String]) {
+    func rebuildPreview() -> (graphs: [MinitabProjectGraph], text: [String], fitScreening: Bool) {
         let command = try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata)
         var budget = 0
         var graphs: [MinitabProjectGraph] = []
         var text: [String] = []
+        var fitScreening = false
         for group in command?.OutputGroups ?? [] {
             guard let uri = group.Uri, let key = try? WorkbookReading.archiveKey(uri + ".json"),
                   key.hasPrefix(prefix + "/groups/"), let bytes = members[key],
@@ -297,10 +298,11 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
             let preview = output.results(budget: &budget) { uri in
                 MinitabProjectOutput.linkedGraph(uri, in: prefix) { members[$0] }
             }
+            fitScreening = fitScreening || output.offersScreeningModel
             graphs += preview.graphs
             text += preview.text
         }
-        return (graphs, text)
+        return (graphs, text, fitScreening)
     }
 }
 
@@ -415,6 +417,7 @@ struct MinitabProjectOutput: Decodable {
         let Titles: [Keyed<TextValue>]?
         let TableCol: [Keyed<TableColumn>]?
         let Tag: String?
+        let Destination: String?
         let Tables: [Payload]?
         let Strings: [Keyed<TextValue>]?
 
@@ -570,6 +573,11 @@ struct MinitabProjectOutput: Decodable {
             inlineGraph = Data == nil || Data?.ClassId == 1384 ? try? fields.decode(InlineGraph.self, forKey: .Data) : nil
         }
 
+        var offersScreeningModel: Bool {
+            Visible != false && ((Data?.ClassId == 1367 && Data?.Destination == "FITSCREENINGMODEL")
+                || Outputs.contains(where: \.offersScreeningModel))
+        }
+
         func collect(section: String?, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
                      text: inout [String], complete: inout Bool, recode: inout Bool, budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
             guard Visible != false else { return }
@@ -599,6 +607,7 @@ struct MinitabProjectOutput: Decodable {
     }
 
     private let Outputs: [Node]
+    var offersScreeningModel: Bool { Outputs.contains(where: \.offersScreeningModel) }
 
     static func linkedGraph(_ uri: String, in command: String, read: (String) -> Data?) -> MinitabProjectGraph? {
         let decoder = JSONDecoder()

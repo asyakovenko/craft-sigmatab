@@ -644,6 +644,7 @@ public enum WorkbookReading {
                             run.minitabSourceColumns = sourceColumns
                         }
                         if !selection.tables.isEmpty { run.minitabTables = selection.tables }
+                        if content.offersScreeningModel { run.offersScreeningModel = true }
                         if !selection.text.isEmpty { run.minitabOutputText = selection.text }
                         if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
                         let lines = command.CommandLines?.compactMap(\.Original) ?? []
@@ -677,6 +678,7 @@ public enum WorkbookReading {
                        runIDs.insert(identifier).inserted { run.id = identifier }
                     run.minitabTables = output.contains { $0.minitabTables != nil }
                         ? output.flatMap { $0.minitabTables ?? [] } : nil
+                    run.offersScreeningModel = output.contains { $0.offersScreeningModel == true } ? true : nil
                     run.minitabOutputText = containsText ? output.flatMap { $0.minitabOutputText ?? [] } : nil
                     run.minitabGraphs = containsGraphs ? output.flatMap { $0.minitabGraphs ?? [] } : nil
                     run.minitabGraphCommand = .init(prefix: base, metadata: record, members: members,
