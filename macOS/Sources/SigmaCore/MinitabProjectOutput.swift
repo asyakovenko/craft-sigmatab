@@ -47,6 +47,24 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 
     public struct TimeSeries: Codable, Equatable, Sendable {
         public let subtitle: String?
+        public struct Axes: Codable, Equatable, Sendable {
+            public let xMin: Double
+            public let xMax: Double
+            public let yMin: Double
+            public let yMax: Double
+            public let positions: [Double]
+            public let ticks: [Double]
+            public let labels: [String]
+
+            func valid(count: Int) -> Bool {
+                xMin < xMax && (xMax - xMin).isFinite && yMin < yMax && (yMax - yMin).isFinite
+                    && positions.count == count && positions.allSatisfy(\.isFinite)
+                    && (1...2048).contains(ticks.count) && ticks.count == labels.count
+                    && ticks.allSatisfy(\.isFinite) && zip(ticks, ticks.dropFirst()).allSatisfy(<)
+            }
+        }
+
+        public internal(set) var axes: Axes?
         public let timeAxis: String
         public let valueAxis: String
         public let stamps: [String]
@@ -56,7 +74,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 
         var isValid: Bool {
             (connected || symbols) && !values.isEmpty && values.count <= WorkbookReading.maxCells
-                && stamps.count == values.count && values.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }
+                && axes?.valid(count: values.count) != false && stamps.count == values.count && values.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }
         }
     }
 
@@ -315,7 +333,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 13
+    static let currentPreviewVersion = 14
     let prefix: String
     let metadata: Data
     let members: [String: Data]

@@ -23,25 +23,39 @@ struct MinitabImportedGraphView: View {
         if let scale = graph.detectionScale { DetectionScaleView(scale: scale) }
         if let series = graph.timeSeries {
             if let subtitle = series.subtitle { Text(verbatim: subtitle).font(.subheadline) }
-            Chart(series.values.indices, id: \.self) { i in
+            let chart = Chart(series.values.indices, id: \.self) { i in
                 if series.connected {
-                    LineMark(x: .value(series.timeAxis, i), y: .value(series.valueAxis, series.values[i]))
+                    LineMark(x: .value(series.timeAxis, series.axes?.positions[i] ?? Double(i)), y: .value(series.valueAxis, series.values[i]))
                 }
                 if series.symbols {
-                    PointMark(x: .value(series.timeAxis, i), y: .value(series.valueAxis, series.values[i]))
-                }
-            }
-            .chartXAxis {
-                AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in
-                    AxisTick()
-                    if let i = tick.as(Int.self), series.stamps.indices.contains(i) {
-                        AxisValueLabel { Text(verbatim: series.stamps[i]) }
-                    }
+                    PointMark(x: .value(series.timeAxis, series.axes?.positions[i] ?? Double(i)), y: .value(series.valueAxis, series.values[i]))
                 }
             }
             .chartXAxisLabel(series.timeAxis)
             .chartYAxisLabel(series.valueAxis)
             .frame(minHeight: 240)
+            if let axes = series.axes {
+                chart.chartXScale(domain: axes.xMin...axes.xMax)
+                    .chartYScale(domain: axes.yMin...axes.yMax)
+                    .chartYAxis { AxisMarks(position: .leading) }
+                    .chartXAxis {
+                        AxisMarks(values: axes.ticks) { tick in
+                            AxisTick()
+                            if let x = tick.as(Double.self), let index = axes.ticks.firstIndex(of: x) {
+                                AxisValueLabel(orientation: .vertical) { Text(verbatim: axes.labels[index]) }
+                            }
+                        }
+                    }
+            } else {
+                chart.chartXAxis {
+                    AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in
+                        AxisTick()
+                        if let i = tick.as(Int.self), series.stamps.indices.contains(i) {
+                            AxisValueLabel { Text(verbatim: series.stamps[i]) }
+                        }
+                    }
+                }
+            }
         } else if let bars = graph.bars {
             Chart {
                 ForEach(bars.categories.indices, id: \.self) { category in

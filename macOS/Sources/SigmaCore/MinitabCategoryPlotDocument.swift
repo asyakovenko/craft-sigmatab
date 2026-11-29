@@ -175,7 +175,25 @@ struct MinitabCategoryPlotDocument: Decodable {
         struct PanelTree: Decodable { let Value: Node }
         struct Panel: Decodable {
             struct Frame: Decodable {
-                struct Scale: Decodable { let DataMin: Double?; let DataMax: Double? }
+                struct Scale: Decodable {
+                    struct Calculation: Decodable {
+                        let AdjScaleMin: Double?
+                        let AdjScaleMax: Double?
+                        let StampIndices: [Int]?
+                    }
+                    let DataMin: Double?
+                    let DataMax: Double?
+                    let CalcScale: Calculation?
+
+                    private enum CodingKeys: CodingKey { case DataMin, DataMax, CalcScale }
+                    init(from decoder: any Decoder) throws {
+                        let fields = try decoder.container(keyedBy: CodingKeys.self)
+                        DataMin = try fields.decodeIfPresent(Double.self, forKey: .DataMin)
+                        DataMax = try fields.decodeIfPresent(Double.self, forKey: .DataMax)
+                        CalcScale = try? fields.decode(Calculation.self, forKey: .CalcScale)
+                    }
+                }
+                let XScale: Scale?
                 let YScale: Scale?
             }
             let PanelLabel: FigureStorage.Panel.Label?
@@ -273,9 +291,20 @@ struct MinitabCategoryPlotDocument: Decodable {
         }
         guard dates.count == 1, let date = dates.first, let format = date.dateDisplay,
               let stamps = date.VarData.VarDataBody.NumericData, stamps.count == values.count else { return nil }
-        let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
+        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
             stamps: rows.compactMap { WorksheetDates.format(stamps[$0], as: format) }, values: rows.map { values[$0] },
             connected: layer.shows(50), symbols: layer.shows(33))
+        let frame = Figure.Panels.first?.Frame
+        if let x = frame?.XScale?.CalcScale, let y = frame?.YScale?.CalcScale,
+           let xMin = x.AdjScaleMin, let xMax = x.AdjScaleMax, let yMin = y.AdjScaleMin, let yMax = y.AdjScaleMax,
+           let ticks = x.StampIndices, (1...2048).contains(ticks.count), ticks.allSatisfy({ $0 > 0 && $0 <= stamps.count }),
+           case .embedded(let time) = model.XCol?.variable?.WorksheetVarBody,
+           let positions = time.VarData.VarDataBody.NumericData, positions.count == values.count {
+            let axes = MinitabProjectGraph.TimeSeries.Axes(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax,
+                positions: rows.map { positions[$0] }, ticks: ticks.map { positions[$0 - 1] },
+                labels: ticks.compactMap { WorksheetDates.format(stamps[$0 - 1], as: format) })
+            if axes.valid(count: rows.count) { result.axes = axes }
+        }
         return result.isValid ? result : nil
     }
 
