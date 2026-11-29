@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testTextPatternReferenceAndFile() throws {
+        let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let setup = try SessionCommands.execute("LET K1 = \"Low\"\nLET K2 = 10", workbook: book, sheetID: 0)
+        XCTAssertNil(setup.issue)
+        let pattern = "5(K1 \"Medium\" \"High\")K2 K1 K1"
+        let result = try SessionCommands.execute("TSET C1\n" + pattern + "\nEND.", workbook: setup.workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let block = ["Low", "Medium", "High"].flatMap { Array(repeating: Cell.text($0), count: 10) }
+        XCTAssertEqual(result.worksheet.columns.first?.values, (0..<5).flatMap { _ in block } + [.text("Low"), .text("Low")])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dat")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data((pattern + "\nEND\n").utf8).write(to: file)
+        let imported = try SessionCommands.execute("TSET C1;\nFILE '\(file.path)'.", workbook: setup.workbook, sheetID: 0)
+        XCTAssertNil(imported.issue)
+        XCTAssertEqual(imported.worksheet.columns, result.worksheet.columns)
+        let invalid = try SessionCommands.execute("TSET C1\n5(K1 \"Medium\")K1\nEND", workbook: result.workbook, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, result.workbook)
+    }
+
     func testReadColumnsReplacesTargetsPadsShortRowsAndReadsFileOptions() throws {
         let book = try DelimitedWorkbook.read(Data("A,B\n9,10\n8,11\n7,12\n".utf8), name: "Columns")
         let id = book.sheets[0].id

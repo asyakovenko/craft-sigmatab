@@ -521,8 +521,8 @@ TRANSPOSE	command	106	26	session_command_subset
 TRANSPOSE	subcommand	1164	21	unverified
 TRANSPOSE	subcommand	1164	26	unverified
 TREND	command	962	26	session_command_subset
-TSET	command	1211	23	unverified
-TSET	command	82	26	unverified
+TSET	command	1211	23	session_command_subset
+TSET	command	82	26	session_command_subset
 TSGV	command	602	26	session_command_subset
 TSHOW	subcommand	1164	26	unverified
 TSPLOT	command	1060	26	session_command_subset

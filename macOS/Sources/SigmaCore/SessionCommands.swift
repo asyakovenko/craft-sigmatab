@@ -240,6 +240,17 @@ public enum SessionCommands {
             currentLine = header.number
             let args = Array(header.tokens.dropFirst())
             var draft = sheet
+            if header.verb == "TSET" {
+                guard args.count == 1 else { throw SigmaError.invalid("Укажите один столбец для TSET.") }
+                let id = try destination(args[0], in: &draft)
+                let cells = try TextPattern.values(rows, sheet: sheet, cancellation: cancellation)
+                let output = Column(id: id, name: id, kind: .text, values: cells, storedRowCount: cells.count)
+                try draft.storeAnalysisColumns([output], replacing: [id])
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                history.append(Record(text: historyText, worksheet: sheet.name))
+                return
+            }
             let matrix = args.count == 3 ? try matrixNumber(args[2], in: sheet) : nil
             var destinations: [String] = []
             let height: Int?
@@ -334,11 +345,14 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
-            if command.main.verb == "READ", command.main.tokens.first?.quoted == false {
+            if ["READ", "TSET"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
                 var fileToken: Token?, skipped: Int?, limit: Int?, decimal: String?
                 var format: FixedWidthReadFormat?
                 for clause in clauses {
+                    if command.main.verb == "TSET", clause.verb != "FILE" {
+                        throw SigmaError.invalid("TSET поддерживает подкоманду FILE.")
+                    }
                     if clause.verb == "FORMAT" {
                         guard format == nil, clause.tokens.dropFirst().allSatisfy({ !$0.quoted }) else {
                             throw SigmaError.invalid("Проверьте подкоманду FORMAT.")
@@ -372,10 +386,10 @@ public enum SessionCommands {
                 if token.quoted { path = token.value }
                 else if let id = try SessionCalculator.constantID(token), let text = sheet.constants?[id]?.text { path = text }
                 else { throw SigmaError.invalid("Укажите путь в кавычках или текстовую константу.") }
-                guard !path.isEmpty else { throw SigmaError.invalid("Укажите путь к файлу матрицы.") }
+                guard !path.isEmpty else { throw SigmaError.invalid("Укажите путь к файлу данных.") }
                 let url = URL(fileURLWithPath: path)
                 let file = url.pathExtension.isEmpty && !FileManager.default.fileExists(atPath: url.path) ? url.appendingPathExtension("dat") : url
-                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw SigmaError.invalid("Выберите обычный текстовый файл матрицы.") }
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw SigmaError.invalid("Выберите обычный текстовый файл данных.") }
                 guard var text = String(data: try WorkbookReading.fileData(file), encoding: .utf8) else {
                     throw SigmaError.invalid("Ожидается текстовый файл UTF-8.")
                 }
@@ -1091,7 +1105,7 @@ public enum SessionCommands {
                     }
                     open.subcommands.append(line)
                     if line.ending == .period {
-                        if open.main.verb == "READ", !open.subcommands.contains(where: { $0.verb == "FILE" }) {
+                        if ["READ", "TSET"].contains(open.main.verb), !open.subcommands.contains(where: { $0.verb == "FILE" }) {
                             try applyInline(open)
                         } else { try apply(open) }
                         pending = nil
@@ -1100,7 +1114,7 @@ public enum SessionCommands {
                     }
                 } else if !line.tokens.isEmpty {
                     let command = Command(main: line)
-                    if line.verb == "READ", !line.tokens[0].quoted, line.ending != .subcommand {
+                    if ["READ", "TSET"].contains(line.verb), !line.tokens[0].quoted, line.ending != .subcommand {
                         try applyInline(command)
                         continue
                     }
