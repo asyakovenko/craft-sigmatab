@@ -11,8 +11,8 @@ struct ProbabilityDistributionDialog: View {
         self.workspace = workspace
         self.distribution = distribution
         _thirdParameter = State(initialValue: distribution == .hypergeometric ? "5" : (distribution == .triangular ? "1" : "0"))
-        _firstParameter = State(initialValue: String(distribution.defaults.first))
-        _secondParameter = State(initialValue: String(distribution.defaults.second))
+        _firstParameter = State(initialValue: distribution == .discrete ? "" : String(distribution.defaults.first))
+        _secondParameter = State(initialValue: distribution == .discrete ? "" : String(distribution.defaults.second))
     }
 
     @Environment(\.dismissWindow) private var dismissWindow

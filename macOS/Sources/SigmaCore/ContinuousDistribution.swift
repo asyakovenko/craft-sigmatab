@@ -7,6 +7,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
     case geometric = "GEOMETRIC", negativeBinomial = "NEGBINOMIAL"
+    case discrete = "DISCRETE"
     case integer = "INTEGER", hypergeometric = "HYPERGEOMETRIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
@@ -19,6 +20,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
+        case .discrete: "Дискретное по таблице"
         case .integer: "Дискретное равномерное"
         case .hypergeometric: "Гипергеометрическое"
         case .geometric: "Геометрическое"
@@ -39,12 +41,13 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var hasTrialCountMode: Bool { self == .geometric || self == .negativeBinomial }
 
-    public var isDiscrete: Bool { [.geometric, .negativeBinomial, .integer, .hypergeometric, .binomial, .poisson].contains(self) }
+    public var isDiscrete: Bool { [.discrete, .geometric, .negativeBinomial, .integer, .hypergeometric, .binomial, .poisson].contains(self) }
 
     public var labels: (first: String, second: String?) {
         switch self {
         case .geometric: ("Вероятность события", nil)
         case .negativeBinomial: ("Вероятность события", "Требуемое число событий")
+        case .discrete: ("Столбец значений", "Столбец вероятностей")
         case .poisson: ("Среднее", nil)
         case .binomial: ("Число испытаний", "Вероятность события")
         case .beta: ("Первый параметр формы", "Второй параметр формы")
@@ -190,6 +193,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 if try belowQuantile(middle) { low = middle + 1 } else { high = middle }
             }
             return Double(low)
+        case .discrete:
+            throw SigmaError.invalid("Укажите столбцы значений и вероятностей.")
         case .integer:
             let count = second - first + 1
             if verb == "PDF" { return x == floor(x) && (first...second).contains(x) ? 1 / count : 0 }

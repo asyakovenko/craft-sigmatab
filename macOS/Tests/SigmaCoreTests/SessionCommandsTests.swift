@@ -3,6 +3,18 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testDiscreteProbabilityColumnsAndGappedQuantiles() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Mass,P\n8,0.2,0\n-2,0.3,0.3\n8,0.1,0.5\n1.5,0.4,1\n12,0,0.9\n".utf8), name: "Weights")
+        let run = try execute("PDF C1 C4;\nDISCRETE C1 C2.\nCDF 2 K1;\nDISC C1 C2.\nINVC C3 C5;\nDISC C1 C2.\nINVCDF 0.5;\nDISC 'X' 'Mass'.", workbook: book)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns[4].numbers, [-2, -2, 1.5, 8, 8])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.columns[3].numbers[0]), 0.3, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 0.7, accuracy: 1e-14)
+        XCTAssertEqual(run.reports.last?.minitabTables?.first?.rows.map { $0[1].number }, [-2, 1.5])
+        XCTAssertEqual(run.reports.last?.minitabSourceColumns, ["C1", "C2"])
+        XCTAssertNotNil(try execute("CDF 2;\nDISC C1 C3.", workbook: book).issue)
+    }
+
     func testWaitingTrialDistributionsCountModes() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n1,0.5\n2,0.6\n3,0.875\n".utf8), name: "Trials")
         for (name, events) in [("GEOMETRIC 0.5", 1), ("NEGBINOMIAL 0.5 2", 2)] {

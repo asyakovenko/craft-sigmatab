@@ -156,3 +156,7 @@
 ### Число испытаний до заданного события
 
 В калькуляторе вероятностей GEOMETRIC принимает вероятность события, NEGBINOMIAL также принимает требуемое число событий. В диалоге можно выбрать все испытания (TOTAL) или только неудачи (NONEVENT). В Craft при отсутствии уточняющей подкоманды выбран TOTAL. При вероятности события 0,5 шанс получить второе событие за три испытания равен 0,5, за четыре — 0,6875. Поэтому квантиль уровня 0,6 равен четырём испытаниям или двум неудачам. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/waiting-trial-distributions/Trials.mpx) · [Режимы подсчёта Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/minitab-environment/settings-and-defaults/individual-commands/distributions/)
+
+### Дискретное распределение из двух столбцов
+
+Команды PDF, CDF и INVCDF принимают подкоманду DISCRETE со столбцами значений и вероятностей. Для таблицы из справки Minitab вероятность значения 2 равна 0,70, накопленная вероятность в этой точке — 0,86, медиана — 2. В отчёте о медиане Craft показывает соседние значения 1 и 2. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/table-probability-distribution/Counts.mpx) · [Исходная таблица Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/probability-distributions-random-data-and-resampling-analyses/how-to/probability-distributions/perform-the-analysis/select-the-distribution-and-enter-the-parameters/)

@@ -1286,7 +1286,7 @@ public enum SessionCommands {
     }
 
     private static func probabilityDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
-        let verb = command.main.verb
+        let verb = command.main.verb == "INVC" ? "INVCDF" : command.main.verb
         let args = Array(command.main.tokens.dropFirst())
         guard (1...2).contains(args.count) else { throw SigmaError.invalid("Укажите значение или столбец и, при необходимости, куда сохранить результат.") }
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
@@ -1303,7 +1303,16 @@ public enum SessionCommands {
             }
         }
         let countTrials = distribution.hasTrialCountMode && !(countMode?.verb.hasPrefix("NONE") ?? false)
-        let parameters = try (clause?.tokens.dropFirst() ?? []).map {
+        let tokens = clause?.tokens.dropFirst() ?? []
+        var table: DiscreteProbabilityTable?
+        var sources: [String] = []
+        if distribution == .discrete {
+            guard tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец значений и столбец вероятностей.") }
+            let columns = try tokens.map { try column($0, in: sheet) }
+            table = try DiscreteProbabilityTable(values: columns[0], probabilities: columns[1], cancellation: cancellation)
+            sources = columns.map(\.id)
+        }
+        let parameters: [Double] = distribution == .discrete ? [] : try tokens.map {
             guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр распределения должен быть числом.") }
             return number
         }
@@ -1318,18 +1327,18 @@ public enum SessionCommands {
         try distribution.validate(first: first, second: second, third: third)
         let offset = countTrials ? second : 0
         func calculate(_ operation: String, _ value: Double) throws -> Double {
+            if let table { return table.calculate(operation, value) }
             let inverse = operation == "INVCDF"
             let result = try distribution.calculate(operation, x: inverse ? value : value - offset, first: first, second: second, third: third)
             return inverse ? result + offset : result
         }
         let input: SessionCalculator.Value
-        var sources: [String] = []
         if let scalar = try scalarArgument(args[0], sheet: sheet) {
             input = .scalar(scalar)
         } else {
             let source = try column(args[0], in: sheet)
             guard source.kind == .numeric else { throw SigmaError.invalid("Выберите числовой столбец.") }
-            sources = [source.id]
+            if !sources.contains(source.id) { sources.append(source.id) }
             input = .init(cells: Array(source.values.prefix(source.dataRowCount)), kind: .numeric, isScalar: false)
         }
         let output = try SessionCalculator.Value.rows([input], kind: .numeric, cancellation: cancellation) { row in
@@ -1350,6 +1359,7 @@ public enum SessionCommands {
         var report = AnalysisRun(title: heading + " — " + (distribution.fullTitle.prefix(1).lowercased() + distribution.fullTitle.dropFirst()), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
         var description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first)" + (distribution.labels.second.map { ", \($0.lowercased()) = \(second)" } ?? "")
+        if table != nil { description = "Значения: \(sources[0]), вероятности: \(sources[1])" }
         if distribution.hasTrialCountMode { description += countTrials ? ", все испытания" : ", только неудачи" }
         var headers = [verb.hasPrefix("INV") ? "Вероятность" : "x", heading]
         var rows = zip(input.cells, output.cells).map { [$0, $1] }
@@ -1364,9 +1374,12 @@ public enum SessionCommands {
                 }
                 let upper = try calculate("CDF", k)
                 let minimum = distribution == .integer ? first : (distribution == .hypergeometric ? max(0, third - (first - second)) : offset)
-                if k > minimum, probability > 0, probability < upper {
-                    let lower = try calculate("CDF", k - 1)
-                    rows.append([request, .number(k - 1), .number(lower)])
+                let predecessor: Double?
+                if let table { predecessor = table.predecessor(of: k) }
+                else { predecessor = k > minimum ? k - 1 : nil }
+                if let predecessor, probability > 0, probability < upper {
+                    let lower = try calculate("CDF", predecessor)
+                    rows.append([request, .number(predecessor), .number(lower)])
                 }
                 rows.append([request, result, .number(upper)])
             }
