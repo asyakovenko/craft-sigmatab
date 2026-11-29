@@ -83,6 +83,8 @@ struct WorksheetEditor: View {
                        onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) })
+            Divider()
+            worksheetTabs
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $describesSheet) {
@@ -251,6 +253,7 @@ struct WorksheetEditor: View {
             .disabled(sheet.rowCount < 2 || sheet.columns.isEmpty)
 
             Divider()
+            worksheetInfoButton(sheet.id)
             Button("Описание листа…") { describesSheet = true }
             Button("Новый лист…") { show(.newSheet, name: "Новый лист") }
             Button("Переименовать текущий лист…") { show(.renameSheet, name: sheet.name) }
@@ -268,6 +271,45 @@ struct WorksheetEditor: View {
             Label("Правка листа", systemImage: "tablecells.badge.ellipsis")
         }
         .accessibilityLabel("Правка листа")
+    }
+
+    private var worksheetTabs: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: 2) {
+                    ForEach(workspace.project?.workbook.sheets ?? []) { tab in
+                        Button {
+                            guard workspace.commitEditing() else { return }
+                            workspace.selection = .sheet(tab.id)
+                        } label: {
+                            Text(tab.name)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(tab.id == sheet.id ? Color.accentColor.opacity(0.15) : .clear)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(tab.id == sheet.id ? .isSelected : [])
+                        .contextMenu { worksheetInfoButton(tab.id) }
+                        .id(tab.id)
+                    }
+                }
+            }
+            .onAppear { reader.scrollTo(sheet.id) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(workspace.loading)
+    }
+
+    private func worksheetInfoButton(_ id: Int) -> some View {
+        Button("Сведения о рабочем листе") {
+            guard workspace.sessionTask == nil, workspace.commitEditing() else { return }
+            workspace.activeSheetID = id
+            workspace.selection = .sheet(id)
+            workspace.runSession("INFO.", action: "Сведения о рабочем листе")
+        }
+        .disabled(workspace.sessionTask != nil)
     }
 
     private func sortMenu(_ title: String, ascending: Bool) -> some View {
