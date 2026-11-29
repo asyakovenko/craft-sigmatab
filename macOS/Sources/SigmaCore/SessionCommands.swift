@@ -1285,23 +1285,27 @@ public enum SessionCommands {
         }
     }
 
-    private static func normalDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+    private static func probabilityDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let verb = command.main.verb
         let args = Array(command.main.tokens.dropFirst())
         guard (1...2).contains(args.count) else { throw SigmaError.invalid("Укажите значение или столбец и, при необходимости, куда сохранить результат.") }
-        var mean = 0.0, deviation = 1.0
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
-        if let normal = clauses.first {
-            guard clauses.count == 1, ["NORMAL", "NORM"].contains(normal.verb), normal.tokens.count <= 3 else {
-                throw SigmaError.invalid("Для этой команды доступно нормальное распределение. Укажите NORMAL, среднее и стандартное отклонение.")
-            }
-            let parameters = try normal.tokens.dropFirst().map {
-                guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр NORMAL должен быть числом.") }
-                return number
-            }
-            mean = parameters.first ?? 0
-            deviation = parameters.count == 2 ? parameters[1] : 1
-            guard deviation > 0 else { throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.") }
+        let clause = clauses.first
+        let distribution = clause?.verb ?? "NORMAL"
+        let uniform = ["UNIFORM", "UNIF"].contains(distribution)
+        guard clauses.count <= 1, uniform || ["NORMAL", "NORM"].contains(distribution) else {
+            throw SigmaError.invalid("Выберите одно распределение NORMAL или UNIFORM.")
+        }
+        let parameters = try (clause?.tokens.dropFirst() ?? []).map {
+            guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр распределения должен быть числом.") }
+            return number
+        }
+        guard parameters.count <= 2, !uniform || parameters.count != 1 else {
+            throw SigmaError.invalid("Для NORMAL укажите до двух параметров, для UNIFORM — обе границы или ни одной.")
+        }
+        let first = parameters.first ?? 0, second = parameters.count == 2 ? parameters[1] : 1
+        guard uniform ? first < second : second > 0 else {
+            throw SigmaError.invalid(uniform ? "Нижняя граница должна быть меньше верхней." : "Стандартное отклонение должно быть больше нуля.")
         }
         let input: SessionCalculator.Value
         var sources: [String] = []
@@ -1316,13 +1320,30 @@ public enum SessionCommands {
         let output = try SessionCalculator.Value.rows([input], kind: .numeric, cancellation: cancellation) { row in
             guard let x = row[0].number else { return .missing }
             let result: Double
-            if verb == "PDF" || verb == "CDF" {
-                let difference = x - mean
-                let z = difference.isFinite ? difference / deviation : x / deviation - mean / deviation
-                result = verb == "PDF" ? exp(-z * z / 2 - log(deviation) - log(2 * Double.pi) / 2) : erfc(-z / sqrt(2)) / 2
+            if uniform {
+                let lower = first, upper = second
+                let width = upper - lower
+                switch verb {
+                case "PDF":
+                    let density = width.isFinite ? 1 / width : 0.5 / (upper / 2 - lower / 2)
+                    result = (lower...upper).contains(x) ? density : 0
+                case "CDF":
+                    if x <= lower { result = 0 }
+                    else if x >= upper { result = 1 }
+                    else { result = width.isFinite ? (x - lower) / width : (x / 2 - lower / 2) / (upper / 2 - lower / 2) }
+                default:
+                    guard (0...1).contains(x) else { return .missing }
+                    if x == 0 { result = lower }
+                    else if x == 1 { result = upper }
+                    else { result = width.isFinite ? lower.addingProduct(x, width) : lower * (1 - x) + upper * x }
+                }
+            } else if verb == "PDF" || verb == "CDF" {
+                let difference = x - first
+                let z = difference.isFinite ? difference / second : x / second - first / second
+                result = verb == "PDF" ? exp(-z * z / 2 - log(second) - log(2 * Double.pi) / 2) : erfc(-z / sqrt(2)) / 2
             } else {
                 guard x > 0, x < 1 else { return .missing }
-                result = mean.addingProduct(deviation, Statistics.normalQuantile(x))
+                result = first.addingProduct(second, Statistics.normalQuantile(x))
             }
             return result.isFinite ? .number(result) : .missing
         }
@@ -1336,9 +1357,9 @@ public enum SessionCommands {
             return ([], id)
         }
         let heading = verb == "PDF" ? "Плотность" : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
-        var report = AnalysisRun(title: heading + " — нормальное распределение", worksheet: sheet.name, worksheetID: sheet.id,
+        var report = AnalysisRun(title: heading + (uniform ? " — равномерное распределение" : " — нормальное распределение"), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
-        report.minitabTables = [.init(section: nil, title: "Среднее = \(mean), стандартное отклонение = \(deviation)",
+        report.minitabTables = [.init(section: nil, title: uniform ? "Границы: \(first) … \(second)" : "Среднее = \(first), стандартное отклонение = \(second)",
                                       headers: [verb.hasPrefix("INV") ? "Вероятность" : "x", heading],
                                       rows: zip(input.cells, output.cells).map { [$0, $1] })]
         report.minitabCommandLines = [command.text]
@@ -1350,7 +1371,7 @@ public enum SessionCommands {
                                  includeRegressionConstant: Bool,
                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         if command.main.tokens.first?.quoted == false, ["PDF", "CDF", "INVCDF", "INVC"].contains(command.main.verb) {
-            return try normalDistribution(command, sheet: &sheet, cancellation: cancellation)
+            return try probabilityDistribution(command, sheet: &sheet, cancellation: cancellation)
         }
         if command.main.tokens.first?.quoted == false, let statistic = ColumnStatistic.rowStatistic(command.main.verb) {
             let args = command.main.tokens.dropFirst()

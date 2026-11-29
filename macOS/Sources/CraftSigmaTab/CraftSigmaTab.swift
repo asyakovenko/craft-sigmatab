@@ -133,6 +133,10 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "normal-distribution") }
                     }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                    Button("Равномерное…") {
+                        if workspace.commitEditing() { openWindow(id: "uniform-distribution") }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Создать данные по шаблону") {
                     ForEach(PatternForm.allCases, id: \.self) { form in
@@ -219,7 +223,11 @@ struct CraftSigmaTabApp: App {
         }
         .windowResizability(.contentSize)
         Window("Нормальное распределение", id: "normal-distribution") {
-            NormalDistributionDialog(workspace: workspace)
+            ProbabilityDistributionDialog(workspace: workspace, uniform: false)
+        }
+        .windowResizability(.contentSize)
+        Window("Равномерное распределение", id: "uniform-distribution") {
+            ProbabilityDistributionDialog(workspace: workspace, uniform: true)
         }
         .windowResizability(.contentSize)
         Window("Стандартизация столбцов", id: "standardize") {

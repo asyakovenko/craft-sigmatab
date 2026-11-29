@@ -3,6 +3,22 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testUniformDistributionBoundariesStorageAndReport() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n-1,0\n2,0.25\n3,0.5\n4,1\n6,1.1\n".utf8), name: "Uniform")
+        let run = try execute("PDF C1 C3;\nUNIFORM 2 4.\nCDF C1 C4;\nUNIFORM 2 4.\nINVCDF C2 C5;\nUNIFORM 2 4.\nCDF 0.75;\nUNIFORM.\nPDF 0 K1;\nUNIFORM -1e308 1e308.", workbook: book)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.last(where: { $0.id == "C3" })?.numbers, [0,0.5,0.5,0.5,0])
+        XCTAssertEqual(run.worksheet.columns.last(where: { $0.id == "C4" })?.numbers, [0,0,0.5,1,1])
+        XCTAssertEqual(run.worksheet.columns.last(where: { $0.id == "C5" })?.numbers, [2,2.5,3,4,nil])
+        XCTAssertEqual(run.reports.first?.minitabTables?.first?.rows.first?.last, .number(0.75))
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 5e-309, accuracy: 1e-322)
+        for clause in ["UNIFORM 3", "UNIFORM 4 2", "UNIFORM 3 3"] {
+            let bad = try execute("PDF C1 C3;\n" + clause + ".", workbook: book)
+            XCTAssertNotNil(bad.issue)
+            XCTAssertEqual(bad.worksheet.columns.count, 2)
+        }
+    }
+
     func testNormalDistributionCommandsReportStoreAndInvert() throws {
         let book = try DelimitedWorkbook.read(Data("Weight,P\n11.5,0.05\n12.5,0.95\n,0\n12,0.5\n".utf8), name: "Fill weights")
         let run = try execute("CDF C1;\nNORMAL 12 0.25.\nINVCDF C2 C3;\nNORMAL 1000 300.\nPDF 0 K1\nINVCDF 1e-100 K2", workbook: book)
