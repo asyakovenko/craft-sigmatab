@@ -23,7 +23,8 @@ struct MinitabGraphWriting {
 
     func documents(figure: [String: Any], title: String, worksheetID: String, worksheetName: String,
                    kind: Kind, statement: String, variables: [[String: Any]],
-                   annotations: [[String: Any]] = [], sourceSheet: String? = nil) -> Documents {
+                   annotations: [[String: Any]] = [], sourceSheet: String? = nil,
+                   subcommands: [[String: Any]] = []) -> Documents {
         let attachedSheet = sourceSheet ?? graphsheetLink
         let figureList = Self.element(77, type: 3).merging([
             "AutoSpace": true, "AutoPosition": true, "NumFigRows": 1, "NumFigCols": 1, "FigureNextID": 1,
@@ -48,7 +49,7 @@ struct MinitabGraphWriting {
         case .individual: (verb, options, keyType) = ("INDPLOT", ["INDIVIDUAL"], 18)
         case .interval: (verb, options, keyType) = ("INTPLOT", ["INTBAR"], 18)
         }
-        let subcommands: [[String: Any]] = options.enumerated().map { offset, name in
+        let defaultSubcommands: [[String: Any]] = options.enumerated().map { offset, name in
             ["ClassId": 10, "CmndName": name,
              "CompleteCmnd": name + (offset == options.count - 1 ? ".\n" : ";\n"),
              "ArgPatternName": histogram ? "" : "NONAME", "SubCmnds": [], "InputArgs": [], "OutputArgs": [],
@@ -58,7 +59,7 @@ struct MinitabGraphWriting {
             "ClassId": kind == .timeSeries ? 379 : (histogram ? 238 : 202), "CommandType": 0,
             "Frequencies": ["ClassId": 57, "FreqencyCols": [], "VarFreqs": [], "Class_Version": [1, 1]],
             "MiniCmnd": ["ClassId": 5, "CmndName": verb,
-                         "CompleteCmnd": statement + "\n", "ArgPatternName": "", "SubCmnds": subcommands,
+                         "CompleteCmnd": statement + "\n", "ArgPatternName": "", "SubCmnds": defaultSubcommands + subcommands,
                          "MatrixPlot": false, "NumMatrRows": 0, "NumMatrCols": 0,
                          "GraphicsGroups": [Self.graphicsGroup(variables)],
                          "Class_Version": [1, 1]],
@@ -90,10 +91,12 @@ struct MinitabGraphWriting {
         return graphsheet
     }
 
+    static func columnArgument(_ variable: [String: Any]) -> [String: Any] {
+        ["ClassId": 0, "ArgType": 3, "RangeArg": NSNull(), "WorksheetVar": variable]
+    }
+
     static func graphicsGroup(_ variables: [[String: Any]]) -> [String: Any] {
-        let arguments: [[String: Any]] = variables.map {
-            ["ClassId": 0, "ArgType": 3, "RangeArg": NSNull(), "WorksheetVar": $0]
-        }
+        let arguments = variables.map(columnArgument)
         return ["ClassId": 4, "MaxNumAxisArgs": 0, "AxisFunctions": Array(repeating: 0, count: variables.count),
                 "AxisArgs": arguments]
     }

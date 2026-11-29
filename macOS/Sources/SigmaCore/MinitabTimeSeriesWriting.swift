@@ -95,13 +95,23 @@ enum MinitabTimeSeriesWriting {
         xState["Class_Version"] = [1, 2, 3]
         var figureState: [String: Any] = ["ClassId": 0, "Class_Version": [1, 3, 1, 7],
             "StartPerModel": [first], "Increment": MinitabGraphWriting.setting(Double(plot.options.timeAxis.increment))]
+        var clauses: [(verb: String, text: String, arguments: [[String: Any]])] = []
+        if plot.options.connect != plot.options.symbols {
+            let visible = plot.options.connect ? "CONNECT" : "SYMBOL"
+            clauses.append((visible, visible, []))
+        }
         var xLabel = try MinitabGraphWriting.axisLabel(xName, axis: 1)
         if case .stamps(let stamps) = plot.options.timeAxis.scale {
-            let links = stamps.indices.map { index in
+            let references = stamps.indices.map { index in
+                MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(index), index: index + 1)
+            }
+            clauses.append(("STAMP", "STAMP " + stamps.map(\.id).joined(separator: " "),
+                            references.map(MinitabGraphWriting.columnArgument)))
+            let links = references.map { reference in
                 var stamp = MinitabGraphWriting.emptyAxis
                 stamp["VarEntered"] = 1
                 stamp["Graphsheet"] = graphsheet
-                stamp["WorksheetVar"] = MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(index), index: index + 1)
+                stamp["WorksheetVar"] = reference
                 return stamp
             }
             figureState["StampVars"] = ["ClassId": 135, "UserEntered": true, "GraphVarGroup": links]
@@ -124,7 +134,13 @@ enum MinitabTimeSeriesWriting {
                                                                       "DataReps": reps, "Class_Version": [1, 1, 1]]) { _, value in value }],
             "FigureStateType": 7, "FigureState": figureState, "Class_Version": [1, 1, 8, 1]
         ]) { _, value in value }
+        let subcommands: [[String: Any]] = clauses.enumerated().map { index, clause in
+            ["ClassId": 10, "CmndName": clause.verb, "ArgPatternName": "NONAME",
+             "CompleteCmnd": clause.text + (index == clauses.count - 1 ? ".\n" : ";\n"),
+             "InputArgs": clause.arguments, "OutputArgs": [], "SubCmnds": [], "Class_Version": [1, 1, 1]]
+        }
         return export.documents(figure: figure, title: title, worksheetID: sheet, worksheetName: name,
-                                kind: .timeSeries, statement: "TSPLOT " + series.id + ".", variables: [yRef], sourceSheet: graphsheet)
+                                kind: .timeSeries, statement: "TSPLOT " + series.id + (subcommands.isEmpty ? "." : ";"),
+                                variables: [yRef], sourceSheet: graphsheet, subcommands: subcommands)
     }
 }
