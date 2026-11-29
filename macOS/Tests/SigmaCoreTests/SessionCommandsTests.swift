@@ -3,6 +3,28 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testGammaFunctionsUseUnnormalizedIntegralAndPreserveDomain() throws {
+        let book = try DelimitedWorkbook.read(Data("Shape,Limit\n0.5,1\n2,1\n3.5,0\n3,2\n-0.5,1\n0,1\n200,1\n".utf8), name: "Gamma")
+        let run = try execute("FORMULA C3=GAMMA(C1)\nFORMULA C4=IGAMMA(C2,C1)\nFORMULA C5=LNGAMMA(C1)", workbook: book)
+        XCTAssertNil(run.issue)
+        let gamma = run.worksheet.columns[2].numbers
+        let integral = run.worksheet.columns[3].numbers
+        let logGamma = run.worksheet.columns[4].numbers
+        XCTAssertEqual(try XCTUnwrap(gamma[0]), sqrt(.pi), accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(gamma[4]), -2 * sqrt(.pi), accuracy: 1e-14)
+        XCTAssertNil(gamma[5])
+        XCTAssertNil(gamma[6])
+        XCTAssertEqual(try XCTUnwrap(integral[1]), 1 - 2 / exp(1.0), accuracy: 1e-14)
+        XCTAssertEqual(integral[2], 0)
+        XCTAssertEqual(try XCTUnwrap(integral[3]), 2 - 10 / exp(2.0), accuracy: 1e-14)
+        XCTAssertNil(integral[4])
+        XCTAssertEqual(try XCTUnwrap(integral[6]), 0.001848593963122709, accuracy: 1e-15)
+        XCTAssertEqual(try XCTUnwrap(logGamma[2]), 1.20097360234707, accuracy: 1e-14)
+        XCTAssertNil(logGamma[4])
+        let upper = try execute("LET K1=IGAMMA(10,3)", workbook: book)
+        XCTAssertEqual(try XCTUnwrap(upper.worksheet.constants?[1]?.value), 2 - 122 / exp(10.0), accuracy: 1e-14)
+    }
+
     func testFreemanTukeyWorksheetExamples() throws {
         let data = "Count,Trials,Events\n0,260,78\n1,160,24\n2,335,67\n3,100,22\n4,75,69\n,525,273\n-1,0,0\n0.5,10,11\n"
         let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Counts")

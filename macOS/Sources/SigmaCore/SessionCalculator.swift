@@ -596,6 +596,14 @@ enum SessionCalculator {
                     return .number(result.rounded())
                 }
             }
+            if name == "IGAMMA" {
+                guard arguments.count == 2 else { throw SigmaError.invalid("Укажите верхний предел и форму для IGAMMA.") }
+                try Value.require(arguments)
+                return try Value.rows(arguments, kind: .numeric, cancellation: cancellation) { cells in
+                    guard let limit = cells[0].number, let shape = cells[1].number else { return .missing }
+                    return Value.number(Value.finite(try ChiSquare.lowerIncompleteGamma(limit, shape: shape)))
+                }
+            }
             if name == "FTC" || name == "FTP" {
                 guard arguments.count == (name == "FTC" ? 1 : 2) else {
                     throw SigmaError.invalid("Проверьте количество аргументов функции \(name).")
@@ -647,6 +655,8 @@ enum SessionCalculator {
                 guard !first.isScalar, first.kind == .numeric else { throw SigmaError.invalid("Для RANK укажите числовой столбец.") }
                 return Value(cells: try RankTests.worksheetRanks(first.cells[...], cancellation: cancellation), kind: .numeric, isScalar: false)
             case "ABS": return first.map(abs)
+            case "GAMMA": return first.map(tgamma)
+            case "LNGAMMA": return first.map { $0 > 0 ? lgamma($0) : .nan }
             case "SQRT": return first.map(sqrt)
             case "EXP": return first.map(exp)
             case "LN", "LOGE": return first.map(log)
