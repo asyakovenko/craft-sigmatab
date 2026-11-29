@@ -212,9 +212,9 @@ public enum NonparametricCapability {
         let mean = try Statistics.center(sorted)
         let stdev = sqrt(try Statistics.sampleVariance(sorted, center: mean))
         let tail = erfc(options.tolerance / (2 * sqrt(2))) / 2
-        let low = percentile(tail, in: sorted)
-        let high = percentile(1 - tail, in: sorted)
-        let median = percentile(0.5, in: sorted)
+        let low = Statistics.empiricalPercentile(tail, in: sorted)
+        let high = Statistics.empiricalPercentile(1 - tail, in: sorted)
+        let median = Statistics.empiricalPercentile(0.5, in: sorted)
         let cnpl = options.lower.flatMap { index(median - $0, median - low) }
         let cnpu = options.upper.flatMap { index($0 - median, high - median) }
         let cnp = options.lower.flatMap { lower in options.upper.flatMap { index($0 - lower, high - low) } }
@@ -236,12 +236,5 @@ public enum NonparametricCapability {
         guard spread > 0, spread.isFinite else { return nil }
         let value = specification / spread
         return value.isFinite ? value : nil
-    }
-
-    private static func percentile(_ p: Double, in sorted: [Double]) -> Double {
-        let position = max(1, min(Double(sorted.count), p * Double(sorted.count + 1))) - 1
-        let left = Int(position), weight = position - Double(left)
-        guard weight > 0 else { return sorted[left] }
-        return (1 - weight) * sorted[left] + weight * sorted[left + 1]
     }
 }

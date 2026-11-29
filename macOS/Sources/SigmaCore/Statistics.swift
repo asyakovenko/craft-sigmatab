@@ -110,6 +110,13 @@ public struct CapabilityResult: Sendable {
 }
 
 public enum Statistics {
+    static func empiricalPercentile(_ p: Double, in sorted: [Double]) -> Double {
+        let position = max(1, min(Double(sorted.count), p * Double(sorted.count + 1))) - 1
+        let left = Int(position), weight = position - Double(left)
+        guard weight > 0 else { return sorted[left] }
+        return (1 - weight) * sorted[left] + weight * sorted[left + 1]
+    }
+
     public static func describe(_ data: [Double?]) throws -> Summary {
         let valid = try observations(data)
         let sorted = valid.sorted()

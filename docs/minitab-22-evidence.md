@@ -68,3 +68,9 @@
 ### Построчная статистика
 
 Команда `RSUM C2-C4 'Sum'` воспроизвела 143, 155 и 110 забракованных деталей для трёх станков из примера Minitab. После сохранения и открытия листа в Craft через SIGMATAB и MPX суммы сохранились. Изменение первой смены с 48 до 49 пересчитало назначенную формулу среднего по сменам до 48 в обоих проектах. [Исходные значения и ожидаемые суммы](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/column-statistics-and-row-statistics/overview/).
+
+### Формулы PERC, GMEAN и NSCORES
+
+Первый квартиль выборки 2, 3, 5, 7 равен 2,25 при интерполяции по позиции p(N+1). Геометрическое среднее 6, 3, 15 равно 6,4633040701. Назначенные формулы восстановились после сохранения и открытия в Craft через SIGMATAB и MPX. При замене 2 на 1 первый квартиль пересчитался до 1,5. [Процентиль в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/statistics-calculator-functions/percentile-function/) · [Геометрическое среднее в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/statistics-calculator-functions/geometric-mean-function/).
+
+В таблице Example на странице Normal scores function девять из десяти оценок совпали с Craft до пяти десятичных знаков. Для 0,2 (ранг 2, N=10) таблица указывает −0,65542. По формуле руководства Φ⁻¹((2−0,375)/(10+0,25)) получается −1,00049. Craft применяет опубликованную формулу, а при совпадениях использует средний ранг. [Пример с десятью наблюдениями](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/statistics-calculator-functions/normal-scores-function/) · [Session Commands, раздел NSCORES](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf).

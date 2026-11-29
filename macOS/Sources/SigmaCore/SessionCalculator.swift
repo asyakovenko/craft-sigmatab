@@ -490,6 +490,39 @@ enum SessionCalculator {
                 return try logical(name, arguments, cancellation: cancellation)
             }
             if let text = try SessionTextFunctions.evaluate(name, arguments, cancellation: cancellation) { return text }
+            if ["PERC", "PERCENTILE", "GMEAN", "NSCORES", "NSCORE"].contains(name) {
+                let percentile = name == "PERC" || name == "PERCENTILE"
+                guard arguments.count == (percentile ? 2 : 1), !first.isScalar, first.kind == .numeric else {
+                    throw SigmaError.invalid("Для \(name) укажите числовой столбец" + (percentile ? " и вероятность." : "."))
+                }
+                if name == "NSCORES" || name == "NSCORE" {
+                    let ranks = try RankTests.worksheetRanks(first.cells[...], cancellation: cancellation)
+                    let n = Double(ranks.reduce(0) { $0 + ($1 == .missing ? 0 : 1) })
+                    return Value(cells: ranks, kind: .numeric, isScalar: false).map {
+                        Statistics.normalQuantile(($0 - 0.375) / (n + 0.25))
+                    }
+                }
+                let data = first.cells.compactMap(\.number)
+                if percentile {
+                    let probabilities = arguments[1]
+                    try Value.require([probabilities])
+                    let sorted = data.sorted()
+                    return try Value.rows([probabilities], kind: .numeric, cancellation: cancellation) { row in
+                        guard let p = row[0].number, !sorted.isEmpty else { return .missing }
+                        guard (0...1).contains(p) else {
+                            if assignedFormula { return .missing }
+                            throw SigmaError.invalid("Вероятность должна быть в пределах от 0 до 1.")
+                        }
+                        return .number(Statistics.empiricalPercentile(p, in: sorted))
+                    }
+                }
+                guard !data.isEmpty else { return .scalar(nil) }
+                guard data.allSatisfy({ $0 > 0 }) else {
+                    if assignedFormula { return .scalar(nil) }
+                    throw SigmaError.invalid("Для геометрического среднего все значения должны быть положительными.")
+                }
+                return .scalar(Value.finite(exp(try Statistics.center(data.map(log)))))
+            }
             if name == "LAG" || name == "DIFFERENCES" {
                 let lag = arguments.count == 2 ? arguments[1] : .scalar(1)
                 guard !first.isScalar, arguments.count <= 2, lag.kind == .numeric, lag.isScalar,

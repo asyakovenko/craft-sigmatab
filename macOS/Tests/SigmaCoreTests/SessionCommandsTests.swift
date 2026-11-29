@@ -3,6 +3,26 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testPercentilesGeometricMeanAndNormalScores() throws {
+        let csv = "Sample,Probability,Positive,Ranked\n2,0,6,1.1\n3,0.25,3,0.1\n,0.5,,2.3\n5,0.75,15,1.8\n7,1,,0.9\n"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Statistics")
+        let result = try execute("FORMULA C5=PERC(C1,C2)\nLET K1=GMEAN(C3)\nLET C6=NSCORES(C4)\nLET K2=PERCENTILE(C1,0.25)", workbook: book)
+        XCTAssertNil(result.issue)
+        let sheet = result.worksheet
+        XCTAssertEqual(sheet.columns.last(where: { $0.id == "C5" })?.sampleNumbers, [2, 2.25, 4, 6.5, 7])
+        XCTAssertEqual(try XCTUnwrap(sheet.constants?[1]?.value), 6.4633040701, accuracy: 1e-10)
+        XCTAssertEqual(sheet.constants?[2]?.value, 2.25)
+        let scores = try XCTUnwrap(sheet.columns.last(where: { $0.id == "C6" })).sampleNumbers
+        XCTAssertEqual(scores.count, 5)
+        for (score, expected) in zip(scores, [0.0, -1.18, 1.18, 0.50, -0.50]) {
+            XCTAssertEqual(try XCTUnwrap(score), expected, accuracy: 0.005)
+        }
+        let project = SigmaProject(workbook: result.workbook)
+        let updated = try execute("LET C1[1]=1", workbook: SigmaProject.decode(project.encode()).workbook)
+        XCTAssertNil(updated.issue)
+        XCTAssertEqual(updated.worksheet.columns.first(where: { $0.id == "C5" })?.sampleNumbers[1], 1.5)
+    }
+
     func testRowStatisticsCommandsAndAssignedFormula() throws {
         let data = Data("Machine,Shift1,Shift2,Shift3\n1,48,47,48\n2,76,47,32\n3,36,40,34\n4,6,,3\n".utf8)
         let book = try DelimitedWorkbook.read(data, name: "Machines")
