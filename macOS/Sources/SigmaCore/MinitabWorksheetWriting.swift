@@ -8,7 +8,10 @@ public enum MinitabWorksheetWriting {
     public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = [], manualFormulas: Bool = false) throws -> Data {
         try Workbook.checkDimensions([sheet])
         let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
-        return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", document(sheet, runs: runs, manualFormulas: manualFormulas))])
+        let worksheet = try document(sheet, identifier: sheet.minitabIdentity?.id ?? UUID().uuidString.lowercased(),
+                                     runs: runs, columnIDs: sheet.minitabIdentity?.columns ?? [:],
+                                     manualFormulas: manualFormulas)
+        return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", worksheet)])
     }
 
     static func metadataLink(_ sheet: Worksheet, uri: String, identifier: String? = nil) -> [String: Any] {

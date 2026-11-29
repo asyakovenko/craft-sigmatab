@@ -48,20 +48,21 @@ public enum MinitabProjectWriting {
         var sourceColumnIDs: [Int: [String: String]] = [:]
         let prefixes = Set(metadata.keys)
         let originalSheets = sheets.compactMap(\.minitabIdentity)
-        let originalPaths = Set(originalSheets.map(\.uri))
+        let projectPaths = originalSheets.compactMap(\.uri)
+        let originalPaths = Set(projectPaths)
         let originalIDs = Set(originalSheets.compactMap(\.id))
-        guard originalPaths.count == originalSheets.count,
+        guard originalPaths.count == projectPaths.count,
               originalIDs.count == originalSheets.compactMap(\.id).count else { throw WorkbookReading.archiveError }
         var allocatedPaths = originalPaths
         var nextSheet = max(0, project.workbook.nextSheetID ?? 0)
         for sheet in sheets {
             let original = sheet.minitabIdentity
             let uri: String
-            if let original {
-                guard let path = original.uri.wholeMatch(of: #/\/sheets\/([0-9]+)\/sheet/#),
+            if let projectPath = original?.uri {
+                guard let path = projectPath.wholeMatch(of: #/\/sheets\/([0-9]+)\/sheet/#),
                       let index = Int(path.1), index < Int.max else { throw WorkbookReading.archiveError }
                 nextSheet = max(nextSheet, index + 1)
-                uri = original.uri
+                uri = projectPath
             } else {
                 var index = max(0, sheet.id)
                 while allocatedPaths.contains("/sheets/\(index)/sheet") {

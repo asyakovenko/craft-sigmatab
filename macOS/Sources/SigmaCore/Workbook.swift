@@ -130,7 +130,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
 
 public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     struct MinitabIdentity: Codable, Equatable, Sendable {
-        let uri: String
+        let uri: String?
         let id: String?
         let columns: [String: String]
         let columnOrder: [String]
@@ -406,13 +406,14 @@ public enum WorkbookReading {
             if isProject {
                 guard let number = Int(path.split(separator: "/")[1]), number < Int.max else { throw archiveError }
                 nextArchiveSheet = max(nextArchiveSheet, number + 1)
-                let nativeColumnIDs = zip(columns, rawColumns).compactMap { column, record in
-                    record.Id.map { (column.id, $0) }
-                }
-                worksheet.minitabIdentity = .init(uri: "/" + String(path.dropLast(".json".count)), id: link.Id,
-                                                  columns: Dictionary(uniqueKeysWithValues: nativeColumnIDs),
-                                                  columnOrder: columns.map(\.id))
             }
+            let nativeColumnIDs = zip(columns, rawColumns).compactMap { column, record in
+                record.Id.map { (column.id, $0) }
+            }
+            worksheet.minitabIdentity = .init(uri: isProject ? "/" + String(path.dropLast(".json".count)) : nil,
+                                              id: link.Id ?? sheet.Data.WorksheetId_DEP,
+                                              columns: Dictionary(uniqueKeysWithValues: nativeColumnIDs),
+                                              columnOrder: columns.map(\.id))
             for entry in sheet.Data.Matrices ?? [] {
                 guard let record = entry.variable else {
                     worksheet.unimportedMatrixCount = (worksheet.unimportedMatrixCount ?? 0) + 1
@@ -745,6 +746,7 @@ private struct IgnoredObject: Decodable {
 
 private struct Sheet: Decodable {
     struct Payload: Decodable {
+        let WorksheetId_DEP: String?
         let Columns: [RawWorksheetVariable]
         let HasDOE: Bool?
         let DOE: RawFactorialLayout?

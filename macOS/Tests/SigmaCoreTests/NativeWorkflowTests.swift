@@ -1351,9 +1351,12 @@ final class NativeWorkflowTests: XCTestCase {
         let archive = try Archive(data: data, accessMode: .read)
         XCTAssertEqual(archive.map(\.path), ["/sheet_metadata_20.json", "/sheets/0/sheet.json"])
         let opened = try WorkbookReading.readMinitab(data, isProject: false)
-        var standalone = source
-        standalone.minitabIdentity = nil
-        XCTAssertEqual(opened.sheets, [standalone])
+        var standalone = try XCTUnwrap(opened.sheets.first)
+        XCTAssertNil(standalone.minitabIdentity?.uri)
+        XCTAssertEqual(standalone.minitabIdentity?.id, source.minitabIdentity?.id)
+        XCTAssertEqual(standalone.minitabIdentity?.columns, source.minitabIdentity?.columns)
+        standalone.minitabIdentity = source.minitabIdentity
+        XCTAssertEqual(standalone, source)
         XCTAssertTrue(opened.unhandled.isEmpty)
     }
 
@@ -1376,7 +1379,12 @@ final class NativeWorkflowTests: XCTestCase {
         sheet.constants = [5: .init(value: -1.25, name: "Scale"), 9: .init(value: nil, text: "🔧", name: "Label")]
         let saved = try MinitabWorksheetWriting.encode(sheet)
         let opened = try WorkbookReading.readMinitab(saved, isProject: false)
-        XCTAssertEqual(opened.sheets, [sheet])
+        var reopened = try XCTUnwrap(opened.sheets.first)
+        let identity = try XCTUnwrap(reopened.minitabIdentity)
+        XCTAssertNotNil(identity.id.flatMap(UUID.init(uuidString:)))
+        XCTAssertEqual(Set(identity.columns.values).count, sheet.columns.count)
+        reopened.minitabIdentity = nil
+        XCTAssertEqual(reopened, sheet)
         sheet.columns[0].values[0] = .text(String(repeating: "A", count: 81))
         XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))
         sheet.columns[0] = category
