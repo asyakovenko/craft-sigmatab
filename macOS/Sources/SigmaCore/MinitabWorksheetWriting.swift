@@ -125,14 +125,16 @@ public enum MinitabWorksheetWriting {
         let isText = column.kind == .text
         let isDate = column.kind == .dateSerial
         let display = column.dateDisplay ?? .dateTime
+        // An inline command literal carries its own UTF-16 width.
+        let textWidth = isText && type == 1 ? values.first?.text.utf16.count ?? 0 : 80
         let missingLabel = isText ? "" : "*"
         var format: [String: Any] = ["AutoFormat": !isDate, "MissingValueLabel": missingLabel,
                                      "PrevMissingValueLabel": missingLabel, "StrToStr": [], "DataToStr": []]
-        var storage: [String: Any] = ["ClassId": 447, "CellCt": values.count, "ColCt": matrixWidth, "CharCt": isText ? 80 : 0,
+        var storage: [String: Any] = ["ClassId": 447, "CellCt": values.count, "ColCt": matrixWidth, "CharCt": isText ? textWidth : 0,
                                       "HasNumericData": !isText, "HasTextData": isText]
         if isText {
-            storage["TextData"] = try values.map { try textValue($0, column: column.name) }
-            format.merge(["ClassId": 18, "CharCt": 80, "Class_Version": [1, 1]]) { _, new in new }
+            storage["TextData"] = try values.map { try textValue($0, column: column.name, width: textWidth) }
+            format.merge(["ClassId": 18, "CharCt": textWidth, "Class_Version": [1, 1]]) { _, new in new }
         } else {
             let numbers = try values.map { try numericValue($0, column: column.name) }
             storage["NumericData"] = numbers
@@ -205,10 +207,10 @@ public enum MinitabWorksheetWriting {
         return number
     }
 
-    private static func textValue(_ cell: Cell, column: String) throws -> String {
+    private static func textValue(_ cell: Cell, column: String, width: Int = 80) throws -> String {
         if cell == .missing { return "" }
-        guard case .text(let text) = cell, text.utf16.count <= 80, !text.contains("\0") else {
-            throw SigmaError.invalid("В «\(column)» есть значение, которое нельзя записать как текст Minitab. Допускается до 80 символов.")
+        guard case .text(let text) = cell, text.utf16.count <= width, !text.contains("\0") else {
+            throw SigmaError.invalid("В «\(column)» есть значение, которое нельзя записать как текст Minitab. Допускается до \(width) символов.")
         }
         return text
     }

@@ -106,17 +106,7 @@ enum MinitabTimeSeriesWriting {
         if plot.options.timeAxis.scale == nil {
             for (verb, value) in [("START", plot.options.timeAxis.start), ("INCREMENT", plot.options.timeAxis.increment)] where value != 1 {
                 guard let number = Double(exactly: value) else { throw Statistics.rangeError }
-                let literal = Column(id: "K1", name: "", kind: .numeric, values: [.number(number)])
-                let variable = try MinitabWorksheetWriting.variable(literal, number: -1, type: 1, identifier: "")
-                guard let body = variable["WorksheetVarBody"] as? [String: Any] else { throw WorkbookReading.archiveError }
-                let argument: [String: Any] = [
-                    "ClassId": 435, "DefaultBody": false,
-                    "VarId": ["ClassId": 440, "Variable": 1, "Copy": true, "Attached": false, "VarId": -1],
-                    "WorksheetVarBody": body, "WorksheetVar": NSNull(),
-                    "Id": "", "Class_Version": [1, 2]
-                ]
-                clauses.append((verb, verb + " " + String(value),
-                                [["ClassId": 0, "ArgType": 2, "RangeArg": NSNull(), "WorksheetVar": argument]]))
+                clauses.append((verb, verb + " " + String(value), [try literalArgument(.number(number))]))
                 if verb == "START" {
                     var start = MinitabGraphWriting.emptyAxis
                     start["VarEntered"] = 2
@@ -164,6 +154,13 @@ enum MinitabTimeSeriesWriting {
                                                                       "DataReps": reps, "Class_Version": [1, 1, 1]]) { _, value in value }],
             "FigureStateType": 7, "FigureState": figureState, "Class_Version": [1, 1, 8, 1]
         ]) { _, value in value }
+        let customTitle = plot.options.title == TimeSeriesPlot.Options().title ? nil : plot.options.title
+        for (verb, caption) in [("TITLE", customTitle), ("WTITLE", plot.options.windowTitle)] {
+            if let caption {
+                let quoted = SessionSyntax.Token(value: caption, quoted: true, quotedTextValue: true).text
+                clauses.append((verb, verb + " " + quoted, [try literalArgument(.text(caption))]))
+            }
+        }
         let subcommands: [[String: Any]] = clauses.enumerated().map { index, clause in
             ["ClassId": 10, "CmndName": clause.verb, "ArgPatternName": "NONAME",
              "CompleteCmnd": clause.text + (index == clauses.count - 1 ? ".\n" : ";\n"),
@@ -173,4 +170,16 @@ enum MinitabTimeSeriesWriting {
                                 kind: .timeSeries, statement: "TSPLOT " + series.id + (subcommands.isEmpty ? "." : ";"),
                                 variables: [yRef], sourceSheet: graphsheet, subcommands: subcommands)
     }
+    private static func literalArgument(_ cell: Cell) throws -> [String: Any] {
+        let literal = Column(id: "K1", name: "", kind: cell.number == nil ? .text : .numeric, values: [cell])
+        let variable = try MinitabWorksheetWriting.variable(literal, number: -1, type: 1, identifier: "")
+        guard let body = variable["WorksheetVarBody"] as? [String: Any] else { throw WorkbookReading.archiveError }
+        let argument: [String: Any] = [
+            "ClassId": 435, "DefaultBody": false,
+            "VarId": ["ClassId": 440, "Variable": 1, "Copy": true, "Attached": false, "VarId": -1],
+            "WorksheetVarBody": body, "WorksheetVar": NSNull(), "Id": "", "Class_Version": [1, 2]
+        ]
+        return ["ClassId": 0, "ArgType": 2, "RangeArg": NSNull(), "WorksheetVar": argument]
+    }
+
 }

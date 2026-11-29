@@ -1700,6 +1700,8 @@ P- и U-карты сохраняют пропуски на исходных п�
 
 Для индексной шкалы MPX сохраняет подкоманды `START` и `INCREMENT` с числовыми аргументами. В [примере StockPrice](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-index.mpx) у обоих рядов по 24 наблюдения с индексами от −5 до 64 с шагом 3. [Команды из файла](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-index.mtb).
 
+При экспорте временного ряда Craft записывает пользовательский заголовок графика в `TITLE`, а название окна результата — в `WTITLE`. Кавычки внутри названия сохраняются при повторном выполнении команды. [Проект с двумя разными заголовками](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-titles.mpx) · [Команды из проекта](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-titles.mtb).
+
 В консоли `TSPLOT` поддерживает `OVERLAY`, `PANEL`, `SEPARATE`, группы через `CONNECT`, `SYMBOL` и `PROJECT`, отбор `INCLUDE` или `EXCLUDE` с `ROWS` или `WHERE`, `GAPS`, `NOMISS`, шкалы времени и `GSAVE` в PNG. На официальном StockPrice сверены 48 значений. [Опубликованный пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/time-series-plot/before-you-start/example/) · [Протокол сверки и REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/research.md>)
 
 

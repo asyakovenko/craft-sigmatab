@@ -102,7 +102,14 @@ final class TimeSeriesPlotTests: XCTestCase {
     func testExportedIndexCommandRecreatesStartAndIncrement() throws {
         let sheet = fixture()
         let book = Workbook(name: "Процесс", sheets: [sheet])
-        let run = try SessionCommands.execute("TSPLOT C2;\n START -5;\n INCREMENT 3.", workbook: book, sheetID: sheet.id)
+        let caption = String(repeating: "План ", count: 17) + "«А»"
+        let run = try SessionCommands.execute("""
+            TSPLOT C2;
+              START -5;
+              INCREMENT 3;
+              TITLE "\(caption)";
+              WTITLE 'Окно "А"'.
+            """, workbook: book, sheetID: sheet.id)
         let original = try XCTUnwrap(run.reports.first?.timeSeriesPlot)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
