@@ -3,6 +3,23 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testChiSquareProbabilityCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n0,0\n2,0.4999683287581669\n4,1\n".utf8), name: "Chi-square")
+        let run = try execute("PDF C1 C3;\nCHIS 4.\nCDF C1 C4;\nCHISQUARE 1 4.\nINVCDF C2 C5;\nCHIS 1 4.\nCDF 1600 K1;\nCHIS 1 1600.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        XCTAssertEqual(try XCTUnwrap(cols[2].numbers[1]), exp(-1.0) / 2, accuracy: 1e-14)
+        let reference = 0.5 * erf(4 / sqrt(2.0))
+        XCTAssertEqual(try XCTUnwrap(cols[3].numbers[2]), reference, accuracy: 1e-14)
+        XCTAssertEqual(cols[4].numbers[0], 0)
+        XCTAssertEqual(try XCTUnwrap(cols[4].numbers[1]), 4, accuracy: 1e-12)
+        XCTAssertNil(cols[4].numbers[2])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 0.5, accuracy: 1e-12)
+        for command in ["CDF 2;\nCHIS.", "PDF 2;\nCHIS 1 4.", "CDF 2;\nCHIS 0.", "CDF 2;\nCHIS 1 -1."] {
+            XCTAssertNotNil(try execute(command, workbook: book).issue)
+        }
+    }
+
     func testDiscreteProbabilityColumnsAndGappedQuantiles() throws {
         let book = try DelimitedWorkbook.read(Data("X,Mass,P\n8,0.2,0\n-2,0.3,0.3\n8,0.1,0.5\n1.5,0.4,1\n12,0,0.9\n".utf8), name: "Weights")
         let run = try execute("PDF C1 C4;\nDISCRETE C1 C2.\nCDF 2 K1;\nDISC C1 C2.\nINVC C3 C5;\nDISC C1 C2.\nINVCDF 0.5;\nDISC 'X' 'Mass'.", workbook: book)

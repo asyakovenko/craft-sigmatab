@@ -160,3 +160,7 @@
 ### Дискретное распределение из двух столбцов
 
 Команды PDF, CDF и INVCDF принимают подкоманду DISCRETE со столбцами значений и вероятностей. Для таблицы из справки Minitab вероятность значения 2 равна 0,70, накопленная вероятность в этой точке — 0,86, медиана — 2. В отчёте о медиане Craft показывает соседние значения 1 и 2. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/table-probability-distribution/Counts.mpx) · [Исходная таблица Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/probability-distributions-random-data-and-resampling-analyses/how-to/probability-distributions/perform-the-analysis/select-the-distribution-and-enter-the-parameters/)
+
+### Распределение χ² в калькуляторе вероятностей
+
+CHISQUARE принимает число степеней свободы, а для CDF и INVCDF — также необязательный параметр нецентральности λ. При одной степени свободы и λ = 4 случайная величина имеет вид (Z + 2)² для стандартного нормального Z. Поэтому вероятность значения не выше 4 равна Φ(0) − Φ(−4) = 0,4999683287581669. Этот эталон и обратный расчёт проверены в Craft. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/chi-square-probability-distribution/Chi-square.mpx) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)

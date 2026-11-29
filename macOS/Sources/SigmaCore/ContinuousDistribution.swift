@@ -7,6 +7,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
     case geometric = "GEOMETRIC", negativeBinomial = "NEGBINOMIAL"
+    case chiSquare = "CHISQUARE"
     case discrete = "DISCRETE"
     case integer = "INTEGER", hypergeometric = "HYPERGEOMETRIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
@@ -20,6 +21,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
+        case .chiSquare: "Распределение χ²"
         case .discrete: "Дискретное по таблице"
         case .integer: "Дискретное равномерное"
         case .hypergeometric: "Гипергеометрическое"
@@ -37,7 +39,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson].contains(self) ? title : title + " распределение" }
+    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson, .chiSquare].contains(self) ? title : title + " распределение" }
 
     public var hasTrialCountMode: Bool { self == .geometric || self == .negativeBinomial }
 
@@ -47,6 +49,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         switch self {
         case .geometric: ("Вероятность события", nil)
         case .negativeBinomial: ("Вероятность события", "Требуемое число событий")
+        case .chiSquare: ("Степени свободы", "Параметр нецентральности")
         case .discrete: ("Столбец значений", "Столбец вероятностей")
         case .poisson: ("Среднее", nil)
         case .binomial: ("Число испытаний", "Вероятность события")
@@ -77,7 +80,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .hypergeometric: (50, 10)
         case .geometric: (0.5, 1)
         case .negativeBinomial: (0.5, 5)
-        case .poisson: (1, 0)
+        case .chiSquare, .poisson: (1, 0)
         case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
         case .exponential: (1, 0)
@@ -101,6 +104,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                   first >= 1, second >= 0, second <= first, third >= 1, third <= first else {
                 throw SigmaError.invalid("Укажите целые значения. Число событий и размер выборки должны укладываться в размер совокупности.")
             }
+        case .chiSquare:
+            guard first > 0, second >= 0 else { throw SigmaError.invalid("Степени свободы должны быть положительными, параметр нецентральности — неотрицательным.") }
         case .poisson:
             guard first > 0 else { throw SigmaError.invalid("Среднее должно быть больше нуля.") }
         case .binomial:
@@ -193,6 +198,12 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 if try belowQuantile(middle) { low = middle + 1 } else { high = middle }
             }
             return Double(low)
+        case .chiSquare:
+            if second == 0 {
+                return try Self.gamma.calculate(verb, x: x, first: first / 2, second: 2, third: 0)
+            }
+            if verb == "CDF" { return try ChiSquare.noncentralProbability(x, df: first, lambda: second) }
+            return try ChiSquare.noncentralQuantile(x, df: first, lambda: second)
         case .discrete:
             throw SigmaError.invalid("Укажите столбцы значений и вероятностей.")
         case .integer:

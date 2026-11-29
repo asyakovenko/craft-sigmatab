@@ -18,6 +18,53 @@ enum ChiSquare {
         return lower + upper
     }
 
+    static func noncentralProbability(_ x: Double, df: Double, lambda: Double, upperTail: Bool = false) throws -> Double {
+        if x <= 0 { return upperTail ? 1 : 0 }
+        let mean = lambda / 2
+        guard let mode = Int(exactly: floor(mean)) else { throw Statistics.rangeError }
+        func component(_ k: Int) throws -> Double {
+            let tails = try gammaTails(x / 2, shape: df / 2 + Double(k))
+            return upperTail ? tails.upper : tails.lower
+        }
+        if mean == 0 { return try component(0) }
+        // Relative Poisson weights avoid underflow at the origin for large noncentrality.
+        var probability = try component(mode), weightSum = 1.0
+        for direction in [-1, 1] {
+            var k = mode, weight = 1.0
+            var converged = false
+            for _ in 0..<100_000 {
+                if direction < 0 && k == 0 { converged = true; break }
+                let ratio = direction < 0 ? Double(k) / mean : mean / (Double(k) + 1)
+                // Ratios decrease away from the mode, so this bounds all remaining weight.
+                if ratio < 1, weight * ratio <= 2e-16 * probability * (1 - ratio) { converged = true; break }
+                k += direction
+                weight *= ratio
+                probability += weight * (try component(k))
+                weightSum += weight
+            }
+            guard converged else { throw Statistics.rangeError }
+        }
+        return min(1, probability / weightSum)
+    }
+
+    static func noncentralQuantile(_ p: Double, df: Double, lambda: Double) throws -> Double {
+        guard (0...1).contains(p) else { return .nan }
+        if p == 0 { return 0 }
+        if p == 1 { return .infinity }
+        func below(_ x: Double) throws -> Bool {
+            if p <= 0.5 { return try noncentralProbability(x, df: df, lambda: lambda) < p }
+            return try noncentralProbability(x, df: df, lambda: lambda, upperTail: true) > 1 - p
+        }
+        var bound = max(1, df + lambda)
+        while try below(bound) { bound *= 2 }
+        var low: UInt64 = 0, high = bound.bitPattern
+        while high - low > 1 {
+            let middle = low + (high - low) / 2
+            if try below(Double(bitPattern: middle)) { low = middle } else { high = middle }
+        }
+        return Double(bitPattern: high)
+    }
+
     static func survival(_ statistic: Double, df: Int) throws -> Double {
         try gammaTails(statistic / 2, shape: Double(df) / 2).upper
     }

@@ -1316,7 +1316,8 @@ public enum SessionCommands {
             guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр распределения должен быть числом.") }
             return number
         }
-        guard parameters.count <= (distribution.thirdLabel == nil ? 2 : 3),
+        guard distribution != .chiSquare || (1...(verb == "PDF" ? 1 : 2)).contains(parameters.count),
+              parameters.count <= (distribution.thirdLabel == nil ? 2 : 3),
               ![.poisson, .geometric].contains(distribution) || parameters.count == 1, ![.triangular, .hypergeometric].contains(distribution) || parameters.count == 3,
               ![.negativeBinomial, .binomial, .integer].contains(distribution) || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
             throw SigmaError.invalid("Проверьте число параметров распределения.")

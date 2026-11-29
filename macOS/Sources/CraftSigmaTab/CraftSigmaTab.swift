@@ -233,6 +233,7 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.binomial)
         distributionWindow(.poisson)
         distributionWindow(.beta)
+        distributionWindow(.chiSquare)
         distributionWindow(.gamma)
         distributionWindow(.weibull)
         distributionWindow(.lognormal)
