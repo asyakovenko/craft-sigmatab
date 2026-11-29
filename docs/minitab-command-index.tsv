@@ -540,7 +540,7 @@ UCHART	command	565	26	ui_subset_no_session_command
 UDIAGNOSTIC	command	570	26	ui_subset_no_session_command
 UNSTACK	command	128	26	unverified
 UPRIMECHART	command	559	26	ui_subset_no_session_command
-VARTEST	command	250	27	unverified
+VARTEST	command	250	27	session_command_subset
 VASAMPLING	command	753	27	session_command_subset
 VASPECT	subcommand	1164	27	unverified
 VBOX	subcommand	1165	27	unverified

@@ -17,6 +17,7 @@ struct StudentizedRange {
     func survival(_ q: Double, df: Double) throws -> Double {
         if q <= 0 { return 1 }
         if !q.isFinite { return 0 }
+        if df == .infinity { return min(1, max(0, conditionalSurvival(q))) }
         if count == 2 { return try 2 * StudentT.survival(q / sqrt(2), df: df) }
         return try Self.integrateScale(df: df, upperBound: 24 / q) { conditionalSurvival(q * $0) }
     }
@@ -234,6 +235,7 @@ struct StudentizedRange {
     }
 
     func upperQuantile(_ tail: Double, df: Double, cancellation: () throws -> Void) throws -> Double {
+        if count == 2, df == .infinity { return -sqrt(2) * Statistics.normalQuantile(tail / 2) }
         if count == 2 { return try sqrt(2) * StudentT.inverseSurvival(tail / 2, df: df) }
         var low = 0.0, high = 4.0
         while try survival(high, df: df) > tail {

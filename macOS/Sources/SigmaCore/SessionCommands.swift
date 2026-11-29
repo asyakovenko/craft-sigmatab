@@ -66,7 +66,7 @@ public enum SessionCommands {
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
-        case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES"
+        case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -960,6 +960,9 @@ public enum SessionCommands {
         if verb == .twoVariances {
             return ([try twoVariances(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .equalVariances {
+            return try equalVariances(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .oneProportion {
             return try oneProportion(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1021,7 +1024,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances,
+        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1419,6 +1422,103 @@ public enum SessionCommands {
         try cancellation()
         return try TwoVariances.report(samples[0], samples[1], options: options, sheet: sheet, columns: ids, valueAxis: valueAxis,
                                        command: command.text.components(separatedBy: .newlines))
+    }
+
+    private static func equalVariances(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        var options = EqualVariances.Options()
+        var unstacked = false, noDefault = false
+        var tables = Set<EqualVariances.Table>()
+        var targets: [(EqualVariances.Storage, [Token])] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let key = String(clause.verb.prefix(4))
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для VARTEST.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            if let table = EqualVariances.Table.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
+                guard args.isEmpty else { throw error }
+                tables.insert(table)
+            } else if let plot = EqualVariances.Plot.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
+                guard args.isEmpty else { throw error }
+                options.plots.insert(plot)
+            } else if let output = EqualVariances.Storage.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
+                let columns = try expandColumns(args)
+                guard columns.count == output.columns else { throw error }
+                targets.append((output, columns))
+            } else {
+                switch clause.verb {
+                case "CONF", "CONFIDENCE":
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                    options.confidence = value / 100
+                case "UNST", "UNSTACKED", "USEB", "USEBARTLETT", "NODE", "NODEFAULT":
+                    guard args.isEmpty else { throw error }
+                    switch key {
+                    case "UNST": unstacked = true
+                    case "USEB": options.normal = true
+                    default: noDefault = true
+                    }
+                default: throw error
+                }
+            }
+        }
+        if noDefault { options.tables = tables }
+        let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
+        guard columns.count >= 2, Set(columns.map(\.id)).count == columns.count,
+              columns[0].kind == .numeric, !unstacked || columns.allSatisfy({ $0.kind == .numeric }) else {
+            throw SigmaError.invalid("Укажите числовой отклик и столбцы факторов либо отдельные числовые столбцы выборок.")
+        }
+        let samples: [OneVariance.Sample]
+        let levels: [[Cell]]
+        let factors: [String]
+        if unstacked {
+            samples = try columns.map { try OneVariance.Sample($0) }
+            levels = columns.map { [.text($0.name)] }
+            factors = ["Выборка"]
+        } else {
+            let grouping = Array(columns.dropFirst())
+            let rows = grouping.map(\.values)
+            let order = grouping.map { column in
+                Dictionary((column.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+            }
+            var grouped: [[Cell]: [Double]] = [:]
+            for (row, value) in columns[0].numbers.enumerated() {
+                if row.isMultiple(of: 1024) { try cancellation() }
+                guard let value else { continue }
+                let key = rows.map { $0.indices.contains(row) ? $0[row] : .missing }
+                if key.allSatisfy({ $0 != .missing && $0 != .text("") }) { grouped[key, default: []].append(value) }
+            }
+            levels = grouped.keys.sorted { a, b in
+                guard let i = a.indices.first(where: { a[$0] != b[$0] }) else { return false }
+                let x = order[i][a[i]] ?? Int.max, y = order[i][b[i]] ?? Int.max
+                return x == y ? Cell.levelPrecedes(a[i], b[i]) : x < y
+            }
+            factors = grouping.map(\.name)
+            samples = try levels.map { key in
+                let values = grouped[key, default: []]
+                let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
+                return .init(label: key.map(\.text).joined(separator: " · "), count: values.count,
+                             variance: variance, observations: values)
+            }
+        }
+        let result = try EqualVariances.fit(samples, levels: levels, factors: factors,
+                                            axis: unstacked ? "Значение" : columns[0].name, sheet: sheet,
+                                            columns: columns.map(\.id), command: command.text.components(separatedBy: .newlines),
+                                            options: options, cancellation: cancellation)
+        let output = try targets.flatMap { kind, _ -> [Column] in
+            guard let values = result.stored[kind] else {
+                throw SigmaError.invalid("В выбранном режиме результат \(kind.rawValue) недоступен.")
+            }
+            return values
+        }
+        guard let length = output.map({ $0.values.count }).max() else { return ([result.run], nil) }
+        let padded = output.map { column in
+            Column(id: column.id, name: column.name, kind: .numeric,
+                   values: column.values + Array(repeating: .missing, count: length - column.values.count),
+                   storedRowCount: column.values.count)
+        }
+        let ids = try store(padded, in: &sheet, at: targets.flatMap(\.1)[...])
+        return ([result.run], ids.last)
     }
 
     private static func oneVariance(_ command: Command, arguments: [Token], sheet: Worksheet,

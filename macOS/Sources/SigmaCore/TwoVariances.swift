@@ -20,7 +20,7 @@ enum TwoVariances {
         var plots = Set<Plot>()
     }
 
-    private struct Inference {
+    struct Inference {
         let name: String
         let lower: Double?
         let upper: Double?
@@ -180,7 +180,7 @@ enum TwoVariances {
         return result
     }
 
-    private static func fTest(_ a: OneVariance.Sample, _ b: OneVariance.Sample, ratio: Double,
+    static func fTest(_ a: OneVariance.Sample, _ b: OneVariance.Sample, ratio: Double,
                               options: Options) throws -> Inference {
         let n1 = Double(a.count - 1), n2 = Double(b.count - 1)
         let statistic = exp(log(a.variance) - log(b.variance) - options.hypothesis.logVariance)
@@ -203,7 +203,7 @@ enum TwoVariances {
                          statistic: statistic, df1: n1, df2: n2, p: pValue(left: left, right: right, options.alternative))
     }
 
-    private static func kurtosis(_ values: [Double], variance: Double) throws -> Double {
+    static func kurtosis(_ values: [Double], variance: Double) throws -> Double {
         let n = Double(values.count)
         let trim = values.count > 5 ? n / (2 * sqrt(n - 4)) : 0
         let whole = Int(trim)
@@ -217,7 +217,7 @@ enum TwoVariances {
         return n / ((n - 1) * (n - 1)) * values.reduce(0.0) { $0 + pow(($1 - center) / deviation, 4) }
     }
 
-    private static func bonett(_ a: OneVariance.Sample, _ b: OneVariance.Sample, gamma1: Double, gamma2: Double,
+    static func bonett(_ a: OneVariance.Sample, _ b: OneVariance.Sample, gamma1: Double, gamma2: Double,
                                options: Options) throws -> Inference {
         let n1 = Double(a.count), n2 = Double(b.count)
         let observed = log(a.variance) - log(b.variance)
@@ -259,30 +259,31 @@ enum TwoVariances {
                 p = pValue(left: erfc(-z / sqrt(2)) / 2, right: erfc(z / sqrt(2)) / 2, options.alternative)
             } else {
                 // Invert the lower limit; swapping the samples gives the upper-limit probability.
-                func invertedTail(_ a: Double, _ b: Double, _ logRatio: Double) -> Double {
-                    var low = -39.0
-                    var high = min(39, min(a, b).nextDown)
-                    if a < b {
-                        let gap = b - a
-                        high = min(high, a - (2 * gap / nullSE) / (sqrt(gap * gap + 4 * gap / nullSE) + gap))
-                    }
-                    func equation(_ z: Double) -> Double { logRatio + equalizer(z, a, b) - z * nullSE }
-                    if equation(high) > 0 { return 0 }
-                    if equation(low) < 0 { return 1 }
-                    for _ in 0..<64 {
-                        let mid = (low + high) / 2
-                        if equation(mid) > 0 { low = mid } else { high = mid }
-                    }
-                    return erfc((low + high) / (2 * sqrt(2))) / 2
-                }
-                let right = invertedTail(n1, n2, observed - null)
-                let left = invertedTail(n2, n1, null - observed)
+                let right = erfc(bonettRoot(n1, n2, logRatio: observed - null, error: nullSE) / sqrt(2)) / 2
+                let left = erfc(bonettRoot(n2, n1, logRatio: null - observed, error: nullSE) / sqrt(2)) / 2
                 p = pValue(left: left, right: right, options.alternative)
             }
         }
         return Inference(name: "Бонетт", lower: options.alternative == .less ? nil : bound(-1),
                          upper: options.alternative == .greater ? nil : bound(1),
                          statistic: statistic, df1: 1, df2: nil, p: p)
+    }
+
+    static func bonettRoot(_ a: Double, _ b: Double, logRatio: Double, error: Double) -> Double {
+        var low = -39.0
+        var high = min(39, min(a, b).nextDown)
+        if a < b {
+            let gap = b - a
+            high = min(high, a - (2 * gap / error) / (sqrt(gap * gap + 4 * gap / error) + gap))
+        }
+        func equation(_ z: Double) -> Double { logRatio + log1p(-z / b) - log1p(-z / a) - z * error }
+        if equation(high) > 0 { return .infinity }
+        if equation(low) < 0 { return -.infinity }
+        for _ in 0..<64 {
+            let mid = (low + high) / 2
+            if equation(mid) > 0 { low = mid } else { high = mid }
+        }
+        return (low + high) / 2
     }
 
     private static func levene(_ a: [Double], _ b: [Double], options: Options) throws -> Inference {

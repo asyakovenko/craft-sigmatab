@@ -98,7 +98,7 @@ public enum MinitabProjectWriting {
             let tTestHistogram = run.tTestPlots?.samples.first.flatMap { sample in
                 sample.bins.map { (sample: sample, bins: $0) }
             }
-            let varianceGraphs = run.title == TwoVariances.title ? run.minitabGraphs ?? [] : []
+            let varianceGraphs = [TwoVariances.title, EqualVariances.title].contains(run.title) ? run.minitabGraphs ?? [] : []
             guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !varianceGraphs.isEmpty else { continue }
             for table in tables {
                 try table.validate()
@@ -182,10 +182,24 @@ public enum MinitabProjectWriting {
                     }
                 }
                 for plot in graph.individualValuePlots ?? [] {
-                    graphDocuments.append(try MinitabCategoryPlotWriting.document(
-                        plot, title: graph.title, base: base, index: index + graphDocuments.count,
-                        worksheetID: source, worksheetName: run.worksheet
-                    ))
+                    if plot.showsIndividualSymbols == false, plot.panels.count == 1 {
+                        let groups = plot.panels[0].groups
+                        let rows = try groups.map { group -> TwoVarianceSummary.Interval in
+                            guard let estimate = group.mean else { throw WorkbookReading.archiveError }
+                            return .init(label: group.label, estimate: estimate, lower: group.confidenceInterval?.lower,
+                                         upper: group.confidenceInterval?.upper, p: nil)
+                        }
+                        graphDocuments.append(try MinitabCategoryPlotWriting.intervalDocument(
+                            rows, confidence: groups.compactMap(\.confidenceInterval).first?.level ?? 0.95,
+                            reference: plot.reference, title: graph.title, categoryAxis: plot.categoryAxis, valueAxis: plot.valueAxis,
+                            base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
+                        ))
+                    } else {
+                        graphDocuments.append(try MinitabCategoryPlotWriting.document(
+                            plot, title: graph.title, base: base, index: index + graphDocuments.count,
+                            worksheetID: source, worksheetName: run.worksheet
+                        ))
+                    }
                 }
                 for plot in graph.boxplots ?? [] {
                     graphDocuments.append(try MinitabCategoryPlotWriting.document(

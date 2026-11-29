@@ -85,7 +85,8 @@ struct MinitabImportedGraphView: View {
                             .accessibilityValue(estimate.formatted())
                     }
                     if let interval = group.confidenceInterval {
-                        confidenceInterval(interval, label: group.label, at: index, in: scale)
+                        confidenceInterval(interval, label: group.label, at: index, in: scale,
+                                           description: showsObservations ? "доверительный интервал" : "интервал")
                     }
                 }
             }
@@ -94,7 +95,11 @@ struct MinitabImportedGraphView: View {
             .chartXAxis {
                 AxisMarks(values: panel.groups.indices.map(Double.init)) { value in
                     if let position = value.as(Double.self), let index = Int(exactly: position), panel.groups.indices.contains(index) {
-                        AxisValueLabel { Text(panel.groups[index].label) }
+                        let label = panel.groups[index].label
+                        AxisValueLabel(anchor: showsObservations ? nil : .top) {
+                            Text(showsObservations ? label : label.replacingOccurrences(of: " · ", with: "\n"))
+                                .multilineTextAlignment(showsObservations ? .leading : .center)
+                        }
                     }
                 }
             }
@@ -152,14 +157,15 @@ struct MinitabImportedGraphView: View {
     }
 
     private func confidenceInterval(_ interval: MinitabProjectGraph.ConfidenceInterval, label: String,
-                                    at index: Int, in range: ClosedRange<Double>) -> some ChartContent {
+                                    at index: Int, in range: ClosedRange<Double>,
+                                    description: String = "доверительный интервал") -> some ChartContent {
         let confidence = interval.level.formatted(.percent)
         return RuleMark(x: .value("Выборка", Double(index)),
                         yStart: .value("Граница ДИ", interval.lower ?? range.lowerBound),
                         yEnd: .value("Граница ДИ", interval.upper ?? range.upperBound))
             .foregroundStyle(Color.orange)
             .lineStyle(StrokeStyle(lineWidth: 2))
-            .accessibilityLabel("\(label), доверительный интервал \(confidence)")
+            .accessibilityLabel("\(label), \(description) \(confidence)")
     }
 
     @ChartContentBuilder

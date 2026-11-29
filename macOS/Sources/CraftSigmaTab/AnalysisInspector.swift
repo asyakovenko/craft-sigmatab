@@ -61,6 +61,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case twoProportions = "Сравнение двух долей"
     case oneVariance = "Оценка и проверка одной дисперсии"
     case twoVariances = "Сравнение двух дисперсий"
+    case equalVariances = "Проверка равенства дисперсий"
     case onePoissonRate = "Интенсивность событий по Пуассону"
     case twoPoissonRates = "Сравнение пуассоновских интенсивностей"
     case mannWhitney = "Критерий Манна–Уитни"
@@ -380,6 +381,17 @@ struct AnalysisInspector: View {
         var individualPlot = false
     }
 
+    private struct EqualVarianceInputs {
+        var unstacked = false
+        var response: String?
+        var selected = Set<String>()
+        var confidence = "95"
+        var normal = false
+        var summary = true
+        var individual = false
+        var box = false
+    }
+
     private struct TwoPoissonRateInputs {
         var samples = TwoSampleInputs()
         var firstLength = "1"
@@ -405,6 +417,7 @@ struct AnalysisInspector: View {
     @State private var proportions = TwoSampleInputs()
     @State private var oneVariance = VarianceInputs()
     @State private var twoVariances = VarianceComparisonInputs()
+    @State private var equalVariances = EqualVarianceInputs()
     @State private var oneZ = OneZInputs()
     @State private var onePoissonRate = PoissonRateInputs()
     @State private var twoPoissonRates = TwoPoissonRateInputs()
@@ -940,6 +953,8 @@ struct AnalysisInspector: View {
             oneVarianceFields
         } else if method == .twoVariances {
             twoVariancesFields
+        } else if method == .equalVariances {
+            equalVariancesFields
         } else if method == .oneProportion {
             oneProportionFields
         } else if method == .twoProportions {
@@ -2604,6 +2619,27 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var equalVariancesFields: some View {
+        Group {
+            Picker("Входные данные", selection: $equalVariances.unstacked) {
+                Text("Отклик и факторы").tag(false)
+                Text("Выборки в отдельных столбцах").tag(true)
+            }
+            if equalVariances.unstacked {
+                selectVariables("Выборки", in: $equalVariances.selected)
+            } else {
+                columnPicker("Отклик", selection: $equalVariances.response, columns: numeric)
+                selectVariables("Факторы", in: $equalVariances.selected,
+                                candidates: sheet.columns.filter { $0.id != equalVariances.response })
+            }
+            field("Уровень доверия, %", text: $equalVariances.confidence, hint: "95")
+            Toggle("Критерий для нормального распределения", isOn: $equalVariances.normal)
+            Toggle("Сводный график", isOn: $equalVariances.summary)
+            Toggle("График отдельных наблюдений", isOn: $equalVariances.individual)
+            Toggle("Диаграмма размаха", isOn: $equalVariances.box)
+        }
+    }
+
     private func twoSampleFields(_ inputs: Binding<TwoSampleInputs>, counts: Bool = false) -> some View {
         let data = inputs.wrappedValue
         let units = counts ? "Наблюдений" : "Испытаний"
@@ -3326,6 +3362,7 @@ struct AnalysisInspector: View {
         if method == .onePoissonRate { runOnePoissonRate(); return }
         if method == .oneVariance { runOneVariance(); return }
         if method == .twoVariances { runTwoVariances(); return }
+        if method == .equalVariances { runEqualVariances(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
@@ -3961,6 +3998,30 @@ struct AnalysisInspector: View {
             if input.summaryPlot { lines.append("GINTERVAL") }
             if input.histograms && input.layout != .summary { lines.append("GHISTOGRAM") }
             if input.individualPlot && input.layout != .summary { lines.append("GINDPLOT") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runEqualVariances() {
+        do {
+            let input = equalVariances
+            let ids: [String]
+            if input.unstacked {
+                ids = numeric.filter { input.selected.contains($0.id) }.map(\.id)
+            } else {
+                guard let response = input.response, numeric.contains(where: { $0.id == response }) else {
+                    throw SigmaError.invalid("Выберите числовой столбец отклика.")
+                }
+                ids = [response] + sheet.columns.filter { $0.id != response && input.selected.contains($0.id) }.map(\.id)
+            }
+            guard ids.count >= 2 else { throw SigmaError.invalid("Выберите факторы или как минимум два столбца выборок.") }
+            let confidence = try number(input.confidence, name: "Уровень доверия")
+            var lines = ["VARTEST " + ids.joined(separator: " "), "CONFIDENCE \(confidence)"]
+            if input.unstacked { lines.append("UNSTACKED") }
+            if input.normal { lines.append("USEBARTLETT") }
+            if input.summary { lines.append("GINTERVAL") }
+            if input.individual { lines.append("GINDPLOT") }
+            if input.box { lines.append("GBOXPLOT") }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }
@@ -4907,7 +4968,7 @@ struct AnalysisInspector: View {
 
         switch method {
         case .oneZ, .oneProportion, .twoProportions, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
-             .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
+             .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
         case .histogram, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
