@@ -581,6 +581,9 @@ public enum WorkbookReading {
         var incomplete = saved
         var mpxExportLosses: [String] = []
         if isProject && restoreModels {
+            let commandMembers = Dictionary(grouping: entries.keys.filter { $0.hasPrefix("commands/") }) {
+                $0.split(separator: "/", maxSplits: 2).prefix(2).joined(separator: "/")
+            }
             var tableBudget = maxCells
             let columnReferences = worksheetList.map { sheet in
                 Dictionary(grouping: sheet.minitabIdentity?.columns ?? [:], by: { $0.value.lowercased() })
@@ -657,14 +660,16 @@ public enum WorkbookReading {
                     }
                 }
                 let containsGraphs = output.contains { $0.minitabGraphs != nil }
-                let preserveCommand = containsGraphs || recode || (!output.isEmpty && sourceColumns.count != dependencies.count)
+                // Retain the original group document for its formatting, footnotes and command metadata.
+                let singleTableGroup = complete && groups.count == 1 && output.count == 1
+                let preserveCommand = singleTableGroup || containsGraphs || recode || (!output.isEmpty && sourceColumns.count != dependencies.count)
                 if preserveCommand, checkedLinks, content != nil,
                    let nativeCommands, nativeCommands.indices.contains(index),
                    let item = nativeCommands[index] as? [String: Any],
                    let record = try? JSONSerialization.data(withJSONObject: item,
                                                             options: [.sortedKeys, .withoutEscapingSlashes]),
-                   let members = try? Dictionary(uniqueKeysWithValues: entries.keys.filter { $0.hasPrefix(base + "/") }
-                    .map { ($0, try contents(at: $0)) }) {
+                   let paths = commandMembers[base],
+                   let members = try? Dictionary(uniqueKeysWithValues: paths.map { ($0, try contents(at: $0)) }) {
                     var run = output[0]
                     if groups.count > 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                        runIDs.insert(identifier).inserted { run.id = identifier }
@@ -673,6 +678,10 @@ public enum WorkbookReading {
                     run.minitabGraphs = containsGraphs ? output.flatMap { $0.minitabGraphs ?? [] } : nil
                     run.minitabGraphCommand = .init(prefix: base, metadata: record, members: members,
                                                     previewVersion: MinitabGraphCommand.currentPreviewVersion)
+                    if singleTableGroup, !containsGraphs, !recode, members.count == 2, sourceColumns.count == dependencies.count,
+                       let uri = groups[0].Uri {
+                        run.minitabGraphCommand?.tableGroupPath = try archiveKey(uri + ".json")
+                    }
                     output = [run]
                     complete = true
                     unpreservedGroups.removeAll()

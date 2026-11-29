@@ -15,20 +15,23 @@ public enum MinitabProjectWriting {
         guard !sheets.isEmpty else { throw SigmaError.invalid("Добавьте хотя бы один лист для экспорта MPX.") }
         let originalIDs = Set(sheets.compactMap { $0.minitabIdentity?.id })
         var commands: [String: [String: Any]] = [:]
-        for saved in project.runs.compactMap(\.minitabGraphCommand) {
+        for run in project.runs {
+            guard let saved = run.minitabGraphCommand else { continue }
             try saved.validate()
             guard let info = try JSONSerialization.jsonObject(with: saved.metadata) as? [String: Any],
                   info["Uri"] as? String == "/" + saved.prefix + "/command"
                     || info["Uri"] as? String == saved.prefix + "/command" else { throw WorkbookReading.archiveError }
             let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
                 + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
+            // A detached or stale table remains a historical result with its original output formatting.
+            if saved.tableGroupPath != nil, project.isOutdated(run) { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
-                throw SigmaError.invalid("Восстановите исходные листы сохранённых графиков Minitab перед экспортом MPX.")
+                throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
             for sheet in sheets {
                 if let original = sheet.minitabIdentity, let id = original.id, dependencies.contains(id),
                    !sheet.columns.map(\.id).starts(with: original.columnOrder) {
-                    throw SigmaError.invalid("Для экспорта сохранённых графиков Minitab восстановите порядок исходных столбцов листа «\(sheet.name)».")
+                    throw SigmaError.invalid("Для экспорта сохранённых результатов Minitab восстановите порядок исходных столбцов листа «\(sheet.name)».")
                 }
             }
             guard commands.updateValue(info, forKey: saved.prefix) == nil else { throw WorkbookReading.archiveError }
@@ -88,8 +91,7 @@ public enum MinitabProjectWriting {
         var index = 1
         let sheetsByName = Dictionary(grouping: sheets, by: \.name)
         for run in project.runs {
-            if let saved = run.minitabGraphCommand {
-                guard let info = metadata[saved.prefix] else { throw WorkbookReading.archiveError }
+            if let saved = run.minitabGraphCommand, let info = metadata[saved.prefix] {
                 commands.append(info)
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
                 continue
@@ -230,7 +232,9 @@ public enum MinitabProjectWriting {
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
             documents.append((command + ".json", ["Cmnds": graphDocuments.flatMap(\.commandLinks)]))
             let output = try outputGroup(tables, graphNodes: graphNodes)
-            if graphNodes.isEmpty {
+            if let saved = run.minitabGraphCommand, let path = saved.tableGroupPath, let bytes = saved.members[path] {
+                members.append((group + ".json", bytes))
+            } else if graphNodes.isEmpty {
                 documents.append((group + ".json", output))
             } else {
                 let bytes = try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys, .withoutEscapingSlashes])

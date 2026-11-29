@@ -270,8 +270,13 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
     let metadata: Data
     let members: [String: Data]
     var previewVersion: Int? = nil
+    var tableGroupPath: String? = nil
 
     func validate() throws {
+        if let path = tableGroupPath {
+            guard path.hasPrefix(prefix + "/groups/"), path.hasSuffix("/group.json"),
+                  members[path] != nil else { throw WorkbookReading.archiveError }
+        }
         guard prefix.wholeMatch(of: #/commands\/[0-9]+/#) != nil,
               members.count <= WorkbookReading.maxArchiveEntries,
               members[prefix + "/command.json"] != nil,

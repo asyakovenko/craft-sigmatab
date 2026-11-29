@@ -1510,6 +1510,17 @@ final class NativeWorkflowTests: XCTestCase {
             project = try WorkbookReading.openProject(file)
             XCTAssertEqual(project.runs.first?.minitabSourceColumns, ["C2", "C1"])
         }
+        let run = try XCTUnwrap(project.runs.first)
+        let original = try XCTUnwrap(run.minitabGraphCommand)
+        let bytes = try XCTUnwrap(original.members[try XCTUnwrap(original.tableGroupPath)])
+        _ = try project.workbook.addSheet(name: "Other")
+        try project.workbook.deleteSheet(id: book.sheets[0].id)
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let historical = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+        XCTAssertNil(historical.worksheetID)
+        XCTAssertTrue(historical.title.contains("прежняя версия"))
+        let saved = try XCTUnwrap(historical.minitabGraphCommand)
+        XCTAssertEqual(saved.members[try XCTUnwrap(saved.tableGroupPath)], bytes)
     }
 
     func testExportsProjectWithSheetsHistoryAndOriginalTables() throws {
@@ -1549,6 +1560,9 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(reopened.runs.map(\.id), project.runs.map(\.id))
         XCTAssertEqual(reopened.runs.map(\.worksheetID), [0, 0, 1])
         XCTAssertEqual(reopened.runs[0].minitabGraphCommand, project.runs[0].minitabGraphCommand)
+        let command = try XCTUnwrap(project.runs[1].minitabGraphCommand)
+        XCTAssertNotNil(command.members["commands/5/groups/6/group.json"])
+        XCTAssertEqual(reopened.runs[1].minitabGraphCommand, command)
         XCTAssertEqual(reopened.runs[1].minitabTables, project.runs[1].minitabTables)
         XCTAssertEqual(reopened.runs[1].minitabCommandLines, project.runs[1].minitabCommandLines)
         XCTAssertEqual(reopened.runs.last?.minitabTables?.first?.rows, [[.text("Mean"), .number(12)]])
