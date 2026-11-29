@@ -176,3 +176,7 @@ CHISQUARE принимает число степеней свободы, а дл
 ### Таблица распределения без входного столбца
 
 В окне команд введите `PDF;` и на следующей строке `INTEGER 1 6.` — в навигаторе появится таблица с шестью исходами и вероятностью 1/6 для каждого. Команды PDF и CDF допускают такой запуск для семи дискретных распределений. Для DISCRETE строками отчёта служат значения из заданного пользователем столбца. Для бесконечного распределения Craft указывает в заголовке диапазон квантилей 0,00005…0,99995. Для среднего Пуассона 1 это значения от 0 до 7 включительно. [Проект с тремя отчётами](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/discrete-distribution-tables/Probability-tables.mpx) · [Справочник команд Minitab, PDF и CDF](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+### Соединение текстовых столбцов
+
+В меню «Данные → Соединить текстовые столбцы…» выберите столбцы в нужном порядке и укажите, куда сохранить результат. Например, для столбцов Part и Size команда `CONCATENATE C1 C2 C3.` соединяет P6501 и S в P6501S. Разделители берутся из исходного текста. Текстовые столбцы можно также перечислить диапазоном. [Исходный лист](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-concatenate/Parts.csv) · [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/manipulate-data-in-worksheets-columns-and-rows/how-to/concatenate-text-values/example/)

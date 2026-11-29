@@ -3,6 +3,17 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testConcatenateWorksheetTextColumns() throws {
+        let book = try DelimitedWorkbook.read(Data("Part,Code,Suffix,N\n192-,42-,A007,4\n123-,45-,B009,5\nX,,Y,6\n".utf8), name: "Parts")
+        let result = try execute("CONCATENATE C1-C3 C5.\nCONC 'Part' C3 C1.", workbook: book)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.last?.values, [.text("192-42-A007"), .text("123-45-B009"), .text("XY")])
+        XCTAssertEqual(result.worksheet.columns.first?.values, [.text("192-A007"), .text("123-B009"), .text("XY")])
+        let rejected = try execute("CONC C1 C4 C5.", workbook: result.workbook)
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertEqual(rejected.workbook, result.workbook)
+    }
+
     func testDiscreteProbabilityReportsWithoutInput() throws {
         let book = try DelimitedWorkbook.read(Data("X,Mass\n4,0.3\n-2,0.2\n0.5,0.5\n".utf8), name: "Support")
         let run = try execute("PDF;\nINTEGER 1 6.\nCDF;\nDISCRETE C1 C2.\nCDF;\nPOISSON 1.\nPDF;\nGEOM 1;\nTOTAL.", workbook: book)

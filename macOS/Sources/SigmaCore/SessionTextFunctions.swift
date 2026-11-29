@@ -10,11 +10,7 @@ enum SessionTextFunctions {
         switch name {
         case "CONCATENATE":
             try requireCount(2...64, name, inputs)
-            return try Value.rows(inputs, kind: .text, cancellation: cancellation) { row in
-                let parts = zip(row, inputs).map { renderText($0, source: $1) }
-                try checkTextSize(parts.lazy.map { $0.utf8.count }.reduce(0, +))
-                return Value.text(parts.joined())
-            }
+            return try concatenate(inputs, cancellation: cancellation)
         case "TEXT":
             try requireCount(1...1, name, inputs)
             try Value.requireNumeric(inputs)
@@ -248,6 +244,14 @@ enum SessionTextFunctions {
             }
         }
         return matches.firstIndex(of: true).map { $0 + start }
+    }
+
+    static func concatenate(_ inputs: [SessionCalculator.Value], cancellation: () throws -> Void) throws -> SessionCalculator.Value {
+        return try Value.rows(inputs, kind: .text, cancellation: cancellation) { row in
+            let parts = zip(row, inputs).map { renderText($0, source: $1) }
+            try checkTextSize(parts.lazy.map { $0.utf8.count }.reduce(0, +))
+            return Value.text(parts.joined())
+        }
     }
 
     private static func renderText(_ cell: Cell, source: Value? = nil) -> String {

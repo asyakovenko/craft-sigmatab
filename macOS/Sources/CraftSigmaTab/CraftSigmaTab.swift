@@ -106,6 +106,10 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "rank-data") }
                 }
                 .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
+                Button("Соединить текстовые столбцы…") {
+                    if workspace.commitEditing() { openWindow(id: "concatenate-data") }
+                }
+                .disabled((workspace.activeSheet?.columns.filter { $0.kind == .text }.count ?? 0) < 2 || workspace.loading || workspace.sessionTask != nil)
                 Button("Показать данные…") {
                     if workspace.commitEditing() { openWindow(id: "display-data") }
                 }
@@ -206,6 +210,8 @@ struct CraftSigmaTabApp: App {
         Window("Сортировать лист", id: "sort-data") { SortDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Ранжировать", id: "rank-data") { RankDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
+        Window("Соединить текстовые столбцы", id: "concatenate-data") { ConcatenateDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         patternWindow(.simple)
         patternWindow(.numbers)

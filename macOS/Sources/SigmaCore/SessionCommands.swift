@@ -459,13 +459,15 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK", "CENTER", "CENT"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK", "CENTER", "CENT", "CONCATENATE", "CONC"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
                 if ["ROWTOC", "ROWT"].contains(command.main.verb) {
                     output = try stackRows(command, sheet: &draft, cancellation: cancellation)
                 } else if ["CENTER", "CENT"].contains(command.main.verb) {
                     output = try centeredColumns(command, sheet: &draft, cancellation: cancellation)
+                } else if ["CONCATENATE", "CONC"].contains(command.main.verb) {
+                    output = [try concatenateColumns(command, sheet: &draft, cancellation: cancellation)]
                 } else if command.main.verb == "RANK" {
                     guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                         throw SigmaError.invalid("Укажите исходный столбец и столбец для рангов.")
@@ -11837,6 +11839,21 @@ public enum SessionCommands {
             }
         }
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
+    }
+
+    private static func concatenateColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> Column {
+        let args = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard args.count >= 3, let target = args.last, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+            throw SigmaError.invalid("Укажите текстовые столбцы и столбец назначения для CONCATENATE.")
+        }
+        let inputs = try args.dropLast().map { token in
+            let source = try column(token, in: sheet)
+            guard source.kind == .text else { throw SigmaError.invalid("Для CONCATENATE нужны текстовые столбцы.") }
+            return SessionCalculator.Value(cells: Array(source.values.prefix(source.dataRowCount)), kind: .text, isScalar: false)
+        }
+        let value = try SessionTextFunctions.concatenate(inputs, cancellation: cancellation)
+        let id = try destination(target, in: &sheet, allowBareName: true)
+        return Column(id: id, name: id, kind: .text, values: value.cells, storedRowCount: value.cells.count)
     }
 
     private static func indicatorColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {
