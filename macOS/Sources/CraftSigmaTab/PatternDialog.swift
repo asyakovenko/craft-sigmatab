@@ -4,12 +4,14 @@ import SigmaCore
 enum PatternForm: String, CaseIterable {
     case simple = "numeric-pattern"
     case numbers = "arbitrary-numbers"
+    case dates = "date-list-pattern"
     case text = "text-pattern"
 
     var title: String {
         switch self {
         case .simple: "Простой числовой ряд"
         case .numbers: "Произвольный числовой ряд"
+        case .dates: "Произвольный ряд дат и времени"
         case .text: "Текстовые значения"
         }
     }
@@ -49,7 +51,7 @@ struct PatternDialog: View {
             guard !sequence.trimmingCharacters(in: .whitespaces).isEmpty,
                   sequence.allSatisfy({ "0123456789kKeE+-.:/,* \t".contains($0) }) else { return nil }
             pattern = sequence.replacingOccurrences(of: ",", with: ".")
-        case .text:
+        case .text, .dates:
             var input = sequence.trimmingCharacters(in: .whitespaces)[...]
             guard !input.isEmpty, !input.contains(where: \.isNewline) else { return nil }
             var values: [String] = []
@@ -60,6 +62,9 @@ struct PatternDialog: View {
                 input = input[match.range.upperBound...]
             }
             pattern = values.joined(separator: " ")
+            if form == .dates {
+                return "DSET \(target);\nLIST \(pattern);\nRVALUE \(items);\nRLIST \(groups)."
+            }
         }
         return "\(form == .text ? "TSET" : "SET") \(target)\n\(groups)(\(pattern))\(items)\nEND"
     }
@@ -81,6 +86,9 @@ struct PatternDialog: View {
                     field("Шаг", $step)
                 } else if form == .numbers {
                     field("Числа через пробел", $sequence)
+                } else if form == .dates {
+                    field("Даты и время через пробел", $sequence)
+                        .help("Значения с пробелами заключайте в двойные кавычки")
                 } else {
                     field("Метки через пробел", $sequence)
                         .help("Метки с пробелами заключайте в двойные кавычки")

@@ -71,6 +71,11 @@ enum WorksheetDates {
            let month = month(named: match.1) {
             return make(year: match.3, month: Substring(String(month)), day: match.2, time: match.4)
         }
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})[- ]([a-zA-Z]{3,9})(?: +([0-9]{1,2}:.+))?/#),
+           let month = month(named: match.2) {
+            let year = Calendar(identifier: .gregorian).component(.year, from: Date())
+            return make(year: Substring(String(year)), month: Substring(String(month)), day: match.1, time: match.3)
+        }
         return parseClock(Substring(value))
     }
 

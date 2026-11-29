@@ -367,6 +367,18 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if command.main.verb == "DSET", command.main.tokens.first?.quoted == false {
+                guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец для DSET.") }
+                var draft = sheet
+                let id = try destination(command.main.tokens[1], in: &draft)
+                let column = try dateList(command, id: id, sheet: sheet, cancellation: cancellation)
+                try draft.storeAnalysisColumns([column], replacing: [id])
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                lastColumnID = id
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["READ", "SET", "TSET"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
                 var fileToken: Token?, skipped: Int?, limit: Int?, decimal: String?
@@ -10590,6 +10602,61 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func dateList(_ command: Command, id: String, sheet: Worksheet,
+                                 cancellation: () throws -> Void) throws -> Column {
+        var each = 1, cycles = 1
+        var values: [Cell] = []
+        var hasDate = false, hasTime = false
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            guard seen.insert(clause.verb).inserted else { throw SigmaError.invalid("Повторная подкоманда DSET.") }
+            let args = clause.tokens.dropFirst()
+            switch clause.verb {
+            case "LIST":
+                for token in args {
+                    try cancellation()
+                    guard values.count < WorkbookReading.maxCells else { throw SigmaError.invalid("Слишком длинный список DSET.") }
+                    let text: String
+                    if token.quoted { text = token.value }
+                    else if let k = try SessionCalculator.constantID(token), let constant = sheet.constants?[k] {
+                        if let number = constant.value, WorksheetDates.contains(number) {
+                            values.append(.number(number))
+                            hasDate = true
+                            hasTime = hasTime || WorksheetDates.timePart(number) != 0
+                            continue
+                        }
+                        guard let stored = constant.text else { throw SigmaError.invalid("Укажите константу с датой или временем.") }
+                        text = stored
+                    } else { throw SigmaError.invalid("Заключите дату или время в кавычки либо укажите константу.") }
+                    guard let value = WorksheetDates.parse(text) else { throw SigmaError.invalid("Проверьте дату или время «\(text)».") }
+                    let clockOnly = text.trimmingCharacters(in: .whitespaces).prefixMatch(of: #/[0-9]{1,2}:/#) != nil
+                    hasDate = hasDate || !clockOnly
+                    hasTime = hasTime || text.contains(":")
+                    values.append(.number(value))
+                }
+            case "RLIST", "RVALUE":
+                guard args.count == 1, let token = args.first,
+                      let count = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)),
+                      (1...WorkbookReading.maxCells).contains(count) else { throw SigmaError.invalid("Укажите положительное целое число повторов.") }
+                if clause.verb == "RLIST" { cycles = count } else { each = count }
+            default: throw SigmaError.invalid("Неподдерживаемая подкоманда DSET: \(clause.verb).")
+            }
+        }
+        guard !values.isEmpty, values.count <= WorkbookReading.maxCells / cycles / each else {
+            throw SigmaError.invalid("Проверьте число дат и повторов в списке DSET.")
+        }
+        var output: [Cell] = []
+        output.reserveCapacity(values.count * each * cycles)
+        for _ in 0..<cycles {
+            for value in values {
+                try cancellation()
+                output.append(contentsOf: repeatElement(value, count: each))
+            }
+        }
+        return Column(id: id, name: id, kind: .dateSerial, values: output, storedRowCount: output.count,
+                      dateDisplay: hasDate ? (hasTime ? .dateTime : .date) : .time)
     }
 
     private static func scalarArgument(_ token: Token, sheet: Worksheet) throws -> Double? {

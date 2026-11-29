@@ -22,6 +22,26 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testDatePatternListStoresTypedValuesAndRejectsInvalidDate() throws {
+        let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let input = "LET K1 = \"5 Jan\"\nDSET C1;\nLIST K1 \"10 Jan\" \"12 Jan\";\nRVALUE 2;\nRLIST 3."
+        let run = try SessionCommands.execute(input, workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let dates = try XCTUnwrap(run.worksheet.columns.first)
+        let year = Calendar(identifier: .gregorian).component(.year, from: Date())
+        let block = [5, 5, 10, 10, 12, 12].map { WorksheetDates.parse("\(year)-01-\($0)") }
+        XCTAssertEqual(dates.kind, .dateSerial)
+        XCTAssertEqual(dates.dateDisplay, .date)
+        XCTAssertEqual(dates.numbers, block + block + block)
+        let clocks = try SessionCommands.execute("DSET C2;\nLIST \"00:00\" \"12:00\".", workbook: run.workbook, sheetID: 0)
+        XCTAssertNil(clocks.issue)
+        XCTAssertEqual(clocks.worksheet.columns.last?.dateDisplay, .time)
+        XCTAssertEqual(clocks.worksheet.columns.last?.sampleNumbers, [0, 0.5])
+        let bad = try SessionCommands.execute("DSET C1;\nLIST \"31 Feb\".", workbook: run.workbook, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, run.workbook)
+    }
+
     func testTextPatternReferenceAndFile() throws {
         let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let setup = try SessionCommands.execute("LET K1 = \"Low\"\nLET K2 = 10", workbook: book, sheetID: 0)

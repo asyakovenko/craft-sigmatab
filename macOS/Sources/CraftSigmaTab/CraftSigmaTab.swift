@@ -106,6 +106,7 @@ struct CraftSigmaTabApp: App {
         patternWindow(.simple)
         patternWindow(.numbers)
         patternWindow(.text)
+        patternWindow(.dates)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
         }
