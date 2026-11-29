@@ -11,6 +11,8 @@ struct WorksheetEditor: View {
     @State private var name = ""
     @State private var describesSheet = false
     @State private var describedColumn: Column?
+    @State private var highlightColumn: Column?
+    @State private var highlightText = ""
     @State private var formatColumn: Column?
     @State private var orderColumn: Column?
     @State private var kind = Column.Kind.numeric
@@ -99,6 +101,24 @@ struct WorksheetEditor: View {
         .sheet(item: $orderColumn) { column in
             ValueOrderForm(column: column, workspace: workspace)
         }
+        .sheet(item: $highlightColumn) { column in
+            Form {
+                Text("Светло-зелёная подсветка · " + column.name).font(.headline)
+                TextField("Значение больше", text: $highlightText)
+                HStack {
+                    Spacer()
+                    Button("Отменить") { highlightColumn = nil }.keyboardShortcut(.cancelAction)
+                    Button("Применить") {
+                        guard let threshold = highlightThreshold else { return }
+                        workspace.editSheet(sheet.id, action: "Изменить порог подсветки") { draft in
+                            guard let index = draft.columns.firstIndex(where: { $0.id == column.id }) else { return }
+                            try draft.columns[index].setLightGreenHighlightThreshold(threshold)
+                        }
+                        highlightColumn = nil
+                    }.keyboardShortcut(.defaultAction).disabled(highlightThreshold == nil)
+                }
+            }.padding(19).frame(width: 380)
+        }
         .sheet(item: $formatColumn) { column in
             NumericFormatForm(column: column) { currency, places in
                 workspace.editSheet(sheet.id, action: "Формат чисел") { draft in
@@ -184,6 +204,14 @@ struct WorksheetEditor: View {
                     Button(columnTitle(column)) { orderColumn = column }
                 }
             }.disabled(!sheet.columns.contains { $0.kind == .text })
+            Menu("Выделить значения больше…") {
+                ForEach(sheet.columns.filter { $0.kind == .numeric }) { column in
+                    Button(columnTitle(column)) {
+                        highlightText = String(column.lightGreenHighlightThreshold ?? 0)
+                        highlightColumn = column
+                    }.disabled(column.hasConditionalFormatting && column.lightGreenHighlightThreshold == nil)
+                }
+            }.disabled(!sheet.columns.contains { $0.kind == .numeric })
             Menu("Удалить правила условного форматирования") {
                 ForEach(sheet.columns.filter(\.hasConditionalFormatting)) { column in
                     Button(columnTitle(column)) { clearFormatting(column.id) }
@@ -251,6 +279,12 @@ struct WorksheetEditor: View {
                 }
             }
         }
+    }
+
+    private var highlightThreshold: Double? {
+        let text = highlightText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(text), value.isFinite else { return nil }
+        return value
     }
 
     private func clearFormatting(_ columnID: String?) {

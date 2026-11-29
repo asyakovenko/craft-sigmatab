@@ -658,6 +658,18 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual(profit.displayText(for: .missing), Cell.missing.text)
         }
         let sales = try XCTUnwrap(restored.workbook.sheets.first { $0.columns.contains { $0.name == "Difference" } })
+        var created = try XCTUnwrap(sales.columns.first { $0.id == "C5" })
+        let importedFormat = created.minitabConditionalFormat
+        created.minitabConditionalFormat = nil
+        try created.setLightGreenHighlightThreshold(0)
+        XCTAssertEqual(created.minitabConditionalFormat, importedFormat)
+        try created.setLightGreenHighlightThreshold(-12.5)
+        var withThreshold = sales
+        withThreshold.columns[4] = created
+        let thresholdSheet = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(withThreshold), isProject: false)
+        XCTAssertEqual(thresholdSheet.sheets[0].columns[4].lightGreenHighlightThreshold, -12.5)
+        XCTAssertThrowsError(try created.setLightGreenHighlightThreshold(.infinity))
+        XCTAssertEqual(created.lightGreenHighlightThreshold, -12.5)
         let originalFormat = try XCTUnwrap(project.workbook.sheets.flatMap(\.columns).first { $0.name == "Difference" }?.minitabConditionalFormat)
         XCTAssertEqual(sales.columns.first { $0.id == "C5" }?.minitabConditionalFormat, originalFormat)
         XCTAssertEqual(sales.columns.first { $0.id == "C5" }?.lightGreenHighlightThreshold, 0)

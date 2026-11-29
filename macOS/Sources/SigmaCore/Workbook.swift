@@ -104,6 +104,32 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         return threshold
     }
 
+    public mutating func setLightGreenHighlightThreshold(_ threshold: Double) throws {
+        guard kind == .numeric, threshold.isFinite, id.first == "C", let number = Int(id.dropFirst()), number > 0 else {
+            throw SigmaError.invalid("Для подсветки нужен числовой столбец и конечный числовой порог.")
+        }
+        var format: [String: Any]
+        if let existing = minitabConditionalFormat {
+            guard lightGreenHighlightThreshold != nil,
+                  var saved = try JSONSerialization.jsonObject(with: existing) as? [String: Any],
+                  var rules = saved["ConditionalFormats"] as? [[String: Any]],
+                  var style = rules[0]["Value"] as? [String: Any] else {
+                throw SigmaError.invalid("Редактор порога поддерживает одно правило со светло-зелёной заливкой.")
+            }
+            style["Value"] = threshold
+            rules[0]["Value"] = style
+            saved["ConditionalFormats"] = rules
+            format = saved
+        } else {
+            let style: [String: Any] = ["ClassId": 0, "Class_Version": [1, 1, 1], "Operator": 1, "Value": threshold,
+                                        "FillColorSet": 1, "FillColor": 64, "TextColorSet": 1, "TextColor": 69,
+                                        "BoldSet": 1, "Bold": 0, "ItalicSet": 1, "Italic": 0, "UnderlineSet": 1, "Underline": 0]
+            format = ["ClassId": 0, "Class_Version": [1, 2], "ColumnId": number, "Valid": [true],
+                      "ConditionalFormats": [["Key": 1, "Valid_DEP": 1, "Value": style]]]
+        }
+        minitabConditionalFormat = try JSONSerialization.data(withJSONObject: format, options: .sortedKeys)
+    }
+
     public var columnDescription: String?
     private var customLevelOrder: [Cell]?
     public internal(set) var worksheetLevelOrder: Bool?
