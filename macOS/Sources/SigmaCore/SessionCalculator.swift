@@ -638,6 +638,17 @@ enum SessionCalculator {
             case "LOGTEN", "LOG10": return first.map(log10)
             case "ANTILOG": return first.map { pow(10, $0) }
             case "SIGN": return first.map { $0 == 0 ? 0 : ($0 < 0 ? -1 : 1) }
+            case "ACOS": return first.map(acos)
+            case "ACSH": return first.map(acosh)
+            case "ASIN": return first.map(asin)
+            case "ASNH": return first.map(asinh)
+            case "ATAN": return first.map(atan)
+            case "ATNH": return first.map(atanh)
+            case "COSH": return first.map(cosh)
+            case "DEGREES": return first.map { $0 * (180 / Double.pi) }
+            case "RADIANS": return first.map { $0 * (Double.pi / 180) }
+            case "SINH": return first.map(sinh)
+            case "TANH": return first.map(tanh)
             case "SIN": return first.map(sin)
             case "COS": return first.map(cos)
             case "TAN": return first.map(tan)

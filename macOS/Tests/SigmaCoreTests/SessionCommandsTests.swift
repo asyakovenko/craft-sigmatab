@@ -3,6 +3,36 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testTrigonometryFunctionsAndAssignedAngles() throws {
+        let book = try DelimitedWorkbook.read(Data("Angle,Cosine\n45,0.5\n90,2\n,0\n".utf8), name: "Angles")
+        let commands = """
+            FORMULA C3=RADIANS(C1)
+            FORMULA C4=DEGREES(ACOS(C2))
+            LET K1=ATAN(25)
+            LET K2=ASIN(0.5)
+            LET K3=ACSH(COSH(2))
+            LET K4=ASNH(SINH(-2))
+            LET K5=ATNH(TANH(0.5))
+            """
+        let result = try execute(commands, workbook: book)
+        XCTAssertNil(result.issue)
+        let angle = result.worksheet.columns[2].numbers
+        XCTAssertEqual(angle.count, 3)
+        XCTAssertEqual(try XCTUnwrap(angle[0]), 0.785398163397, accuracy: 1e-12)
+        XCTAssertNil(angle[2])
+        let inverse = result.worksheet.columns[3].sampleNumbers
+        XCTAssertEqual(try XCTUnwrap(inverse[0]), 60, accuracy: 1e-12)
+        XCTAssertNil(inverse[1])
+        XCTAssertEqual(inverse[2], 90)
+        let expected = [1.530817639672, Double.pi / 6, 2, -2, 0.5]
+        for (offset, value) in expected.enumerated() {
+            XCTAssertEqual(try XCTUnwrap(result.worksheet.constants?[offset + 1]?.value), value, accuracy: 1e-12)
+        }
+        let updated = try execute("LET C1[1]=180", workbook: result.workbook)
+        XCTAssertNil(updated.issue)
+        XCTAssertEqual(updated.worksheet.columns[2].sampleNumbers[0], .pi)
+    }
+
     func testCenterColumnModesOverlapAndRollback() throws {
         let book = try DelimitedWorkbook.read(Data("A,B\n1,10\n2,20\n,30\n3,40\n".utf8), name: "Center")
         let result = try execute("CENTER C1, C3\nCENTER C1 C4;\nMINMAX 0 10.\nCENTER C1-C2, C2 C1;\nLOCATION 1 10;\nSCALE 2.", workbook: book)
