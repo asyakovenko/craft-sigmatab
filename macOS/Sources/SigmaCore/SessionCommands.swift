@@ -381,6 +381,14 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if ["VORDER", "VORD"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                var draft = sheet
+                try setValueOrder(command, sheet: &draft)
+                try working.replaceSheet(draft, cancellation: cancellation)
+                sheet = draft
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["MERGE", "MERG", "RMERGE", "RMER"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 if let note = try mergeWorksheets(command, active: sheet, workbook: &working, cancellation: cancellation) {
                     reports.append(note)
@@ -10687,6 +10695,46 @@ public enum SessionCommands {
         return groups
     }
 
+    private static func setValueOrder(_ command: Command, sheet: inout Worksheet) throws {
+        let invalid = SigmaError.invalid("Укажите текстовые столбцы и порядок категорий VORDER.")
+        let targets = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        guard !targets.isEmpty, targets.allSatisfy({ $0.kind == .text }) else { throw invalid }
+        var order: [Cell]?, worksheetOrder = false
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            switch line.verb {
+            case "ALPHABETICAL", "ALPH", "WORKSHEET", "WORK":
+                guard args.isEmpty else { throw invalid }
+                worksheetOrder = line.verb.hasPrefix("WORK")
+                order = nil
+            case "VALUES", "VALU":
+                guard !args.isEmpty else { throw invalid }
+                let levels: [Cell]
+                if args.count == 1, !args[0].quotedTextValue, let source = try find(args[0], in: sheet) {
+                    guard source.kind == .text else { throw invalid }
+                    levels = Array(source.values.prefix(source.dataRowCount))
+                } else {
+                    levels = try args.map { token in
+                        if let k = try SessionCalculator.constantID(token), let text = sheet.constants?[k]?.text { return .text(text) }
+                        guard token.quoted else { throw invalid }
+                        return .text(token.value)
+                    }
+                }
+                guard !levels.isEmpty, Set(levels).count == levels.count, !levels.contains(.missing),
+                      !levels.contains(.text("")) else { throw invalid }
+                order = levels
+                worksheetOrder = false
+            default: throw invalid
+            }
+        }
+        let ids = Set(targets.map(\.id))
+        for i in sheet.columns.indices where ids.contains(sheet.columns[i].id) {
+            sheet.columns[i].levelOrder = order
+            if worksheetOrder { sheet.columns[i].worksheetLevelOrder = true }
+        }
+        sheet.dataRevision = UUID()
+    }
+
     private static func mergeWorksheets(_ command: Command, active: Worksheet, workbook: inout Workbook,
                                         cancellation: () throws -> Void) throws -> AnalysisRun? {
         struct Side {
@@ -10781,6 +10829,7 @@ public enum SessionCommands {
             let keys = Array(Set(groups[0].keys).union(groups[1].keys))
             let sortColumns = sides[0].keys.enumerated().map { i, col in
                 var result = col
+                result.levelOrder = col.levelOrder
                 result.values = keys.map { $0[i] }
                 return result
             }

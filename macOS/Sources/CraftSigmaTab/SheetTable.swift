@@ -7,6 +7,7 @@ struct SheetTable: NSViewRepresentable {
     let revealColumnID: String?
     let onEdit: (Int, String, String) -> Void
     let onSelection: (IndexSet) -> Void
+    let onValueOrder: (Column) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -14,6 +15,8 @@ struct SheetTable: NSViewRepresentable {
         let table = NSTableView()
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
+        table.menu = NSMenu()
+        table.menu?.delegate = context.coordinator
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.beginEditing(_:))
         table.usesAlternatingRowBackgroundColors = true
@@ -25,6 +28,7 @@ struct SheetTable: NSViewRepresentable {
         table.style = .plain
         table.setAccessibilityLabel("Лист данных")
         context.coordinator.installColumns(in: table)
+        context.coordinator.table = table
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -59,8 +63,28 @@ struct SheetTable: NSViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
+        weak var table: NSTableView?
         var input: SheetTable
+        @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table, table.tableColumns.indices.contains(table.clickedColumn),
+                  let column = input.sheet.columns.first(where: { $0.id == table.tableColumns[table.clickedColumn].identifier.rawValue && $0.kind == .text }) else { return }
+            let properties = NSMenuItem(title: "Свойства столбца", action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+            let item = submenu.addItem(withTitle: "Порядок значений…", action: #selector(openValueOrder(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = column.id
+            properties.submenu = submenu
+            menu.addItem(properties)
+        }
+
+        @objc private func openValueOrder(_ sender: NSMenuItem) {
+            if let id = sender.representedObject as? String, let column = input.sheet.columns.first(where: { $0.id == id }) {
+                input.onValueOrder(column)
+            }
+        }
+
         var isReloading = false
 
         init(_ input: SheetTable) { self.input = input }

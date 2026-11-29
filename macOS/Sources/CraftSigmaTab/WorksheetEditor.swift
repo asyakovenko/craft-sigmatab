@@ -10,6 +10,7 @@ struct WorksheetEditor: View {
     @State private var form: NameForm?
     @State private var name = ""
     @State private var formatColumn: Column?
+    @State private var orderColumn: Column?
     @State private var kind = Column.Kind.numeric
 
     private enum NameForm: Identifiable {
@@ -75,9 +76,12 @@ struct WorksheetEditor: View {
             Divider()
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
-                       onEdit: editCell, onSelection: { selectedRows = $0 })
+                       onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 })
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(item: $orderColumn) { column in
+            ValueOrderForm(column: column, workspace: workspace)
+        }
         .sheet(item: $formatColumn) { column in
             NumericFormatForm(column: column) { currency, places in
                 workspace.editSheet(sheet.id, action: "Формат чисел") { draft in
@@ -154,6 +158,11 @@ struct WorksheetEditor: View {
                 }
             }
             .disabled(sheet.columns.isEmpty)
+            Menu("Порядок значений") {
+                ForEach(sheet.columns.filter { $0.kind == .text }) { column in
+                    Button(columnTitle(column)) { orderColumn = column }
+                }
+            }.disabled(!sheet.columns.contains { $0.kind == .text })
             Menu("Формат чисел") {
                 ForEach(sheet.columns.filter { $0.kind == .numeric }) { column in
                     Button(columnTitle(column)) { formatColumn = column }

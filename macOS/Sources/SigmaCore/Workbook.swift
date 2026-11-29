@@ -88,7 +88,24 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var kind: Kind
     public var values: [Cell]
-    public var levelOrder: [Cell]? = nil
+    private var customLevelOrder: [Cell]?
+    public internal(set) var worksheetLevelOrder: Bool?
+    public var levelOrder: [Cell]? {
+        get {
+            guard kind == .text, worksheetLevelOrder == true else { return customLevelOrder }
+            var seen = Set<Cell>()
+            return values.filter { $0 != .missing && seen.insert($0).inserted }
+        }
+        set {
+            worksheetLevelOrder = nil
+            customLevelOrder = newValue
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, currencyFormat, worksheetLevelOrder
+        case customLevelOrder = "levelOrder"
+    }
     public internal(set) var dateDisplay: DateDisplay?
     public var numbers: [Double?] { values.map(\.number) }
     public var sampleNumbers: [Double?] { values.prefix(dataRowCount).map(\.number) }
@@ -637,7 +654,9 @@ public enum WorkbookReading {
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
         column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
         column.currencyFormat = kind == .numeric ? raw.Format.currency : nil
-        if kind == .text, let order = raw.Ordering?.TextOrder, !order.isEmpty {
+        if kind == .text, raw.Ordering?.DefinedSortOrder == 1 {
+            column.worksheetLevelOrder = true
+        } else if kind == .text, let order = raw.Ordering?.TextOrder, !order.isEmpty {
             column.levelOrder = order.map(Cell.text)
         }
         if kind != .text, let order = raw.Ordering?.NumericOrder, !order.isEmpty, order.allSatisfy(\.isFinite) {
@@ -886,10 +905,11 @@ private struct RawColumn: Decodable {
             let Value: Double
         }
 
+        let DefinedSortOrder: Int?
         let TextOrder: [String]?
         let NumericOrder: [Double]?
 
-        private enum CodingKeys: String, CodingKey { case TextOrder, NumericOrder }
+        private enum CodingKeys: String, CodingKey { case TextOrder, NumericOrder, DefinedSortOrder }
 
         init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -900,6 +920,7 @@ private struct RawColumn: Decodable {
                       Set(ranked.map(\.Value)).count == ranked.count else { return nil }
                 return ranked.sorted { $0.Value < $1.Value }.map(\.Key)
             }
+            DefinedSortOrder = try fields.decodeIfPresent(Int.self, forKey: .DefinedSortOrder)
             TextOrder = order(.TextOrder, as: String.self)
             NumericOrder = order(.NumericOrder, as: Double.self)
         }

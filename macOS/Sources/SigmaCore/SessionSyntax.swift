@@ -4,9 +4,12 @@ enum SessionSyntax {
     struct Token: Equatable {
         var value: String
         var quoted = false
+        var quotedTextValue = false
 
         var number: Double? { quoted ? nil : Double(value) }
-        var text: String { quoted ? "'\(value.replacingOccurrences(of: "'", with: "''"))'" : value }
+        var text: String {
+            if quotedTextValue { return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+            return quoted ? "'\(value.replacingOccurrences(of: "'", with: "''"))'" : value }
     }
 
     enum Ending: String { case newline = "", subcommand = ";", period = "." }
@@ -108,7 +111,7 @@ enum SessionSyntax {
                 if position < input.endIndex, !input[position].isWhitespace, !allowed.contains(input[position]) {
                     throw SigmaError.invalid("После имени в кавычках нужен пробел или знак окончания команды.")
                 }
-                tokens.append(Token(value: name, quoted: true))
+                tokens.append(Token(value: name, quoted: true, quotedTextValue: ["VALUES", "VALU"].contains(command) && char == "\""))
                 continue
             }
             word.append(char)

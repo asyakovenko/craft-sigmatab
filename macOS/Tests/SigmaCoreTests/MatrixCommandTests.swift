@@ -77,6 +77,29 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testValueOrderControlsCategoriesAndSurvivesEditing() throws {
+        let values = ["M","XS","XL","S","L","M"].map(Cell.text)
+        let sizes = Column(id: "C1", name: "Size", kind: .text, values: values)
+        let other = Column(id: "C2", name: "Ranks", kind: .text, values: ["XS","S","M","L","XL"].map(Cell.text) + [.missing])
+        let book = Workbook(name: "Sizes", sheets: [Worksheet(id: 0, name: "Orders", rowCount: 6, columns: [sizes,other])])
+        let run = try SessionCommands.execute("VORDER C1;\nVALUES \"First\";\nVALUES C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns[0].values, values)
+        XCTAssertEqual(try run.worksheet.columns[0].indicatorLevels(), ["XS","S","M","L","XL"].map(Cell.text))
+        let literal = try SessionCommands.execute("VORDER C1;\nVALUES \"Ranks\".", workbook: book, sheetID: 0)
+        XCTAssertEqual(literal.worksheet.columns[0].levelOrder, [.text("Ranks")])
+        let dynamic = try SessionCommands.execute("VORDER C1-C2;\nWORKSHEET.", workbook: book, sheetID: 0)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: dynamic.workbook).encode())
+        var col = saved.workbook.sheets[0].columns[0]
+        col.values[0] = .text("S")
+        XCTAssertEqual(try col.indicatorLevels(), ["S","XS","XL","L","M"].map(Cell.text))
+        let reset = try SessionCommands.execute("VORD C1;\nALPH.", workbook: dynamic.workbook, sheetID: 0)
+        XCTAssertNil(reset.worksheet.columns[0].levelOrder)
+        let bad = try SessionCommands.execute("VORD C1-C2;\nVALUES \"S\" \"S\".", workbook: book, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, book)
+    }
+
     func testSideBySideMergeKeepsWorksheetOrderAndLengths() throws {
         let sources = [[2.0,1],[3],[4,5,6]].enumerated().map { i, values in
             Worksheet(id: i, name: "Site " + String(i), rowCount: values.count,

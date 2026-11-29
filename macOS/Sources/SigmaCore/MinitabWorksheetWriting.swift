@@ -149,8 +149,9 @@ public enum MinitabWorksheetWriting {
             format["Subtype"] = 1
             format["NumDecPlaces"] = places
         }
-        let order = column.levelOrder ?? []
-        var ordering: [String: Any] = ["ClassId": 0, "DefinedSortOrder": order.isEmpty ? 0 : 2,
+        let worksheetOrder = isText && column.worksheetLevelOrder == true
+        let order = worksheetOrder ? [] : (column.levelOrder ?? [])
+        var ordering: [String: Any] = ["ClassId": 0, "DefinedSortOrder": worksheetOrder ? 1 : (order.isEmpty ? 0 : 2),
                                        "NumericOrder": [], "TextOrder": []]
         if !order.isEmpty {
             guard Set(order).count == order.count, !order.contains(.missing) else {
