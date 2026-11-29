@@ -2,6 +2,31 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testNamedMatrixOperandsAndAtomicNamePairs() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n2\n4\n".utf8), name: "Data")
+        let id = book.sheets[0].id
+        let run = try SessionCommands.execute("""
+            DIAGONAL C1 M1.
+            LET K1 = 1
+            NAME M1"First Matrix" C1"Values" K1"Scale".
+            INVERT "first matrix" M2.
+            NAME M2 "Inverse".
+            TRANSPOSE "First Matrix" "Inverse".
+            COPY "inverse" C2-C3.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.matrixName(1), "First Matrix")
+        XCTAssertEqual(run.worksheet.constants?[1]?.name, "Scale")
+        XCTAssertEqual(run.worksheet.columns.first?.name, "Values")
+        XCTAssertEqual(run.worksheet.columns.last?.values, [.number(0), .number(4)])
+        let failed = try SessionCommands.execute("NAME M2 \"New\" M1 \"values\".", workbook: run.workbook, sheetID: id)
+        XCTAssertNotNil(failed.issue)
+        XCTAssertEqual(failed.workbook, run.workbook)
+        let erase = try SessionCommands.execute("NAME \"FIRST MATRIX\" \" \".", workbook: run.workbook, sheetID: id)
+        XCTAssertNil(erase.issue)
+        XCTAssertNil(erase.worksheet.matrixName(1))
+    }
+
     func testNamedRectangularMatrixSurvivesWorksheetAndProjectExport() throws {
         var book = try DelimitedWorkbook.read(Data("A,B\n1,4\n2,*\n3,6\n".utf8), name: "Data")
         let matrix: [[Double?]] = [[1, 2, 3], [4, nil, 6]]

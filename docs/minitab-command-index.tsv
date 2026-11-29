@@ -301,7 +301,7 @@ MTYPE	command	1192	19	unverified
 MULTIPLY	command	76	19	unverified
 MVARCHART	command	429	19	unverified
 N	command	77	20	unverified
-NAME	command	56	20	ui_subset_no_session_command
+NAME	command	56	20	session_command_subset
 NCHART	command			session_command_subset
 NESTED	command	249	20	ui_subset_no_session_command
 NESTED	subcommand	229	16	ui_subset_no_session_command

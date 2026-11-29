@@ -82,6 +82,7 @@ enum SessionSyntax {
                 continue
             }
             if char == "'" || char == "\"" {
+                if command == "NAME", !word.isEmpty { tokens.append(Token(value: word)); word = "" }
                 guard word.isEmpty else { throw SigmaError.invalid("Перед именем в кавычках нужен пробел.") }
                 var name = ""
                 var closed = false

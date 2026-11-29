@@ -168,7 +168,7 @@ public enum SessionCommands {
             default: nil
             }
         }
-        case eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
+        case name = "NAME", eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
         case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
         case formula = "FORMULA", removeFormula = "RFORMULA"
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
@@ -1036,7 +1036,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -1115,11 +1115,47 @@ public enum SessionCommands {
             }
             sheet.removeFormulas(for: ids)
             return ([], nil)
+        case .name:
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }), !tokens.isEmpty, tokens.count.isMultiple(of: 2) else {
+                throw SigmaError.invalid("Для NAME укажите пары из переменной и имени в кавычках.")
+            }
+            for index in stride(from: 0, to: tokens.count, by: 2) {
+                let variable = tokens[index], label = tokens[index + 1]
+                let name = label.value == " " ? "" : label.value
+                guard label.quoted, label.value != "", name.utf16.count <= 31, !name.hasPrefix("*"),
+                      name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !name.contains("'"), !name.contains("#"), !name.contains("\0") else {
+                    throw SigmaError.invalid("Недопустимое имя переменной для NAME.")
+                }
+                let matrix = try matrixNumber(variable, in: sheet)
+                let constant = try SessionCalculator.constantID(variable) ?? sheet.constants?.first(where: {
+                    variable.quoted && $0.value.name?.caseInsensitiveCompare(variable.value) == .orderedSame
+                })?.key
+                let target = matrix == nil && constant == nil ? try find(variable, in: sheet) : nil
+                if !name.isEmpty {
+                    let used = sheet.columns.contains { $0.id != target?.id && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                        || sheet.constants?.contains { $0.key != constant && $0.value.name?.caseInsensitiveCompare(name) == .orderedSame } == true
+                        || sheet.matrixIdentities?.contains { $0.key != matrix && $0.value.name.caseInsensitiveCompare(name) == .orderedSame } == true
+                    guard !used else { throw SigmaError.invalid("На листе уже есть переменная с именем «\(name)».") }
+                }
+                if let matrix, sheet.matrices?[matrix] != nil {
+                    let uuid = sheet.matrixIdentities?[matrix]?.uuid
+                    if sheet.matrixIdentities == nil { sheet.matrixIdentities = [:] }
+                    sheet.matrixIdentities?[matrix] = .init(name: name, uuid: uuid)
+                } else if let constant, sheet.constants?[constant] != nil {
+                    sheet.constants?[constant]?.name = name.isEmpty ? nil : name
+                } else if let target {
+                    try sheet.renameColumn(id: target.id, name: name.isEmpty ? target.id : name)
+                } else {
+                    throw SigmaError.invalid("Переменная \(variable.text) отсутствует на листе.")
+                }
+            }
+            return ([], nil)
         case .invert, .eigen:
             let isEigen = verb == .eigen
             guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }),
                   (isEigen ? (2...3) : (2...2)).contains(tokens.count),
-                  let source = matrixNumber(tokens[0]) else {
+                  let source = try matrixNumber(tokens[0], in: sheet) else {
                 throw SigmaError.invalid("Формат команды: " + (isEigen ? "EIGEN M1 C1 [M2]." : "INVERT M1 M2."))
             }
             guard let stored = sheet.matrices?[source] else { throw SigmaError.invalid("На листе нет матрицы M\(source).") }
@@ -1135,7 +1171,7 @@ public enum SessionCommands {
                 }
             }
             if isEigen {
-                let target = tokens.count == 3 ? matrixNumber(tokens[2]) : nil
+                let target = tokens.count == 3 ? try matrixNumber(tokens[2], in: sheet) : nil
                 guard tokens.count == 2 || target != nil else { throw SigmaError.invalid("Укажите матрицу для собственных векторов.") }
                 guard let spectrum = matrix.spectralDecomposition(), spectrum.values.allSatisfy(\.isFinite) else {
                     throw SigmaError.invalid("Не удалось вычислить собственные значения.")
@@ -1150,7 +1186,7 @@ public enum SessionCommands {
                 }
                 return ([], id)
             }
-            guard let target = matrixNumber(tokens[1]) else { throw SigmaError.invalid("Укажите матрицу назначения.") }
+            guard let target = try matrixNumber(tokens[1], in: sheet) else { throw SigmaError.invalid("Укажите матрицу назначения.") }
             guard let inverse = matrix.solve(MixedMatrix.identity(n).values, rightHandSides: n) else {
                 throw SigmaError.invalid("Не удалось обратить матрицу. Она вырождена или результат вне числового диапазона.")
             }
@@ -1166,14 +1202,14 @@ public enum SessionCommands {
                       let rows = try scalarArgument(tokens[1], sheet: sheet).flatMap(Int.init(exactly:)),
                       let count = try scalarArgument(tokens[2], sheet: sheet).flatMap(Int.init(exactly:)),
                       rows > 0, count > 0, rows <= WorkbookReading.maxCells / count,
-                      let id = matrixNumber(tokens[3]) else {
+                      let id = try matrixNumber(tokens[3], in: sheet) else {
                     throw SigmaError.invalid("Для DEFINE укажите значение, число строк, число столбцов и матрицу назначения.")
                 }
                 sheet.setMatrix(Array(repeating: Array(repeating: value, count: rows), count: count), id: id)
                 return ([], nil)
             }
             guard tokens.count == 2 else { throw SigmaError.invalid("Для DIAGONAL укажите столбец и матрицу или матрицу и столбец.") }
-            if let source = matrixNumber(tokens[0]), let matrix = sheet.matrices?[source] {
+            if let source = try matrixNumber(tokens[0], in: sheet), let matrix = sheet.matrices?[source] {
                 let count = min(matrix.count, matrix.first?.count ?? 0)
                 let values = (0..<count).map { matrix[$0][$0].map(Cell.number) ?? .missing }
                 let result = Column(id: "", name: "Диагональ", kind: .numeric, values: values, storedRowCount: count)
@@ -1181,7 +1217,7 @@ public enum SessionCommands {
             }
             let input = try column(tokens[0], in: sheet)
             let count = input.dataRowCount
-            guard let id = matrixNumber(tokens[1]), input.kind == .numeric, count > 0,
+            guard let id = try matrixNumber(tokens[1], in: sheet), input.kind == .numeric, count > 0,
                   count <= WorkbookReading.maxCells / count else { throw SigmaError.invalid("Для диагональной матрицы нужен числовой столбец допустимой длины.") }
             let zero = Array<Double?>(repeating: 0, count: count)
             let matrix = try (0..<count).map { i in
@@ -4402,7 +4438,7 @@ public enum SessionCommands {
                 guard let flag = try scalarArgument(one(), sheet: sheet), flag == 0 || flag == 1 else { throw error }
                 diagnostics[key] = Int(flag)
             case "XMATRIX", "ZMATRIX", "COVARIANCE", "FIXCOV":
-                guard let id = try matrixNumber(one()), !matrices.contains(where: { $0.1 == id }) else { throw error }
+                guard let id = try matrixNumber(one(), in: sheet), !matrices.contains(where: { $0.1 == id }) else { throw error }
                 matrices.append((key, id))
             case "REML", "MLE", "SATTERTHWAITE", "KENWARDROGER":
                 guard args.isEmpty, !seen.isSuperset(of: ["REML", "MLE"]),
@@ -4573,7 +4609,7 @@ public enum SessionCommands {
                 guard useError || errorTerms.count == 1 else { throw error }
                 tests.append(GLMTermTest(numerators: tested, denominator: errorTerms.first))
             case "XMATRIX":
-                guard let id = matrixNumber(try one()) else { throw error }
+                guard let id = try matrixNumber(one(), in: sheet) else { throw error }
                 designDestination = id
             case "TDIAGNOSTICS":
                 guard let value = try scalarArgument(one(), sheet: sheet), value == 0 || value == 1 else { throw error }
@@ -5157,10 +5193,10 @@ public enum SessionCommands {
                         return value
                     }
                 case "XMATRIX":
-                    guard let id = matrixNumber(try one()) else { throw error }
+                    guard let id = try matrixNumber(one(), in: sheet) else { throw error }
                     matrixID = id
                 case "XPWXINVERSE":
-                    guard let id = matrixNumber(try one()) else { throw error }
+                    guard let id = try matrixNumber(one(), in: sheet) else { throw error }
                     covarianceID = id
                 case "EVNAME":
                     let event = try one()
@@ -6120,7 +6156,7 @@ public enum SessionCommands {
                         }
                         try sheet.storeValue(.init(cells: [.number(value)], kind: .numeric, isScalar: true), at: "K\(id)")
                     } else {
-                        guard let id = matrixNumber(token), let fit, let columns = parameterCovariance(fit) else {
+                        guard let id = try matrixNumber(token, in: sheet), let fit, let columns = parameterCovariance(fit) else {
                             throw SigmaError.invalid("VCPARAM требует матрицу M и ковариацию параметров.")
                         }
                         try sheet.storeMatrix(columns, id: id)
@@ -6308,7 +6344,7 @@ public enum SessionCommands {
             } else if let output = CoxRegression.Output(rawValue: key) {
                 destinations.append((output, try expandColumns(args)))
             } else if let output = CoxRegression.MatrixOutput(rawValue: key) {
-                guard args.count == 1, let id = matrixNumber(args[0]), !matrices.contains(where: { $0.1 == id }) else { throw error }
+                guard args.count == 1, let id = try matrixNumber(args[0], in: sheet), !matrices.contains(where: { $0.1 == id }) else { throw error }
                 matrices.append((output, id))
             } else {
                 if flags.contains(key), !args.isEmpty { throw error }
@@ -6572,7 +6608,7 @@ public enum SessionCommands {
                     }
                 case "VCCOEFFICIENT":
                     matrices = try args.map { token in
-                        guard let id = matrixNumber(token) else { throw error }
+                        guard let id = try matrixNumber(token, in: sheet) else { throw error }
                         return id
                     }
                     guard !matrices.isEmpty, Set(matrices).count == matrices.count else { throw error }
@@ -6775,7 +6811,7 @@ public enum SessionCommands {
                 case "BRIEF": options.brief = try integer()
                 case "STEP": options.showSteps = true
                 case "VCCOEFFICIENT":
-                    guard args.count == 1, let id = matrixNumber(args[0]) else { throw error }
+                    guard args.count == 1, let id = try matrixNumber(args[0], in: sheet) else { throw error }
                     matrix = id
                 default: throw error
                 }
@@ -8222,7 +8258,7 @@ public enum SessionCommands {
             let key = option.verb
             guard seen.insert(key).inserted else { throw SigmaError.invalid("Подкоманда \(key) повторяется.") }
             if key == "SIGMA", method == .variance || method == .mewma,
-               args.count == 1, let id = matrixNumber(args[0]) {
+               args.count == 1, let id = try matrixNumber(args[0], in: sheet) {
                 historicalCovariance = id
                 continue
             }
@@ -9532,7 +9568,7 @@ public enum SessionCommands {
                         display.perPage = number
                     }
                 case "DMATRIX":
-                    guard args.count == 1, let id = matrixNumber(args[0]) else { throw error }
+                    guard args.count == 1, let id = try matrixNumber(args[0], in: sheet) else { throw error }
                     matrixOutput = id
                 case "MEMBERSHIP":
                     guard mode == .observations, args.count == 1 else { throw error }
@@ -9548,7 +9584,7 @@ public enum SessionCommands {
             guard partition != .all else { throw SigmaError.invalid("Для записи разбиения задайте NUMBER или CUT.") }
         }
         let result: Clustering.Result
-        if variables.count == 1, let id = matrixNumber(variables[0]) {
+        if variables.count == 1, let id = try matrixNumber(variables[0], in: sheet) {
             guard distance == nil, !standardized, centroidDistances.isEmpty else {
                 throw SigmaError.invalid("Для готовой матрицы уже задана метрика. Расстояния до центроидов требуют исходных наблюдений.")
             }
@@ -9628,7 +9664,7 @@ public enum SessionCommands {
                 case "CORRELATION", "COVARIANCE":
                     guard !(seen.contains("CORRELATION") && seen.contains("COVARIANCE")) else { throw error }
                     options.matrix = keyword == "CORRELATION" ? .correlation : .covariance
-                    if args.count == 1, let id = matrixNumber(args[0]) {
+                    if args.count == 1, let id = try matrixNumber(args[0], in: sheet) {
                         matrixColumns = try sheet.matrixColumns(id)
                     } else {
                         matrixColumns = try expandColumns(args).map { try column($0, in: sheet) }
@@ -9677,7 +9713,7 @@ public enum SessionCommands {
                 throw SigmaError.invalid("Результат «\(quantity.rawValue)» недоступен.")
             }
             if [.eigenvectors, .residual, .rotation].contains(quantity),
-               targets.count == 1, let id = matrixNumber(targets[0]) {
+               targets.count == 1, let id = try matrixNumber(targets[0], in: sheet) {
                 guard usedMatrices.insert(id).inserted else {
                     throw SigmaError.invalid("Укажите отдельную матрицу для каждого результата FACTOR.")
                 }
@@ -10311,12 +10347,22 @@ public enum SessionCommands {
         }
     }
 
-    private static func matrixNumber(_ token: Token) -> Int? {
-        let digits = token.value.dropFirst()
-        guard !token.quoted, token.value.first?.uppercased() == "M", !digits.isEmpty,
-              digits.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let value = Int(digits), value > 0 else { return nil }
-        return value
+    private static func matrixNumber(_ token: Token, in sheet: Worksheet) throws -> Int? {
+        if !token.quoted {
+            let digits = token.value.dropFirst()
+            guard token.value.first?.uppercased() == "M", !digits.isEmpty,
+                  digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(digits), value > 0 else { return nil }
+            return value
+        }
+        guard !token.value.isEmpty else { return nil }
+        let matches = sheet.matrixIdentities?.filter { $0.value.name.caseInsensitiveCompare(token.value) == .orderedSame }
+        guard let match = matches?.first else { return nil }
+        guard matches?.count == 1, try find(token, in: sheet) == nil,
+              sheet.constants?.values.contains(where: { $0.name?.caseInsensitiveCompare(token.value) == .orderedSame }) != true else {
+            throw SigmaError.invalid("Имя «\(token.value)» неоднозначно. Укажите номер переменной.")
+        }
+        return match.key
     }
 
     private static func transpose(_ command: Command, source: Worksheet, workbook: inout Workbook,
@@ -10324,7 +10370,7 @@ public enum SessionCommands {
         var inputs = try expandColumns(Array(command.main.tokens.dropFirst()))
         guard let first = inputs.first else { throw SigmaError.invalid("Для TRANSPOSE укажите столбцы или матрицу.") }
         var targets: [Token] = []
-        if inputs.count > 1, let last = inputs.last, matrixNumber(last) != nil || matrixNumber(first) != nil {
+        if inputs.count > 1, let last = inputs.last, try matrixNumber(last, in: source) != nil || matrixNumber(first, in: source) != nil {
             targets = [inputs.removeLast()]
         }
         var append = false, newSheet: String?, names: Column?, labelTarget: Token?
@@ -10358,14 +10404,14 @@ public enum SessionCommands {
             }
         }
         let columns: [Column]
-        if let id = matrixNumber(first) {
+        if let id = try matrixNumber(first, in: source) {
             guard inputs.count == 1 else { throw SigmaError.invalid("Укажите одну исходную матрицу.") }
             columns = try source.matrixColumns(id)
         } else {
             columns = try inputs.map { try column($0, in: source) }
         }
         let rows = columns.first?.dataRowCount ?? 0
-        let matrixID = targets.count == 1 ? matrixNumber(targets[0]) : nil
+        let matrixID = targets.count == 1 ? try matrixNumber(targets[0], in: source) : nil
         guard let template = columns.first, rows > 0, columns.allSatisfy({ $0.kind == template.kind && $0.dataRowCount == rows }),
               rows <= WorkbookReading.maxCells / columns.count,
               matrixID != nil || rows <= 2048 else {
@@ -10428,9 +10474,9 @@ public enum SessionCommands {
         guard tokens.count >= 2, let last = tokens.last, let first = tokens.first else {
             throw SigmaError.invalid("Укажите источник и назначение COPY, например COPY C1-C3 M1.")
         }
-        if let target = matrixNumber(last) {
+        if let target = try matrixNumber(last, in: sheet) {
             let values: [Column]
-            if tokens.count == 2, let source = matrixNumber(first) {
+            if tokens.count == 2, let source = try matrixNumber(first, in: sheet) {
                 values = try sheet.matrixColumns(source)
             } else {
                 values = try tokens.dropLast().map { try column($0, in: sheet) }
@@ -10438,7 +10484,7 @@ public enum SessionCommands {
             try sheet.storeMatrix(values, id: target)
             return nil
         }
-        if let id = matrixNumber(first) {
+        if let id = try matrixNumber(first, in: sheet) {
             return try store(sheet.matrixColumns(id), in: &sheet, at: tokens.dropFirst()).last
         }
         throw SigmaError.invalid("Укажите матрицу как источник или назначение COPY.")
