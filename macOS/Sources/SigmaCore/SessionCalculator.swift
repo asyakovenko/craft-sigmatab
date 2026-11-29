@@ -596,6 +596,21 @@ enum SessionCalculator {
                     return .number(result.rounded())
                 }
             }
+            if name == "FTC" || name == "FTP" {
+                guard arguments.count == (name == "FTC" ? 1 : 2) else {
+                    throw SigmaError.invalid("Проверьте количество аргументов функции \(name).")
+                }
+                try Value.require(arguments)
+                return try Value.rows(arguments, kind: .numeric, cancellation: cancellation) { cells in
+                    guard let n = cells[0].number, n >= 0, n.rounded() == n else { return .missing }
+                    if name == "FTC" { return .number((sqrt(n) + sqrt(n + 1)) / 2) }
+                    guard let x = cells[1].number, n > 0, x >= 0, x <= n, x.rounded() == x else { return .missing }
+                    let failures = n - x
+                    let lower = atan2(sqrt(x), sqrt(failures + 1))
+                    let upper = atan2(sqrt(x + 1), sqrt(failures))
+                    return .number((lower + upper) / 2)
+                }
+            }
             if name == "MOD", arguments.count == 2 {
                 return try Value.rows(arguments, kind: .numeric, cancellation: cancellation) { cells in
                     guard let left = cells[0].number, let right = cells[1].number, right != 0 else { return .missing }

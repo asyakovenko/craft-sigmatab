@@ -3,6 +3,23 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testFreemanTukeyWorksheetExamples() throws {
+        let data = "Count,Trials,Events\n0,260,78\n1,160,24\n2,335,67\n3,100,22\n4,75,69\n,525,273\n-1,0,0\n0.5,10,11\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Counts")
+        let run = try execute("FORMULA C4=FTC(C1)\nFORMULA C5=FTP(C2,C3)\nLET K1=FTP(1,0)\nLET K2=FTP(1,1)", workbook: book)
+        XCTAssertNil(run.issue)
+        for (index, reference) in [0.5,1.20711,1.57313,1.86603,2.11803].enumerated() {
+            XCTAssertEqual(try XCTUnwrap(run.worksheet.columns[3].numbers[index]), reference, accuracy: 0.000005)
+        }
+        for (index, reference) in [0.58047,0.40072,0.46476,0.49152,1.27422,0.80537].enumerated() {
+            XCTAssertEqual(try XCTUnwrap(run.worksheet.columns[4].numbers[index]), reference, accuracy: 0.000005)
+        }
+        XCTAssertEqual(Array(run.worksheet.columns[3].numbers.suffix(3)), [nil,nil,nil])
+        XCTAssertEqual(Array(run.worksheet.columns[4].numbers.suffix(2)), [nil,nil])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), Double.pi / 8, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[2]?.value), 3 * Double.pi / 8, accuracy: 1e-14)
+    }
+
     func testTrigonometryFunctionsAndAssignedAngles() throws {
         let book = try DelimitedWorkbook.read(Data("Angle,Cosine\n45,0.5\n90,2\n,0\n".utf8), name: "Angles")
         let commands = """
