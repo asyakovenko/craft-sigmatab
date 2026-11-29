@@ -401,6 +401,15 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if command.main.verb == "TEXT", command.main.tokens.first?.quoted == false {
+                var draft = sheet
+                let written = try convertColumnsToText(command, sheet: &draft, cancellation: cancellation)
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                lastColumnID = written
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["SPLIT", "SPLI"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 try splitWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
                 updatesFormulaModeOrAllSheets = true
@@ -11839,6 +11848,58 @@ public enum SessionCommands {
             }
         }
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
+    }
+
+    private static func convertColumnsToText(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> String? {
+        let args = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard !args.isEmpty, args.count.isMultiple(of: 2) else {
+            throw SigmaError.invalid("Для TEXT укажите исходные столбцы и столько же столбцов назначения.")
+        }
+        let sources = try args.prefix(args.count / 2).map { try column($0, in: sheet) }
+        var format: FloatingPointFormatStyle<Double> = .number.locale(Locale(identifier: "en_US_POSIX"))
+            .grouping(.never).precision(.significantDigits(1...15))
+        var precisionSpecified = false
+        var missing: String?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            guard clause.tokens.count == 2 else { throw SigmaError.invalid("Укажите один параметр для " + clause.verb + ".") }
+            let argument = clause.tokens[1]
+            switch clause.verb {
+            case "MISSING", "MISS":
+                guard missing == nil, argument.quoted else { throw SigmaError.invalid("Укажите текст для пропущенных значений.") }
+                missing = argument.value
+            case "DECIMALS", "DECI", "SIGNIFICANT", "SIGN":
+                let decimals = clause.verb.hasPrefix("DECI")
+                guard !precisionSpecified, sources.allSatisfy({ $0.kind == .numeric }),
+                      let value = try scalarArgument(argument, sheet: sheet), let digits = Int(exactly: value),
+                      (decimals ? 0...15 : 1...6).contains(digits) else {
+                    throw SigmaError.invalid("Для числовых столбцов задайте DECIMALS (0–15) или SIGNIFICANT (1–6).")
+                }
+                precisionSpecified = true
+                format = format.precision(decimals ? .fractionLength(digits) : .significantDigits(digits))
+            default: throw SigmaError.invalid("Подкоманда TEXT " + clause.verb + " пока недоступна.")
+            }
+        }
+        let targets = try args.suffix(sources.count).map { try destination($0, in: &sheet, allowBareName: true) }
+        guard Set(targets).count == targets.count else { throw SigmaError.invalid("Укажите разные столбцы назначения.") }
+        for (source, target) in zip(sources, targets) {
+            let input = SessionCalculator.Value(cells: Array(source.values.prefix(source.dataRowCount)), kind: source.kind, isScalar: false)
+            let converted = try SessionCalculator.Value.rows([input], kind: .text, cancellation: cancellation) { row in
+                switch row[0] {
+                case .missing: return SessionCalculator.Value.text(missing ?? "")
+                case .text(let text): return .text(text)
+                case .number(let number):
+                    if source.kind == .dateSerial {
+                        guard let text = WorksheetDates.format(number, as: source.dateDisplay ?? .dateTime) else {
+                            throw SigmaError.invalid("Дата выходит за диапазон текстового представления.")
+                        }
+                        return .text(text)
+                    }
+                    return .text(number.formatted(format))
+                }
+            }
+            try sheet.storeValue(converted, at: target)
+        }
+        return targets.last
     }
 
     private static func concatenateColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> Column {

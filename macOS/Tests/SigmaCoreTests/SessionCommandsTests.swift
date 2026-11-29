@@ -3,6 +3,24 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testConvertWorksheetColumnsToTextAndConcatenate() throws {
+        let book = try DelimitedWorkbook.read(Data("Item,Size,Price\n6501,S,\n6502,L,1.375\n".utf8), name: "Parts")
+        let run = try execute("TEXT C1 C1.\nCONCATENATE C1 C2 'Item and size'.\nTEXT C3 C5;\nDECIMALS 2;\nMISSING \"NA\".", workbook: book)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.first?.kind, .text)
+        guard run.worksheet.columns.count == 5 else { return XCTFail("Missing converted columns") }
+        XCTAssertEqual(run.worksheet.columns.first?.name, "Item")
+        XCTAssertEqual(run.worksheet.columns[3].values, [.text("6501S"), .text("6502L")])
+        XCTAssertEqual(run.worksheet.columns[4].values, [.text("NA"), .text("1.38")])
+        let swap = try execute("TEXT C1-C2 C2-C1.", workbook: book)
+        XCTAssertNil(swap.issue)
+        XCTAssertEqual(swap.worksheet.columns[0].values, [.text("S"), .text("L")])
+        XCTAssertEqual(swap.worksheet.columns[1].values, [.text("6501"), .text("6502")])
+        let bad = try execute("TEXT C1 C3 C4 C4.", workbook: book)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, book)
+    }
+
     func testConcatenateWorksheetTextColumns() throws {
         let book = try DelimitedWorkbook.read(Data("Part,Code,Suffix,N\n192-,42-,A007,4\n123-,45-,B009,5\nX,,Y,6\n".utf8), name: "Parts")
         let result = try execute("CONCATENATE C1-C3 C5.\nCONC 'Part' C3 C1.", workbook: book)
