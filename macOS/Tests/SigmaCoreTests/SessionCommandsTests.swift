@@ -3,6 +3,21 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testCauchyDistributionQuantilesDensityAndExtremeTail() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n8,0.25\n10,0.5\n12,0.75\n,1\n".utf8), name: "Cauchy")
+        let clause = ";\nCAUCHY 10 2."
+        let run = try execute(["PDF C1 C3", "CDF C1 C4", "INVCDF C2 C5"].map { $0 + clause }.joined(separator: "\n")
+            + "\nCDF -1e20 K1;\nCAUC.\nINVCDF K1 K2;\nCAUC.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        XCTAssertEqual(try XCTUnwrap(cols.first { $0.id == "C3" }?.numbers[0]), 1 / (4 * Double.pi), accuracy: 1e-14)
+        XCTAssertEqual(cols.first { $0.id == "C4" }?.numbers, [0.25,0.5,0.75,nil])
+        XCTAssertEqual(cols.first { $0.id == "C5" }?.numbers, [8,10,12,nil])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 1e-20 / Double.pi, accuracy: 1e-35)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[2]?.value) / 1e20, -1, accuracy: 1e-14)
+        XCTAssertNotNil(try execute("CDF 0;\nCAUCHY 0 0.", workbook: book).issue)
+    }
+
     func testExtremeValueDistributionCommands() throws {
         let book = try DelimitedWorkbook.read(Data("Level,P\n10,0.5\n12,0\n8,1\n".utf8), name: "Extremes")
         for (clause, expectedCDF, median) in [("LEXTREME", 0.3678794411714423, 10.73302584116333),

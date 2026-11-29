@@ -2,7 +2,7 @@ import Foundation
 
 public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
-    case logistic = "LOGISTIC", laplace = "LAPLACE"
+    case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -14,17 +14,18 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .exponential: "Экспоненциальное"
         case .logistic: "Логистическое"
         case .laplace: "Распределение Лапласа"
+        case .cauchy: "Распределение Коши"
         }
     }
 
-    public var fullTitle: String { self == .laplace ? title : title + " распределение" }
+    public var fullTitle: String { self == .laplace || self == .cauchy ? title : title + " распределение" }
 
     public var labels: (first: String, second: String) {
         switch self {
         case .normal: ("Среднее", "Стандартное отклонение")
         case .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
-        case .logistic, .laplace, .largestExtreme, .smallestExtreme: ("Положение", "Масштаб")
+        case .logistic, .laplace, .cauchy, .largestExtreme, .smallestExtreme: ("Положение", "Масштаб")
         }
     }
 
@@ -32,10 +33,13 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     func validate(first: Double, second: Double) throws {
         switch self {
-        case .normal where second <= 0: throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.")
-        case .uniform where first >= second: throw SigmaError.invalid("Нижняя граница должна быть меньше верхней.")
-        case .largestExtreme where second <= 0, .smallestExtreme where second <= 0, .laplace where second <= 0, .logistic where second <= 0, .exponential where first <= 0: throw SigmaError.invalid("Масштаб должен быть больше нуля.")
-        default: break
+        case .normal:
+            guard second > 0 else { throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.") }
+        case .uniform:
+            guard first < second else { throw SigmaError.invalid("Нижняя граница должна быть меньше верхней.") }
+        default:
+            let scale = self == .exponential ? first : second
+            guard scale > 0 else { throw SigmaError.invalid("Масштаб должен быть больше нуля.") }
         }
     }
 
@@ -52,6 +56,27 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard x > 0, x < 1 else { return .nan }
                 return try model.quantile(x)
             }
+        case .cauchy:
+            if verb == "PDF" || verb == "CDF" {
+                let delta = x - first
+                // Rescale both atan2 arguments if the subtraction overflowed.
+                let distance = delta.isFinite ? abs(delta) : abs(x / 2 - first / 2)
+                let scale = delta.isFinite ? second : second / 2
+                if verb == "CDF" {
+                    let tail = atan2(scale, distance) / Double.pi
+                    return x < first ? tail : 1 - tail
+                }
+                let largest = max(distance, scale)
+                let ratio = min(distance, scale) / largest
+                let logRadius = log(largest) + (delta.isFinite ? 0 : log(2.0))
+                return exp(log(second) - log(Double.pi) - 2 * logRadius - log1p(ratio * ratio))
+            }
+            guard x > 0, x < 1 else { return .nan }
+            if (0.25...0.75).contains(x) {
+                return first.addingProduct(second, tan(Double.pi * (x - 0.5)))
+            }
+            let offset = second / tan(Double.pi * min(x, 1 - x))
+            return x < 0.5 ? first - offset : first + offset
         case .uniform:
             let lower = first, upper = second
             let width = upper - lower
