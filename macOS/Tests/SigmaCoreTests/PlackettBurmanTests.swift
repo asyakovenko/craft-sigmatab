@@ -18,7 +18,12 @@ final class PlackettBurmanTests: XCTestCase {
             let original = try WorkbookReading.openProject(root.appending(path: name))
             if key == "assistant" {
                 XCTAssertTrue(original.runs.contains { $0.offersScreeningModel == true && $0.offersExperimentChecklist == true && $0.offersCollectionForm == true })
-                let tables = try XCTUnwrap(original.runs.compactMap(\.minitabGraphs).flatMap { $0 }.first { $0.title.hasSuffix("Summary Report") }?.tables)
+                let summary = try XCTUnwrap(original.runs.compactMap(\.minitabGraphs).flatMap { $0 }.first { $0.title.hasSuffix("Summary Report") })
+                let scale = try XCTUnwrap(summary.detectionScale)
+                XCTAssertEqual(scale.divisions, [0.4, 0.6, 0.8, 1])
+                XCTAssertEqual(scale.effects, ["", "1.69", "2.30", ""])
+                XCTAssertTrue(scale.note.contains("1.07"))
+                let tables = try XCTUnwrap(summary.tables)
                 XCTAssertEqual(tables.count, 3)
                 XCTAssertEqual(tables[0].rows.last, [.text("Total runs"), .text("12")])
                 XCTAssertEqual(tables[1].headers, ["Factors and Settings"])

@@ -15,7 +15,26 @@ public struct MinitabProjectTable: Codable, Equatable, Sendable {
 }
 
 public struct MinitabProjectGraph: Codable, Equatable, Sendable {
+    public struct DetectionScale: Codable, Equatable, Sendable {
+        public let divisions: [Double]
+        public let probabilities: [String]
+        public let effects: [String]
+        public let note: String
+        public let explanation: String?
+
+        enum CodingKeys: String, CodingKey {
+            case divisions = "Divisions", probabilities = "DivisionTopLabels", effects = "DivisionBottomLabels"
+            case note = "Note", explanation = "ToolTip"
+        }
+
+        var isValid: Bool {
+            (2...32).contains(divisions.count) && probabilities.count == divisions.count && effects.count == divisions.count
+                && divisions.allSatisfy { (0...1).contains($0) } && zip(divisions, divisions.dropFirst()).allSatisfy(<)
+        }
+    }
+
     public let title: String
+    public internal(set) var detectionScale: DetectionScale?
     public internal(set) var tables: [MinitabProjectTable]? = nil
     public internal(set) var bars: Bars? = nil
     public internal(set) var heatmap: Heatmap? = nil
@@ -24,7 +43,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
 
     var isValid: Bool {
-        tables?.allSatisfy { (try? $0.validate()) != nil } != false
+        detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
             && bars?.isValid != false && heatmap?.isValid != false
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
@@ -267,7 +286,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 10
+    static let currentPreviewVersion = 11
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -323,6 +342,15 @@ struct MinitabProjectOutput: Decodable {
                     let Show: Bool?
                     let OutputElements: [Keyed<Payload>]
                 }
+                private struct Figure: Decodable {
+                    struct Layer: Decodable {
+                        struct Rep: Decodable { let DataRepState: MinitabProjectGraph.DetectionScale? }
+                        let GraphType: Int?
+                        let DataReps: [Keyed<Rep>]?
+                    }
+                    let DataRepList: [Layer]?
+                }
+                let detectionScale: MinitabProjectGraph.DetectionScale?
                 let Figures: [String]?
                 private let regions: [Region]
 
@@ -343,6 +371,10 @@ struct MinitabProjectOutput: Decodable {
                     let fields = try? decoder.container(keyedBy: CodingKeys.self)
                     regions = (try? fields?.decode([Region].self, forKey: .OutputElements)) ?? []
                     Figures = try? fields?.decode([String].self, forKey: .Figures)
+                    let embedded = try? fields?.decode([Figure].self, forKey: .Figures)
+                    detectionScale = embedded?.flatMap { $0.DataRepList ?? [] }
+                        .filter { $0.GraphType == 71 }.flatMap { $0.DataReps ?? [] }
+                        .compactMap { $0.Value.DataRepState }.first { $0.isValid }
                 }
 
                 private enum CodingKeys: String, CodingKey { case Figures, OutputElements }
@@ -647,6 +679,7 @@ struct MinitabProjectOutput: Decodable {
               key.dropFirst(command.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil,
               let bytes = read(key), let graph = try? decoder.decode(GraphDocument.self, from: bytes) else { return nil }
         var plot = MinitabProjectGraph(title: graph.Graph.Title ?? "")
+        plot.detectionScale = graph.Graph.FigureList?.compactMap(\.detectionScale).first
         var budget = WorkbookReading.maxCells
         let tables = graph.Graph.FigureList?.flatMap { $0.tables(budget: &budget) } ?? []
         if !tables.isEmpty { plot.tables = tables }
