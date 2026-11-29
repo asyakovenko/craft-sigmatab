@@ -99,12 +99,12 @@ DATLAB	command	1089	14	unverified
 DCAPA	command	633	14	session_command_subset
 DECOMP	command	942	14	session_command_subset
 DEFAULT	subcommand	1195	14	unverified
-DEFINE	command	105	14	unverified
+DEFINE	command	105	14	session_command_subset
 DEFTEST	command	632	14	unverified
 DELETE	command	112	14	ui_subset_no_session_command
 DES	command	946	14	session_command_subset
 DESCRIBE	command	140	14	ui_subset_no_session_command
-DIAGONAL	command	105	14	unverified
+DIAGONAL	command	105	14	session_command_subset
 DIFFERENCES	command	950	14	session_command_subset
 DISCRIMINANT	command	922	14	session_command_subset
 DISTRIBUTION	command	1091	14	unverified
@@ -517,7 +517,7 @@ TOST	command	1004	26	unverified
 TOST	command	984	26	unverified
 TPAIRED	subcommand	1005	26	unverified
 TRACE	command	391	26	unverified
-TRANSPOSE	command	106	26	unverified
+TRANSPOSE	command	106	26	session_command_subset
 TRANSPOSE	subcommand	1164	21	unverified
 TRANSPOSE	subcommand	1164	26	unverified
 TREND	command	962	26	session_command_subset

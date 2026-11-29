@@ -168,6 +168,7 @@ public enum SessionCommands {
             default: nil
             }
         }
+        case defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
         case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
         case formula = "FORMULA", removeFormula = "RFORMULA"
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
@@ -274,6 +275,22 @@ public enum SessionCommands {
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 updatesFormulaModeOrAllSheets = true
                 history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .transpose {
+                let sourceName = sheet.name
+                let oldCount = working.sheets.count
+                let last = try transpose(command, source: sheet, workbook: &working, cancellation: cancellation)
+                if working.sheets.count != oldCount, let added = working.sheets.last {
+                    sheetID = added.id
+                    sheet = added
+                    lastColumnID = nil
+                    updatesFormulaModeOrAllSheets = true
+                } else if let updated = working.sheets.first(where: { $0.id == sheetID }) {
+                    sheet = updated
+                    if let last { lastColumnID = last }
+                }
+                history.append(Record(text: command.text, worksheet: sourceName))
                 return
             }
             if verb == .multipleLags {
@@ -873,7 +890,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1019,7 +1036,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -1038,7 +1055,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem,
+        case .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1097,6 +1114,41 @@ public enum SessionCommands {
                 return [try column(token, in: sheet).id]
             }
             sheet.removeFormulas(for: ids)
+            return ([], nil)
+        case .defineMatrix, .diagonal:
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                throw SigmaError.invalid("Команда " + verb.rawValue + " выполняется без подкоманд.")
+            }
+            if verb == .defineMatrix {
+                guard tokens.count == 4, let value = try scalarArgument(tokens[0], sheet: sheet),
+                      let rows = try scalarArgument(tokens[1], sheet: sheet).flatMap(Int.init(exactly:)),
+                      let count = try scalarArgument(tokens[2], sheet: sheet).flatMap(Int.init(exactly:)),
+                      rows > 0, count > 0, rows <= WorkbookReading.maxCells / count,
+                      let id = matrixNumber(tokens[3]) else {
+                    throw SigmaError.invalid("Для DEFINE укажите значение, число строк, число столбцов и матрицу назначения.")
+                }
+                sheet.setMatrix(Array(repeating: Array(repeating: value, count: rows), count: count), id: id)
+                return ([], nil)
+            }
+            guard tokens.count == 2 else { throw SigmaError.invalid("Для DIAGONAL укажите столбец и матрицу или матрицу и столбец.") }
+            if let source = matrixNumber(tokens[0]), let matrix = sheet.matrices?[source] {
+                let count = min(matrix.count, matrix.first?.count ?? 0)
+                let values = (0..<count).map { matrix[$0][$0].map(Cell.number) ?? .missing }
+                let result = Column(id: "", name: "Диагональ", kind: .numeric, values: values, storedRowCount: count)
+                return ([], try store([result], in: &sheet, at: tokens.suffix(1)).last)
+            }
+            let input = try column(tokens[0], in: sheet)
+            let count = input.dataRowCount
+            guard let id = matrixNumber(tokens[1]), input.kind == .numeric, count > 0,
+                  count <= WorkbookReading.maxCells / count else { throw SigmaError.invalid("Для диагональной матрицы нужен числовой столбец допустимой длины.") }
+            let zero = Array<Double?>(repeating: 0, count: count)
+            let matrix = try (0..<count).map { i in
+                try cancellation()
+                var values = zero
+                values[i] = input.values[i].number
+                return values
+            }
+            sheet.setMatrix(matrix, id: id)
             return ([], nil)
         case .copy:
             guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
@@ -10223,6 +10275,111 @@ public enum SessionCommands {
               digits.allSatisfy({ $0.isASCII && $0.isNumber }),
               let value = Int(digits), value > 0 else { return nil }
         return value
+    }
+
+    private static func transpose(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                  cancellation: () throws -> Void) throws -> String? {
+        var inputs = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard let first = inputs.first else { throw SigmaError.invalid("Для TRANSPOSE укажите столбцы или матрицу.") }
+        var targets: [Token] = []
+        if inputs.count > 1, let last = inputs.last, matrixNumber(last) != nil || matrixNumber(first) != nil {
+            targets = [inputs.removeLast()]
+        }
+        var append = false, newSheet: String?, names: Column?, labelTarget: Token?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            if ["VARNAMES", "VARN"].contains(clause.verb) {
+                guard names == nil, args.count == 1 else { throw SigmaError.invalid("Для VARNAMES укажите один столбец.") }
+                names = try column(args[0], in: source)
+                continue
+            }
+            if ["LABELS", "LABE"].contains(clause.verb) {
+                guard labelTarget == nil, args.count == 1 else { throw SigmaError.invalid("Для LABELS укажите один столбец.") }
+                labelTarget = args[0]
+                continue
+            }
+            guard targets.isEmpty, !append, newSheet == nil else { throw SigmaError.invalid("Выберите одно назначение для TRANSPOSE.") }
+            switch clause.verb {
+            case "STORE", "STOR":
+                guard !args.isEmpty else { throw SigmaError.invalid("Для STORE укажите назначение.") }
+                targets = try expandColumns(args)
+            case "AFTER", "AFTE":
+                guard args.isEmpty else { throw SigmaError.invalid("AFTER выполняется без аргументов.") }
+                append = true
+            case "NEWWS", "NEWW":
+                if args.isEmpty { newSheet = "" }
+                else if args.count == 1, args[0].quoted { newSheet = args[0].value }
+                else if args.count == 1, let id = try SessionCalculator.constantID(args[0]), let text = source.constants?[id]?.text {
+                    newSheet = text
+                } else { throw SigmaError.invalid("Для NEWWS укажите имя листа в кавычках или текстовую константу.") }
+            default: throw SigmaError.invalid("Проверьте подкоманду " + clause.verb + " для TRANSPOSE.")
+            }
+        }
+        let columns: [Column]
+        if let id = matrixNumber(first) {
+            guard inputs.count == 1 else { throw SigmaError.invalid("Укажите одну исходную матрицу.") }
+            columns = try source.matrixColumns(id)
+        } else {
+            columns = try inputs.map { try column($0, in: source) }
+        }
+        let rows = columns.first?.dataRowCount ?? 0
+        let matrixID = targets.count == 1 ? matrixNumber(targets[0]) : nil
+        guard let template = columns.first, rows > 0, columns.allSatisfy({ $0.kind == template.kind && $0.dataRowCount == rows }),
+              rows <= WorkbookReading.maxCells / columns.count,
+              matrixID != nil || rows <= 2048 else {
+            throw SigmaError.invalid("Для TRANSPOSE нужны непустые столбцы одного типа и одинаковой длины допустимого размера.")
+        }
+        if let names, names.dataRowCount != rows || names.values.prefix(rows).contains(.missing) {
+            throw SigmaError.invalid("Для каждой строки требуется имя выходного столбца.")
+        }
+        let output = try (0..<rows).map { row in
+            if row.isMultiple(of: 1024) { try cancellation() }
+            let id = "C" + String(row + 2)
+            return Column(id: id, name: names.map { $0.displayText(for: $0.values[row]) } ?? "Row " + String(row + 1), kind: template.kind,
+                          values: columns.map { row < $0.values.count ? $0.values[row] : .missing },
+                          storedRowCount: columns.count, dateDisplay: template.dateDisplay)
+        }
+        let labels = Column(id: "C1", name: "Labels", kind: .text, values: columns.map { .text($0.name) })
+        if labelTarget != nil && (append || newSheet != nil || targets.isEmpty) {
+            throw SigmaError.invalid("Для LABELS укажите столбцы или матрицу назначения через STORE.")
+        }
+        var sheet = source
+        var last: String?
+        if let matrixID {
+            try sheet.storeMatrix(output, id: matrixID)
+            if let labelTarget {
+                let id = try destination(labelTarget, in: &sheet)
+                try sheet.storeAnalysisColumns([labels], replacing: [id])
+                last = id
+            }
+        } else if !targets.isEmpty {
+            guard targets.count == rows else { throw SigmaError.invalid("Число выходных столбцов должно совпадать с числом исходных строк.") }
+            let ids = try targets.map { try destination($0, in: &sheet) }
+            if let labelTarget {
+                let id = try destination(labelTarget, in: &sheet)
+                guard !ids.contains(id) else { throw SigmaError.invalid("Для LABELS нужен отдельный столбец.") }
+                try sheet.storeAnalysisColumns([labels], replacing: [id])
+            }
+            try sheet.storeAnalysisColumns(output, replacing: ids)
+            if names != nil {
+                for (id, column) in zip(ids, output) { try sheet.renameColumn(id: id, name: column.name) }
+            }
+            last = ids.last
+        } else if append {
+            try sheet.storeAnalysisColumns([labels] + output)
+            last = sheet.columns.last?.id
+        } else {
+            var name = newSheet ?? ""
+            if name.isEmpty {
+                let existing = Set(workbook.sheets.map(\.name))
+                var index = workbook.sheets.count + 1
+                repeat { name = "Лист " + String(index); index += 1 } while existing.contains(name)
+            }
+            _ = try workbook.addSheet(name: name, columns: [labels] + output)
+            return nil
+        }
+        try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true, cancellation: cancellation)
+        return last
     }
 
     private static func copyMatrix(_ tokens: [Token], in sheet: inout Worksheet) throws -> String? {

@@ -79,6 +79,10 @@ struct WorkspaceView: View {
                 AnalysisInspector(sheet: sheet) { run in
                     guard workspace.projectID == projectID else { return }
                     workspace.addResult(run)
+                } onTranspose: { command in
+                    guard workspace.projectID == projectID, workspace.sessionTask == nil else { return }
+                    workspace.runSession(command, action: "Транспонировать столбцы")
+                    workspace.sessionVisible = true
                 } onStorePairs: { title, columns, destination, ids in
                     guard workspace.projectID == projectID else { return }
                     storePairs(title: title, columns: columns, destination: destination, ids: ids, from: sheet)

@@ -29,6 +29,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case factorAnalysis = "Факторный анализ"
     case principalComponents = "Метод главных компонент"
     case describe = "Описательная статистика"
+    case transpose = "Транспонирование столбцов"
     case stem = "Стебель и листья"
     case histogram = "Гистограмма"
     case intervalPlot = "Интервальный график"
@@ -440,6 +441,7 @@ struct AnalysisInspector: View {
 
     let sheet: Worksheet
     let onRun: (AnalysisRun) -> Void
+    let onTranspose: (String) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
     let onRunBoxCox: (AnalysisRun, TimeSeriesBoxCoxFields.Storage) -> Void
     let onCreateGageWorksheet: (GageWorksheet.Study, GageWorksheetFields.Form) -> Void
@@ -455,6 +457,9 @@ struct AnalysisInspector: View {
     @State private var oneVariance = VarianceInputs()
     @State private var normalityMethod = NormalityTest.Method.andersonDarling
     @State private var normalityScale = NormalityTest.Scale.percent
+    @State private var transposeInputs = Set<String>()
+    @State private var transposeNames: String?
+    @State private var transposeAppend = false
     @State private var stemResponses = Set<String>()
     @State private var stemBy: String?
     @State private var stemTrim = false
@@ -790,7 +795,7 @@ struct AnalysisInspector: View {
         (method == .g && geometricInput == .dates) || (method == .t && (timeInput == .dates || timeInput == .elapsedTime))
     }
     private var inputColumns: [Column] {
-        if method == .seriesLag { return sheet.columns }
+        if method == .seriesLag || method == .transpose { return sheet.columns }
         if method == .timeSeriesPlot || method == .stem { return sheet.columns.filter { $0.kind != .text } }
         if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
         if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
@@ -1001,6 +1006,13 @@ struct AnalysisInspector: View {
             twoVariancesFields
         } else if method == .equalVariances {
             equalVariancesFields
+        } else if method == .transpose {
+            selectVariables("Исходные столбцы", in: $transposeInputs, candidates: sheet.columns)
+            columnPicker("Имена новых столбцов из", selection: $transposeNames, columns: sheet.columns, emptyLabel: "Номера строк")
+            Picker("Назначение", selection: $transposeAppend) {
+                Text("Новый лист").tag(false)
+                Text("После последнего столбца").tag(true)
+            }
         } else if method == .stem {
             selectVariables("Измерения", in: $stemResponses, candidates: inputColumns)
             columnPicker("По группам", selection: $stemBy, columns: inputColumns, emptyLabel: "Без группировки")
@@ -3533,6 +3545,15 @@ struct AnalysisInspector: View {
         if method == .oneVariance { runOneVariance(); return }
         if method == .twoVariances { runTwoVariances(); return }
         if method == .equalVariances { runEqualVariances(); return }
+        if method == .transpose {
+            let ids = sheet.columns.filter { transposeInputs.contains($0.id) }.map(\.id)
+            guard !ids.isEmpty else { error = "Выберите исходные столбцы."; return }
+            var lines = ["TRANSPOSE " + ids.joined(separator: " ")]
+            if let transposeNames { lines.append("VARNAMES " + transposeNames) }
+            if transposeAppend { lines.append("AFTER") }
+            onTranspose(lines.joined(separator: ";\n") + ".")
+            return
+        }
         if method == .stem {
             do {
                 let ids = inputColumns.filter { stemResponses.contains($0.id) }.map(\.id)
@@ -5265,7 +5286,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .transpose, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

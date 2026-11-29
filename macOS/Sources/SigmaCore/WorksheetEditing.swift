@@ -143,6 +143,10 @@ extension Worksheet {
             let numbers = Array(column.values.prefix(rows)).map(\.number)
             return numbers + Array(repeating: nil, count: rows - numbers.count)
         }
+        setMatrix(values, id: id)
+    }
+
+    mutating func setMatrix(_ values: [[Double?]], id: Int) {
         if matrices?[id] != values {
             var saved = matrices ?? [:]
             saved[id] = values
