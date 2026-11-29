@@ -18,6 +18,11 @@ final class PlackettBurmanTests: XCTestCase {
             let original = try WorkbookReading.openProject(root.appending(path: name))
             if key == "assistant" {
                 XCTAssertTrue(original.runs.contains { $0.offersScreeningModel == true && $0.offersExperimentChecklist == true && $0.offersCollectionForm == true })
+                let card = try XCTUnwrap(original.runs.compactMap(\.minitabGraphs).flatMap { $0 }.compactMap(\.reportCard).first)
+                XCTAssertEqual(card.headers, ["Check", "Status", "Description"])
+                XCTAssertEqual(card.rows.map(\.check), ["Randomization", "Next Steps"])
+                XCTAssertEqual(card.rows.map(\.status), [4, 4])
+                XCTAssertTrue(card.rows[1].detail.contains("column C14."))
                 let summary = try XCTUnwrap(original.runs.compactMap(\.minitabGraphs).flatMap { $0 }.first { $0.title.hasSuffix("Summary Report") })
                 let scale = try XCTUnwrap(summary.detectionScale)
                 XCTAssertEqual(scale.divisions, [0.4, 0.6, 0.8, 1])

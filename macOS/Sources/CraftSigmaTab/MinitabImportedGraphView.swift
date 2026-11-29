@@ -19,6 +19,7 @@ struct MinitabImportedGraphView: View {
                 }
             }
         }
+        if let card = graph.reportCard { AssistantReportCardView(card: card) }
         if let scale = graph.detectionScale { DetectionScaleView(scale: scale) }
         if let bars = graph.bars {
             Chart {
@@ -53,7 +54,7 @@ struct MinitabImportedGraphView: View {
             if let plots = graph.individualValuePlots {
                 ForEach(plots.indices, id: \.self) { index in individualCharts(plots[index]) }
             }
-        } else if graph.tables == nil && graph.detectionScale == nil {
+        } else if graph.tables == nil && graph.detectionScale == nil && graph.reportCard == nil {
             Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(.secondary)
