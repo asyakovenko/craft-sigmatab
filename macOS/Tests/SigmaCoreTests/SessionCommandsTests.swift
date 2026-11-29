@@ -3,6 +3,21 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testRunningTotalsAndProductsRecalculateAfterProjectReopen() throws {
+        let data = Data("Values,Labels\n2,A\n5,B\n3,C\n,D\n-1,E\n0,F\n".utf8)
+        let book = try DelimitedWorkbook.read(data, name: "Running totals")
+        let result = try execute("FORMULA C3=PARS(C1)\nFORMULA C4=PARP(C1)", workbook: book)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.last(where: { $0.id == "C3" })?.sampleNumbers, [2, 7, 10, nil, 9, 9])
+        XCTAssertEqual(result.worksheet.columns.last(where: { $0.id == "C4" })?.sampleNumbers, [2, 10, 30, nil, -30, 0])
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: result.workbook).encode()).workbook
+        let updated = try execute("LET C1[2]=4", workbook: reopened)
+        XCTAssertNil(updated.issue)
+        XCTAssertEqual(updated.worksheet.columns.last(where: { $0.id == "C3" })?.sampleNumbers, [2, 6, 9, nil, 8, 8])
+        XCTAssertEqual(updated.worksheet.columns.last(where: { $0.id == "C4" })?.sampleNumbers, [2, 8, 24, nil, -24, 0])
+        XCTAssertNotNil(try execute("LET C5=PARS(C2)", workbook: book).issue)
+    }
+
     func testPercentilesGeometricMeanAndNormalScores() throws {
         let csv = "Sample,Probability,Positive,Ranked\n2,0,6,1.1\n3,0.25,3,0.1\n,0.5,,2.3\n5,0.75,15,1.8\n7,1,,0.9\n"
         let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Statistics")

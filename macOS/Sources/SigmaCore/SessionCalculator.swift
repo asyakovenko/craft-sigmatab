@@ -523,6 +523,18 @@ enum SessionCalculator {
                 }
                 return .scalar(Value.finite(exp(try Statistics.center(data.map(log)))))
             }
+            if name == "PARS" || name == "PARP" {
+                guard arguments.count == 1, !first.isScalar, first.kind == .numeric else {
+                    throw SigmaError.invalid("Для \(name) укажите один числовой столбец.")
+                }
+                let product = name == "PARP"
+                var accumulated: Double = product ? 1 : 0
+                return try Value.rows(arguments, kind: .numeric, cancellation: cancellation) { row in
+                    guard let value = row[0].number else { return .missing }
+                    accumulated = product ? accumulated * value : accumulated + value
+                    return Value.number(Value.finite(accumulated))
+                }
+            }
             if name == "LAG" || name == "DIFFERENCES" {
                 let lag = arguments.count == 2 ? arguments[1] : .scalar(1)
                 guard !first.isScalar, arguments.count <= 2, lag.kind == .numeric, lag.isScalar,
