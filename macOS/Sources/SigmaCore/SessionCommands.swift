@@ -1288,13 +1288,15 @@ public enum SessionCommands {
     private static func probabilityDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let verb = command.main.verb == "INVC" ? "INVCDF" : command.main.verb
         let args = Array(command.main.tokens.dropFirst())
-        guard (1...2).contains(args.count) else { throw SigmaError.invalid("Укажите значение или столбец и, при необходимости, куда сохранить результат.") }
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         let clause = clauses.first
         let name = clause?.verb ?? "NORMAL"
         guard let distribution = ContinuousDistribution.allCases.first(where: {
             $0.rawValue == name || $0.rawValue.prefix(4) == name
         }) else { throw SigmaError.invalid("Выберите одно из доступных распределений.") }
+        guard args.count <= 2, !args.isEmpty || distribution.isDiscrete && verb != "INVCDF" else {
+            throw SigmaError.invalid("Укажите значение или столбец и, при необходимости, куда сохранить результат.")
+        }
         let countMode = clauses.dropFirst().first
         if let countMode {
             guard clauses.count == 2, distribution.hasTrialCountMode, countMode.tokens.count == 1,
@@ -1335,7 +1337,31 @@ public enum SessionCommands {
             return inverse ? result + offset : result
         }
         let input: SessionCalculator.Value
-        if let scalar = try scalarArgument(args[0], sheet: sheet) {
+        var truncated = false
+        if args.isEmpty {
+            let cells: [Cell]
+            if let table {
+                cells = table.support
+            } else {
+                var lower = try calculate("INVCDF", 0)
+                var upper = try calculate("INVCDF", 1)
+                let maximumRows = WorkbookReading.maxCells / 2
+                if !upper.isFinite || upper - lower >= Double(maximumRows) {
+                    lower = try calculate("INVCDF", 0.00005)
+                    upper = try calculate("INVCDF", 0.99995)
+                    truncated = true
+                }
+                guard upper >= lower, upper - lower < Double(maximumRows),
+                      let start = Int(exactly: lower), let end = Int(exactly: upper) else {
+                    throw SigmaError.invalid("Таблица распределения слишком велика. Укажите столбец со значениями для расчёта.")
+                }
+                cells = try (start...end).map { value in
+                    if value.isMultiple(of: 1024) { try cancellation() }
+                    return .number(Double(value))
+                }
+            }
+            input = .init(cells: cells, kind: .numeric, isScalar: false)
+        } else if let scalar = try scalarArgument(args[0], sheet: sheet) {
             input = .scalar(scalar)
         } else {
             let source = try column(args[0], in: sheet)
@@ -1359,10 +1385,11 @@ public enum SessionCommands {
         }
         let heading = verb == "PDF" ? (distribution.isDiscrete ? "Вероятность" : "Плотность") : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
         var report = AnalysisRun(title: heading + " — " + (distribution.fullTitle.prefix(1).lowercased() + distribution.fullTitle.dropFirst()), worksheet: sheet.name, worksheetID: sheet.id,
-                                 worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
+                                 worksheetRevision: sheet.dataRevision, inputs: args.prefix(1).map(\.text), parameters: [], metrics: [])
         var description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first)" + (distribution.labels.second.map { ", \($0.lowercased()) = \(second)" } ?? "")
         if table != nil { description = "Значения: \(sources[0]), вероятности: \(sources[1])" }
         if distribution.hasTrialCountMode { description += countTrials ? ", все испытания" : ", только неудачи" }
+        if truncated { description += ", диапазон квантилей 0,00005…0,99995" }
         var headers = [verb.hasPrefix("INV") ? "Вероятность" : "x", heading]
         var rows = zip(input.cells, output.cells).map { [$0, $1] }
         if distribution.isDiscrete && verb == "INVCDF" {

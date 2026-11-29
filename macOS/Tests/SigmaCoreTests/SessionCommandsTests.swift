@@ -3,6 +3,26 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testDiscreteProbabilityReportsWithoutInput() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Mass\n4,0.3\n-2,0.2\n0.5,0.5\n".utf8), name: "Support")
+        let run = try execute("PDF;\nINTEGER 1 6.\nCDF;\nDISCRETE C1 C2.\nCDF;\nPOISSON 1.\nPDF;\nGEOM 1;\nTOTAL.", workbook: book)
+        XCTAssertNil(run.issue)
+        let tables = run.reports.compactMap { $0.minitabTables?.first }
+        XCTAssertEqual(tables.count, 4)
+        guard tables.count == 4 else { return }
+        XCTAssertEqual(tables[0].rows.map { $0[0].number }, [1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(tables[0].rows.last?[1].number, 1.0 / 6)
+        XCTAssertEqual(tables[1].rows.map { $0[0].number }, [-2, 0.5, 4])
+        XCTAssertEqual(tables[1].rows.map { $0[1].number }, [0.2, 0.7, 1])
+        XCTAssertEqual(tables[2].rows.first?[0].number, 0)
+        XCTAssertEqual(tables[2].rows.last?[0].number, 7)
+        XCTAssertEqual(tables[3].rows, [[.number(1), .number(1)]])
+        XCTAssertEqual(run.worksheet.columns.count, book.sheets[0].columns.count)
+        for command in ["INVCDF;\nPOIS 1.", "CDF;\nNORMAL.", "PDF."] {
+            XCTAssertNotNil(try execute(command, workbook: book).issue)
+        }
+    }
+
     func testStudentProbabilityCommandsWithSignedNoncentrality() throws {
         let phi = { (z: Double) in erfc(-z / sqrt(2.0)) / 2 }
         let reference = phi(-1) + exp(-1.0 / 3) * phi(1 / sqrt(3.0)) / sqrt(3.0)

@@ -37,6 +37,8 @@ struct DiscreteProbabilityTable {
         points = ordered
     }
 
+    var support: [Cell] { points.map { .number($0.value) } }
+
     private func firstIndex(where matches: (Double, Double) -> Bool) -> Int {
         var low = 0, high = points.count
         while low < high {
