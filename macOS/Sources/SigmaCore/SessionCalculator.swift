@@ -280,6 +280,38 @@ enum SessionCalculator {
         return tokens + [.end]
     }
 
+    static func rowStatistic(_ statistic: ColumnStatistic, _ inputs: [Value], cancellation: () throws -> Void) throws -> Value {
+        try Value.requireNumeric(inputs)
+        return try Value.rows(inputs, kind: .numeric, cancellation: cancellation) { cells in
+            switch statistic {
+            case .total: return .number(Double(cells.count))
+            case .missing: return .number(Double(cells.filter { $0 == .missing }.count))
+            case .present: return .number(Double(cells.filter { $0 != .missing }.count))
+            default: return Value.number(try Self.statistic(statistic.rawValue, cells.map(\.number)))
+            }
+        }
+    }
+
+    private static func statistic(_ name: String, _ values: [Double?]) throws -> Double? {
+        let present = values.compactMap { $0 }
+        switch name {
+        case "SUM": return Value.finite(present.reduce(0, +))
+        case "MEAN": return try? Statistics.center(present)
+        case "MEDIAN": return present.isEmpty ? nil : RankTests.median(present.sorted())
+        case "MIN", "MINIMUM": return present.min()
+        case "MAX", "MAXIMUM": return present.max()
+        case "RANGE":
+            guard let low = present.min(), let high = present.max() else { return nil }
+            return Value.finite(high - low)
+        case "SSQ": return Value.finite(present.reduce(0) { $0 + $1 * $1 })
+        case "STDEV", "VARIANCE":
+            guard let center = try? Statistics.center(present),
+                  let variance = try? Statistics.sampleVariance(present, center: center) else { return nil }
+            return name == "STDEV" ? sqrt(variance) : variance
+        default: throw SigmaError.invalid("Функция \(name) пока недоступна в калькуляторе.")
+        }
+    }
+
     private struct Parser {
         let tokens: [Lexeme]
         let sheet: Worksheet
@@ -450,6 +482,9 @@ enum SessionCalculator {
             if name == "PI", arguments.isEmpty { return .scalar(.pi) }
             if let date = try SessionDateFunctions.evaluate(name, arguments, now: now, cancellation: cancellation) { return date }
             guard let first = arguments.first else { throw SigmaError.invalid("У функции \(name) нет аргумента.") }
+            if let statistic = ColumnStatistic.rowStatistic(name) {
+                return try rowStatistic(statistic, arguments, cancellation: cancellation)
+            }
             if name == "IF" || name == "ANY" {
                 guard arguments.count >= 2 else { throw SigmaError.invalid("Укажите условия и значения для \(name).") }
                 return try logical(name, arguments, cancellation: cancellation)
@@ -554,26 +589,6 @@ enum SessionCalculator {
                     return cells[index + 1]
                 }
                 return hasDefault ? cells[cells.count - 1] : .missing
-            }
-        }
-
-        private static func statistic(_ name: String, _ values: [Double?]) throws -> Double? {
-            let present = values.compactMap { $0 }
-            switch name {
-            case "SUM": return Value.finite(present.reduce(0, +))
-            case "MEAN": return try? Statistics.center(present)
-            case "MEDIAN": return present.isEmpty ? nil : RankTests.median(present.sorted())
-            case "MIN", "MINIMUM": return present.min()
-            case "MAX", "MAXIMUM": return present.max()
-            case "RANGE":
-                guard let low = present.min(), let high = present.max() else { return nil }
-                return Value.finite(high - low)
-            case "SSQ": return Value.finite(present.reduce(0) { $0 + $1 * $1 })
-            case "STDEV", "VARIANCE":
-                guard let center = try? Statistics.center(present),
-                      let variance = try? Statistics.sampleVariance(present, center: center) else { return nil }
-                return name == "STDEV" ? sqrt(variance) : variance
-            default: throw SigmaError.invalid("Функция \(name) пока недоступна в калькуляторе.")
             }
         }
     }

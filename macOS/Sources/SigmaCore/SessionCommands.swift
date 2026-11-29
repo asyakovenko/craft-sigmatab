@@ -5,6 +5,19 @@ public enum ColumnStatistic: String, CaseIterable, Sendable {
     case sum = "SUM", mean = "MEAN", deviation = "STDEV", minimum = "MINIMUM", maximum = "MAXIMUM"
     case range = "RANGE", median = "MEDIAN", squares = "SSQ", total = "COUNT", missing = "NMISS", present = "N"
 
+    public var rowCommand: String { "R" + rawValue }
+
+    static func rowStatistic(_ name: String) -> Self? {
+        guard name.first == "R" else { return nil }
+        switch name {
+        case "RMIN": return .minimum
+        case "RMAX": return .maximum
+        case "RMISS": return .missing
+        default: return Self(rawValue: String(name.dropFirst()))
+            ?? Self.allCases.first { $0.rowCommand.prefix(4) == name }
+        }
+    }
+
     public var title: String {
         switch self {
         case .sum: "Сумма"
@@ -1273,6 +1286,33 @@ public enum SessionCommands {
     private static func evaluate(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
                                  includeRegressionConstant: Bool,
                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        if command.main.tokens.first?.quoted == false, let statistic = ColumnStatistic.rowStatistic(command.main.verb) {
+            let args = command.main.tokens.dropFirst()
+            guard args.count >= 2, let output = args.last, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                throw SigmaError.invalid("Укажите исходные переменные и выходной столбец для построчной статистики.")
+            }
+            var inputs: [SessionCalculator.Value] = []
+            var rowCount = 1
+            for token in args.dropLast() {
+                let expanded = try expandColumns([token])
+                guard inputs.count + expanded.count <= 2048 else { throw Statistics.rangeError }
+                for input in expanded {
+                    if let scalar = try scalarArgument(input, sheet: sheet) {
+                        inputs.append(.scalar(scalar))
+                    } else {
+                        let source = try column(input, in: sheet)
+                        rowCount = max(rowCount, source.dataRowCount)
+                        guard rowCount <= WorkbookReading.maxCells / (inputs.count + 1) else { throw Statistics.rangeError }
+                        inputs.append(.init(cells: Array(source.values.prefix(source.dataRowCount)), kind: source.kind, isScalar: false))
+                    }
+                }
+            }
+            guard rowCount <= WorkbookReading.maxCells / inputs.count else { throw Statistics.rangeError }
+            let value = try SessionCalculator.rowStatistic(statistic, inputs, cancellation: cancellation)
+            let id = try destination(output, in: &sheet)
+            try sheet.storeValue(value, at: id)
+            return ([], id)
+        }
         if command.main.tokens.first?.quoted == false,
            let statistic = ColumnStatistic(rawValue: command.main.verb) ?? ColumnStatistic.allCases.first(where: {
                $0.rawValue.prefix(4) == command.main.verb

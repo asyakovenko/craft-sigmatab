@@ -3,6 +3,27 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testRowStatisticsCommandsAndAssignedFormula() throws {
+        let data = Data("Machine,Shift1,Shift2,Shift3\n1,48,47,48\n2,76,47,32\n3,36,40,34\n4,6,,3\n".utf8)
+        let book = try DelimitedWorkbook.read(data, name: "Machines")
+        let result = try execute("""
+            RSUM C2-C4 'Total'
+            RNMISS C2-C4 C6
+            FORMULA C7=RMEAN(C2,C3,C4)
+            LET K1=RMAX(3,6,15)
+            RSTDEV C2-C4 C8
+            """, workbook: book)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns[4].sampleNumbers, [143,155,110,9])
+        XCTAssertEqual(result.worksheet.columns[5].sampleNumbers, [0,0,0,1])
+        XCTAssertEqual(result.worksheet.columns[6].sampleNumbers.last, 4.5)
+        XCTAssertEqual(result.worksheet.constants?[1]?.value, 15)
+        XCTAssertEqual(try XCTUnwrap(result.worksheet.columns[7].values.last?.number), sqrt(4.5), accuracy: 1e-12)
+        let changed = try execute("LET C4[4]=8", workbook: result.workbook)
+        XCTAssertNil(changed.issue)
+        XCTAssertEqual(changed.worksheet.columns[6].sampleNumbers.last, 7)
+    }
+
     func testColumnStatisticsReportsStorageAndMissingValues() throws {
         let book = try DelimitedWorkbook.read(Data("Mass,Run\n2,A\n,B\n4,C\n6,D\n".utf8), name: "Statistics")
         let commands = ["SUM", "MEAN", "STDEV", "MINIMUM", "MAXIMUM", "RANGE", "MEDIAN", "SSQ", "COUNT", "NMISS", "N"]

@@ -64,3 +64,7 @@
 ### Статистика столбца
 
 В опубликованном примере Minitab столбец содержит 6, 3 и 15. Craft получил среднее 8, медиану 6, размах 12, сумму 24 и сумму квадратов 270. Выборочное стандартное отклонение равно 6,245 при округлении до трёх знаков. При повторном открытии в Craft проектов SIGMATAB и MPX восстановились все 11 выбранных показателей и 11 констант листа. [Примеры формул Minitab](https://support.minitab.com/en-us/minitab-solution-center/data-prep/calculated-columns/equation-syntax-and-functions/).
+
+### Построчная статистика
+
+Команда `RSUM C2-C4 'Sum'` воспроизвела 143, 155 и 110 забракованных деталей для трёх станков из примера Minitab. После сохранения и открытия листа в Craft через SIGMATAB и MPX суммы сохранились. Изменение первой смены с 48 до 49 пересчитало назначенную формулу среднего по сменам до 48 в обоих проектах. [Исходные значения и ожидаемые суммы](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/column-statistics-and-row-statistics/overview/).

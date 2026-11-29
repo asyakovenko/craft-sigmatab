@@ -67,11 +67,14 @@ struct CalculatorDialog: View {
     }
 }
 
-struct ColumnStatisticsDialog: View {
+struct WorksheetStatisticsDialog: View {
     let workspace: Workspace
+    let byRow: Bool
+    private var windowID: String { byRow ? "row-statistics" : "column-statistics" }
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var statistic = ColumnStatistic.mean
     @State private var input = ""
+    @State private var rowInputs = Set<String>()
     @State private var destination = ""
     @State private var submitted = false
 
@@ -82,10 +85,18 @@ struct ColumnStatisticsDialog: View {
             Picker("Показатель", selection: $statistic) {
                 ForEach(ColumnStatistic.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            Picker("Переменная", selection: $input) {
-                ForEach(columns) { Text($0.name).tag($0.id) }
+            if byRow {
+                Text("Исходные столбцы")
+                List(columns, selection: $rowInputs) { column in Text(column.name).tag(column.id) }
+                    .frame(height: 140)
+                    .accessibilityLabel("Исходные столбцы")
+                TextField("Сохранить в столбец", text: $destination, prompt: Text("Номер или имя столбца"))
+            } else {
+                Picker("Переменная", selection: $input) {
+                    ForEach(columns) { Text($0.name).tag($0.id) }
+                }
+                TextField("Сохранить в константу", text: $destination, prompt: Text("Необязательно, например K1"))
             }
-            TextField("Сохранить в константу", text: $destination, prompt: Text("Необязательно, например K1"))
             if submitted, let issue = workspace.sessionIssue {
                 Text(issue).foregroundStyle(.red)
             } else if submitted, let summary = workspace.sessionSummary {
@@ -93,25 +104,29 @@ struct ColumnStatisticsDialog: View {
             }
             HStack {
                 Spacer()
-                Button("Закрыть", role: .cancel) { dismissWindow(id: "column-statistics") }
+                Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Вычислить") {
                     let text = destination.trimmingCharacters(in: .whitespaces)
-                    let isID = text.uppercased().hasPrefix("K") && text.count > 1 && text.dropFirst().allSatisfy(\.isNumber)
+                    let isID = text.uppercased().hasPrefix(byRow ? "C" : "K") && text.count > 1 && text.dropFirst().allSatisfy(\.isNumber)
                     let target = text.isEmpty ? "" : " " + (isID ? text : "'" + text + "'")
                     submitted = true
-                    workspace.runSession(statistic.rawValue + " " + input + target + ".", action: "Статистика столбца")
+                    let inputs = byRow ? columns.filter { rowInputs.contains($0.id) }.map(\.id).joined(separator: " ") : input
+                    let command = byRow ? statistic.rowCommand : statistic.rawValue
+                    workspace.runSession(command + " " + inputs + target + ".", action: byRow ? "Статистика строк" : "Статистика столбца")
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(workspace.sessionTask != nil || workspace.loading || !columns.contains(where: { $0.id == input })
+                .disabled(workspace.sessionTask != nil || workspace.loading || columns.isEmpty
+                          || (byRow && (rowInputs.isEmpty || destination.trimmingCharacters(in: .whitespaces).isEmpty))
                           || destination.contains("'") || destination.contains(where: \.isNewline))
             }
         }
         .padding(22)
         .frame(width: 430)
         .onChange(of: columns.map(\.id), initial: true) {
+            rowInputs.formIntersection(columns.map(\.id))
             if !columns.contains(where: { $0.id == input }) { input = columns.first?.id ?? "" }
         }
-        .onChange(of: workspace.projectID) { dismissWindow(id: "column-statistics") }
+        .onChange(of: workspace.projectID) { dismissWindow(id: windowID) }
     }
 }
 
