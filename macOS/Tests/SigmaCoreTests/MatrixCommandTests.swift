@@ -46,6 +46,21 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(failed.workbook, result.workbook)
     }
 
+    func testReadNumericFormatsFromMinitabReference() throws {
+        let book = Workbook(name: "Numeric fields", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let command = "READ C1-C6;\nFORMAT(F7.3,I7,E11.6,G7,D8.2,C7.2).\n"
+        let record = ["123.456", "    123", "1.23456E+02", "123.456", " 123D+02", " -€1234"].joined()
+        let result = try SessionCommands.execute(command + record + "\nEND.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.map(\.numbers), [[123.456], [123], [123.456], [123.456], [123], [-12.34]])
+        for invalid in ["   1.23", "    1E2"] {
+            let bad = record.replacingOccurrences(of: "    123", with: invalid)
+            let failed = try SessionCommands.execute(command + bad + "\nEND.", workbook: result.workbook, sheetID: 0)
+            XCTAssertNotNil(failed.issue)
+            XCTAssertEqual(failed.workbook, result.workbook)
+        }
+    }
+
     func testReadRepeatedFieldsAcrossRecords() throws {
         let book = Workbook(name: "READ", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let format = "FORMAT (F2.1, 2(1X,F3), F4/F2)."
