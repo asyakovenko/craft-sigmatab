@@ -16,6 +16,10 @@ extension Column {
             return number.formatted(.number.grouping(.never).precision(.fractionLength(places)))
         }
         guard kind == .dateSerial, let serial = cell.number else { return cell.text }
+        if dateDisplay == .date, let format = importedDateFormat,
+           let rendered = WorksheetDates.numericCalendarDate(serial, format: format.modern) {
+            return rendered
+        }
         return WorksheetDates.format(serial, as: dateDisplay ?? .dateTime) ?? cell.text
     }
 
@@ -63,6 +67,30 @@ enum WorksheetDates {
         let seconds = (fields.hour ?? 0) * 3_600 + (fields.minute ?? 0) * 60 + (fields.second ?? 0)
         let milliseconds = seconds * 1_000 + (fields.nanosecond ?? 0) / 1_000_000
         return Double(day) + Double(milliseconds) / Double(dayMilliseconds)
+    }
+
+    // Minitab packs the first two calendar fields at bit 4 and 16, then continues in the next word.
+    static func numericCalendarDate(_ serial: Double, format: [UInt32]) -> String? {
+        guard contains(serial), format.count == 5, format[0] & (1 << 30) != 0 else { return nil }
+        let count = Int(format[0] & 15)
+        guard (1...3).contains(count) else { return nil }
+        let fields = [format[0] >> 4, format[0] >> 16, format[1]]
+        let date = dateParts(Int(floor(serial)))
+        var values: [String] = []
+        for field in fields.prefix(count) {
+            let unit = field & 255, width = Int((field >> 8) & 15)
+            let value: Int
+            switch (unit, width) {
+            case (1, 4): value = date.year
+            case (1, 2): value = date.year % 100
+            case (4, 1...2): value = date.month
+            case (9, 1...2): value = date.day
+            default: return nil
+            }
+            values.append(String(format: "%0*d", width, value))
+        }
+        guard let separator = UnicodeScalar(format[4] & 0xffff), "/-. ".unicodeScalars.contains(separator) else { return nil }
+        return values.joined(separator: String(separator))
     }
 
     static func parse(_ text: String) -> Double? {

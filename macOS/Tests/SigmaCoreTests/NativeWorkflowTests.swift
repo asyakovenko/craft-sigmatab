@@ -1413,8 +1413,10 @@ final class NativeWorkflowTests: XCTestCase {
     func testPreservesImportedDateFormatAcrossWorksheetProjectAndNativeSave() throws {
         let words = Column.DateFormatWords(modern: [1107574802, 0, 0, 0, 3801133],
                                            legacy14: [68260171, 0, 3801135], legacy17: [148506, 0, 3801133, 0])
-        var date = Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(18000)], dateDisplay: .date)
+        var date = Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(40210)], dateDisplay: .date)
         date.importedDateFormat = words
+        XCTAssertEqual(date.displayText(for: date.values[0]), "2010-02")
+        XCTAssertEqual(date.editingText(for: date.values[0]), "2010-02-01")
         let sheet = Worksheet(id: 0, name: "AirPassengers", rowCount: 1, columns: [date])
         let project = SigmaProject(workbook: Workbook(name: "Passengers", sheets: [sheet]))
         let native = try JSONDecoder().decode(SigmaProject.self, from: project.encode())
