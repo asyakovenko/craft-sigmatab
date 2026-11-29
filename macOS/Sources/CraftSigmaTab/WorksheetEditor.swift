@@ -18,14 +18,14 @@ struct WorksheetEditor: View {
     @State private var kind = Column.Kind.numeric
 
     private enum NameForm: Identifiable {
-        case addColumn, renameColumn(Column), newSheet, renameSheet
+        case addColumn, renameColumn(Column), newSheet, renameSheet(Int)
 
         var id: String {
             switch self {
             case .addColumn: "addColumn"
             case .renameColumn(let column): column.id
             case .newSheet: "newSheet"
-            case .renameSheet: "renameSheet"
+            case .renameSheet(let id): "renameSheet-\(id)"
             }
         }
 
@@ -256,7 +256,7 @@ struct WorksheetEditor: View {
             worksheetInfoButton(sheet.id)
             Button("Описание листа…") { describesSheet = true }
             Button("Новый лист…") { show(.newSheet, name: "Новый лист") }
-            Button("Переименовать текущий лист…") { show(.renameSheet, name: sheet.name) }
+            Button("Переименовать текущий лист…") { show(.renameSheet(sheet.id), name: sheet.name) }
             Button("Дублировать текущий лист") {
                 workspace.changeWorkbook("Дублировать лист") { try $0.duplicateSheet(id: sheet.id) }
             }
@@ -278,21 +278,30 @@ struct WorksheetEditor: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 2) {
                     ForEach(workspace.project?.workbook.sheets ?? []) { tab in
-                        Button {
-                            guard workspace.commitEditing() else { return }
-                            workspace.selection = .sheet(tab.id)
-                        } label: {
-                            Text(tab.name)
-                                .lineLimit(1)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(tab.id == sheet.id ? Color.accentColor.opacity(0.15) : .clear)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(tab.id == sheet.id ? .isSelected : [])
-                        .contextMenu { worksheetInfoButton(tab.id) }
-                        .id(tab.id)
+                        Text(tab.name)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(tab.id == sheet.id ? Color.accentColor.opacity(0.15) : .clear)
+                            .contentShape(Rectangle())
+                            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
+                                guard workspace.commitEditing() else { return }
+                                switch tap {
+                                case .first: show(.renameSheet(tab.id), name: tab.name)
+                                case .second: workspace.selection = .sheet(tab.id)
+                                }
+                            })
+                            .accessibilityAddTraits(tab.id == sheet.id ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityAction {
+                                if workspace.commitEditing() { workspace.selection = .sheet(tab.id) }
+                            }
+                            .contextMenu {
+                                worksheetInfoButton(tab.id)
+                                Button("Переименовать лист…") {
+                                    if workspace.commitEditing() { show(.renameSheet(tab.id), name: tab.name) }
+                                }
+                            }
+                            .id(tab.id)
                     }
                 }
             }
@@ -365,10 +374,10 @@ struct WorksheetEditor: View {
             }
         case .newSheet:
             workspace.changeWorkbook("Новый лист") { try $0.addSheet(name: title) }
-        case .renameSheet:
+        case .renameSheet(let id):
             workspace.changeWorkbook("Переименовать лист") {
-                try $0.renameSheet(id: sheet.id, name: title)
-                return sheet.id
+                try $0.renameSheet(id: id, name: title)
+                return id
             }
         }
         form = nil
