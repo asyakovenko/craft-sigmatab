@@ -18,6 +18,7 @@ struct ProbabilityDistributionDialog: View {
     @State private var operation = "CDF"
     @State private var firstParameter: String
     @State private var secondParameter: String
+    @State private var threshold = "0"
     @State private var input = ""
     @State private var output = ""
     @State private var submitted = false
@@ -31,6 +32,7 @@ struct ProbabilityDistributionDialog: View {
             }
             TextField(distribution.labels.first, text: $firstParameter)
             TextField(distribution.labels.second, text: $secondParameter)
+            if distribution.hasOptionalThreshold { TextField("Порог", text: $threshold) }
             TextField(operation == "INVCDF" ? "Вероятность или столбец" : "Значение или столбец", text: $input)
             TextField("Сохранить результат в", text: $output, prompt: Text("Оставьте пустым для вывода в отчёт"))
             if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
@@ -39,10 +41,11 @@ struct ProbabilityDistributionDialog: View {
                 Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Вычислить") {
                     submitted = true
-                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter) \(secondParameter).", action: title)
+                    let thirdParameter = distribution.hasOptionalThreshold && !threshold.isEmpty ? " " + threshold : ""
+                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter) \(secondParameter)\(thirdParameter).", action: title)
                 }.keyboardShortcut(.defaultAction)
                     .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || workspace.loading || workspace.sessionTask != nil ||
-                              [input, output, firstParameter, secondParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
+                              [input, output, firstParameter, secondParameter, threshold].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
             }
         }.padding(20).frame(width: 540)
         .onAppear { submitted = false }

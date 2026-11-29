@@ -3,12 +3,15 @@ import Foundation
 public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
+    case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
         switch self {
         case .largestExtreme: CapabilityDistribution.largestExtreme.title
         case .smallestExtreme: CapabilityDistribution.smallestExtreme.title
+        case .lognormal: CapabilityDistribution.lognormal.title
+        case .loglogistic: CapabilityDistribution.loglogistic.title
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
         case .exponential: "Экспоненциальное"
@@ -25,9 +28,11 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .normal: ("Среднее", "Стандартное отклонение")
         case .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
-        case .logistic, .laplace, .cauchy, .largestExtreme, .smallestExtreme: ("Положение", "Масштаб")
+        case .logistic, .laplace, .cauchy, .largestExtreme, .smallestExtreme, .lognormal, .loglogistic: ("Положение", "Масштаб")
         }
     }
+
+    public var hasOptionalThreshold: Bool { self == .lognormal || self == .loglogistic }
 
     public var defaults: (first: Double, second: Double) { self == .exponential ? (1, 0) : (0, 1) }
 
@@ -43,17 +48,21 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    func calculate(_ verb: String, x: Double, first: Double, second: Double) throws -> Double {
+    func calculate(_ verb: String, x: Double, first: Double, second: Double, threshold: Double) throws -> Double {
         let result: Double
         switch self {
-        case .largestExtreme, .smallestExtreme:
-            let family: CapabilityDistribution = self == .largestExtreme ? .largestExtreme : .smallestExtreme
-            let model = CapabilityDistribution.Fit(family, [first, second])
+        case .largestExtreme, .smallestExtreme, .lognormal, .loglogistic:
+            let model: CapabilityDistribution.Fit
+            switch self {
+            case .lognormal: model = .init(.shiftedLognormal, [first, second, threshold])
+            case .loglogistic: model = .init(.shiftedLoglogistic, [first, second, threshold])
+            default: model = .init(self == .largestExtreme ? .largestExtreme : .smallestExtreme, [first, second])
+            }
             switch verb {
             case "PDF": return model.density(x)
             case "CDF": return try model.tails(x).lower
             default:
-                guard x > 0, x < 1 else { return .nan }
+                guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
         case .cauchy:

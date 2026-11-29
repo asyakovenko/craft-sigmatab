@@ -3,6 +3,28 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testLogDistributionsUseThresholdAfterLocationAndScale() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n4,0\n5,0.5\n6,0.75\n8,1\n".utf8), name: "Shifted")
+        for (command, density, quartile) in [("LNORMAL", 1 / sqrt(2 * Double.pi), 6.96303108415826),
+                                             ("LLOGISTIC", 0.25, 8.0)] {
+            let parameters = ";\n" + command + " 0 1 5."
+            let run = try execute(["PDF C1 C3", "CDF C1 C4", "INVCDF C2 C5"].map { $0 + parameters }.joined(separator: "\n")
+                + "\nINVCDF 0.5 K1;\n" + command + ".", workbook: book)
+            XCTAssertNil(run.issue)
+            let cols = run.worksheet.columns
+            XCTAssertEqual(try XCTUnwrap(cols.first { $0.id == "C3" }?.numbers[2]), density, accuracy: 1e-14)
+            let probabilities = try XCTUnwrap(cols.first { $0.id == "C4" }).numbers
+            XCTAssertEqual(Array(probabilities.prefix(3)), [0,0,0.5])
+            let quantiles = try XCTUnwrap(cols.first { $0.id == "C5" }).numbers
+            XCTAssertEqual(quantiles[0], 5)
+            XCTAssertEqual(quantiles[1], 6)
+            XCTAssertEqual(try XCTUnwrap(quantiles[2]), quartile, accuracy: 1e-12)
+            XCTAssertNil(quantiles[3])
+            XCTAssertEqual(run.worksheet.constants?[1]?.value, 1)
+        }
+        XCTAssertNotNil(try execute("CDF C1;\nNORMAL 0 1 5.", workbook: book).issue)
+    }
+
     func testCauchyDistributionQuantilesDensityAndExtremeTail() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n8,0.25\n10,0.5\n12,0.75\n,1\n".utf8), name: "Cauchy")
         let clause = ";\nCAUCHY 10 2."
