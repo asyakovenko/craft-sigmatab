@@ -153,6 +153,30 @@ enum SessionCalculator {
         return Worksheet.Formula(expression: canonical, dependencies: dependencies.sorted())
     }
 
+    static func archiveFormula(_ formula: Worksheet.Formula, destination: String, paths: [String: String]) throws -> [String: Any] {
+        guard let target = paths[destination] else { throw WorkbookReading.archiveError }
+        // Minitab leaves a space for each variable and records its UTF-16 insertion offset.
+        var expression = "  ="
+        var positions: [[String: Any]] = [["Key": 1, "Value": target]]
+        var offset = expression.utf16.count
+        let dependencies = Set(formula.dependencies)
+        let tokens = try tokenize(formula.expression)
+        for (index, token) in tokens.dropLast().enumerated() {
+            if case .name(let name) = token, dependencies.contains(name.value), tokens[index + 1] != .symbol("(") {
+                guard let path = paths[name.value] else { throw WorkbookReading.archiveError }
+                expression += "  "
+                offset += 2
+                positions.append(["Key": offset, "Value": path])
+            } else {
+                let text = token.text
+                expression += " " + text
+                offset += 1 + text.utf16.count
+            }
+        }
+        guard destination.utf8.count + formula.expression.utf8.count + positions.count + 3 <= 8_192 else { throw SigmaError.invalid("Формула слишком длинна для экспорта.") }
+        return ["Formula": expression, "VarPos": positions, "ListSeparator": ",", "DecimalSymbol": "."]
+    }
+
     static func evaluateFormula(_ expression: String, in sheet: Worksheet, cancellation: () throws -> Void) throws -> Value {
         var parser = Parser(tokens: try tokenize(expression), sheet: sheet, assignedFormula: true)
         let value = try parser.expression(cancellation)

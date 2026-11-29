@@ -298,7 +298,7 @@ final class Workspace {
     func exportMinitabWorksheet() {
         guard !loading, commitEditing(), let sheet = activeSheet, let project else { return }
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
-        if sheet.formulas?.isEmpty == false { details.append("Формулы будут записаны как значения.") }
+        if sheet.formulas?.isEmpty == false { details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.") }
         if sheet.factorialLayout != nil { details.append("В файл войдёт факторный план листа.") }
         if !sheet.storedMatrixIDs.isEmpty { details.append("В файл войдут числовые матрицы листа.") }
         if let plan = sheet.responseSurfacePlan {
@@ -311,7 +311,7 @@ final class Workspace {
             details.append("В файл войдут поддерживаемые сохранённые модели.")
         }
         exportMinitab(name: sheet.name, suffix: "mwx", title: "Экспорт листа Minitab", details: details) {
-            try MinitabWorksheetWriting.encode(sheet, runs: project.runs)
+            try MinitabWorksheetWriting.encode(sheet, runs: project.runs, manualFormulas: project.workbook.usesManualFormulas)
         }
     }
 
@@ -321,7 +321,7 @@ final class Workspace {
         catch { self.error = error.localizedDescription; return }
         var details = ["MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."]
         if project.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) {
-            details.append("Формулы будут записаны как значения.")
+            details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.")
         }
         let matrixSheets = project.workbook.sheets.filter { !$0.storedMatrixIDs.isEmpty }.map(\.name)
         if !matrixSheets.isEmpty {

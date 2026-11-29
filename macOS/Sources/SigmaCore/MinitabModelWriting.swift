@@ -435,7 +435,7 @@ enum MinitabModelWriting {
          "NestingLevels": [], "Class_Version": [1, 2]]
     }
 
-    static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String) -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
+    static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
                                                                            screenings: [String], screeningResponses: [Int]) {
         let columnOffsets = Dictionary(uniqueKeysWithValues: sheet.columns.enumerated().compactMap { index, column in
             Int(column.id.dropFirst()).map { ($0, index) }
@@ -459,37 +459,74 @@ enum MinitabModelWriting {
             parents[response] = dependencies
         }
         responses.reverse()
-        var children: [Int: [Int]] = [:]
-        var roots = responses
+        let formulas = sheet.formulas ?? [:]
+        var paths = Dictionary(uniqueKeysWithValues: columnOffsets.map { ("C" + String($0.key), uri + "/Data/Columns/" + String($0.value)) })
+        for (offset, number) in (sheet.constants ?? [:]).keys.sorted().enumerated() {
+            paths["K" + String(number)] = uri + "/Data/Constants/" + String(offset)
+        }
+        // Model nodes and variable nodes can refer to the same worksheet column.
+        func modelKey(_ response: Int) -> String { "model:C" + String(response) }
+        var roots = responses.map(modelKey) + formulas.keys.sorted()
+        var inputs: [String: [String]] = [:]
+        var children: [String: [String]] = [:]
         for response in responses {
-            for parent in parents[response] ?? [] {
-                if children[parent] == nil && records[parent] == nil { roots.append(parent) }
-                children[parent, default: []].append(response)
+            inputs[modelKey(response)] = (parents[response] ?? []).map { parent in
+                let id = "C" + String(parent)
+                return records[parent] != nil && formulas[id] == nil ? modelKey(parent) : id
             }
         }
-        var written: [Int: String] = [:]
-        func node(_ id: Int, at path: String) -> Any {
-            if let existing = written[id] { return existing }
-            written[id] = path
-            let record = records[id]
+        for (id, formula) in formulas { inputs[id] = formula.dependencies }
+        var included = Set(roots)
+        for key in roots {
+            for parent in inputs[key] ?? [] {
+                if included.insert(parent).inserted { roots.append(parent) }
+                children[parent, default: []].append(key)
+            }
+        }
+
+        let formulaVariables = Set(formulas.keys).union(formulas.values.flatMap(\.dependencies))
+        var written: [String: String] = [:]
+        func node(_ key: String, at path: String, depth: Int) throws -> Any {
+            if let existing = written[key] { return existing }
+            guard depth < 200 else { throw SigmaError.invalid("Связи формул и моделей превышают допустимую глубину JSON.") }
+            written[key] = path
+            let isModel = key.hasPrefix("model:")
+            let id = isModel ? String(key.dropFirst(6)) : key
+            guard let variable = paths[id] else { throw WorkbookReading.archiveError }
             var value: [String: Any] = [
-                "ClassId": record == nil ? 1319 : 1318, "Dirty": false,
-                "FormulaState": record == nil ? 0 : 4, "Class_Version": [1, 1, 1],
-                "WorksheetVar": "\(uri)/Data/Columns/\(columnOffsets[id]!)",
-                "ParentNodes": (parents[id] ?? []).enumerated().map { node($0.element, at: "\(path)/ParentNodes/\($0.offset)") },
-                "ChildNodes": (children[id] ?? []).enumerated().map { node($0.element, at: "\(path)/ChildNodes/\($0.offset)") }
+                "ClassId": isModel ? 1318 : 1319, "Dirty": formulas[key]?.stale == true,
+                "FormulaState": isModel ? 4 : 0, "Class_Version": [1, 1, 1], "WorksheetVar": variable
             ]
-            if let record {
+            value["ParentNodes"] = try (inputs[key] ?? []).enumerated().map {
+                try node($0.element, at: "\(path)/ParentNodes/\($0.offset)", depth: depth + 1)
+            }
+            value["ChildNodes"] = try (children[key] ?? []).enumerated().map {
+                try node($0.element, at: "\(path)/ChildNodes/\($0.offset)", depth: depth + 1)
+            }
+            if formulaVariables.contains(key) {
+                value["ClassId"] = 442
+                value["FormulaState"] = formulas[key] == nil ? 0 : 1
+                value["Class_Version"] = [1, 2, 1]
+                value["Errors"] = [Any]()
+                value["Formula"] = ""
+                value["VarPos"] = [Any]()
+                value["DecimalSymbol"] = "."
+                value["ListSeparator"] = ","
+            }
+            if isModel, let number = Int(id.dropFirst()), let record = records[number] {
                 value["AnalysisType_DEP"] = record["ModelAnalysisType"]
                 value["AbbrTerms"] = record["ModelTerms"] as? String ?? ""
                 value["ModelObject"] = record
+            } else if let formula = formulas[key] {
+                let fields = try SessionCalculator.archiveFormula(formula, destination: key, paths: paths)
+                value.merge(fields) { _, new in new }
             }
             return value
         }
-        let nodes = roots.enumerated().map { node($0.element, at: "\(uri)/Data/FormulaManager/SetNodes/\($0.offset)") }
+        let nodes = try roots.enumerated().map { try node($0.element, at: "\(uri)/Data/FormulaManager/SetNodes/\($0.offset)", depth: 0) }
         func references(family: Int) -> [String] {
             responses.filter { records[$0]?["ModelType"] as? Int == family }
-                .compactMap { written[$0].map { $0 + "/ModelObject" } }
+                .compactMap { written[modelKey($0)].map { $0 + "/ModelObject" } }
         }
         return (nodes, references(family: 5), references(family: 2), references(family: 8), references(family: 7), references(family: 9), references(family: 1), references(family: 11),
                 responses.filter { records[$0]?["ModelType"] as? Int == 11 })

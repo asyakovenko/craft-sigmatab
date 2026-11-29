@@ -5,10 +5,10 @@ public enum MinitabWorksheetWriting {
     static let version = 20200604.0
     private static let sheetID = "/sheets/0/sheet"
 
-    public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = []) throws -> Data {
+    public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = [], manualFormulas: Bool = false) throws -> Data {
         try Workbook.checkDimensions([sheet])
         let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
-        return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", document(sheet, runs: runs))])
+        return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", document(sheet, runs: runs, manualFormulas: manualFormulas))])
     }
 
     static func metadataLink(_ sheet: Worksheet, uri: String, identifier: String? = nil) -> [String: Any] {
@@ -19,7 +19,7 @@ public enum MinitabWorksheetWriting {
     }
 
     static func document(_ sheet: Worksheet, identifier: String = UUID().uuidString.lowercased(),
-                         uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:]) throws -> [String: Any] {
+                         uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:], manualFormulas: Bool = false) throws -> [String: Any] {
         if let count = sheet.unimportedMatrixCount, count > 0 {
             throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» есть матрицы без импорта (\(count)).")
         }
@@ -28,7 +28,7 @@ public enum MinitabWorksheetWriting {
                   let number = Int(match.1), (1...2_048).contains(number) else {
                 throw SigmaError.invalid("Столбец «\(column.name)» не имеет идентификатора Minitab.")
             }
-            return try variable(column, number: number, type: 3, identifier: columnIDs[column.id])
+            return try variable(column, number: number, type: 3, identifier: columnIDs[column.id], locked: sheet.formulas?[column.id] != nil)
         }
         let names = sheet.columns.filter { $0.name != $0.id }.map(\.name)
         guard Set(names.map { $0.lowercased() }).count == names.count else {
@@ -37,7 +37,7 @@ public enum MinitabWorksheetWriting {
         let constants = try (sheet.constants ?? [:]).sorted { $0.key < $1.key }.map { number, constant in
             let column = Column(id: "K\(number)", name: constant.name ?? "K\(number)", kind: constant.kind,
                                 values: [constant.cell], storedRowCount: 1)
-            return try variable(column, number: number, type: 2)
+            return try variable(column, number: number, type: 2, locked: sheet.formulas?[column.id] != nil)
         }
         let matrices = try (sheet.matrices ?? [:]).sorted { $0.key < $1.key }.map { number, columns in
             let id = "M\(number)"
@@ -47,7 +47,7 @@ public enum MinitabWorksheetWriting {
             return try variable(column, number: number, type: 4, identifier: sheet.matrixIdentities?[number]?.uuid,
                                 matrixWidth: columns.count)
         }
-        let models = MinitabModelWriting.graph(runs, sheet: sheet, uri: uri)
+        let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: uri)
         let design = try MinitabFactorialDesignFormat.encode(sheet, screeningResponses: models.screeningResponses)
         var payload: [String: Any] = [
             "ClassId": 1, "Type_DEP": 1263685463, "IOtype_DEP": 1, "Name": "", "PrivateTitle": sheet.name,
@@ -59,7 +59,7 @@ public enum MinitabWorksheetWriting {
                                   "DataPointSize": 10, "LabelPointSize": 10, "StandardColumnWidthDouble": 8,
                                   "DataFaceName": "Arial", "LabelFaceName": "Arial", "MissingValue": "*"],
             "Columns": columns, "Constants": constants, "Matrices": matrices, "HasDOE": design != nil, "DDE": [], "Unknown_DEP": [],
-            "FormulaManager": ["ClassId": 0, "UpdateAutomatically": true, "RecalcNeeded": false,
+            "FormulaManager": ["ClassId": 0, "UpdateAutomatically": !manualFormulas, "RecalcNeeded": sheet.formulas?.values.contains { $0.stale == true } == true,
                                "StatusUpdateNeeded": false, "SetNodes": models.nodes, "Class_Version": [1, 1]],
             "ConditionalFormatManager": ["ClassId": 0, "Formats": [], "Class_Version": [1, 1]],
             "CellPropertiesManager": ["ClassId": 0, "CellStyles": [], "UserDefinedCellStyle": [],
@@ -102,7 +102,7 @@ public enum MinitabWorksheetWriting {
 
     private static var sizeError: SigmaError { .invalid("Экспорт превышает предельный размер архива Minitab.") }
 
-    static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil, matrixWidth: Int = 1) throws -> [String: Any] {
+    static func variable(_ column: Column, number: Int, type: Int, identifier: String? = nil, matrixWidth: Int = 1, locked: Bool = false) throws -> [String: Any] {
         let name = column.name == column.id ? "" : column.name
         guard name.utf16.count <= 31, !name.hasPrefix("*"),
               !name.contains("'"), !name.contains("#"), !name.contains("\0") else {
@@ -152,7 +152,7 @@ public enum MinitabWorksheetWriting {
         let body: [String: Any] = [
             "ClassId": 437, "Name": name, "Desc": "", "Format": ["Key": isText ? 3 : isDate ? 2 : 1, "Value": format],
             "VarData": ["ClassId": 439, "VariableType": type, "Data": isText ? 2 : 1, "VarDataBody": storage,
-                        "Locked": false, "Class_Version": [2]], "Ordering": ordering,
+                        "Locked": locked, "Class_Version": [2]], "Ordering": ordering,
             "FormatType": type == 4 ? 0 : 3, "GeneralVarFmt": type == 4 ? ["ClassId": 0, "Hidden": false] : ["ClassId": 0, "Hidden": false, "AutoWidening": true,
                                               "FormatSet": false, "DisplayedWidthDouble": 0,
                                               "DisplayedWidthInt": 0, "WidthSetIndividually": false],

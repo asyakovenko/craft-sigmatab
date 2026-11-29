@@ -73,7 +73,7 @@ public enum MinitabProjectWriting {
             links.append(MinitabWorksheetWriting.metadataLink(sheet, uri: uri, identifier: identifier))
             documents.append((uri + ".json", try MinitabWorksheetWriting.document(sheet, identifier: identifier, uri: uri,
                                                                                    runs: project.runs,
-                                                                                   columnIDs: columns)))
+                                                                                   columnIDs: columns, manualFormulas: project.workbook.usesManualFormulas)))
         }
         var commands: [[String: Any]] = []
         var remaining = WorkbookReading.maxCells

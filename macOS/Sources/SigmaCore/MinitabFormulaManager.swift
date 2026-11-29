@@ -21,7 +21,7 @@ struct MinitabFormulaManager: Decodable {
 
             func bind(to sheet: Worksheet, at id: String, references: [String: String]) throws -> Worksheet.Formula {
                 let error = SigmaError.invalid("Неподдерживаемая структура формулы Minitab.")
-                guard ClassId == 1319, let Formula, Formula.utf8.count <= 8_192 else { throw error }
+                guard ClassId == 442 || ClassId == 1319, let Formula, Formula.utf8.count <= 8_192 else { throw error }
                 let decimal = DecimalSymbol ?? "."
                 let separator = ListSeparator ?? ","
                 guard [".", ","].contains(decimal), [",", ";"].contains(separator),
@@ -31,6 +31,19 @@ struct MinitabFormulaManager: Decodable {
                 for entry in VarPos ?? [] {
                     guard entry.Key >= prefix.count, let id = MinitabFormulaManager.variable(entry.Value, in: references),
                           positions.updateValue(id, forKey: entry.Key - prefix.count) == nil else { throw error }
+                }
+                if ClassId == 442 {
+                    let text = Formula as NSString
+                    var expanded = "", start = 0
+                    for (offset, variable) in positions.sorted(by: { $0.key < $1.key }) {
+                        guard prefix.isEmpty, offset >= 1, offset <= text.length,
+                              text.character(at: offset - 1) == 32 else { throw error }
+                        expanded += text.substring(with: NSRange(location: start, length: offset - start)) + variable
+                        start = offset
+                    }
+                    expanded += text.substring(from: start)
+                    return try SessionCalculator.bind(expanded, to: sheet, decimal: Character(decimal),
+                                                      listSeparator: Character(separator), destination: id)
                 }
                 return try SessionCalculator.bind(String(Formula.dropFirst(prefix.count)), to: sheet,
                                                   references: positions, decimal: Character(decimal),
@@ -89,7 +102,7 @@ struct MinitabFormulaManager: Decodable {
             do {
                 var formula = try body.bind(to: shape, at: id, references: references)
                 try shape.validateFormulaResult(formula, at: id)
-                if body.Dirty == true || RecalcNeeded == true { formula.stale = true }
+                if (body.Dirty ?? RecalcNeeded) == true { formula.stale = true }
                 candidates[id] = formula
             } catch { continue }
         }

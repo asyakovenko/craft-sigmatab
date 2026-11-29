@@ -650,6 +650,11 @@ final class NativeWorkflowTests: XCTestCase {
         defer { for url in [roundtrip, unsupported, blocked] { try? FileManager.default.removeItem(at: url) } }
         try MinitabProjectWriting.encode(project).write(to: roundtrip)
         let restored = try WorkbookReading.openProject(roundtrip)
+        let sales = try XCTUnwrap(restored.workbook.sheets.first { $0.columns.contains { $0.name == "Difference" } })
+        XCTAssertEqual(sales.formulas?["C5"]?.expression, "C3 - C4")
+        let edit = try SessionCommands.execute("LET C3[1] = 7000", workbook: restored.workbook, sheetID: sales.id)
+        XCTAssertNil(edit.issue)
+        XCTAssertEqual(edit.worksheet.columns.first { $0.name == "Difference" }?.numbers.first, 1000)
         let result = try XCTUnwrap(restored.runs.first { $0.title == "Recode" })
         XCTAssertEqual(result.minitabTables, tables)
         XCTAssertEqual(result.worksheetID, recode.worksheetID)
@@ -1384,6 +1389,27 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(reopened.runs[1].minitabCommandLines, project.runs[1].minitabCommandLines)
         XCTAssertEqual(reopened.runs.last?.minitabTables?.first?.rows, [[.text("Mean"), .number(12)]])
         XCTAssertEqual(try Data(contentsOf: official), originalBytes)
+    }
+
+    func testLiveFormulaExportRetainsReferencesAndCalculationMode() throws {
+        for isProject in [false, true] {
+            let book = try WorkbookReading.readMinitab(formulaArchive(isProject: isProject, manual: isProject), isProject: isProject)
+            let edited = try SessionCommands.execute("LET C1[1] = 8", workbook: book, sheetID: 0)
+            XCTAssertNil(edited.issue)
+            let source = edited.worksheet
+            let data = isProject ? try MinitabProjectWriting.encode(SigmaProject(workbook: edited.workbook))
+                : try MinitabWorksheetWriting.encode(source, manualFormulas: edited.workbook.usesManualFormulas)
+            let opened = try WorkbookReading.readMinitab(data, isProject: isProject)
+            let sheet = try XCTUnwrap(opened.sheets.first)
+            XCTAssertEqual(opened.usesManualFormulas, isProject)
+            XCTAssertEqual(sheet.formulas, source.formulas)
+            XCTAssertEqual(sheet.constants, source.constants)
+            XCTAssertEqual(sheet.columns.map(\.values), source.columns.map(\.values))
+            let updated = try SessionCommands.execute(isProject ? "LET C1[1] = 10\nCFNOW" : "LET C1[1] = 10", workbook: opened, sheetID: sheet.id)
+            XCTAssertNil(updated.issue)
+            XCTAssertEqual(updated.worksheet.columns[1].numbers, [28.75,13.75])
+            XCTAssertEqual(updated.worksheet.constants?[9]?.value, 42.5)
+        }
     }
 
     func testMinitabImportsConstantsAndLiveFormulasFromWorksheetAndProject() throws {
