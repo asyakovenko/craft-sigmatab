@@ -3,6 +3,29 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionDateTests: XCTestCase {
+    func testNumericExtractionOfPublishedSalesWeeksAndSerialValues() throws {
+        let workbook = try book("Date,Value\n1/30/2015,1\n1/31/2015,2\n4/4/2015,*\n6/30/2015,3%\n")
+        let result = try run("""
+            LET C3 = WHEN(C1)
+            NUMERIC C3 'Week';
+              WEEK.
+            NUME C3 C5.
+            NUMERIC C3 C6;
+              YEAR;
+              MONTH.
+            """, workbook)
+        XCTAssertNil(result.issue)
+        let columns = result.worksheet.columns
+        guard columns.count == 6 else { return XCTFail("Missing columns") }
+        XCTAssertEqual(columns[3].kind, .numeric)
+        XCTAssertEqual(columns[3].numbers, [5, 5, 14, 27])
+        XCTAssertEqual(columns[4].numbers, columns[2].numbers)
+        XCTAssertEqual(columns[5].numbers, [201501, 201501, 201504, 201506])
+        let invalid = try run("NUMERIC C1 C1.", result.workbook)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, result.workbook)
+    }
+
     func testExtractDateComponentsToText() throws {
         let workbook = try book("Date\n08/2014\n12/2014\n01/2015\n2016-02-29 04:05:06.007\n2017-01-01\n2017-01-08\ninvalid\n")
         let result = try run("""

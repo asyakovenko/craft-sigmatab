@@ -401,9 +401,9 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
-            if command.main.verb == "TEXT", command.main.tokens.first?.quoted == false {
+            if ["TEXT", "NUMERIC", "NUME"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
-                let written = try convertColumnsToText(command, sheet: &draft, cancellation: cancellation)
+                let written = try convertWorksheetColumns(command, sheet: &draft, cancellation: cancellation)
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
                 sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
                 lastColumnID = written
@@ -11850,12 +11850,16 @@ public enum SessionCommands {
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
     }
 
-    private static func convertColumnsToText(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> String? {
+    private static func convertWorksheetColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> String? {
+        let numeric = command.main.verb != "TEXT"
         let args = try expandColumns(Array(command.main.tokens.dropFirst()))
         guard !args.isEmpty, args.count.isMultiple(of: 2) else {
-            throw SigmaError.invalid("Для TEXT укажите исходные столбцы и столько же столбцов назначения.")
+            throw SigmaError.invalid("Укажите исходные столбцы и столько же столбцов назначения.")
         }
         let sources = try args.prefix(args.count / 2).map { try column($0, in: sheet) }
+        if numeric, args.count != 2 || sources.first?.kind == .numeric {
+            throw SigmaError.invalid("Для NUMERIC укажите один столбец текста или даты и один столбец назначения.")
+        }
         var format: FloatingPointFormatStyle<Double> = .number.locale(Locale(identifier: "en_US_POSIX"))
             .grouping(.never).precision(.significantDigits(1...15))
         var precisionSpecified = false
@@ -11865,7 +11869,7 @@ public enum SessionCommands {
         for clause in command.subcommands where !clause.tokens.isEmpty {
             if let component = TextDateComponent.allCases.first(where: { $0.rawValue == clause.verb || $0.rawValue.prefix(4) == clause.verb }) {
                 guard clause.tokens.count == 1, !components.contains(component), sources.allSatisfy({ $0.kind == .dateSerial && $0.dateDisplay != .elapsedHours && $0.dateDisplay != .elapsedMinutes }) else {
-                    throw SigmaError.invalid("Для извлечения компонентов TEXT нужны столбцы даты и времени и разные компоненты.")
+                    throw SigmaError.invalid("Для извлечения компонентов нужны столбцы даты и времени и разные компоненты.")
                 }
                 components.append(component)
                 continue
@@ -11875,6 +11879,7 @@ public enum SessionCommands {
                 shortYear = clause.verb.hasPrefix("TWO")
                 continue
             }
+            guard !numeric else { throw SigmaError.invalid("Недопустимая подкоманда NUMERIC: " + clause.verb) }
             guard clause.tokens.count == 2 else { throw SigmaError.invalid("Укажите один параметр для " + clause.verb + ".") }
             let argument = clause.tokens[1]
             switch clause.verb {
@@ -11898,15 +11903,23 @@ public enum SessionCommands {
         guard Set(targets).count == targets.count else { throw SigmaError.invalid("Укажите разные столбцы назначения.") }
         for (source, target) in zip(sources, targets) {
             let input = SessionCalculator.Value(cells: Array(source.values.prefix(source.dataRowCount)), kind: source.kind, isScalar: false)
-            let converted = try SessionCalculator.Value.rows([input], kind: .text, cancellation: cancellation) { row in
+            let converted = try SessionCalculator.Value.rows([input], kind: numeric ? .numeric : .text, cancellation: cancellation) { row in
                 switch row[0] {
-                case .missing: return SessionCalculator.Value.text(missing ?? "")
-                case .text(let text): return .text(text)
+                case .missing: return numeric ? .missing : SessionCalculator.Value.text(missing ?? "")
+                case .text(let text):
+                    guard numeric else { return .text(text) }
+                    if DelimitedWorkbook.isMissingNumber(text) { return .missing }
+                    guard let value = DelimitedWorkbook.number(text) ?? DelimitedWorkbook.percentage(text) else {
+                        throw SigmaError.invalid("Значение «\(text)» в столбце \(source.id) нельзя преобразовать в число.")
+                    }
+                    return .number(value)
                 case .number(let number):
                     if source.kind == .dateSerial {
                         if !components.isEmpty {
-                            return .text(try TextDateComponent.extract(components, serial: number, shortYear: shortYear ?? false))
+                            let value = try TextDateComponent.extract(components, serial: number, shortYear: shortYear ?? false, numeric: numeric)
+                            return numeric ? SessionCalculator.Value.number(Double(value)) : .text(value)
                         }
+                        if numeric { return .number(number) }
                         guard let text = WorksheetDates.format(number, as: source.dateDisplay ?? .dateTime) else {
                             throw SigmaError.invalid("Дата выходит за диапазон текстового представления.")
                         }

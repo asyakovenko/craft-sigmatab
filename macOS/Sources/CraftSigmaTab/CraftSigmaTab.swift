@@ -107,6 +107,9 @@ struct CraftSigmaTabApp: App {
                 }
                 .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
                 Menu("Дата и время") {
+                    Button("Извлечь в числа…") {
+                        if workspace.commitEditing() { openWindow(id: "extract-date-number") }
+                    }
                     Button("Извлечь в текст…") {
                         if workspace.commitEditing() { openWindow(id: "extract-date-text") }
                     }
@@ -218,7 +221,9 @@ struct CraftSigmaTabApp: App {
             .windowResizability(.contentSize)
         Window("Соединить текстовые столбцы", id: "concatenate-data") { ConcatenateDialog(workspace: workspace) }
             .windowResizability(.contentSize)
-        Window("Извлечь в текст", id: "extract-date-text") { ExtractDateTextDialog(workspace: workspace) }
+        Window("Извлечь в числа", id: "extract-date-number") { ExtractDateDialog(workspace: workspace, numeric: true) }
+            .windowResizability(.contentSize)
+        Window("Извлечь в текст", id: "extract-date-text") { ExtractDateDialog(workspace: workspace, numeric: false) }
             .windowResizability(.contentSize)
         patternWindow(.simple)
         patternWindow(.numbers)

@@ -1,8 +1,11 @@
 import SwiftUI
 import SigmaCore
 
-struct ExtractDateTextDialog: View {
+struct ExtractDateDialog: View {
     let workspace: Workspace
+    let numeric: Bool
+    private var windowID: String { numeric ? "extract-date-number" : "extract-date-text" }
+    private var action: String { numeric ? "Извлечь в числа" : "Извлечь в текст" }
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var source = ""
     @State private var target = ""
@@ -19,7 +22,7 @@ struct ExtractDateTextDialog: View {
                     Text(column.name == column.id ? column.id : column.id + " · " + column.name).tag(column.id)
                 }
             }
-            TextField("Сохранить текст в столбец", text: $target)
+            TextField(numeric ? "Сохранить числа в столбец" : "Сохранить текст в столбец", text: $target)
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]) {
                 ForEach(TextDateComponent.allCases, id: \.self) { part in
                     Toggle(part.label, isOn: Binding(get: { selected.contains(part) }, set: { enabled in
@@ -31,14 +34,14 @@ struct ExtractDateTextDialog: View {
             if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
             HStack {
                 Spacer()
-                Button("Закрыть", role: .cancel) { dismissWindow(id: "extract-date-text") }
+                Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Извлечь") {
                     let name = target.trimmingCharacters(in: .whitespaces)
                     let token = name.uppercased().wholeMatch(of: #/C[0-9]+/#) != nil ? name : "'" + name.replacingOccurrences(of: "'", with: "''") + "'"
                     submitted = true
-                    var clauses = ["TEXT " + source + " " + token] + TextDateComponent.allCases.filter { selected.contains($0) }.map(\.rawValue)
+                    var clauses = [(numeric ? "NUMERIC " : "TEXT ") + source + " " + token] + TextDateComponent.allCases.filter { selected.contains($0) }.map(\.rawValue)
                     if shortYear && selected.contains(.year) { clauses.append("TWODIGIT") }
-                    workspace.runSession(clauses.joined(separator: ";\n") + ".", action: "Извлечь в текст")
+                    workspace.runSession(clauses.joined(separator: ";\n") + ".", action: action)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(selected.isEmpty || source.isEmpty || target.trimmingCharacters(in: .whitespaces).isEmpty || target.contains(where: \.isNewline) || workspace.loading || workspace.sessionTask != nil)
@@ -54,10 +57,10 @@ struct ExtractDateTextDialog: View {
             submitted = false
         }
         .onChange(of: workspace.sessionTask == nil) {
-            if submitted, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismissWindow(id: "extract-date-text") }
+            if submitted, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismissWindow(id: windowID) }
         }
-        .onChange(of: workspace.projectID) { dismissWindow(id: "extract-date-text") }
-        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: "extract-date-text") }
+        .onChange(of: workspace.projectID) { dismissWindow(id: windowID) }
+        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: windowID) }
     }
 }
 
