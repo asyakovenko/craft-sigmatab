@@ -2,6 +2,25 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testPrintMixesNamedMatricesConstantsAndColumnsInMinitabOrder() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B\n1,3\n2,4\n".utf8), name: "Data")
+        let setup = try SessionCommands.execute("COPY C1-C2 M1.\nLET K2 = 5\nNAME M1 \"Pair\" K2 \"Scale\".", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(setup.issue)
+        let run = try SessionCommands.execute("PRINT C2 \"Pair\" \"scale\" C1.", workbook: setup.workbook, sheetID: book.sheets[0].id)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.workbook, setup.workbook)
+        let tables = try XCTUnwrap(run.reports.first?.minitabTables)
+        XCTAssertEqual(tables.count, 3)
+        XCTAssertEqual(tables[0].title, "M1 · Pair")
+        XCTAssertEqual(tables[0].rows, [[.number(1), .number(3)], [.number(2), .number(4)]])
+        XCTAssertEqual(tables[1].rows, [[.number(5)]])
+        XCTAssertEqual(tables[2].headers, ["B", "A"])
+        XCTAssertEqual(tables[2].rows, [[.number(3), .number(1)], [.number(4), .number(2)]])
+        let failed = try SessionCommands.execute("PRINT C1 M9.", workbook: setup.workbook, sheetID: book.sheets[0].id)
+        XCTAssertNotNil(failed.issue)
+        XCTAssertTrue(failed.reports.isEmpty)
+    }
+
     func testNamedMatrixOperandsAndAtomicNamePairs() throws {
         let book = try DelimitedWorkbook.read(Data("X\n2\n4\n".utf8), name: "Data")
         let id = book.sheets[0].id

@@ -122,6 +122,15 @@ extension Worksheet {
         dataRevision = UUID()
     }
 
+    public var displayVariables: [(id: String, name: String)] {
+        var items = columns.map { ($0.id, $0.name) }
+        for (id, constant) in (constants ?? [:]).sorted(by: { $0.key < $1.key }) {
+            items.append(("K\(id)", constant.name ?? "K\(id)"))
+        }
+        for id in storedMatrixIDs { items.append(("M\(id)", matrixName(id) ?? "M\(id)")) }
+        return items
+    }
+
     public var storedMatrixIDs: [Int] { matrices?.keys.sorted() ?? [] }
 
     public func matrixColumns(_ id: Int) throws -> [Column] {

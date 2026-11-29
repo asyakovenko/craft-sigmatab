@@ -125,3 +125,46 @@ struct MatrixAnalysisDialog: View {
         .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: windowID) }
     }
 }
+
+struct DisplayDataDialog: View {
+    let workspace: Workspace
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var selections: [String] = []
+    @State private var submitted = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let sheet = workspace.activeSheet {
+                Text(sheet.name).font(.headline)
+                List(sheet.displayVariables, id: \.id) { item in
+                    Toggle(item.name == item.id ? item.id : item.id + " · " + item.name, isOn: Binding(
+                        get: { selections.contains(item.id) },
+                        set: { enabled in
+                            if enabled { selections.append(item.id) } else { selections.removeAll { $0 == item.id } }
+                        }
+                    ))
+                }
+                .frame(height: 220)
+            }
+            if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Закрыть", role: .cancel) { dismissWindow(id: "display-data") }
+                Button("Показать") {
+                    submitted = true
+                    workspace.runSession("PRINT " + selections.joined(separator: " ") + ".", action: "Показать данные")
+                }
+                .disabled(selections.isEmpty || workspace.loading || workspace.sessionTask != nil)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .onAppear { selections = []; submitted = false }
+        .onChange(of: workspace.sessionTask == nil) {
+            if submitted, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismissWindow(id: "display-data") }
+        }
+        .onChange(of: workspace.projectID) { dismissWindow(id: "display-data") }
+        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: "display-data") }
+    }
+}

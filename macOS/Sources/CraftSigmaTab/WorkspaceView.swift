@@ -764,7 +764,9 @@ private struct ResultView: View {
                 if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
                 if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
                 if let tables = run.minitabTables {
-                    if run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+                    let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace }.uppercased()
+                    let displayed = verb == "PRINT" || verb == "PRIN"
+                    if !displayed, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                        run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                         Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
                     }
@@ -785,9 +787,13 @@ private struct ResultView: View {
                         let table = tables[index]
                         if let section = table.section { Text(section).font(.headline).textSelection(.enabled) }
                         if let title = table.title { Text(title).font(.subheadline).textSelection(.enabled) }
-                        AnalysisResultsTable(header: table.headers, rows: table.rows.map { row in
-                            row.map { $0 == .missing ? "—" : $0.text }
-                        })
+                        if displayed {
+                            DisplayedDataTable(table: table).id("\(run.id)-\(index)")
+                        } else {
+                            AnalysisResultsTable(header: table.headers, rows: table.rows.map { row in
+                                row.map { $0 == .missing ? "—" : $0.text }
+                            })
+                        }
                     }
                 }
                 VStack(spacing: 0) {
@@ -832,4 +838,22 @@ private func optimizationModel(_ run: AnalysisRun) -> LinearRegressionModel? {
     guard let model = run.storedResponseSurface ?? run.storedLinearRegression ?? run.regression?.model ?? run.factorialPredictionModel,
           !model.predictors.isEmpty, model.predictors.allSatisfy({ $0.nested == nil }) else { return nil }
     return model
+}
+
+private struct DisplayedDataTable: View {
+    let table: MinitabProjectTable
+    @State private var page = 0
+
+    var body: some View {
+        let pageSize = max(1, min(100, 2048 / max(1, table.headers.count)))
+        let last = max(0, table.rows.count - 1) / pageSize
+        let start = min(page, last) * pageSize
+        let end = min(start + pageSize, table.rows.count)
+        if last > 0 {
+            Stepper("Строки \(start + 1)–\(end) из \(table.rows.count)", value: $page, in: 0...last)
+        }
+        AnalysisResultsTable(header: table.headers, rows: table.rows[start..<end].map { row in
+            row.map { $0 == .missing ? "*" : $0.text }
+        })
+    }
 }

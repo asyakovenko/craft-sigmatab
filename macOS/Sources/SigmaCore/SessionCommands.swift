@@ -168,7 +168,7 @@ public enum SessionCommands {
             default: nil
             }
         }
-        case name = "NAME", eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
+        case printData = "PRINT", name = "NAME", eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
         case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
         case formula = "FORMULA", removeFormula = "RFORMULA"
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
@@ -1036,7 +1036,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .printData, .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -1115,6 +1115,62 @@ public enum SessionCommands {
             }
             sheet.removeFormulas(for: ids)
             return ([], nil)
+        case .printData:
+            guard !tokens.isEmpty, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                throw SigmaError.invalid("Для PRINT укажите столбцы, константы или матрицы. FORMAT пока не поддерживается.")
+            }
+            var report = run("Отображение данных", tokens.map(\.text))
+            var tables: [MinitabProjectTable] = []
+            var columns: [Column] = []
+            var remaining = WorkbookReading.maxCells
+            func appendTable(title: String?, headers: [String], rowCount: Int, cell: (Int, Int) -> Cell) throws {
+                guard rowCount <= remaining / headers.count else { throw SigmaError.invalid("Вывод PRINT превышает лимит ячеек.") }
+                remaining -= rowCount * headers.count
+                for start in stride(from: 0, to: headers.count, by: 2048) {
+                    let range = start..<min(start + 2048, headers.count)
+                    let rows = try (0..<rowCount).map { row in
+                        if row.isMultiple(of: 256) { try cancellation() }
+                        return range.map { cell(row, $0) }
+                    }
+                    tables.append(.init(section: nil, title: title, headers: Array(headers[range]), rows: rows))
+                }
+            }
+            for token in tokens {
+                try cancellation()
+                if let id = try matrixNumber(token, in: sheet) {
+                    guard let matrix = sheet.matrices?[id], let rows = matrix.first?.count else {
+                        throw SigmaError.invalid("На листе нет матрицы M\(id).")
+                    }
+                    let title = sheet.matrixName(id).map { "M\(id) · " + $0 } ?? "M\(id)"
+                    try appendTable(title: title, headers: matrix.indices.map { String($0 + 1) }, rowCount: rows) { row, col in
+                        matrix[col][row].map(Cell.number) ?? .missing
+                    }
+                } else {
+                    let named = token.quoted ? sheet.constants?.filter { $0.value.name?.caseInsensitiveCompare(token.value) == .orderedSame } : nil
+                    if let id = try SessionCalculator.constantID(token) ?? named?.first?.key {
+                        guard let constant = sheet.constants?[id] else { throw SigmaError.invalid("На листе нет константы K\(id).") }
+                        if named?.isEmpty == false, try named?.count != 1 || find(token, in: sheet) != nil {
+                            throw SigmaError.invalid("Укажите номер константы вместо неоднозначного имени.")
+                        }
+                        let label = constant.name.map { "K\(id) · " + $0 } ?? "K\(id)"
+                        try appendTable(title: nil, headers: [label], rowCount: 1) { _, _ in constant.cell }
+                    } else {
+                        columns.append(try column(token, in: sheet))
+                    }
+                }
+            }
+            if !columns.isEmpty {
+                try appendTable(title: nil, headers: columns.map(\.name), rowCount: columns.map(\.dataRowCount).max() ?? 0) { row, col in
+                    let column = columns[col]
+                    guard row < column.dataRowCount else { return .missing }
+                    let value = column.values[row]
+                    return column.kind == .dateSerial && value != .missing ? .text(column.displayText(for: value)) : value
+                }
+            }
+            report.minitabTables = tables
+            report.minitabCommandLines = [command.text]
+            report.minitabSourceColumns = columns.map(\.id)
+            return ([report], nil)
         case .name:
             guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }), !tokens.isEmpty, tokens.count.isMultiple(of: 2) else {
                 throw SigmaError.invalid("Для NAME укажите пары из переменной и имени в кавычках.")

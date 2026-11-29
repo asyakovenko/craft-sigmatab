@@ -53,6 +53,12 @@ struct CraftSigmaTabApp: App {
                     .keyboardShortcut("k", modifiers: .control)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
             }
+            CommandMenu("Данные") {
+                Button("Показать данные…") {
+                    if workspace.commitEditing() { openWindow(id: "display-data") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
             CommandMenu("Вычисления") {
                 Button("Калькулятор…") {
                     if workspace.commitEditing() { openWindow(id: "calculator") }
@@ -80,6 +86,10 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.project?.workbook.usesManualFormulas != true || workspace.loading || workspace.sessionTask != nil)
             }
         }
+        Window("Показать данные", id: "display-data") {
+            DisplayDataDialog(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
         Window("Обратить матрицу", id: "invert-matrix") {
             MatrixAnalysisDialog(workspace: workspace, eigen: false)
         }
