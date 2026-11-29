@@ -53,6 +53,10 @@ enum MinitabTimeSeriesWriting {
         columns = columns.enumerated().map { index, original in
             var column = original
             column.id = "C" + String(index + 1)
+            if index < yIndex, column.name.lowercased() == series.name.lowercased() {
+                // The axis label keeps the display name. Graphsheet columns must have unique names.
+                column.name = column.id == series.name.uppercased() ? "C1 (STAMP)" : column.id
+            }
             return column
         }
         let yRef = MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(yIndex), index: yIndex + 1)
