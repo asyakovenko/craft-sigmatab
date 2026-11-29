@@ -107,6 +107,8 @@ final class TimeSeriesPlotTests: XCTestCase {
             TSPLOT C2;
               START -5;
               INCREMENT 3;
+              SUBTITLE 'Смена "А"';
+              FOOTNOTE "Из журнала";
               TITLE "\(caption)";
               WTITLE 'Окно "А"'.
             """, workbook: book, sheetID: sheet.id)
@@ -116,6 +118,8 @@ final class TimeSeriesPlotTests: XCTestCase {
         try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
         let restored = try WorkbookReading.openProject(url)
         let graph = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.timeSeries)
+        XCTAssertEqual(graph.subtitle, "Смена \"А\"")
+        XCTAssertEqual(graph.footnote, "Из журнала")
         XCTAssertEqual(graph.stamps, (1...original.rowCount).map { String(original.options.timeAxis.index(for: $0)) })
         let saved = try XCTUnwrap(restored.runs.first?.minitabGraphCommand?.members.first { $0.key.hasSuffix("/graph.json") })
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: saved.value) as? [String: Any])

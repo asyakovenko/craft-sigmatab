@@ -47,6 +47,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 
     public struct TimeSeries: Codable, Equatable, Sendable {
         public let subtitle: String?
+        public let footnote: String?
         public struct Axes: Codable, Equatable, Sendable {
             public let xMin: Double
             public let xMax: Double
@@ -333,7 +334,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 18
+    static let currentPreviewVersion = 19
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -777,7 +778,8 @@ struct MinitabProjectOutput: Decodable {
                 let parent = "/" + path + "/Figure/GraphModels/0"
                 let intervals = graph.Graph.AnnotationSet?.intervals(parent: parent) ?? [:]
                 if let series = category.timeSeries(path: path, command: command, read: read,
-                                                    subtitle: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle).first) {
+                                                    subtitle: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle).first,
+                                                    footnotes: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote) ?? []) {
                     plot.timeSeries = series
                 } else if let boxplot = category.boxplot(path: path, intervals: intervals) {
                     if plot.boxplots == nil { plot.boxplots = [] }

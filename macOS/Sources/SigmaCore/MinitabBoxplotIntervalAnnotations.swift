@@ -40,16 +40,19 @@ enum MinitabBoxplotIntervalAnnotations {
             }
 
             let subtitle: String?
+            let footnote: String?
             private let line: Line?
 
             init(from decoder: any Decoder) throws {
                 let fields = try decoder.container(keyedBy: CodingKeys.self)
                 let key = try? fields.decode(Int.self, forKey: .Key)
-                if key == 44, let caption = try? fields.decode(Caption.self, forKey: .Value),
-                   caption.Tag.hasPrefix("Subtitle:"), caption.Show != false {
-                    subtitle = caption.StateObject.Text.Value
+                if key == 44 || key == 45, let caption = try? fields.decode(Caption.self, forKey: .Value),
+                   caption.Show != false, !caption.StateObject.Text.Value.isEmpty {
+                    subtitle = key == 44 && caption.Tag.hasPrefix("Subtitle:") ? caption.StateObject.Text.Value : nil
+                    footnote = key == 45 && caption.Tag.hasPrefix("Footnote:") ? caption.StateObject.Text.Value : nil
                 } else {
                     subtitle = nil
+                    footnote = nil
                 }
                 if key == 48 {
                     line = try? fields.decode(Line.self, forKey: .Value)

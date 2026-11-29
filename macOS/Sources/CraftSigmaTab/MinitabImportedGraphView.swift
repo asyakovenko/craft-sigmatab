@@ -56,6 +56,7 @@ struct MinitabImportedGraphView: View {
                     }
                 }
             }
+            if let footnote = series.footnote { Text(verbatim: footnote).font(.caption) }
         } else if let bars = graph.bars {
             Chart {
                 ForEach(bars.categories.indices, id: \.self) { category in

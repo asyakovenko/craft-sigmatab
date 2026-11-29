@@ -6,6 +6,8 @@ enum MinitabTimeSeriesWriting {
         var supported = TimeSeriesPlot.Options()
         supported.title = plot.options.title
         supported.windowTitle = plot.options.windowTitle
+        supported.subtitle = plot.options.subtitle
+        supported.footnote = plot.options.footnote
         supported.connect = plot.options.connect
         supported.symbols = plot.options.symbols
         supported.timeAxis = plot.options.timeAxis
@@ -155,7 +157,8 @@ enum MinitabTimeSeriesWriting {
             "FigureStateType": 7, "FigureState": figureState, "Class_Version": [1, 1, 8, 1]
         ]) { _, value in value }
         let customTitle = plot.options.title == TimeSeriesPlot.Options().title ? nil : plot.options.title
-        for (verb, caption) in [("TITLE", customTitle), ("WTITLE", plot.options.windowTitle)] {
+        for (verb, caption) in [("TITLE", customTitle), ("WTITLE", plot.options.windowTitle),
+                                ("SUBTITLE", plot.options.subtitle), ("FOOTNOTE", plot.options.footnote)] {
             if let caption {
                 let quoted = SessionSyntax.Token(value: caption, quoted: true, quotedTextValue: true).text
                 clauses.append((verb, verb + " " + quoted, [try literalArgument(.text(caption))]))
@@ -166,9 +169,22 @@ enum MinitabTimeSeriesWriting {
              "CompleteCmnd": clause.text + (index == clauses.count - 1 ? ".\n" : ";\n"),
              "InputArgs": clause.arguments, "OutputArgs": [], "SubCmnds": [], "Class_Version": [1, 1, 1]]
         }
+        var annotations = [[String: Any]]()
+        for (key, label, caption) in [(44, "Subtitle", plot.options.subtitle), (45, "Footnote", plot.options.footnote)] {
+            guard let caption else { continue }
+            let field: [String: Any] = ["ClassId": 134, "ObjectType": 2, "VarEntered": 3, "CanBeChanged": true,
+                                        "Graphsheet": NSNull(), "WorksheetVar": NSNull(), "Numeric": false,
+                                        "Value": caption, "Class_Version": [1, 1]]
+            var element = MinitabGraphWriting.element(0, type: key)
+            element.merge(["Drawable": true, "Show": true, "Active": true, "Index": annotations.count,
+                           "Tag": label + ": " + caption, "Parent": export.figureLink,
+                           "StateObject": ["ClassId": 34, "Text": field, "Class_Version": [1, 2, 1, 1]],
+                           "Class_Version": [1, key == 45 ? 2 : 1, 1, 1, 1, 1, 1]]) { _, value in value }
+            annotations.append(["Key": key, "Value": element])
+        }
         return export.documents(figure: figure, title: title, worksheetID: sheet, worksheetName: name,
                                 kind: .timeSeries, statement: "TSPLOT " + series.id + (subcommands.isEmpty ? "." : ";"),
-                                variables: [yRef], sourceSheet: graphsheet, subcommands: subcommands)
+                                variables: [yRef], annotations: annotations, sourceSheet: graphsheet, subcommands: subcommands)
     }
     private static func literalArgument(_ cell: Cell) throws -> [String: Any] {
         let literal = Column(id: "K1", name: "", kind: cell.number == nil ? .text : .numeric, values: [cell])

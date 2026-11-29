@@ -274,7 +274,8 @@ struct MinitabCategoryPlotDocument: Decodable {
 
     private let Figure: FigureData
 
-    func timeSeries(path: String, command: String, read: (String) -> Data?, subtitle: String?) -> MinitabProjectGraph.TimeSeries? {
+    func timeSeries(path: String, command: String, read: (String) -> Data?, subtitle: String?, footnotes: [String]) -> MinitabProjectGraph.TimeSeries? {
+        let footnote = footnotes.isEmpty ? nil : footnotes.joined(separator: "\n")
         guard Figure.GraphModels.count == 1, Figure.Panels.count == 1,
               Figure.DataRepList.count == 1, let layer = Figure.DataRepList.first, layer.GraphType == 8,
               let model = Figure.GraphModels.first, model.ClassId == 381,
@@ -317,7 +318,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         }
         if stamps.isEmpty, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
            let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
-            let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
+            let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: sales.name ?? "",
                 stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
                 connected: layer.shows(50), symbols: layer.shows(33))
             return result.isValid ? result : nil
@@ -335,7 +336,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             }
             return parts.count == stamps.count ? parts.joined(separator: " · ") : nil
         }
-        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
+        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: sales.name ?? "",
             stamps: rows.compactMap(label), values: rows.map { values[$0] },
             connected: layer.shows(50), symbols: layer.shows(33))
         let frame = Figure.Panels.first?.Frame
