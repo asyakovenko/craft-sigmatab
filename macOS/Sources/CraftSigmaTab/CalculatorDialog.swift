@@ -65,3 +65,51 @@ struct CalculatorDialog: View {
         !input.trimmingCharacters(in: .whitespaces).isEmpty && !input.contains(where: \.isNewline)
     }
 }
+
+struct InvertMatrixDialog: View {
+    let workspace: Workspace
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var source: Int?
+    @State private var destination = ""
+    @State private var submitted = false
+
+    var body: some View {
+        let ids = workspace.activeSheet?.storedMatrixIDs ?? []
+        let target = destination.trimmingCharacters(in: .whitespaces).uppercased()
+        let digits = target.dropFirst()
+        let valid = target.first == "M" && digits.allSatisfy { $0.isASCII && $0.isNumber } && (Int(digits) ?? 0) > 0
+        VStack(alignment: .leading, spacing: 14) {
+            if let sheet = workspace.activeSheet { Text(sheet.name).font(.headline) }
+            Picker("Исходная матрица", selection: $source) {
+                ForEach(ids, id: \.self) { id in Text("M\(id)").tag(Optional(id)) }
+            }
+            TextField("Матрица назначения", text: $destination)
+            if submitted, let issue = workspace.sessionIssue {
+                Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+            } else if submitted, workspace.sessionTask == nil, let summary = workspace.sessionSummary {
+                Text(summary).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Закрыть", role: .cancel) { dismissWindow(id: "invert-matrix") }
+                Button("Обратить") {
+                    guard let source else { return }
+                    submitted = true
+                    workspace.runSession("INVERT M\(source) " + target + ".", action: "Обратить матрицу")
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!valid || source.map(ids.contains) != true || workspace.loading || workspace.sessionTask != nil)
+            }
+        }
+        .padding(22)
+        .frame(width: 380)
+        .onAppear {
+            source = ids.first
+            var next = 1
+            for id in ids where id == next { next += 1 }
+            destination = "M\(next)"
+        }
+        .onChange(of: workspace.projectID) { dismissWindow(id: "invert-matrix") }
+        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: "invert-matrix") }
+    }
+}

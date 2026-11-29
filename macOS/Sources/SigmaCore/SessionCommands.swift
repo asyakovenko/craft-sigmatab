@@ -168,7 +168,7 @@ public enum SessionCommands {
             default: nil
             }
         }
-        case defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
+        case invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
         case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
         case formula = "FORMULA", removeFormula = "RFORMULA"
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
@@ -890,7 +890,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1036,7 +1036,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -1114,6 +1114,28 @@ public enum SessionCommands {
                 return [try column(token, in: sheet).id]
             }
             sheet.removeFormulas(for: ids)
+            return ([], nil)
+        case .invert:
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }), tokens.count == 2,
+                  let source = matrixNumber(tokens[0]), let target = matrixNumber(tokens[1]) else {
+                throw SigmaError.invalid("Для INVERT укажите исходную матрицу и матрицу назначения.")
+            }
+            guard let stored = sheet.matrices?[source] else { throw SigmaError.invalid("На листе нет матрицы M\(source).") }
+            let n = stored.count
+            guard n > 0, stored.allSatisfy({ $0.count == n }) else { throw SigmaError.invalid("Для обращения нужна квадратная матрица.") }
+            var matrix = MixedMatrix(rows: n, columns: n)
+            for (j, column) in stored.enumerated() {
+                try cancellation()
+                for (i, cell) in column.enumerated() {
+                    guard let value = cell else { throw SigmaError.invalid("В исходной матрице есть пропуски.") }
+                    matrix[i, j] = value
+                }
+            }
+            guard let inverse = matrix.solve(MixedMatrix.identity(n).values, rightHandSides: n) else {
+                throw SigmaError.invalid("Не удалось обратить матрицу. Она вырождена или результат вне числового диапазона.")
+            }
+            try cancellation()
+            sheet.setMatrix((0..<n).map { j in inverse[(j * n)..<((j + 1) * n)].map(Optional.some) }, id: target)
             return ([], nil)
         case .defineMatrix, .diagonal:
             guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {

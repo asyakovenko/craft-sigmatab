@@ -2,6 +2,18 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testPublishedInverseAndAtomicFailure() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B,C\n1,3,3\n1,4,3\n1,3,4\n".utf8), name: "Inverse")
+        let sheetID = book.sheets[0].id
+        let result = try SessionCommands.execute("COPY C1-C3 M1.\nINVERT M1 M1.", workbook: book, sheetID: sheetID)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.matrices?[1], [[7, -1, -1], [-3, 1, 0], [-3, 0, 1]])
+        let singular = try SessionCommands.execute("DEFINE 1 2 2 M2.", workbook: result.workbook, sheetID: sheetID)
+        let failed = try SessionCommands.execute("INVE M2 M1.", workbook: singular.workbook, sheetID: sheetID)
+        XCTAssertNotNil(failed.issue)
+        XCTAssertEqual(failed.workbook, singular.workbook)
+    }
+
     func testRectangularTransposeAndDiagonalThroughSession() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,5\n3,6\n".utf8), name: "Data")
         let sheet = book.sheets[0]

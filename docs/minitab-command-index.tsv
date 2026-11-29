@@ -213,7 +213,7 @@ INTERACT	command	255	17	unverified
 INTLAB	subcommand	1112	17	unverified
 INTPLOT	command	251	17	session_command_subset
 INVCDF	command	95	17	unverified
-INVERT	command	106	17	unverified
+INVERT	command	106	17	session_command_subset
 IQRBOX	subcommand	1114	17	unverified
 ITEMANALYSIS	command	924	17	session_command_subset
 JITTER	subcommand	1116	17	unverified

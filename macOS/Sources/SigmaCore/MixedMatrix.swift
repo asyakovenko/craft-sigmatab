@@ -81,12 +81,12 @@ struct MixedMatrix {
         return (result, logDeterminant)
     }
 
-    func solve(_ rhs: [Double]) -> [Double]? {
-        guard rows > 0, rows == columns, rhs.count == rows else { return nil }
+    func solve(_ rhs: [Double], rightHandSides: Int = 1) -> [Double]? {
+        guard rows > 0, rows == columns, rightHandSides > 0, rhs.count / rows == rightHandSides, rhs.count % rows == 0 else { return nil }
         var factor = values
         var solution = rhs
         var pivots = Array(repeating: Int32(0), count: rows)
-        var order = Int32(rows), count = Int32(1), leading = Int32(rows), rhsLeading = Int32(rows), info = Int32(0)
+        var order = Int32(rows), count = Int32(rightHandSides), leading = Int32(rows), rhsLeading = Int32(rows), info = Int32(0)
         dgesv_(&order, &count, &factor, &leading, &pivots, &solution, &rhsLeading, &info)
         return info == 0 && solution.allSatisfy(\.isFinite) ? solution : nil
     }
