@@ -483,6 +483,9 @@ enum SessionCalculator {
             }
             guard arguments.count == 1 else { throw SigmaError.invalid("Проверьте количество аргументов функции \(name).") }
             switch name {
+            case "RANK":
+                guard !first.isScalar, first.kind == .numeric else { throw SigmaError.invalid("Для RANK укажите числовой столбец.") }
+                return Value(cells: try RankTests.worksheetRanks(first.cells[...], cancellation: cancellation), kind: .numeric, isScalar: false)
             case "ABS": return first.map(abs)
             case "SQRT": return first.map(sqrt)
             case "EXP": return first.map(exp)

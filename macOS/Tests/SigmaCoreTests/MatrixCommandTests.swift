@@ -22,6 +22,18 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testRankSessionAndCalculatorKeepTiesAndMissingPositions() throws {
+        let book = Workbook(name: "Rank", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let script = "SET C1\n0.5 1 * 1.5 1 2 0 *\nEND\nRANK C1 C2.\nLET C3 = RANK(C1)"
+        let run = try SessionCommands.execute(script, workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let expected: [Double?] = [2,3.5,nil,5,3.5,6,1,nil]
+        XCTAssertEqual(run.worksheet.columns.dropFirst().map(\.numbers), [expected,expected])
+        let inPlace = try SessionCommands.execute("RANK C1 C1.", workbook: run.workbook, sheetID: 0)
+        XCTAssertNil(inPlace.issue)
+        XCTAssertEqual(inPlace.worksheet.columns.first?.sampleNumbers, expected)
+    }
+
     func testIndicatorReferencePreservesMissingAndDestinations() throws {
         let book = Workbook(name: "Indicators", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let source = try SessionCommands.execute("SET C2\n2 2 5 3 6 5 *\nEND", workbook: book, sheetID: 0)

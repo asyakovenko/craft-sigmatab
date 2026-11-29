@@ -367,10 +367,19 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
-            if ["DSET", "MESH", "INDICATOR"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["DSET", "MESH", "INDICATOR", "RANK"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
-                if command.main.verb == "INDICATOR" {
+                if command.main.verb == "RANK" {
+                    guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                        throw SigmaError.invalid("Укажите исходный столбец и столбец для рангов.")
+                    }
+                    let source = try column(command.main.tokens[1], in: sheet)
+                    guard source.kind == .numeric else { throw SigmaError.invalid("Для RANK укажите числовой столбец.") }
+                    let id = try destination(command.main.tokens[2], in: &draft, allowBareName: true)
+                    let ranks = try RankTests.worksheetRanks(source.values.prefix(source.dataRowCount), cancellation: cancellation)
+                    output = [Column(id: id, name: id, kind: .numeric, values: ranks, storedRowCount: ranks.count)]
+                } else if command.main.verb == "INDICATOR" {
                     output = try indicatorColumns(command, sheet: &draft, cancellation: cancellation)
                 } else if command.main.verb == "MESH" {
                     output = try meshColumns(command, sheet: &draft, cancellation: cancellation)

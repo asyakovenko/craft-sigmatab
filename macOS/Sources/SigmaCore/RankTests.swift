@@ -94,6 +94,14 @@ public enum RankTests {
         return Result(groups: groups, missing: missing, test: test, adjusted: adjusted, df: df, shift: nil)
     }
 
+    static func worksheetRanks(_ cells: ArraySlice<Cell>, cancellation: () throws -> Void) throws -> [Cell] {
+        let observations = cells.enumerated().compactMap { index, cell in
+            cell.number.map { (value: $0, group: index) }
+        }
+        let ranks = try rank(observations, groupCount: cells.count, cancellation: cancellation)
+        return ranks.sums.map { $0 == 0 ? .missing : .number($0) }
+    }
+
     private static func rank(_ samples: [[Double]], cancellation: () throws -> Void)
     throws -> (sums: [Double], count: Int, tieFactor: Double) {
         try rank(samples.enumerated().flatMap { group, values in values.map { (value: $0, group: group) } },

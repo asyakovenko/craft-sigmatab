@@ -409,7 +409,7 @@ PTWO	subcommand	999	22	unverified
 PYSC	command	55	22	unverified
 RANDOM	command	88	22	unverified
 RANGE	command	78	22	unverified
-RANK	command	111	23	unverified
+RANK	command	111	23	session_command_subset
 RBOX	subcommand	1143	23	unverified
 RCFOREST	command	871	23	unverified
 RCHART	command	464	23	unverified
