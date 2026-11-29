@@ -10,6 +10,7 @@ struct ProbabilityDistributionDialog: View {
     init(workspace: Workspace, distribution: ContinuousDistribution) {
         self.workspace = workspace
         self.distribution = distribution
+        _thirdParameter = State(initialValue: distribution == .triangular ? "1" : "0")
         _firstParameter = State(initialValue: String(distribution.defaults.first))
         _secondParameter = State(initialValue: String(distribution.defaults.second))
     }
@@ -18,7 +19,7 @@ struct ProbabilityDistributionDialog: View {
     @State private var operation = "CDF"
     @State private var firstParameter: String
     @State private var secondParameter: String
-    @State private var threshold = "0"
+    @State private var thirdParameter: String
     @State private var input = ""
     @State private var output = ""
     @State private var submitted = false
@@ -32,7 +33,7 @@ struct ProbabilityDistributionDialog: View {
             }
             TextField(distribution.labels.first, text: $firstParameter)
             TextField(distribution.labels.second, text: $secondParameter)
-            if distribution.hasOptionalThreshold { TextField("Порог", text: $threshold) }
+            if let label = distribution.thirdLabel { TextField(label, text: $thirdParameter) }
             TextField(operation == "INVCDF" ? "Вероятность или столбец" : "Значение или столбец", text: $input)
             TextField("Сохранить результат в", text: $output, prompt: Text("Оставьте пустым для вывода в отчёт"))
             if submitted, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
@@ -41,11 +42,11 @@ struct ProbabilityDistributionDialog: View {
                 Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Вычислить") {
                     submitted = true
-                    let thirdParameter = distribution.hasOptionalThreshold && !threshold.isEmpty ? " " + threshold : ""
-                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter) \(secondParameter)\(thirdParameter).", action: title)
+                    let suffix = distribution.thirdLabel != nil && !thirdParameter.isEmpty ? " " + thirdParameter : ""
+                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter) \(secondParameter)\(suffix).", action: title)
                 }.keyboardShortcut(.defaultAction)
-                    .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || workspace.loading || workspace.sessionTask != nil ||
-                              [input, output, firstParameter, secondParameter, threshold].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
+                    .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || (distribution == .triangular && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
+                              [input, output, firstParameter, secondParameter, thirdParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
             }
         }.padding(20).frame(width: 540)
         .onAppear { submitted = false }

@@ -136,3 +136,7 @@
 ### Бета-распределение в калькуляторе вероятностей
 
 В меню «Вычисления → Распределения вероятностей → Бета-распределение» задаются два положительных параметра формы. В примере из справки Minitab они равны 3 и 2. Для этих параметров плотность равна 12x²(1−x), а накопленная вероятность равна 4x³−3x⁴ при 0 ≤ x ≤ 1. В точке 0,5 контрольные значения составляют 1,5 и 0,3125 соответственно. Обратный расчёт при вероятности 0,3125 возвращает 0,5. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/beta-probability-distribution/Fractions.mpx) · [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/probability-distributions-random-data-and-resampling-analyses/how-to/probability-distributions/perform-the-analysis/select-the-distribution-and-enter-the-parameters/)
+
+### Треугольное распределение в калькуляторе вероятностей
+
+Подкоманда TRIANGULAR принимает три числа в порядке «нижняя граница, мода, верхняя граница». Тот же порядок полей использует диалог «Вычисления → Распределения вероятностей → Треугольное». Для параметров 10, 50 и 100 накопленная вероятность в точке 75 равна 1 − (100−75)² / ((100−10)(100−50)) = 31/36. Плотность в этой точке равна 1/90. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/triangular-probability-distribution/Duration.mpx) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)

@@ -222,6 +222,7 @@ struct CraftSigmaTabApp: App {
         .windowResizability(.contentSize)
         distributionWindow(.normal)
         distributionWindow(.uniform)
+        distributionWindow(.triangular)
         distributionWindow(.exponential)
         distributionWindow(.logistic)
         distributionWindow(.beta)

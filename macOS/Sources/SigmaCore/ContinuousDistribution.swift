@@ -5,6 +5,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
+    case triangular = "TRIANGULAR"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -16,6 +17,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
+        case .triangular: "Треугольное"
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
         case .exponential: "Экспоненциальное"
@@ -32,6 +34,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .beta: ("Первый параметр формы", "Второй параметр формы")
         case .weibull, .gamma: ("Форма", "Масштаб")
         case .normal: ("Среднее", "Стандартное отклонение")
+        case .triangular: ("Нижняя граница", "Мода")
         case .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
         case .logistic, .laplace, .cauchy, .largestExtreme, .smallestExtreme, .lognormal, .loglogistic: ("Положение", "Масштаб")
@@ -40,17 +43,24 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var hasOptionalThreshold: Bool { [.lognormal, .loglogistic, .weibull, .gamma].contains(self) }
 
+    public var thirdLabel: String? { self == .triangular ? "Верхняя граница" : (hasOptionalThreshold ? "Порог" : nil) }
+
     public var defaults: (first: Double, second: Double) {
         switch self {
+        case .triangular: (0, 0.5)
         case .exponential: (1, 0)
         case .weibull, .gamma, .beta: (1, 1)
         default: (0, 1)
         }
     }
 
-    func validate(first: Double, second: Double) throws {
+    func validate(first: Double, second: Double, third: Double) throws {
         if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
+        case .triangular:
+            guard first < third, first <= second, second <= third else {
+                throw SigmaError.invalid("Нижняя граница должна быть меньше верхней, а мода должна лежать между границами.")
+            }
         case .beta:
             guard first > 0, second > 0 else { throw SigmaError.invalid("Оба параметра формы должны быть больше нуля.") }
         case .normal:
@@ -63,20 +73,20 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    func calculate(_ verb: String, x: Double, first: Double, second: Double, threshold: Double) throws -> Double {
+    func calculate(_ verb: String, x: Double, first: Double, second: Double, third: Double) throws -> Double {
         let result: Double
         switch self {
         case .largestExtreme, .smallestExtreme, .lognormal, .loglogistic, .weibull, .gamma:
             let model: CapabilityDistribution.Fit
             switch self {
             case .weibull, .gamma:
-                if verb == "PDF", x == threshold {
+                if verb == "PDF", x == third {
                     if first == 1 { return 1 / second }
                     return first < 1 ? .infinity : 0
                 }
-                model = .init(self == .gamma ? .shiftedGamma : .shiftedWeibull, [first, second, threshold])
-            case .lognormal: model = .init(.shiftedLognormal, [first, second, threshold])
-            case .loglogistic: model = .init(.shiftedLoglogistic, [first, second, threshold])
+                model = .init(self == .gamma ? .shiftedGamma : .shiftedWeibull, [first, second, third])
+            case .lognormal: model = .init(.shiftedLognormal, [first, second, third])
+            case .loglogistic: model = .init(.shiftedLoglogistic, [first, second, third])
             default: model = .init(self == .largestExtreme ? .largestExtreme : .smallestExtreme, [first, second])
             }
             switch verb {
@@ -86,6 +96,39 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
+        case .triangular:
+            let lower = first, mode = second, upper = third
+            let width = upper - lower
+            // Rescale distances only when subtracting the two endpoints overflows.
+            func fraction(_ a: Double, _ b: Double, over c: Double, _ d: Double) -> Double {
+                let span = c - d
+                return span.isFinite ? (a - b) / span : (a / 2 - b / 2) / (c / 2 - d / 2)
+            }
+            if verb == "PDF" {
+                guard (lower...upper).contains(x) else { return 0 }
+                let height = width.isFinite ? 2 / width : 1 / (upper / 2 - lower / 2)
+                if x == mode { return height }
+                let slope = x < mode ? fraction(x, lower, over: mode, lower) : fraction(upper, x, over: upper, mode)
+                return slope == 0 ? 0 : height * slope
+            }
+            if verb == "CDF" {
+                if x <= lower { return 0 }
+                if x >= upper { return 1 }
+                let t = fraction(x, lower, over: upper, lower)
+                if x <= mode { return t * fraction(x, lower, over: mode, lower) }
+                return t + fraction(upper, x, over: upper, lower) * fraction(x, mode, over: upper, mode)
+            }
+            guard (0...1).contains(x) else { return .nan }
+            if x == 0 { return lower }
+            if x == 1 { return upper }
+            let peak = fraction(mode, lower, over: upper, lower)
+            let t: Double
+            if x <= peak { t = sqrt(x) * sqrt(peak) }
+            else {
+                let remainder = sqrt(1 - x) * sqrt(fraction(upper, mode, over: upper, lower))
+                t = (x + (1 - x) * peak) / (1 + remainder)
+            }
+            return width.isFinite ? lower.addingProduct(t, width) : lower * (1 - t) + upper * t
         case .beta:
             if verb == "CDF" { return try StudentT.regularizedBeta(x, a: first, b: second) }
             if verb == "PDF" {

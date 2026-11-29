@@ -1299,13 +1299,14 @@ public enum SessionCommands {
             guard let number = try scalarArgument($0, sheet: sheet) else { throw SigmaError.invalid("Параметр распределения должен быть числом.") }
             return number
         }
-        guard parameters.count <= (distribution.hasOptionalThreshold ? 3 : 2), distribution != .uniform || parameters.count != 1 else {
+        guard parameters.count <= (distribution.thirdLabel == nil ? 2 : 3),
+              distribution != .triangular || parameters.count == 3, distribution != .uniform || parameters.count != 1 else {
             throw SigmaError.invalid("Проверьте число параметров распределения.")
         }
         let first = parameters.first ?? distribution.defaults.first
         let second = parameters.count >= 2 ? parameters[1] : distribution.defaults.second
-        let threshold = parameters.count == 3 ? parameters[2] : 0
-        try distribution.validate(first: first, second: second)
+        let third = parameters.count == 3 ? parameters[2] : 0
+        try distribution.validate(first: first, second: second, third: third)
         let input: SessionCalculator.Value
         var sources: [String] = []
         if let scalar = try scalarArgument(args[0], sheet: sheet) {
@@ -1318,7 +1319,7 @@ public enum SessionCommands {
         }
         let output = try SessionCalculator.Value.rows([input], kind: .numeric, cancellation: cancellation) { row in
             guard let x = row[0].number else { return .missing }
-            let result = try distribution.calculate(verb, x: x, first: first, second: second, threshold: threshold)
+            let result = try distribution.calculate(verb, x: x, first: first, second: second, third: third)
             return result.isFinite ? .number(result) : .missing
         }
         if args.count == 2 {
@@ -1334,7 +1335,7 @@ public enum SessionCommands {
         var report = AnalysisRun(title: heading + " — " + (distribution.fullTitle.prefix(1).lowercased() + distribution.fullTitle.dropFirst()), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
         let description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first), \(distribution.labels.second.lowercased()) = \(second)"
-        report.minitabTables = [.init(section: nil, title: description + (distribution.hasOptionalThreshold ? ", порог = \(threshold)" : ""),
+        report.minitabTables = [.init(section: nil, title: description + (distribution.thirdLabel.map { ", \($0.lowercased()) = \(third)" } ?? ""),
                                       headers: [verb.hasPrefix("INV") ? "Вероятность" : "x", heading],
                                       rows: zip(input.cells, output.cells).map { [$0, $1] })]
         report.minitabCommandLines = [command.text]

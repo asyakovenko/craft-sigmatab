@@ -3,6 +3,25 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testTriangularProbabilityCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n10,0\n50,0.4444444444444444\n75,0.8611111111111111\n100,1\n".utf8), name: "Duration")
+        let run = try execute("CDF C1 C3;\nTRIANGULAR 10 50 100.\nPDF C1 C4;\nTRIA 10 50 100.\nINVCDF C2 C5;\nTRIA 10 50 100.\nPDF 0 K1;\nTRIA 0 0 2.\nCDF 1 K2;\nTRIA 0 2 2.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        let expectedColumns: [(String, [Double])] = [("C3", [0, 4.0/9, 31.0/36, 1]),
+                                                    ("C4", [0, 1.0/45, 1.0/90, 0]), ("C5", [10, 50, 75, 100])]
+        for (id, expected) in expectedColumns {
+            let values = try XCTUnwrap(cols.first { $0.id == id }).numbers
+            XCTAssertEqual(values.count, expected.count)
+            for (value, target) in zip(values, expected) { XCTAssertEqual(try XCTUnwrap(value), target, accuracy: 1e-13) }
+        }
+        XCTAssertEqual(run.worksheet.constants?[1]?.value, 1)
+        XCTAssertEqual(run.worksheet.constants?[2]?.value, 0.25)
+        for clause in ["TRIA 0 1", "TRIA 0 3 2", "TRIA 1 1 1"] {
+            XCTAssertNotNil(try execute("CDF 1;\n" + clause + ".", workbook: book).issue)
+        }
+    }
+
     func testBetaProbabilityCommands() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n0,0\n0.5,0.3125\n1,1\n".utf8), name: "Fractions")
         let run = try execute("CDF C1 C3;\nBETA 3 2.\nPDF C1 C4;\nBETA 3 2.\nINVCDF C2 C5;\nBETA 3 2.\nINVCDF 1e-40 K1;\nBETA 0.5 0.5.", workbook: book)
