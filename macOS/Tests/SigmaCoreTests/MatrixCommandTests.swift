@@ -2,6 +2,25 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testStackColumnsAndBlocks() throws {
+        let book = Workbook(name: "Stack", sheets: [Worksheet(id: 0, name: "Source", rowCount: 0, columns: [])])
+        let data = try SessionCommands.execute("READ C1-C4\n66 130 70 155\n64 125 66 145\n65 115 69 160\nEND", workbook: book, sheetID: 0)
+        let run = try SessionCommands.execute("STACK (C3 C4) (C1 C2) (C5 C6);\nSUBSCRIPTS C7.", workbook: data.workbook, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.suffix(3).map(\.sampleNumbers), [[70,66,69,66,64,65],[155,145,160,130,125,115],[1,1,1,2,2,2]])
+        let single = try SessionCommands.execute("STACK (C1 C3 67 63) C10.", workbook: data.workbook, sheetID: 0)
+        XCTAssertNil(single.issue)
+        XCTAssertEqual(single.worksheet.columns.last?.sampleNumbers, [66,64,65,70,66,69,67,63])
+        let fresh = try SessionCommands.execute("STACK (C3-C4) (C1-C2);\nNEWWS 'Combined';\nUSENAMES.", workbook: data.workbook, sheetID: 0)
+        XCTAssertNil(fresh.issue)
+        XCTAssertEqual(fresh.workbook.sheets.first, data.worksheet)
+        XCTAssertEqual(fresh.workbook.sheets.last?.name, "Combined")
+        XCTAssertEqual(fresh.workbook.sheets.last?.columns.last?.values, ["C3","C3","C3","C1","C1","C1"].map(Cell.text))
+        let bad = try SessionCommands.execute("STACK (C3 C4) (C1 C2) (C5 C5).", workbook: data.workbook, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, data.workbook)
+    }
+
     func testStackRowsCitySales() throws {
         let names = ["Quarter", "Seattle", "Boston", "New York", "Advertising"]
         let values: [[Double]] = [[1,2,3,4], [63,71,68,66], [36,32,35,29], [52,46,51,50], [63,75,68,79]]

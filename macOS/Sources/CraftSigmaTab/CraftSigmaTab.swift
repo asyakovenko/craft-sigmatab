@@ -55,6 +55,12 @@ struct CraftSigmaTabApp: App {
             }
             CommandMenu("Данные") {
                 Menu("Укладка") {
+                    Button("Столбцы…") {
+                        if workspace.commitEditing() { openWindow(id: "stack-columns") }
+                    }
+                    Button("Блоки столбцов…") {
+                        if workspace.commitEditing() { openWindow(id: "stack-blocks") }
+                    }
                     Button("Строки…") {
                         if workspace.commitEditing() { openWindow(id: "stack-rows") }
                     }
@@ -131,6 +137,10 @@ struct CraftSigmaTabApp: App {
         Window("Создать сетку координат", id: "mesh-data") { MeshDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Создать индикаторные переменные", id: "indicator-variables") { IndicatorDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
+        Window("Уложить столбцы", id: "stack-columns") { StackColumnsDialog(workspace: workspace, blocks: false) }
+            .windowResizability(.contentSize)
+        Window("Уложить блоки столбцов", id: "stack-blocks") { StackColumnsDialog(workspace: workspace, blocks: true) }
             .windowResizability(.contentSize)
         Window("Уложить строки", id: "stack-rows") { StackRowsDialog(workspace: workspace) }
             .windowResizability(.contentSize)
