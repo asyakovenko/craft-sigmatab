@@ -76,7 +76,7 @@ enum SessionDateFunctions {
         }
     }
 
-    private struct WorkCalendar {
+    struct WorkCalendar {
         let holidays: [Int]
 
         init(holidays: [Cell]) {

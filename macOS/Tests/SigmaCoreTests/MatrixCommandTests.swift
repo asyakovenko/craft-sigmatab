@@ -22,6 +22,23 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testCalendarPatternsUseCalendarAndClockSteps() throws {
+        let book = Workbook(name: "Calendar", sheets: [Worksheet(id: 0, name: "Dates", rowCount: 0, columns: [])])
+        func dates(_ start: String, _ end: String, _ step: String) throws -> [Double?] {
+            let command = "DSET C1;\nDSTART \"\(start)\";\nDEND \"\(end)\";\n\(step)."
+            let run = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(run.issue)
+            return try XCTUnwrap(run.worksheet.columns.first).sampleNumbers
+        }
+        XCTAssertEqual(try dates("2024-01-01", "2024-01-09", "DAY 3"), ["2024-01-01","2024-01-04","2024-01-07"].map(WorksheetDates.parse))
+        XCTAssertEqual(try dates("2024-01-31", "2024-04-01", "MONTH 1"), ["2024-01-31","2024-02-29","2024-03-31"].map(WorksheetDates.parse))
+        XCTAssertEqual(try dates("2024-03-01", "2024-03-05", "WDAY 1"), ["2024-03-01","2024-03-04","2024-03-05"].map(WorksheetDates.parse))
+        XCTAssertEqual(try dates("00:00:00.998", "00:00:01", "THOUSANDTHS 1"), [998,999,1000].map { Double($0) / 86_400_000 })
+        let bad = try SessionCommands.execute("DSET C1;\nDSTART \"1 Jan\";\nDEND \"3 Jan\";\nDAY 1;\nWEEK 1.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, book)
+    }
+
     func testDatePatternListStoresTypedValuesAndRejectsInvalidDate() throws {
         let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let input = "LET K1 = \"5 Jan\"\nDSET C1;\nLIST K1 \"10 Jan\" \"12 Jan\";\nRVALUE 2;\nRLIST 3."

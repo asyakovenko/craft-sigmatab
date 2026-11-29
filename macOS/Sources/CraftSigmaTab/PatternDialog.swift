@@ -4,6 +4,7 @@ import SigmaCore
 enum PatternForm: String, CaseIterable {
     case simple = "numeric-pattern"
     case numbers = "arbitrary-numbers"
+    case calendar = "calendar-pattern"
     case dates = "date-list-pattern"
     case text = "text-pattern"
 
@@ -11,6 +12,7 @@ enum PatternForm: String, CaseIterable {
         switch self {
         case .simple: "Простой числовой ряд"
         case .numbers: "Произвольный числовой ряд"
+        case .calendar: "Простой ряд дат и времени"
         case .dates: "Произвольный ряд дат и времени"
         case .text: "Текстовые значения"
         }
@@ -26,6 +28,7 @@ struct PatternDialog: View {
     @State private var last = ""
     @State private var sequence = ""
     @State private var step = "1"
+    @State private var unit = DatePatternUnit.day
     @State private var each = "1"
     @State private var cycles = "1"
     @State private var submitted = false
@@ -47,6 +50,15 @@ struct PatternDialog: View {
         case .simple:
             guard let a = argument(first), let b = argument(last), let d = argument(step), Double(d) != 0 else { return nil }
             pattern = "\(a):\(b)/\(d)"
+        case .calendar:
+            func bound(_ raw: String) -> String? {
+                let value = raw.trimmingCharacters(in: .whitespaces)
+                guard !value.isEmpty, !value.contains(where: \.isNewline) else { return nil }
+                if value.uppercased().wholeMatch(of: #/K[0-9]+/#) != nil { return value }
+                return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+            }
+            guard let a = bound(first), let b = bound(last), let d = argument(step, repeatCount: true) else { return nil }
+            return "DSET \(target);\nDSTART \(a);\nDEND \(b);\n\(unit.rawValue) \(d);\nRVALUE \(items);\nRLIST \(groups)."
         case .numbers:
             guard !sequence.trimmingCharacters(in: .whitespaces).isEmpty,
                   sequence.allSatisfy({ "0123456789kKeE+-.:/,* \t".contains($0) }) else { return nil }
@@ -80,10 +92,18 @@ struct PatternDialog: View {
         VStack(alignment: .leading, spacing: 14) {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 9) {
                 field("Сохранить в столбец", $destination)
-                if form == .simple {
+                if form == .simple || form == .calendar {
                     field("Первое значение", $first)
                     field("Последнее значение", $last)
                     field("Шаг", $step)
+                    if form == .calendar {
+                        GridRow {
+                            Text("Единица шага")
+                            Picker("Единица шага", selection: $unit) {
+                                ForEach(DatePatternUnit.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.labelsHidden()
+                        }
+                    }
                 } else if form == .numbers {
                     field("Числа через пробел", $sequence)
                 } else if form == .dates {
@@ -112,6 +132,7 @@ struct PatternDialog: View {
         .padding(20)
         .frame(width: 450)
         .onAppear {
+            if form == .calendar { first = "" }
             let used = Set(workspace.activeSheet?.columns.map(\.id) ?? [])
             destination = (1...2048).map { "C" + String($0) }.first { !used.contains($0) } ?? ""
             submitted = false

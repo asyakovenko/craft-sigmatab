@@ -371,7 +371,7 @@ public enum SessionCommands {
                 guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец для DSET.") }
                 var draft = sheet
                 let id = try destination(command.main.tokens[1], in: &draft)
-                let column = try dateList(command, id: id, sheet: sheet, cancellation: cancellation)
+                let column = try datePattern(command, id: id, sheet: sheet, cancellation: cancellation)
                 try draft.storeAnalysisColumns([column], replacing: [id])
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
                 sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
@@ -10604,17 +10604,35 @@ public enum SessionCommands {
         return value
     }
 
-    private static func dateList(_ command: Command, id: String, sheet: Worksheet,
+    private static func datePattern(_ command: Command, id: String, sheet: Worksheet,
                                  cancellation: () throws -> Void) throws -> Column {
         var each = 1, cycles = 1
         var values: [Cell] = []
         var hasDate = false, hasTime = false
+        var start: Double?, end: Double?
+        var increment: (DatePatternUnit, Int)?
         var seen = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
             guard seen.insert(clause.verb).inserted else { throw SigmaError.invalid("Повторная подкоманда DSET.") }
             let args = clause.tokens.dropFirst()
+            if let unit = DatePatternUnit(rawValue: clause.verb) {
+                guard increment == nil, args.count == 1, let token = args.first,
+                      let step = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)), step > 0 else {
+                    throw SigmaError.invalid("Выберите одну единицу шага и положительное целое значение.")
+                }
+                increment = (unit, step)
+                continue
+            }
             switch clause.verb {
-            case "LIST":
+            case "LIST", "DSTART", "DEND":
+                guard clause.verb == "LIST" || args.count == 1 else { throw SigmaError.invalid("Укажите одну границу ряда DSET.") }
+                func store(_ value: Double) {
+                    switch clause.verb {
+                    case "DSTART": start = value
+                    case "DEND": end = value
+                    default: values.append(.number(value))
+                    }
+                }
                 for token in args {
                     try cancellation()
                     guard values.count < WorkbookReading.maxCells else { throw SigmaError.invalid("Слишком длинный список DSET.") }
@@ -10622,7 +10640,7 @@ public enum SessionCommands {
                     if token.quoted { text = token.value }
                     else if let k = try SessionCalculator.constantID(token), let constant = sheet.constants?[k] {
                         if let number = constant.value, WorksheetDates.contains(number) {
-                            values.append(.number(number))
+                            store(number)
                             hasDate = true
                             hasTime = hasTime || WorksheetDates.timePart(number) != 0
                             continue
@@ -10634,7 +10652,7 @@ public enum SessionCommands {
                     let clockOnly = text.trimmingCharacters(in: .whitespaces).prefixMatch(of: #/[0-9]{1,2}:/#) != nil
                     hasDate = hasDate || !clockOnly
                     hasTime = hasTime || text.contains(":")
-                    values.append(.number(value))
+                    store(value)
                 }
             case "RLIST", "RVALUE":
                 guard args.count == 1, let token = args.first,
@@ -10643,6 +10661,16 @@ public enum SessionCommands {
                 if clause.verb == "RLIST" { cycles = count } else { each = count }
             default: throw SigmaError.invalid("Неподдерживаемая подкоманда DSET: \(clause.verb).")
             }
+        }
+        if !seen.contains("LIST") {
+            guard let start, let end, let (unit, step) = increment else {
+                throw SigmaError.invalid("Укажите DSTART, DEND и единицу шага DSET.")
+            }
+            values = try unit.series(from: start, through: end, step: step,
+                                     limit: WorkbookReading.maxCells / cycles / each, cancellation: cancellation)
+            if hasDate, values.contains(where: { $0.number.map(WorksheetDates.timePart) != 0 }) { hasTime = true }
+        } else if start != nil || end != nil || increment != nil {
+            throw SigmaError.invalid("Выберите список LIST или границы ряда DSET.")
         }
         guard !values.isEmpty, values.count <= WorkbookReading.maxCells / cycles / each else {
             throw SigmaError.invalid("Проверьте число дат и повторов в списке DSET.")
