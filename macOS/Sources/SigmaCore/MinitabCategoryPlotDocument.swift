@@ -294,37 +294,46 @@ struct MinitabCategoryPlotDocument: Decodable {
               let values = sales.VarData.VarDataBody.NumericData, values.count <= WorkbookReading.maxCells,
               let rows = model.Rows?.indices(in: values.count, allowingAllRows: true),
               let axis = Figure.AxisLabelStates?.first?.text, !axis.isEmpty else { return nil }
-        let stamp: FigureStorage.Column.Body?
+        let stamps: [FigureStorage.Column.Body]
         if let links = Figure.FigureState?.StampVars?.axes, !links.isEmpty {
             let prefix = "/" + String(match.1) + "/Figure/GraphModels/0/YCol/Graphsheet/Columns/"
-            guard links.count == 1, case .reference(let link) = links[0].variable?.WorksheetVarBody,
-                  link.hasPrefix(prefix),
-                  let tail = link.dropFirst(prefix.count).wholeMatch(of: #/([0-9]+)/WorksheetVarBody/#),
-                  let index = Int(tail.1), columns.indices.contains(index),
-                  case .embedded(let body) = columns[index].WorksheetVarBody else { return nil }
-            stamp = body
+            guard links.count <= 3 else { return nil }
+            stamps = links.compactMap { entry in
+                guard case .reference(let link) = entry.variable?.WorksheetVarBody,
+                      link.hasPrefix(prefix),
+                      let tail = link.dropFirst(prefix.count).wholeMatch(of: #/([0-9]+)/WorksheetVarBody/#),
+                      let index = Int(tail.1), columns.indices.contains(index),
+                      case .embedded(let body) = columns[index].WorksheetVarBody else { return nil }
+                return body
+            }
+            guard stamps.count == links.count else { return nil }
         } else {
             let dates = columns.compactMap { element -> FigureStorage.Column.Body? in
                 guard case .embedded(let body) = element.WorksheetVarBody, body.name == axis, body.dateDisplay != nil else { return nil }
                 return body
             }
             guard dates.count <= 1 else { return nil }
-            stamp = dates.first
+            stamps = dates
         }
-        if stamp == nil, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
+        if stamps.isEmpty, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
            let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
             let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
                 stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
                 connected: layer.shows(50), symbols: layer.shows(33))
             return result.isValid ? result : nil
         }
-        guard let stamp else { return nil }
-        let data = stamp.VarData.VarDataBody
-        guard (data.TextData?.count ?? data.NumericData?.count) == values.count else { return nil }
+        guard !stamps.isEmpty, stamps.allSatisfy({ stamp in
+            let data = stamp.VarData.VarDataBody
+            return (data.TextData?.count ?? data.NumericData?.count) == values.count
+        }) else { return nil }
         func label(_ row: Int) -> String? {
-            if let text = data.TextData { return text[row] }
-            guard let number = data.NumericData?[row], number != WorkbookReading.minitabMissingNumber else { return nil }
-            return stamp.dateDisplay == nil ? Cell.number(number).text : stamp.dateLabel(number)
+            let parts: [String] = stamps.compactMap { stamp in
+                let data = stamp.VarData.VarDataBody
+                if let text = data.TextData { return text[row] }
+                guard let number = data.NumericData?[row], number != WorkbookReading.minitabMissingNumber else { return nil }
+                return stamp.dateDisplay == nil ? Cell.number(number).text : stamp.dateLabel(number)
+            }
+            return parts.count == stamps.count ? parts.joined(separator: " · ") : nil
         }
         var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, timeAxis: axis, valueAxis: sales.name ?? "",
             stamps: rows.compactMap(label), values: rows.map { values[$0] },

@@ -12,25 +12,25 @@ enum MinitabTimeSeriesWriting {
         let hasStamp: Bool
         switch supported.timeAxis.scale {
         case nil: hasStamp = true
-        case .stamps(let columns): hasStamp = columns.count == 1
-            && !columns[0].name.isEmpty && columns[0].values.count == plot.rowCount
-            && columns[0].values.allSatisfy { cell in
+        case .stamps(let columns): hasStamp = columns.allSatisfy { column in
+            !column.name.isEmpty && column.values.count == plot.rowCount && column.values.allSatisfy { cell in
                 switch cell {
                 case .number(let value):
-                    return columns[0].kind == .dateSerial
-                        ? WorksheetDates.format(value, as: columns[0].dateDisplay ?? .dateTime) != nil
+                    return column.kind == .dateSerial
+                        ? WorksheetDates.format(value, as: column.dateDisplay ?? .dateTime) != nil
                         : value != WorkbookReading.minitabMissingNumber
                 case .text(let value): return !value.isEmpty
                 case .missing: return false
                 }
             }
+        }
         case .calendar: hasStamp = false
         }
         guard plot.options == supported, hasStamp, plot.grouping.isEmpty, plot.smoothers?.isEmpty != false,
               plot.facets.count == 1, plot.facets[0].title.isEmpty, plot.facets[0].rows.count == plot.rowCount,
               plot.series.allSatisfy({ $0.kind == .numeric && $0.values.count == plot.rowCount
                   && $0.values.allSatisfy { $0.number != nil } }) else {
-            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или одним столбцом меток. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
+            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или метками из одного, двух или трёх столбцов. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
         }
     }
 
@@ -43,19 +43,20 @@ enum MinitabTimeSeriesWriting {
         var columns: [Column] = []
         if case .stamps(let stamps) = plot.options.timeAxis.scale {
             columns = stamps
-            xName = stamps[0].name
+            xName = stamps.map(\.name).joined(separator: " · ")
         } else {
             xName = "Index"
         }
         let yIndex = columns.count
         columns.append(series)
         // Graphsheet references are local to this snapshot, independent of the current worksheet.
+        var usedNames: Set<String> = [series.name.lowercased()]
         columns = columns.enumerated().map { index, original in
             var column = original
             column.id = "C" + String(index + 1)
-            if index < yIndex, column.name.lowercased() == series.name.lowercased() {
+            if index < yIndex, !usedNames.insert(column.name.lowercased()).inserted {
                 // The axis label keeps the display name. Graphsheet columns must have unique names.
-                column.name = column.id == series.name.uppercased() ? "C1 (STAMP)" : column.id
+                column.name = column.id
             }
             return column
         }
@@ -94,18 +95,28 @@ enum MinitabTimeSeriesWriting {
         xState["Class_Version"] = [1, 2, 3]
         var figureState: [String: Any] = ["ClassId": 0, "Class_Version": [1, 3, 1, 7],
             "StartPerModel": [first], "Increment": MinitabGraphWriting.setting(Double(plot.options.timeAxis.increment))]
-        if case .stamps = plot.options.timeAxis.scale {
-            var stamp = MinitabGraphWriting.emptyAxis
-            stamp["VarEntered"] = 1
-            stamp["Graphsheet"] = graphsheet
-            stamp["WorksheetVar"] = MinitabGraphWriting.reference(to: graphsheet + "/Columns/0", index: 1)
-            figureState["StampVars"] = ["ClassId": 135, "UserEntered": true, "GraphVarGroup": [stamp]]
+        var xLabel = try MinitabGraphWriting.axisLabel(xName, axis: 1)
+        if case .stamps(let stamps) = plot.options.timeAxis.scale {
+            let links = stamps.indices.map { index in
+                var stamp = MinitabGraphWriting.emptyAxis
+                stamp["VarEntered"] = 1
+                stamp["Graphsheet"] = graphsheet
+                stamp["WorksheetVar"] = MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(index), index: index + 1)
+                return stamp
+            }
+            figureState["StampVars"] = ["ClassId": 135, "UserEntered": true, "GraphVarGroup": links]
             figureState["TimeUnitsBitMask"] = 128
+            xLabel["AxisLabels"] = try stamps.map { column -> [String: Any] in
+                let state = try MinitabGraphWriting.axisLabel(column.name, axis: 1)
+                guard let label = state["AxisLabel"] as? [String: Any] else { throw WorkbookReading.archiveError }
+                return label
+            }
+            xLabel["NumberOfLevels"] = stamps.count
         }
         let figure = MinitabGraphWriting.element(380, type: 2).merging([
             "GraphModels": [model], "ScaleStates": [xState,
                                                     MinitabGraphWriting.scaleState(axis: 2, type: 2)],
-            "AxisLabelStates": [try MinitabGraphWriting.axisLabel(xName, axis: 1),
+            "AxisLabelStates": [xLabel,
                                 try MinitabGraphWriting.axisLabel(series.name, axis: 2)],
             "Panels": [MinitabGraphWriting.element(160).merging(["GraphModels": [0], "Frame": frame,
                                                                  "FrameType": 1, "Class_Version": [1, 1]]) { _, value in value }],

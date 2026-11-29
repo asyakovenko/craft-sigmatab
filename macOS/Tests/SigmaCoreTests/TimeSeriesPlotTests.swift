@@ -72,6 +72,17 @@ final class TimeSeriesPlotTests: XCTestCase {
             XCTAssertEqual(imported.stamps, mark.values.map { mark.displayText(for: $0) })
             XCTAssertEqual(imported.values, lines.first?.values)
         }
+        let shift = Column(id: "C4", name: "Смена", kind: .text, values: Array(repeating: .text("Ночь"), count: 24))
+        for stamps in [[shift, dates], [dates, sheet.columns[1], shift]] {
+            options.timeAxis.scale = .stamps(stamps)
+            let run = try TimeSeriesPlot.build([sheet.columns[0]], options: options).report(in: sheet)
+            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [run])).write(to: url)
+            let imported = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabGraphs?.first?.timeSeries)
+            XCTAssertEqual(imported.timeAxis, stamps.map(\.name).joined(separator: " · "))
+            XCTAssertEqual(imported.stamps, (0..<24).map { row in
+                stamps.map { $0.displayText(for: $0.values[row]) }.joined(separator: " · ")
+            })
+        }
         XCTAssertEqual(run.workbook, book)
     }
 
