@@ -2,6 +2,21 @@ import XCTest
 @testable import SigmaCore
 
 final class WorksheetEditingTests: XCTestCase {
+    func testDelimitedExportPreservesRawValuesAndQuotedFields() throws {
+        let name = "Код;номер"
+        let text = "Код, \"А\"\tстрока\r\nдва"
+        let columns = [Column(id: "C1", name: name, kind: .text, values: [.text("007"), .text(text), .missing]),
+                       Column(id: "C2", name: "Доля", kind: .numeric, values: [.number(0.1234567890123456), .number(-3), .missing])]
+        let sheet = Worksheet(id: 0, name: "Образец", rowCount: 3, columns: columns)
+        for tab in [false, true] {
+            let bytes = try DelimitedWorkbook.encode(sheet, tabSeparated: tab)
+            let reopened = try DelimitedWorkbook.read(bytes, name: sheet.name, tabSeparated: tab).sheets[0]
+            XCTAssertEqual(reopened.columns.map(\.values), columns.map(\.values))
+            XCTAssertEqual(reopened.columns.map(\.name), columns.map(\.name))
+            XCTAssertEqual(reopened.rowCount, 3)
+        }
+    }
+
     func testDelimitedPercentageColumnsMatchManualInput() throws {
         for separator in [";", "\t", ","] {
             let records = [

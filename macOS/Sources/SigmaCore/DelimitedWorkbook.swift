@@ -31,6 +31,36 @@ public enum DelimitedWorkbook {
         return Workbook(name: name, sheets: [Worksheet(id: 0, name: name, rowCount: records.count, columns: columns)])
     }
 
+    public static func encode(_ sheet: Worksheet, tabSeparated: Bool = false) throws -> Data {
+        guard !sheet.columns.isEmpty else { throw SigmaError.invalid("В листе нет столбцов для экспорта.") }
+        try Workbook.checkDimensions([sheet])
+        let separator = tabSeparated ? "\t" : ","
+        var output = Data()
+        func append(_ field: String) throws {
+            guard field.utf8.count <= WorkbookReading.maxFile - output.count else {
+                throw SigmaError.invalid("Файл превышает 32 МиБ.")
+            }
+            output.append(contentsOf: field.utf8)
+        }
+        func field(_ value: String) throws {
+            if value.contains(where: { $0 == "\"" || $0 == "," || $0 == ";" || $0 == "\t" || isRecordBreak($0) }) {
+                try append("\"")
+                try append(value.replacingOccurrences(of: "\"", with: "\"\""))
+                try append("\"")
+            } else {
+                try append(value)
+            }
+        }
+        for row in -1..<sheet.rowCount {
+            for (index, column) in sheet.columns.enumerated() {
+                if index > 0 { try append(separator) }
+                try field(row < 0 ? column.name : column.values[row].editingText)
+            }
+            try append("\r\n")
+        }
+        return output
+    }
+
     static func number(_ text: String) -> Double? {
         let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.contains("x"), !token.contains("X"),

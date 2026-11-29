@@ -54,6 +54,10 @@ struct CraftSigmaTabApp: App {
                 Button("Описание проекта…") {
                     if workspace.commitEditing() { workspace.showsProjectDescription = true }
                 }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Экспортировать значения листа") {
+                    Button("CSV…") { workspace.exportDelimited(tabSeparated: false) }
+                    Button("TSV…") { workspace.exportDelimited(tabSeparated: true) }
+                }.disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading)
                 Button("Экспортировать лист Minitab…", action: workspace.exportMinitabWorksheet)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
                 Button("Экспортировать проект Minitab…", action: workspace.exportMinitabProject)
@@ -352,6 +356,15 @@ final class Workspace {
         }
     }
 
+    func exportDelimited(tabSeparated: Bool) {
+        guard !loading, commitEditing(), let sheet = activeSheet else { return }
+        let suffix = tabSeparated ? "tsv" : "csv"
+        exportFile(name: sheet.name, suffix: suffix, title: "Экспорт листа в " + suffix.uppercased(),
+                   details: ["В файл войдут заголовки и значения, включая результаты формул. Даты записываются как серийные числа."]) {
+            try DelimitedWorkbook.encode(sheet, tabSeparated: tabSeparated)
+        }
+    }
+
     func exportMinitabWorksheet() {
         guard !loading, commitEditing(), let sheet = activeSheet, let project else { return }
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
@@ -367,7 +380,7 @@ final class Workspace {
         }) {
             details.append("В файл войдут поддерживаемые сохранённые модели.")
         }
-        exportMinitab(name: sheet.name, suffix: "mwx", title: "Экспорт листа Minitab", details: details) {
+        exportFile(name: sheet.name, suffix: "mwx", title: "Экспорт листа Minitab", details: details) {
             try MinitabWorksheetWriting.encode(sheet, runs: project.runs, manualFormulas: project.workbook.usesManualFormulas)
         }
     }
@@ -397,12 +410,12 @@ final class Workspace {
             details.append("В файл войдут поддерживаемые сохранённые модели.")
         }
         details.append("Полное содержимое проекта можно сохранить в формате Craft SigmaTab.")
-        exportMinitab(name: project.workbook.name, suffix: "mpx", title: "Экспорт проекта Minitab", details: details) {
+        exportFile(name: project.workbook.name, suffix: "mpx", title: "Экспорт проекта Minitab", details: details) {
             try MinitabProjectWriting.encode(project)
         }
     }
 
-    private func exportMinitab(name: String, suffix: String, title: String, details: [String],
+    private func exportFile(name: String, suffix: String, title: String, details: [String],
                                encode: @escaping @Sendable () throws -> Data) {
         let panel = NSSavePanel()
         panel.title = title
@@ -419,7 +432,7 @@ final class Workspace {
                     try encode().write(to: target, options: .atomic)
                 }.value
             } catch {
-                self.error = "Не удалось создать файл Minitab. \(error.localizedDescription)"
+                self.error = "Не удалось создать файл \(suffix.uppercased()). \(error.localizedDescription)"
             }
         }
     }
