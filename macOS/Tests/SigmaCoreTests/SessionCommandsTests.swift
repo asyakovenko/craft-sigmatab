@@ -3,6 +3,21 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testWeibullDistributionCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("Time,P\n4,0\n5,0.5\n8,1\n".utf8), name: "Failure times")
+        let run = try execute("CDF C1 C3;\nWEIBULL 2 3 5.\nINVCDF C2 C4;\nWEIB 2 3 5.\nPDF 5 K1;\nWEIBULL 1 3 5.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cdf = try XCTUnwrap(run.worksheet.columns.first { $0.id == "C3" }).numbers
+        XCTAssertEqual(Array(cdf.prefix(2)), [0, 0])
+        XCTAssertEqual(try XCTUnwrap(cdf[2]), 1 - exp(-1.0), accuracy: 1e-14)
+        let q = try XCTUnwrap(run.worksheet.columns.first { $0.id == "C4" }).numbers
+        XCTAssertEqual(q[0], 5)
+        XCTAssertEqual(try XCTUnwrap(q[1]), 5 + 3 * sqrt(log(2.0)), accuracy: 1e-14)
+        XCTAssertNil(q[2])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 1.0 / 3)
+        XCTAssertNotNil(try execute("CDF 1;\nWEIBULL 0 3.", workbook: book).issue)
+    }
+
     func testLogDistributionsUseThresholdAfterLocationAndScale() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n4,0\n5,0.5\n6,0.75\n8,1\n".utf8), name: "Shifted")
         for (command, density, quartile) in [("LNORMAL", 1 / sqrt(2 * Double.pi), 6.96303108415826),
