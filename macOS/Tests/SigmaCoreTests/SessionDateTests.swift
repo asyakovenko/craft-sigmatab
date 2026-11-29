@@ -3,6 +3,30 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionDateTests: XCTestCase {
+    func testRoundDatesUsesMinitabCalendarMidpointsAndKeepsDateValues() throws {
+        let workbook = try book("Sale\n2015-01-30 12:52:19\n2015-01-31 10:29:26\n2015-04-04 02:34:01\n2015-06-30 08:04:10\n")
+        let run = try run("LET C2=WHEN(C1)\nDROUND C2 'Day';\nDAY.", workbook)
+        XCTAssertNil(run.issue)
+        let rounded = try XCTUnwrap(run.worksheet.columns.last)
+        XCTAssertEqual(rounded.kind, .dateSerial)
+        XCTAssertEqual(rounded.numbers, ["2015-01-30", "2015-01-31", "2015-04-04", "2015-06-30"].map(WorksheetDates.parse))
+        let cases: [(String, DateRounding.Unit, DateRounding.Method, String)] = [
+            ("2024-02-15 23:59:59.999", .month, .nearest, "2024-02-01"),
+            ("2024-02-16", .month, .nearest, "2024-03-01"),
+            ("2024-02-16", .quarter, .nearest, "2024-04-01"),
+            ("2024-06-30 23:59:59", .year, .nearest, "2024-01-01"),
+            ("2024-07-01", .year, .nearest, "2025-01-01"),
+            ("2024-01-03 12:00", .week, .nearest, "2024-01-07"),
+            ("1899-12-28 23:59:59.995", .hundredth, .nearest, "1899-12-29"),
+            ("4000-12-01", .month, .up, "4000-12-01")
+        ]
+        for (input, unit, method, expected) in cases {
+            let serial = try XCTUnwrap(WorksheetDates.parse(input))
+            XCTAssertEqual(try DateRounding.round(serial, unit: unit, method: method), WorksheetDates.parse(expected), input)
+        }
+        XCTAssertThrowsError(try DateRounding.round(Double(WorksheetDates.maximumDay), unit: .year, method: .up))
+    }
+
     func testNumericExtractionOfPublishedSalesWeeksAndSerialValues() throws {
         let workbook = try book("Date,Value\n1/30/2015,1\n1/31/2015,2\n4/4/2015,*\n6/30/2015,3%\n")
         let result = try run("""

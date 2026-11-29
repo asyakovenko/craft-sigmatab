@@ -468,11 +468,13 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK", "CENTER", "CENT", "CONCATENATE", "CONC"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["ROWTOC", "ROWT", "DSET", "MESH", "INDICATOR", "RANK", "CENTER", "CENT", "CONCATENATE", "CONC", "DROUND", "DROU"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
                 if ["ROWTOC", "ROWT"].contains(command.main.verb) {
                     output = try stackRows(command, sheet: &draft, cancellation: cancellation)
+                } else if ["DROUND", "DROU"].contains(command.main.verb) {
+                    output = [try roundDates(command, sheet: &draft, cancellation: cancellation)]
                 } else if ["CENTER", "CENT"].contains(command.main.verb) {
                     output = try centeredColumns(command, sheet: &draft, cancellation: cancellation)
                 } else if ["CONCATENATE", "CONC"].contains(command.main.verb) {
@@ -11848,6 +11850,33 @@ public enum SessionCommands {
             }
         }
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
+    }
+
+    private static func roundDates(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> Column {
+        guard command.main.tokens.count == 3 else { throw SigmaError.invalid("Укажите исходный столбец даты и столбец назначения.") }
+        let source = try column(command.main.tokens[1], in: sheet)
+        guard source.kind == .dateSerial, source.dateDisplay != .elapsedMinutes, source.dateDisplay != .elapsedHours else {
+            throw SigmaError.invalid("Для DROUND нужен столбец даты или времени.")
+        }
+        var unit: DateRounding.Unit?
+        var method: DateRounding.Method = .down
+        for line in command.subcommands where !line.tokens.isEmpty {
+            guard line.tokens.count == 1 else { throw SigmaError.invalid("Подкоманды DROUND не принимают аргументов.") }
+            if let selected = DateRounding.Unit.allCases.first(where: { $0.rawValue == line.verb || $0.rawValue.prefix(4) == line.verb }), unit == nil {
+                unit = selected
+            } else if ["UP", "NEAR", "NEAREST"].contains(line.verb), method == .down {
+                method = line.verb == "UP" ? .up : .nearest
+            } else { throw SigmaError.invalid("Выберите одну единицу и один метод округления DROUND.") }
+        }
+        guard let unit else { throw SigmaError.invalid("Выберите единицу округления DROUND.") }
+        let id = try destination(command.main.tokens[2], in: &sheet, allowBareName: true)
+        let values: [Cell] = try source.values.prefix(source.dataRowCount).enumerated().map { index, value in
+            if index.isMultiple(of: 1024) { try cancellation() }
+            guard let number = value.number else { return .missing }
+            let rounded = try DateRounding.round(number, unit: unit, method: method)
+            return .number(source.dateDisplay == .time ? WorksheetDates.timePart(rounded) : rounded)
+        }
+        return Column(id: id, name: id, kind: .dateSerial, values: values, dateDisplay: source.dateDisplay)
     }
 
     private static func convertWorksheetColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> String? {
