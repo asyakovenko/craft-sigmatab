@@ -1,0 +1,174 @@
+import Foundation
+
+enum CategoryPlots {
+    enum Kind {
+        case boxplot, individual
+
+        var title: String {
+            self == .boxplot ? "Диаграмма размаха" : "График отдельных значений"
+        }
+    }
+
+    enum Layout { case separate, panels, overlay }
+
+    struct Options {
+        var layout = Layout.separate
+        var splitBy = false
+        var sameY = false
+        var omitMissing = false
+        var mean = false
+        var connectMeans = false
+        var title: String?
+        var categoryAxis: String?
+        var valueAxis: String?
+    }
+
+    private struct Key: Hashable {
+        let response: String?
+        let by: [Cell]
+    }
+
+    private struct Sample {
+        let response: Column
+        let by: [Cell]
+        let factorLabel: String
+        let observations: [Double]
+    }
+
+    static func report(_ kind: Kind, responses: [Column], factors: [Column], by: [Column], options: Options,
+                       source: Worksheet, command: [String], cancellation: () throws -> Void) throws -> AnalysisRun {
+        let grouping = by + factors
+        let orders = grouping.map {
+            Dictionary(($0.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        }
+        func precedes(_ a: [Cell], _ b: [Cell]) -> Bool {
+            guard let i = a.indices.first(where: { a[$0] != b[$0] }) else { return false }
+            if a[i] == .missing || b[i] == .missing { return a[i] != .missing }
+            let left = orders[i][a[i]] ?? Int.max, right = orders[i][b[i]] ?? Int.max
+            return left == right ? Cell.levelPrecedes(a[i], b[i]) : left < right
+        }
+        func label(_ values: [Cell], _ columns: [Column]) -> String {
+            zip(columns, values).map { $1 == .missing ? "*" : $0.displayText(for: $1) }.joined(separator: " · ")
+        }
+        let samples = try responses.flatMap { response -> [Sample] in
+            var groups: [[Cell]: [Double]] = [:]
+            for (i, cell) in response.values.enumerated() {
+                if i.isMultiple(of: 1024) { try cancellation() }
+                guard let value = cell.number else { continue }
+                let levels = grouping.map { column -> Cell in
+                    guard column.values.indices.contains(i), column.values[i] != .text("") else { return .missing }
+                    return column.values[i]
+                }
+                if options.omitMissing, levels.contains(.missing) { continue }
+                groups[levels, default: []].append(value)
+            }
+            guard !groups.isEmpty else { throw SigmaError.invalid("В столбце «\(response.name)» нет наблюдений для графика.") }
+            return groups.keys.sorted(by: precedes).map { levels in
+                Sample(response: response, by: Array(levels.prefix(by.count)),
+                       factorLabel: label(Array(levels.dropFirst(by.count)), factors), observations: groups[levels]!)
+            }
+        }
+        let range: ClosedRange<Double>?
+        if options.sameY {
+            guard let low = samples.compactMap({ $0.observations.min() }).min(),
+                  let high = samples.compactMap({ $0.observations.max() }).max(), (high - low).isFinite else {
+                throw Statistics.rangeError
+            }
+            range = low...high
+        } else {
+            range = nil
+        }
+        let graphKeys = samples.map {
+            Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
+        }
+        let groupsByGraph = Dictionary(grouping: samples.indices, by: { graphKeys[$0] })
+        var seenGraphs = Set<Key>()
+        var graphs: [MinitabProjectGraph] = [], tables: [MinitabProjectTable] = []
+        for key in graphKeys where seenGraphs.insert(key).inserted {
+            guard let indices = groupsByGraph[key], let first = indices.first else { continue }
+            let response = samples[first].response
+            func dateFormat(_ column: Column) -> Column.DateDisplay? {
+                column.kind == .dateSerial ? column.dateDisplay ?? .dateTime : nil
+            }
+            let date = dateFormat(response)
+            guard indices.allSatisfy({ dateFormat(samples[$0].response) == date }) else {
+                throw SigmaError.invalid("Для общего графика выберите числовые столбцы или столбцы дат с одинаковым форматом.")
+            }
+            let multiple = Set(indices.map { samples[$0].response.id }).count > 1
+            let hasModelPanels = options.layout == .panels && multiple
+            let panelKeys = indices.map { index in
+                Key(response: hasModelPanels ? samples[index].response.id : nil, by: options.splitBy ? [] : samples[index].by)
+            }
+            let groupsByPanel = Dictionary(grouping: panelKeys.indices, by: { panelKeys[$0] })
+            var seenPanels = Set<Key>()
+            var boxPanels: [MinitabProjectGraph.Boxplot.Panel] = []
+            var individualPanels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
+            var rows: [[Cell]] = []
+            func display(_ value: Double) -> Cell {
+                if let date, let text = WorksheetDates.format(value, as: date) { return .text(text) }
+                return .number(value)
+            }
+            for panel in panelKeys where seenPanels.insert(panel).inserted {
+                try cancellation()
+                guard let positions = groupsByPanel[panel], let start = positions.first else { continue }
+                let panelName = [hasModelPanels ? samples[indices[start]].response.name : "", label(panel.by, by)]
+                    .filter { !$0.isEmpty }.joined(separator: " · ")
+                var boxes: [MinitabProjectGraph.Boxplot.Group] = []
+                var individuals: [MinitabProjectGraph.IndividualValuePlot.Group] = []
+                for i in positions {
+                    let sample = samples[indices[i]]
+                    let values = sample.observations
+                    let series = sample.response.name
+                    let group = sample.factorLabel.isEmpty ? series
+                        : (options.layout == .overlay && multiple ? series + " · " + sample.factorLabel : sample.factorLabel)
+                    let mean = try Statistics.center(values)
+                    let visibleMean = options.mean || options.connectMeans ? mean : nil
+                    let identity: [Cell] = [panelName.isEmpty ? .missing : .text(panelName), .text(group), .number(Double(values.count)), display(mean)]
+                    if kind == .boxplot {
+                        guard let box = BoxPlotSummary.fit(values, whiskersAtObservations: true), box.isValid else {
+                            throw Statistics.rangeError
+                        }
+                        boxes.append(.init(label: group, count: values.count, summary: box, mean: visibleMean, observations: values))
+                        rows.append(identity + [display(box.lowerQuartile), display(box.median), display(box.upperQuartile),
+                                                display(box.low), display(box.high), .number(Double(box.outliers.count))])
+                    } else {
+                        individuals.append(.init(label: group, values: values, mean: visibleMean))
+                        rows.append(identity)
+                    }
+                }
+                if kind == .boxplot {
+                    boxPanels.append(.init(label: panelName, groups: boxes))
+                } else {
+                    individualPanels.append(.init(label: panelName, groups: individuals))
+                }
+            }
+            let graphTitle = options.title ?? [kind.title, multiple ? "" : response.name, label(key.by, by)]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            let category = options.categoryAxis ?? (factors.isEmpty ? "Переменная" : factors.map(\.name).joined(separator: " · "))
+            let value = options.valueAxis ?? (multiple ? "Значение" : response.name)
+            let showMean = options.mean ? true : nil
+            let connect = options.connectMeans ? true : nil
+            var graph = MinitabProjectGraph(title: graphTitle)
+            var headers = ["Панель", "Группа", "N", "Среднее"]
+            if kind == .boxplot {
+                graph.boxplots = [.init(categoryAxis: category, valueAxis: value, panels: boxPanels,
+                                        showsMeanSymbols: showMean, connectsMeans: connect, valueRange: range, valueDateDisplay: date)]
+                headers += ["Q1", "Медиана", "Q3", "Нижний ус", "Верхний ус", "Выбросы"]
+            } else {
+                graph.individualValuePlots = [.init(categoryAxis: category, valueAxis: value, panels: individualPanels,
+                                                    showsMeanSymbols: showMean, connectsMeans: connect,
+                                                    valueDateDisplay: date, valueRange: range)]
+            }
+            guard graph.isValid else { throw SigmaError.invalid("Слишком много групп или слишком широкий диапазон значений графика.") }
+            graphs.append(graph)
+            tables.append(.init(section: graphTitle, title: "Сводка по группам", headers: headers, rows: rows))
+        }
+        var run = AnalysisRun(title: kind.title, worksheet: source.name, worksheetID: source.id,
+                              worksheetRevision: source.dataRevision, inputs: responses.map(\.name), parameters: [], metrics: [])
+        run.minitabGraphs = graphs
+        run.minitabTables = tables
+        run.minitabSourceColumns = (responses + grouping).map(\.id)
+        run.minitabCommandLines = command
+        return run
+    }
+}

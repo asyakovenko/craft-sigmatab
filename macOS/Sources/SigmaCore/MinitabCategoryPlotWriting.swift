@@ -15,25 +15,41 @@ enum MinitabCategoryPlotWriting {
 
     static func document(_ plot: MinitabProjectGraph.IndividualValuePlot, title: String, base: String, index: Int,
                          worksheetID: String, worksheetName: String) throws -> MinitabGraphWriting.Documents {
-        guard plot.isValid, plot.panels.count == 1 else { throw WorkbookReading.archiveError }
-        let samples: [Sample] = try plot.panels[0].groups.map {
-            ($0.label, $0.values, try Statistics.center($0.values), nil, nil, nil)
+        guard plot.isValid else { throw WorkbookReading.archiveError }
+        var nodeOffset = 0
+        let pieces = try plot.panels.enumerated().map { i, panel in
+            let samples: [Sample] = try panel.groups.map {
+                ($0.label, $0.values, try Statistics.center($0.values), nil, nil, nil)
+            }
+            let piece = try document(kind: .individual, samples: samples, title: title, categoryAxis: plot.categoryAxis,
+                valueAxis: plot.valueAxis, tTest: nil, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
+                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset,
+                showMeans: plot.showsMeanSymbols == true, connectMeans: plot.connectsMeans == true, base: base,
+                index: index, worksheetID: worksheetID, worksheetName: worksheetName)
+            nodeOffset += samples.count + 1
+            return piece
         }
-        return try document(kind: .individual, samples: samples, title: title, categoryAxis: plot.categoryAxis,
-                            valueAxis: plot.valueAxis, tTest: nil, base: base, index: index,
-                            worksheetID: worksheetID, worksheetName: worksheetName)
+        return try combine(pieces)
     }
 
     static func document(_ plot: MinitabProjectGraph.Boxplot, title: String, base: String, index: Int,
                          worksheetID: String, worksheetName: String) throws -> MinitabGraphWriting.Documents {
-        guard plot.isValid, plot.panels.count == 1 else { throw WorkbookReading.archiveError }
-        let samples: [Sample] = try plot.panels[0].groups.map {
-            guard let values = $0.observations, let box = $0.summary else { throw WorkbookReading.archiveError }
-            return ($0.label, values, try Statistics.center(values), nil, nil, box)
+        guard plot.isValid else { throw WorkbookReading.archiveError }
+        var nodeOffset = 0
+        let pieces = try plot.panels.enumerated().map { i, panel in
+            let samples: [Sample] = try panel.groups.map {
+                guard let values = $0.observations, let box = $0.summary else { throw WorkbookReading.archiveError }
+                return ($0.label, values, try Statistics.center(values), nil, nil, box)
+            }
+            let piece = try document(kind: .boxplot, samples: samples, title: title, categoryAxis: plot.categoryAxis,
+                valueAxis: plot.valueAxis, tTest: nil, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
+                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset,
+                showMeans: plot.showsMeanSymbols == true, connectMeans: plot.connectsMeans == true, base: base,
+                index: index, worksheetID: worksheetID, worksheetName: worksheetName)
+            nodeOffset += samples.count + 1
+            return piece
         }
-        return try document(kind: .boxplot, samples: samples, title: title, categoryAxis: plot.categoryAxis,
-                            valueAxis: plot.valueAxis, tTest: nil, base: base, index: index,
-                            worksheetID: worksheetID, worksheetName: worksheetName)
+        return try combine(pieces)
     }
 
     static func intervalDocument(_ rows: [TwoVarianceSummary.Interval], confidence: Double, reference: Double?,
@@ -76,6 +92,11 @@ enum MinitabCategoryPlotWriting {
             nodeOffset += samples.count + 1
             return output
         }
+        return try combine(pieces, autoPosition: plot.panelLayout?.rows == nil)
+    }
+
+    private static func combine(_ pieces: [MinitabGraphWriting.Documents], autoPosition: Bool = true)
+        throws -> MinitabGraphWriting.Documents {
         guard let first = pieces.first else { throw WorkbookReading.archiveError }
         if pieces.count == 1 { return first }
         let figures = pieces.compactMap { $0.figure["Figure"] as? [String: Any] }
@@ -90,9 +111,10 @@ enum MinitabCategoryPlotWriting {
         representation["PanelIndices"] = Array(pieces.indices)
         figure["DataRepList"] = [representation]
         figure["PanelNextID"] = pieces.count
-        figure["PanelAutoPosition"] = plot.panelLayout?.rows == nil
+        figure["PanelAutoPosition"] = autoPosition
         figure["PanelResetRequired"] = true
         figure["ShowPanelLabels"] = true
+        figure["ScalesShared"] = figure["YScaleShared"] as? Bool == true
         body["Graphsheets"] = graphs.flatMap { $0["Graphsheets"] as? [String] ?? [] }
         let annotations = graphs.compactMap { $0["AnnotationSet"] as? [String: Any] }
             .flatMap { $0["GraphElements"] as? [[String: Any]] ?? [] }
@@ -105,7 +127,7 @@ enum MinitabCategoryPlotWriting {
         graph["Graph"] = body
         graph["CmndsToGraphsheets"] = links
         graph["FigureCmnds"] = commandLinks
-        return .init(kind: .interval, graphPath: first.graphPath, graph: graph, figurePath: first.figurePath,
+        return .init(kind: first.kind, graphPath: first.graphPath, graph: graph, figurePath: first.figurePath,
                      figure: ["Figure": figure], commandLinks: commandLinks)
     }
 
@@ -116,6 +138,7 @@ enum MinitabCategoryPlotWriting {
                                  valueRange: ClosedRange<Double>? = nil, panelIndex: Int = 0, panelLabel: String = "",
                                  panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? = nil,
                                  nodeOffset: Int = 0, series: [String] = [],
+                                 showMeans: Bool = false, connectMeans: Bool = false,
                                  base: String, index: Int, worksheetID: String,
                                  worksheetName: String) throws -> MinitabGraphWriting.Documents {
         let boxplot = kind == .boxplot
@@ -241,14 +264,18 @@ enum MinitabCategoryPlotWriting {
             state: ["ClassId": 144, "UserEntered": false, "Class_Version": [1, 2, 2]],
             version: [4, 1, 3, 1, 1])
         let firstAvailableID = boxplot ? 5 : 1
-        let means = tTest != nil && samples.count == 2 ? [
-            representation(type: 37, id: firstAvailableID, tag: "Mean Symbols",
+        let testMeans = tTest != nil && samples.count == 2
+        var means: [[String: Any]] = []
+        if testMeans || showMeans {
+            means.append(representation(type: 37, id: firstAvailableID, tag: "Mean Symbols",
                 state: ["ClassId": 154, "UserEntered": false, "Class_Version": [1, 2, 2]],
-                version: [4, 1, 3, 1, 1]),
-            representation(type: 16, id: firstAvailableID + 1, tag: "Mean Connect Line",
+                version: [4, 1, 3, 1, 1]))
+        }
+        if testMeans || connectMeans {
+            means.append(representation(type: 16, id: firstAvailableID + means.count, tag: "Mean Connect Line",
                 state: ["ClassId": 55, "UserEntered": false, "Class_Version": [2, 1, 2]],
-                version: [1, 3, 1, 3, 1, 1])
-        ] : []
+                version: [1, 3, 1, 3, 1, 1]))
+        }
         var representations = (boxplot ? boxRepresentations : (external ? [] : [individual])) + means +
             (annotations?.representations(startingAt: firstAvailableID, x: xRange, y: yRange) ?? [])
         if let level = external ? confidence : (groupedIntervals ? tTest?.confidence : nil) {

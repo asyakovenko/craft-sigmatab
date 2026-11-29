@@ -36,7 +36,7 @@ BFFACTORIAL	command	297	12	session_command_subset
 BFIT	command	211	12	session_command_subset
 BGFACTORIAL	command	313	12	session_command_subset
 BOXCOX	command	434	12	unverified
-BOXPLOT	command	1048	12	unverified
+BOXPLOT	command	1048	12	session_command_subset
 BREAK	command	1201	12	unverified
 BREG	command	179	12	session_command_subset
 BRIEF	command	1208	12	unverified
@@ -206,7 +206,7 @@ INCLUDE	subcommand	1109	15	unverified
 INCLUDE	subcommand	1109	17	unverified
 INDICATOR	command	86	17	unverified
 INDIVIDUAL	subcommand	1109	17	unverified
-INDPLOT	command	1053	17	unverified
+INDPLOT	command	1053	17	session_command_subset
 INFO	command	107	17	unverified
 INTBAR	subcommand	1110	17	unverified
 INTERACT	command	255	17	unverified

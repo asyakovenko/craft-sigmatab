@@ -135,8 +135,10 @@ struct BoxPlotMarks: ChartContent {
     let accent: Color
 
     var body: some ChartContent {
-        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", summary.low), yEnd: .value("Верхний ус", summary.high))
-            .foregroundStyle(accent)
+        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", min(summary.low, summary.lowerQuartile)),
+                 yEnd: .value("Первый квартиль", max(summary.low, summary.lowerQuartile))).foregroundStyle(accent)
+        RuleMark(x: .value("Выборка", x), yStart: .value("Третий квартиль", min(summary.high, summary.upperQuartile)),
+                 yEnd: .value("Верхний ус", max(summary.high, summary.upperQuartile))).foregroundStyle(accent)
         RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Нижний ус", summary.low))
             .foregroundStyle(accent)
         RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Верхний ус", summary.high))

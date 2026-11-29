@@ -10,11 +10,11 @@ public struct BoxPlotSummary: Codable, Equatable, Sendable {
 
     var isValid: Bool {
         [low, lowerQuartile, median, upperQuartile, high].allSatisfy(\.isFinite)
-            && low <= lowerQuartile && lowerQuartile <= median && median <= upperQuartile && upperQuartile <= high
+            && lowerQuartile <= median && median <= upperQuartile && low <= median && median <= high
             && outliers.allSatisfy { $0.isFinite && ($0 < low || $0 > high) }
     }
 
-    public static func fit(_ values: [Double]) -> Self? {
+    public static func fit(_ values: [Double], whiskersAtObservations: Bool = false) -> Self? {
         guard !values.isEmpty else { return nil }
         let sorted = values.sorted()
         func quartile(_ probability: Double) -> Double {
@@ -26,9 +26,11 @@ public struct BoxPlotSummary: Codable, Equatable, Sendable {
         let step = 1.5 * (upper - lower)
         let start = sorted.firstIndex { $0 >= lower - step } ?? 0
         let end = sorted.lastIndex { $0 <= upper + step } ?? sorted.count - 1
-        // Interpolated quartiles can extend past the last observation inside the fence.
-        return Self(low: min(sorted[start], lower), lowerQuartile: lower, median: RankTests.median(sorted),
-                    upperQuartile: upper, high: max(sorted[end], upper),
+        // Existing analysis summaries may extend the whiskers to interpolated quartiles.
+        let low = whiskersAtObservations ? sorted[start] : min(sorted[start], lower)
+        let high = whiskersAtObservations ? sorted[end] : max(sorted[end], upper)
+        return Self(low: low, lowerQuartile: lower, median: RankTests.median(sorted),
+                    upperQuartile: upper, high: high,
                     outliers: Array(sorted[..<start]) + Array(sorted[(end + 1)...]))
     }
 }

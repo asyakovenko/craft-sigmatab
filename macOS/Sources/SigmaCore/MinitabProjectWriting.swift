@@ -98,7 +98,8 @@ public enum MinitabProjectWriting {
             let tTestHistogram = run.tTestPlots?.samples.first.flatMap { sample in
                 sample.bins.map { (sample: sample, bins: $0) }
             }
-            let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title].contains(run.title)
+            let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
+                                  CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
                 ? run.minitabGraphs ?? [] : []
             guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty else { continue }
             for table in tables {

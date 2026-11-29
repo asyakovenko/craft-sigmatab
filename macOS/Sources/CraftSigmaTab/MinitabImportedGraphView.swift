@@ -143,7 +143,7 @@ struct MinitabImportedGraphView: View {
                 AxisMarks(values: panel.groups.indices.map(Double.init)) { value in
                     if let position = value.as(Double.self), let index = Int(exactly: position), panel.groups.indices.contains(index) {
                         let label = panel.groups[index].label
-                        AxisValueLabel(anchor: showsObservations ? nil : .top) {
+                        AxisValueLabel(anchor: .top) {
                             Text(showsObservations ? label : label.replacingOccurrences(of: " · ", with: "\n"))
                                 .multilineTextAlignment(showsObservations ? .leading : .center)
                         }
@@ -178,9 +178,12 @@ struct MinitabImportedGraphView: View {
     private func boxplotCharts(_ boxplot: MinitabProjectGraph.Boxplot) -> some View {
         ForEach(boxplot.panels.indices, id: \.self) { panelIndex in
             let panel = boxplot.panels[panelIndex]
-            let range = panel.dataRange
+            let range = boxplot.valueRange ?? panel.dataRange
+            let dateColumn = boxplot.valueDateDisplay.map {
+                Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: $0)
+            }
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
-            Chart {
+            let chart = Chart {
                 ForEach(panel.groups.indices, id: \.self) { index in
                     let group = panel.groups[index]
                     if let box = group.summary {
@@ -205,14 +208,34 @@ struct MinitabImportedGraphView: View {
             .chartXAxis {
                 AxisMarks(values: panel.groups.indices.map(Double.init)) { value in
                     if let position = value.as(Double.self), let index = Int(exactly: position), panel.groups.indices.contains(index) {
-                        AxisValueLabel { Text(panel.groups[index].label) }
+                        AxisValueLabel(anchor: .top) { Text(panel.groups[index].label) }
                     }
                 }
             }
-            .chartYScale(domain: .automatic(includesZero: false))
+            .chartYAxis {
+                if let dateColumn {
+                    AxisMarks { tick in
+                        AxisGridLine()
+                        AxisTick()
+                        if let value = tick.as(Double.self) {
+                            AxisValueLabel { Text(dateColumn.displayText(for: .number(value))) }
+                        }
+                    }
+                } else {
+                    AxisMarks()
+                }
+            }
             .chartXAxisLabel(boxplot.categoryAxis)
             .chartYAxisLabel(boxplot.valueAxis)
             .frame(minHeight: 240)
+            if let domain = boxplot.valueRange {
+                let padding = max((domain.upperBound - domain.lowerBound) * 0.04,
+                                  max(domain.lowerBound.ulp, domain.upperBound.ulp) * 4)
+                let low = domain.lowerBound - padding, high = domain.upperBound + padding
+                chart.chartYScale(domain: (high - low).isFinite ? low...high : domain)
+            } else {
+                chart.chartYScale(domain: .automatic(includesZero: false))
+            }
         }
     }
 

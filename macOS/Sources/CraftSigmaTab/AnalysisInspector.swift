@@ -31,6 +31,8 @@ private enum Method: String, CaseIterable, Identifiable {
     case describe = "Описательная статистика"
     case histogram = "Гистограмма"
     case intervalPlot = "Интервальный график"
+    case boxplot = "Диаграмма размаха"
+    case individualPlot = "График отдельных значений"
     case heatmap = "Тепловая карта"
     case barChart = "Столбчатая диаграмма"
     case pareto = "Диаграмма Парето"
@@ -406,6 +408,8 @@ struct AnalysisInspector: View {
         var side = Alternative.twoSided
         var pooled = false
         var bonferroni = false
+        var showMean = false
+        var connectMeans = false
     }
 
     private struct EqualVarianceInputs {
@@ -2444,7 +2448,7 @@ struct AnalysisInspector: View {
     }
 
     private var allowsNoInputColumn: Bool {
-        method == .heatmap || method == .barChart || method == .pareto || method == .intervalPlot || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
+        method == .heatmap || method == .barChart || method == .pareto || categoryPlotVerb != nil || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
@@ -3315,11 +3319,20 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var defaultInputFields: some View {
         if method == .histogram { histogramFields }
-        else if method == .intervalPlot { intervalPlotFields }
+        else if categoryPlotVerb != nil { categoryPlotFields }
         else { columnPicker(inputLabel, selection: $firstID, columns: inputColumns) }
     }
 
-    private var intervalPlotFields: some View {
+    private var categoryPlotVerb: String? {
+        switch method {
+        case .intervalPlot: "INTPLOT"
+        case .boxplot: "BOXPLOT"
+        case .individualPlot: "INDPLOT"
+        default: nil
+        }
+    }
+
+    private var categoryPlotFields: some View {
         Group {
             selectVariables("Измерения", in: $intervalPlot.responses, candidates: sheet.columns.filter { $0.kind != .text })
             selectVariables("Группировка", in: $intervalPlot.groups,
@@ -3335,11 +3348,22 @@ struct AnalysisInspector: View {
             if !intervalPlot.by.isEmpty {
                 Toggle("Отдельный график на категорию", isOn: $intervalPlot.splitBy)
             }
-            intervalPanelArrangementFields
+            if method == .intervalPlot { intervalPanelArrangementFields }
             if sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
                intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
                 Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
             }
+            if method == .intervalPlot {
+                intervalBarFields
+            } else {
+                Toggle("Показывать средние", isOn: $intervalPlot.showMean)
+                Toggle("Соединять средние", isOn: $intervalPlot.connectMeans)
+            }
+        }
+    }
+
+    private var intervalBarFields: some View {
+        Group {
             columnPicker("Частоты", selection: $intervalPlot.frequency, columns: numeric, emptyLabel: "Без частот")
             Picker("Вид интервала", selection: $intervalPlot.standardError) {
                 Text("Доверительный интервал").tag(false)
@@ -3479,7 +3503,7 @@ struct AnalysisInspector: View {
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
-        if method == .intervalPlot { runIntervalPlot(); return }
+        if let verb = categoryPlotVerb { runCategoryPlot(verb); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
         if method == .pareto {
@@ -4138,7 +4162,7 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func runIntervalPlot() {
+    private func runCategoryPlot(_ verb: String) {
         do {
             let input = intervalPlot
             let responses = sheet.columns.filter { input.responses.contains($0.id) && $0.kind != .text }.map(\.id)
@@ -4150,21 +4174,27 @@ struct AnalysisInspector: View {
                 throw SigmaError.invalid("Выберите столбцы измерений и до четырёх группирующих столбцов.")
             }
             let grouping = groups.isEmpty ? "" : " * " + groups.joined(separator: " ")
-            var lines = ["INTPLOT " + responses.joined(separator: " ") + grouping, "INTBAR"]
-            if input.standardError {
-                let multiplier = try number(input.multiplier, name: "Множитель стандартной ошибки")
-                lines.append("ERRBAR \(multiplier)")
-            } else {
-                let confidence = try number(input.confidence, name: "Уровень доверия")
-                guard confidence >= 1, confidence < 100 else {
-                    throw SigmaError.invalid("Введите уровень доверия в процентах от 1 до 100.")
+            var lines = [verb + " " + responses.joined(separator: " ") + grouping]
+            if method == .intervalPlot {
+                lines.append("INTBAR")
+                if input.standardError {
+                    let multiplier = try number(input.multiplier, name: "Множитель стандартной ошибки")
+                    lines.append("ERRBAR \(multiplier)")
+                } else {
+                    let confidence = try number(input.confidence, name: "Уровень доверия")
+                    guard confidence >= 1, confidence < 100 else {
+                        throw SigmaError.invalid("Введите уровень доверия в процентах от 1 до 100.")
+                    }
+                    lines.append("CIBAR \(confidence)")
+                    if input.bonferroni { lines.append("BONFERRONI") }
                 }
-                lines.append("CIBAR \(confidence)")
-                if input.bonferroni { lines.append("BONFERRONI") }
+                if input.pooled { lines.append("POOL") }
+                if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
+                if let frequency = input.frequency { lines.append("FREQUENCY \(frequency)") }
+            } else {
+                if input.showMean { lines.append("MEAN") }
+                if input.connectMeans { lines.append("CMEAN") }
             }
-            if input.pooled { lines.append("POOL") }
-            if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
-            if let frequency = input.frequency { lines.append("FREQUENCY \(frequency)") }
             if responses.count > 1 {
                 switch input.layout {
                 case .separate: break
@@ -4178,8 +4208,8 @@ struct AnalysisInspector: View {
             }
             let byVariable = responses.count > 1 && input.layout == .panels
             let byCategory = !by.isEmpty && !input.splitBy
-            if byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
-            if byVariable || byCategory {
+            if method == .intervalPlot, byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
+            if method == .intervalPlot, byVariable || byCategory {
                 if !input.panelRows.isEmpty || !input.panelColumns.isEmpty {
                     let rows = try integer(input.panelRows, name: "Строки панелей")
                     let columns = try integer(input.panelColumns, name: "Столбцы панелей")
@@ -5166,7 +5196,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .histogram, .intervalPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

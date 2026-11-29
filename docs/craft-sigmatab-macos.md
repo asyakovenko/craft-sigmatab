@@ -819,6 +819,22 @@ VARTEST 'Correction Time' 'Experience' 'RoadType';
 
 На опубликованном `FatContent.MWX` получены AD = 0,339322 и p = 0,463120 при N = 20. На упражнении Green Belt `Normality.mwx` получены AD = 0,336010 и p = 0,479577 для Data 1, RJ = 0,886996 и p < 0,01 для Data 2, KS = 0,169987 и p = 0,061754 для Data 4. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/normality-test/before-you-start/example/) · [Независимый расчёт с SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/reference.log) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/Normality-GB.mpx) · [График](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/Normality-GB.png)
 
+### Диаграмма размаха и график отдельных значений
+
+`BOXPLOT` показывает квартили, медиану, усы и выбросы. Усы заканчиваются на крайних наблюдениях внутри границ в 1,5 межквартильного размаха. При повторяющихся значениях конец уса может оказаться внутри коробки. `INDPLOT` показывает каждое наблюдение. Обе формы принимают числовые столбцы и даты. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/boxplot/before-you-start/example/) · [Объяснение положения усов](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/boxplot/interpret-the-results/ingrown-or-inverted-whiskers/)
+
+```text
+BOXPLOT 'Production volume' * 'Day of Week';
+  MEAN.
+INDPLOT 'Production volume' * 'Day of Week';
+  PANEL 'Shift';
+  SAME 2.
+```
+
+В упражнении Green Belt `Visualizing Data.mwx` эти команды показывают объём выпуска по дням недели. Вторая команда разделяет наблюдения по сменам и задаёт общую шкалу. Для воскресенья получены Q1 = 179,75, медиана = 190,5 и Q3 = 197,25. Усы заканчиваются на 160 и 216, значение 153 отмечено как выброс. [Независимый расчёт для всех групп](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/category-plots/reference.log) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/category-plots/VisualizingData-Boxplot-INDPLOT.mpx)
+
+Поддерживаются до четырёх факторов, панели, наложение рядов, отображение и соединение средних, подписи осей и заголовки. В вывод входят наблюдавшиеся сочетания уровней. Параметры частот, альтернативного расчёта квартилей и детального оформления остаются вне текущего покрытия. [Справочник команд Minitab, с. 1048–1055](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf#page=1048)
+
 ### Интервальный график
 
 Форма «Интервальный график» и команда `INTPLOT` строят по графику для каждого числового столбца или столбца дат. Ввод после `*` или подкоманда `GROUP` задают до четырёх факторов. `FREQUENCY` задаёт общий столбец частот или отдельный для каждой переменной. `CIBAR` строит доверительные интервалы по распределению Стьюдента. `ERRBAR` задаёт множитель стандартной ошибки. `SIDE` задаёт сторону, `POOL` объединяет внутригрупповые дисперсии внутри переменной и панели, `BONFERRONI` корректирует доверительный уровень для всех интервалов графика. [Справка Minitab о параметрах](https://support.minitab.com/en-us/minitab/help-and-how-to/minitab-environment/settings-and-defaults/individual-graphs/interval-plots/) · [Нативная функция объединения и поправки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/interval-plot/intplot-pool-bonferroni.disassembly.txt)

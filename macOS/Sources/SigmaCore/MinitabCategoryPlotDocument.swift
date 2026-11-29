@@ -259,7 +259,11 @@ struct MinitabCategoryPlotDocument: Decodable {
         let plot = MinitabProjectGraph.Boxplot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
-            showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil
+            showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
+            valueRange: sharedYRange,
+            valueDateDisplay: categories.first.flatMap {
+                columnBody(panel: $0.index, model: 0, path: path, allowingUnmodified: true)?.dateDisplay
+            }
         )
         return plot.isValid ? plot : nil
     }
@@ -312,21 +316,23 @@ struct MinitabCategoryPlotDocument: Decodable {
             if !groups.isEmpty { panels.append(.init(label: panel.label, groups: groups)) }
         }
         let date = categories.first.flatMap { columnBody(panel: $0.index, model: 0, path: path, allowingUnmodified: true)?.dateDisplay }
-        var valueRange: ClosedRange<Double>?
-        if !individuals, figure.YScaleShared == true, let scale = figure.Panels.first?.Frame?.YScale,
-           let minimum = scale.DataMin, let maximum = scale.DataMax, minimum <= maximum, (maximum - minimum).isFinite {
-            valueRange = minimum...maximum
-        }
         let layout = figure.FigureState?.RegionMgr?.PanelAttr?.layout
         let plot = MinitabProjectGraph.IndividualValuePlot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
             showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
             showsIndividualSymbols: individuals ? nil : false, reference: reference,
-            errorBarMultiplier: multiplier, valueDateDisplay: date, valueRange: valueRange,
+            errorBarMultiplier: multiplier, valueDateDisplay: date, valueRange: sharedYRange,
             panelLayout: layout?.isValid(for: panels.count) == true ? layout : nil
         )
         return plot.isValid ? plot : nil
+    }
+
+    private var sharedYRange: ClosedRange<Double>? {
+        guard Figure.YScaleShared == true, let scale = Figure.Panels.first?.Frame?.YScale,
+              let minimum = scale.DataMin, let maximum = scale.DataMax,
+              minimum <= maximum, (maximum - minimum).isFinite else { return nil }
+        return minimum...maximum
     }
 
     private func intervalSeries(panel: Int, node: Node) -> String? {

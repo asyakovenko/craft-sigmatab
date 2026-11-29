@@ -132,7 +132,8 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 
             public var dataRange: ClosedRange<Double>? {
                 let edges = groups.flatMap { group -> [Double] in
-                    [group.summary?.low, group.summary?.high, group.summary?.outliers.min(), group.summary?.outliers.max(),
+                    [group.summary?.low, group.summary?.high, group.summary?.lowerQuartile, group.summary?.upperQuartile,
+                     group.summary?.outliers.min(), group.summary?.outliers.max(),
                      group.confidenceInterval?.lower, group.confidenceInterval?.upper].compactMap { $0 }
                 }
                 guard let minimum = edges.min(), let maximum = edges.max(), (maximum - minimum).isFinite else { return nil }
@@ -150,8 +151,13 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let panels: [Panel]
         public var showsMeanSymbols: Bool? = nil
         public var connectsMeans: Bool? = nil
+        public internal(set) var valueRange: ClosedRange<Double>? = nil
+        public internal(set) var valueDateDisplay: Column.DateDisplay? = nil
 
-        var isValid: Bool { (1...32).contains(panels.count) && panels.allSatisfy(\.isValid) }
+        var isValid: Bool {
+            (1...32).contains(panels.count) && panels.allSatisfy(\.isValid)
+                && valueRange.map { ($0.upperBound - $0.lowerBound).isFinite } != false
+        }
     }
 
     public struct Bars: Codable, Equatable, Sendable {
