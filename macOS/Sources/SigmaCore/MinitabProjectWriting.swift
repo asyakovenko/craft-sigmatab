@@ -86,6 +86,7 @@ public enum MinitabProjectWriting {
         var commands: [[String: Any]] = []
         var remaining = WorkbookReading.maxCells
         var index = 1
+        let sheetsByName = Dictionary(grouping: sheets, by: \.name)
         for run in project.runs {
             if let saved = run.minitabGraphCommand {
                 guard let info = metadata[saved.prefix] else { throw WorkbookReading.archiveError }
@@ -102,7 +103,9 @@ public enum MinitabProjectWriting {
                 tables.removeAll(where: TTestPlots.isPlotTable)
                 tables += plots.tables
             }
-            let columnIDs = run.worksheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
+            let sheetID = run.worksheetID ?? sheetsByName[run.worksheet].flatMap { $0.count == 1 ? $0[0].id : nil }
+            let columnIDs = sheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
+            let source = sheetID.flatMap { identifiers[$0] } ?? ""
             let function = run.minitabCommandLines?.first { $0.hasPrefix("FUNCTION ") }
             let responseID = function?.matches(of: #/\bC[0-9]+\b/#).first.flatMap { columnIDs[String($0.output)] }
             var graphNodes = try (run.minitabGraphs ?? []).compactMap { graph -> [String: Any]? in
@@ -130,13 +133,6 @@ public enum MinitabProjectWriting {
             let base = "/commands/\(index)"
             let command = base + "/command"
             let group = base + "/groups/\(index + 1)/group"
-            let source: String
-            if let id = run.worksheetID {
-                source = identifiers[id] ?? ""
-            } else {
-                let matching = sheets.filter { $0.name == run.worksheet }
-                source = matching.count == 1 ? identifiers[matching[0].id] ?? "" : ""
-            }
             let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
             var record = run
             var graphDocuments: [MinitabGraphWriting.Documents] = []
