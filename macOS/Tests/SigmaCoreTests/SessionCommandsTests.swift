@@ -3,6 +3,22 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testBinomialInverseReportsBracketingCountsAndStoresUpperCount() throws {
+        let book = try DelimitedWorkbook.read(Data("Events,P\n1,0\n2,0.5\n5,1\n".utf8), name: "Trials")
+        let run = try execute("PDF C1 C3;\nBINOMIAL 5 0.4.\nCDF C1 C4;\nBINO 5 0.4.\nINVCDF C2 C5;\nBINO 5 0.4.\nINVCDF 0.5;\nBINO 5 0.4.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        XCTAssertEqual(try XCTUnwrap(cols.first { $0.id == "C3" }?.numbers[1]), 0.3456, accuracy: 1e-14)
+        XCTAssertEqual(cols.first { $0.id == "C5" }?.numbers, [0, 2, 5])
+        let rows = try XCTUnwrap(run.reports.last?.minitabTables?.first?.rows)
+        XCTAssertEqual(rows.map { $0[1].number }, [1, 2])
+        XCTAssertEqual(try XCTUnwrap(rows[0][2].number), 0.33696, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(rows[1][2].number), 0.68256, accuracy: 1e-14)
+        for clause in ["BINO 5", "BINO 1.5 0.5", "BINO 5 1.1"] {
+            XCTAssertNotNil(try execute("CDF 2;\n" + clause + ".", workbook: book).issue)
+        }
+    }
+
     func testTriangularProbabilityCommands() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n10,0\n50,0.4444444444444444\n75,0.8611111111111111\n100,1\n".utf8), name: "Duration")
         let run = try execute("CDF C1 C3;\nTRIANGULAR 10 50 100.\nPDF C1 C4;\nTRIA 10 50 100.\nINVCDF C2 C5;\nTRIA 10 50 100.\nPDF 0 K1;\nTRIA 0 0 2.\nCDF 1 K2;\nTRIA 0 2 2.", workbook: book)

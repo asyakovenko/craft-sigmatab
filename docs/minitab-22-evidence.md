@@ -140,3 +140,7 @@
 ### Треугольное распределение в калькуляторе вероятностей
 
 Подкоманда TRIANGULAR принимает три числа в порядке «нижняя граница, мода, верхняя граница». Тот же порядок полей использует диалог «Вычисления → Распределения вероятностей → Треугольное». Для параметров 10, 50 и 100 накопленная вероятность в точке 75 равна 1 − (100−75)² / ((100−10)(100−50)) = 31/36. Плотность в этой точке равна 1/90. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/triangular-probability-distribution/Duration.mpx) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+### Биномиальное распределение в калькуляторе вероятностей
+
+В примере Minitab с пятью испытаниями и вероятностью события 0,4 накопленная вероятность для одного события равна 0,33696, для двух — 0,68256. Для запрошенной вероятности 0,5 отчёт INVCDF показывает обе строки, а в столбец записывает 2. В меню «Вычисления → Распределения вероятностей → Биномиальное» доступны вероятность ровно x событий, накопленная вероятность и обратный расчёт. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/binomial-probability-distribution/Trials.mpx) · [Пример дискретного квантиля Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/probability-distributions-random-data-and-resampling-analyses/supporting-topics/data/why-the-icdf-may-not-exist/)

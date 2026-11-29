@@ -5,7 +5,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
-    case triangular = "TRIANGULAR"
+    case triangular = "TRIANGULAR", binomial = "BINOMIAL"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -17,6 +17,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
+        case .binomial: "Биномиальное"
         case .triangular: "Треугольное"
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
@@ -31,6 +32,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var labels: (first: String, second: String) {
         switch self {
+        case .binomial: ("Число испытаний", "Вероятность события")
         case .beta: ("Первый параметр формы", "Второй параметр формы")
         case .weibull, .gamma: ("Форма", "Масштаб")
         case .normal: ("Среднее", "Стандартное отклонение")
@@ -47,6 +49,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var defaults: (first: Double, second: Double) {
         switch self {
+        case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
         case .exponential: (1, 0)
         case .weibull, .gamma, .beta: (1, 1)
@@ -57,6 +60,10 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     func validate(first: Double, second: Double, third: Double) throws {
         if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
+        case .binomial:
+            guard let n = Int(exactly: first), n > 0, (0...1).contains(second) else {
+                throw SigmaError.invalid("Укажите целое положительное число испытаний и вероятность события от 0 до 1.")
+            }
         case .triangular:
             guard first < third, first <= second, second <= third else {
                 throw SigmaError.invalid("Нижняя граница должна быть меньше верхней, а мода должна лежать между границами.")
@@ -96,6 +103,33 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
+        case .binomial:
+            let n = Int(first), p = second
+            if verb == "PDF" {
+                guard let k = Int(exactly: x), (0...n).contains(k) else { return 0 }
+                if p == 0 { return k == 0 ? 1 : 0 }
+                if p == 1 { return k == n ? 1 : 0 }
+                if k == 0 { return exp(first * log1p(-p)) }
+                if k == n { return pow(p, first) }
+                let logChoose = lgamma(first + 1) - lgamma(x + 1) - lgamma(Double(n - k) + 1)
+                return exp(logChoose + x * log(p) + Double(n - k) * log1p(-p))
+            }
+            if verb == "CDF" {
+                if x < 0 { return 0 }
+                if x >= first { return 1 }
+                return try Self.binomialTails(Int(x), n: n, p: p).lower
+            }
+            guard (0...1).contains(x) else { return .nan }
+            if p == 0 || x == 0 { return 0 }
+            if p == 1 || x == 1 { return first }
+            var low = 0, high = n
+            while low < high {
+                let mid = low + (high - low) / 2
+                let tails = try Self.binomialTails(mid, n: n, p: p)
+                let below = x <= 0.5 ? tails.lower < x : tails.upper > 1 - x
+                if below && tails.lower != x { low = mid + 1 } else { high = mid }
+            }
+            return Double(low)
         case .triangular:
             let lower = first, mode = second, upper = third
             let width = upper - lower
@@ -234,6 +268,22 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
             }
         }
         return result
+    }
+
+    private static func binomialTails(_ k: Int, n: Int, p: Double) throws -> (lower: Double, upper: Double) {
+        if k >= n || p == 0 { return (1, 0) }
+        if p == 1 { return (0, 1) }
+        if k == 0 {
+            let logMass = Double(n) * log1p(-p)
+            return (exp(logMass), -expm1(logMass))
+        }
+        if p == 0.5 && n - k == k + 1 { return (0.5, 0.5) }
+        if Double(k + 1) >= Double(n) * p {
+            let upper = try ToleranceFactors.betaProbability(p, a: k + 1, b: n - k)
+            return (1 - upper, upper)
+        }
+        let lower = try ToleranceFactors.betaProbability(1 - p, a: n - k, b: k + 1)
+        return (lower, 1 - lower)
     }
 
     static func standardize(_ value: Double, location: Double, scale: Double) -> Double {

@@ -27,7 +27,7 @@ struct ProbabilityDistributionDialog: View {
     var body: some View {
         Form {
             Picker("Вычислить", selection: $operation) {
-                Text("Плотность вероятности").tag("PDF")
+                Text(distribution == .binomial ? "Вероятность" : "Плотность вероятности").tag("PDF")
                 Text("Накопленная вероятность").tag("CDF")
                 Text("Обратная накопленная вероятность").tag("INVCDF")
             }
