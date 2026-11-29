@@ -10670,11 +10670,10 @@ public enum SessionCommands {
         let rows = Worksheet.sortedRowIndices(count: count, keys: keys, descending: descending)
         let output = try columns.enumerated().map { index, col in
             try cancellation()
-            var result = Column(id: "C" + String(index + 1), name: col.name, kind: col.kind, values: rows.map { col.values[$0] },
-                                storedRowCount: count, dateDisplay: col.dateDisplay)
-            result.fixedDecimalPlaces = col.fixedDecimalPlaces
-            result.currencyFormat = col.currencyFormat
-            result.levelOrder = col.levelOrder
+            var result = col
+            result.id = "C" + String(index + 1)
+            result.values = rows.map { col.values[$0] }
+            result.storedRowCount = count
             return result
         }
         if storage == "NEWWS" {
@@ -10699,7 +10698,11 @@ public enum SessionCommands {
             guard ids.count == Set(ids).count else { throw invalid }
             try draft.storeAnalysisColumns(output, replacing: ids)
             for (id, col) in zip(ids, columns) {
-                if let index = draft.columns.firstIndex(where: { $0.id == id }) { draft.columns[index].levelOrder = col.levelOrder }
+                if let index = draft.columns.firstIndex(where: { $0.id == id }) {
+                    draft.columns[index].levelOrder = col.levelOrder
+                    draft.columns[index].currencyFormat = col.currencyFormat
+                    draft.columns[index].fixedDecimalPlaces = col.fixedDecimalPlaces
+                }
             }
         }
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)

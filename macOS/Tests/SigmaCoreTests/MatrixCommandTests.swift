@@ -44,6 +44,25 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(padded.worksheet.columns.first(where: { $0.id == "C6" })?.sampleNumbers, [nil,2,3,nil,nil])
     }
 
+    func testSortSwapsOverlappingColumnsWithTheirNumberFormats() throws {
+        let plain = Column(id: "C1", name: "Units", kind: .numeric, values: [.number(2), .number(1)])
+        var cost = Column(id: "C2", name: "Price", kind: .numeric, values: [.number(9.5), .number(7)])
+        cost.currencyFormat = Column.CurrencyFormat(locale: Locale(identifier: "en_US"))
+        var rate = Column(id: "C3", name: "Rate", kind: .numeric, values: [.number(0.25), .number(0.15)])
+        rate.fixedDecimalPlaces = 3
+        let sheet = Worksheet(id: 0, name: "Data", rowCount: 2, columns: [plain, cost, rate])
+        let book = Workbook(name: "Formats", sheets: [sheet])
+        let run = try SessionCommands.execute("SORT C1 C2 C3 C3 C1 C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let output = run.worksheet.columns
+        XCTAssertEqual(output.map(\.sampleNumbers), [[7,9.5],[0.15,0.25],[1,2]])
+        XCTAssertEqual(output.map(\.currencyFormat), [cost.currencyFormat,nil,nil])
+        XCTAssertEqual(output.map(\.fixedDecimalPlaces), [nil,3,nil])
+        let plainOverCurrency = try SessionCommands.execute("SORT C1 C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(plainOverCurrency.issue)
+        XCTAssertNil(plainOverCurrency.worksheet.columns[1].currencyFormat)
+    }
+
     func testCalculatorSortReferenceAndAssignedFormula() throws {
         let book = Workbook(name: "Sort", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let script = "SET C1\n1 11 7 9 4\nEND\nLET C2 = SORT(C1)\nFORMULA C3 = SORT(C1)"
