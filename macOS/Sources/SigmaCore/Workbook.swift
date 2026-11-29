@@ -73,7 +73,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         }
 
         public func display(_ number: Double) -> String? {
-            guard (0...16).contains(decimals), (0...3).contains(placement),
+            guard (0...30).contains(decimals), (0...3).contains(placement),
                   let identifier = NSLocale.localeIdentifier(fromWindowsLocaleCode: language) else { return nil }
             let amount = abs(number).formatted(.number.locale(Locale(identifier: identifier)).precision(.fractionLength(decimals)))
             let space = placement >= 2 ? " " : ""

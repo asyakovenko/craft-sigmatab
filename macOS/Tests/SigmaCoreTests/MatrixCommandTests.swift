@@ -2,6 +2,31 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testNumericFormatCommandPreservesDataAndRoundTrips() throws {
+        let columns = ["Revenue", "Cost"].enumerated().map { index, name in
+            Column(id: "C" + String(index + 1), name: name, kind: .numeric, values: [.number(-1.125), .missing])
+        }
+        let book = Workbook(name: "Formats", sheets: [.init(id: 0, name: "Data", rowCount: 2, columns: columns)])
+        let fixed = try SessionCommands.execute("FNUM C1-C2;\nFIXED 1.", workbook: book, sheetID: 0)
+        XCTAssertNil(fixed.issue)
+        XCTAssertEqual(fixed.worksheet.columns.compactMap(\.fixedDecimalPlaces), [1, 1])
+        let money = try SessionCommands.execute("FNUMERIC 'Cost';\nCURRENCY 30;\nSYMBOL \"€\";\nNEGATIVE 2.", workbook: fixed.workbook, sheetID: 0)
+        XCTAssertNil(money.issue)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: money.workbook).encode())
+        let decoded = try WorkbookReading.readMinitab(MinitabProjectWriting.encode(saved), isProject: true)
+        let cost = decoded.sheets[0].columns[1]
+        XCTAssertEqual(cost.values, columns[1].values)
+        XCTAssertEqual(cost.currencyFormat?.decimals, 30)
+        XCTAssertEqual(cost.currencyFormat?.symbol, "€")
+        XCTAssertTrue(cost.displayText(for: .number(-1.125)).hasPrefix("("))
+        let auto = try SessionCommands.execute("FNUM C1-C2;\nAUTO.", workbook: decoded, sheetID: 0)
+        XCTAssertNil(auto.issue)
+        XCTAssertTrue(auto.worksheet.columns.allSatisfy { $0.currencyFormat == nil && $0.fixedDecimalPlaces == nil })
+        let invalid = try SessionCommands.execute("FNUM C1-C2;\nCURRENCY 31.", workbook: money.workbook, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, money.workbook)
+    }
+
     func testUnstackGroupsWithMissingValuesAndConstants() throws {
         let data = Column(id: "C2", name: "Data", kind: .numeric, values: [.number(1),.number(2),.number(3),.missing,.number(5),.number(6)])
         let key = Column(id: "C1", name: "Group", kind: .text, values: [.missing,.text("A"),.missing,.text("B"),.text("A"),.text("B")])

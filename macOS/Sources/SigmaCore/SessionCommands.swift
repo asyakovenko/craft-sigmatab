@@ -381,9 +381,11 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["VORDER", "VORD", "CFORMAT", "CFOR"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["VORDER", "VORD", "CFORMAT", "CFOR", "FNUMERIC", "FNUM"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
-                if command.main.verb.hasPrefix("CFOR") {
+                if command.main.verb.hasPrefix("FNUM") {
+                    try formatNumericColumns(command, sheet: &draft)
+                } else if command.main.verb.hasPrefix("CFOR") {
                     try applyConditionalFormat(command, sheet: &draft)
                 } else {
                     try setValueOrder(command, sheet: &draft)
@@ -10697,6 +10699,54 @@ public enum SessionCommands {
         }
         guard group == nil else { throw invalid }
         return groups
+    }
+
+    private static func formatNumericColumns(_ command: Command, sheet: inout Worksheet) throws {
+        let targets = try expandColumns(Array(command.main.tokens.dropFirst()))
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard !targets.isEmpty, let mode = clauses.first else {
+            throw SigmaError.invalid("Для FNUMERIC укажите столбцы и формат AUTO, FIXED или CURRENCY.")
+        }
+        func integer(_ line: SessionSyntax.Line, range: ClosedRange<Int>) throws -> Int {
+            guard line.tokens.count == 2, let value = try scalarArgument(line.tokens[1], sheet: sheet),
+                  let number = Int(exactly: value), range.contains(number) else {
+                throw AtLine(number: line.number, detail: "Для " + line.verb + " укажите целое число от " + String(range.lowerBound) + " до " + String(range.upperBound) + ".")
+            }
+            return number
+        }
+        var places: Int?
+        var currency: Column.CurrencyFormat?
+        switch mode.verb {
+        case "AUTO" where mode.tokens.count == 1 && clauses.count == 1: break
+        case "FIXED", "FIXE":
+            guard clauses.count == 1 else { throw SigmaError.invalid("Для FIXED достаточно числа знаков.") }
+            places = try integer(mode, range: 0...16)
+        case "CURRENCY", "CURR":
+            var format = Column.CurrencyFormat(locale: .current)
+            if mode.tokens.count > 1 { format.decimals = try integer(mode, range: 0...30) }
+            var seen = Set<String>()
+            for option in clauses.dropFirst() {
+                let key = String(option.verb.prefix(4))
+                guard seen.insert(key).inserted else { throw AtLine(number: option.number, detail: "Повтор параметра " + option.verb) }
+                switch option.verb {
+                case "SYMBOL", "SYMB":
+                    guard option.tokens.count == 2, option.tokens[1].quotedTextValue else {
+                        throw AtLine(number: option.number, detail: "Для SYMBOL укажите символ валюты в двойных кавычках.")
+                    }
+                    format.symbol = option.tokens[1].value
+                case "NEGATIVE", "NEGA": format.negativeSign = try integer(option, range: 1...2) == 1
+                default: throw AtLine(number: option.number, detail: "Для CURRENCY доступны SYMBOL и NEGATIVE.")
+                }
+            }
+            currency = format
+        default: throw AtLine(number: mode.number, detail: "Для FNUMERIC доступны AUTO, FIXED и CURRENCY.")
+        }
+        let ids = Set(try targets.map { try column($0, in: sheet).id })
+        for index in sheet.columns.indices where ids.contains(sheet.columns[index].id) {
+            guard sheet.columns[index].kind == .numeric else { throw SigmaError.invalid("Для FNUMERIC выберите числовые столбцы.") }
+            sheet.columns[index].fixedDecimalPlaces = places
+            sheet.columns[index].currencyFormat = currency
+        }
     }
 
     private static func applyConditionalFormat(_ command: Command, sheet: inout Worksheet) throws {

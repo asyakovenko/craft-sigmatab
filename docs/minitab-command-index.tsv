@@ -159,7 +159,7 @@ FIGURE	subcommand	1096	15	unverified
 FISHBONE	command	427	15	unverified
 FITD	command	1097	15	unverified
 FITLINE	command	180	15	session_command_subset
-FNUMERIC	command	137	15	unverified
+FNUMERIC	command	137	15	session_command_subset
 FOOTNOTE	subcommand	1098	15	unverified
 FORMULA	command	138	15	session_command_subset
 FREQUENCY	subcommand	1100	16	unverified

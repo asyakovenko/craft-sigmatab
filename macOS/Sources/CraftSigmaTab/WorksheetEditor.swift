@@ -415,7 +415,7 @@ private struct NumericFormatForm: View {
             }
             if mode == .currency {
                 TextField("Символ валюты", text: $format.symbol)
-                Stepper("Десятичных знаков: " + String(format.decimals), value: $format.decimals, in: 0...16)
+                Stepper("Десятичных знаков: " + String(format.decimals), value: $format.decimals, in: 0...30)
                 Picker("Положение символа", selection: $format.placement) {
                     Text("Перед числом").tag(0)
                     Text("После числа").tag(1)
