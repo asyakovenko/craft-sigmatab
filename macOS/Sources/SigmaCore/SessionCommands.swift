@@ -235,9 +235,64 @@ public enum SessionCommands {
             Verb(record.text.trimmingCharacters(in: historyTrim).uppercased())
         }.first { $0 == .regressionConstant || $0 == .noRegressionConstant }
         var includeRegressionConstant = lastConstantMode != .noRegressionConstant
+        func readMatrix(_ header: SessionSyntax.Line, rows: ArraySlice<Substring>, historyText: String) throws {
+            currentLine = header.number
+            let args = header.tokens
+            guard args.count == 4,
+                  let height = try scalarArgument(args[1], sheet: sheet).flatMap(Int.init(exactly:)),
+                  let width = try scalarArgument(args[2], sheet: sheet).flatMap(Int.init(exactly:)),
+                  height > 0, width > 0, height <= WorkbookReading.maxCells / width,
+                  let id = try matrixNumber(args[3], in: sheet) else {
+                throw SigmaError.invalid("Для READ укажите число строк, число столбцов и матрицу назначения.")
+            }
+            var values = Array(repeating: [Double?](), count: width)
+            var row = 0
+            for raw in rows {
+                try cancellation()
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.isEmpty { continue }
+                let fields = line.split { $0.isWhitespace || $0 == "," }
+                guard row < height, fields.count == width else {
+                    throw SigmaError.invalid("Строка данных \(row + 1) не соответствует размеру \(height) × \(width).")
+                }
+                for (col, field) in fields.enumerated() {
+                    if field == "*" { values[col].append(nil) }
+                    else if let number = Double(field), number.isFinite { values[col].append(number) }
+                    else { throw SigmaError.invalid("Ожидается число или * в строке данных \(row + 1), столбце \(col + 1).") }
+                }
+                row += 1
+            }
+            guard row == height else { throw SigmaError.invalid("Прочитано строк: \(row). Ожидалось: \(height).") }
+            var draft = sheet
+            draft.setMatrix(values, id: id)
+            try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+            if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+            history.append(Record(text: historyText, worksheet: sheet.name))
+        }
         func apply(_ command: Command) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if command.main.verb == "READ", command.main.tokens.first?.quoted == false {
+                let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+                guard clauses.count == 1, clauses[0].verb == "FILE", clauses[0].tokens.count == 2 else {
+                    throw SigmaError.invalid("Для чтения матрицы из файла используйте подкоманду FILE.")
+                }
+                let token = clauses[0].tokens[1]
+                let path: String
+                if token.quoted { path = token.value }
+                else if let id = try SessionCalculator.constantID(token), let text = sheet.constants?[id]?.text { path = text }
+                else { throw SigmaError.invalid("Укажите путь в кавычках или текстовую константу.") }
+                guard !path.isEmpty else { throw SigmaError.invalid("Укажите путь к файлу матрицы.") }
+                let url = URL(fileURLWithPath: path)
+                let file = url.pathExtension.isEmpty && !FileManager.default.fileExists(atPath: url.path) ? url.appendingPathExtension("dat") : url
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw SigmaError.invalid("Выберите обычный текстовый файл матрицы.") }
+                guard var text = String(data: try WorkbookReading.fileData(file), encoding: .utf8) else {
+                    throw SigmaError.invalid("Ожидается текстовый файл UTF-8.")
+                }
+                if text.first == "\u{FEFF}" { text.removeFirst() }
+                try readMatrix(command.main, rows: text.split(whereSeparator: \.isNewline)[...], historyText: command.text)
+                return
+            }
             if let verb, verb == .regressionConstant || verb == .noRegressionConstant {
                 guard command.main.tokens.count == 1, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                     throw SigmaError.invalid("Команда \(verb.rawValue) выполняется без аргументов.")
@@ -916,9 +971,12 @@ public enum SessionCommands {
         }
         do {
             let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            for (offset, raw) in lines.enumerated() {
+            var offset = 0
+            while offset < lines.count {
+                let raw = lines[offset]
                 try cancellation()
-                currentLine = offset + 1
+                offset += 1
+                currentLine = offset
                 let line = try SessionSyntax.read(raw, number: currentLine)
                 if line.tokens.isEmpty, line.ending == .newline { continue }
                 if var open = pending {
@@ -934,6 +992,20 @@ public enum SessionCommands {
                     }
                 } else if !line.tokens.isEmpty {
                     let command = Command(main: line)
+                    if line.verb == "READ", !line.tokens[0].quoted, line.ending != .subcommand {
+                        let start = offset
+                        while offset < lines.count {
+                            try cancellation()
+                            let text = lines[offset].trimmingCharacters(in: .whitespaces).uppercased()
+                            if text == "END" || text == "END." { break }
+                            offset += 1
+                        }
+                        guard offset < lines.count else { throw SigmaError.invalid("Завершите ввод матрицы строкой END.") }
+                        let rows = lines[start..<offset]
+                        offset += 1
+                        try readMatrix(line, rows: rows, historyText: lines[(start - 1)..<offset].joined(separator: "\n"))
+                        continue
+                    }
                     if line.ending == .subcommand { pending = command }
                     else { try apply(command) }
                 } else {

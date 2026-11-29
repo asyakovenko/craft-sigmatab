@@ -2,6 +2,25 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testReadMatrixInlineAndFileWithAtomicFailure() throws {
+        let book = Workbook(name: "Import", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let inline = try SessionCommands.execute("READ 2 3 M1\n1,2,3\n4 * 6\nEND.\nPRINT M1.", workbook: book, sheetID: 0)
+        XCTAssertNil(inline.issue)
+        XCTAssertEqual(inline.worksheet.matrices?[1], [[1, 4], [2, nil], [3, 6]])
+        XCTAssertEqual(inline.history.count, 2)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dat")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("\u{FEFF}1,2,3\r\n4\t*\t6\r\n".utf8).write(to: url)
+        let file = try SessionCommands.execute("READ 2 3 M1;\nFILE '\(url.path)'.", workbook: book, sheetID: 0)
+        XCTAssertNil(file.issue)
+        XCTAssertEqual(file.worksheet.matrices, inline.worksheet.matrices)
+        for command in ["READ 2 3 M1\n1 2 3\nEND", "READ 1 2 M1\n1 2\n", "READ 1 2 M1\n1 NaN\nEND"] {
+            let failed = try SessionCommands.execute(command, workbook: file.workbook, sheetID: 0)
+            XCTAssertNotNil(failed.issue)
+            XCTAssertEqual(failed.workbook, file.workbook)
+        }
+    }
+
     func testMatrixArithmeticAndScalarBroadcast() throws {
         let book = try DelimitedWorkbook.read(Data("A,B,C\n1,2,3\n4,5,6\n".utf8), name: "Arithmetic")
         let id = book.sheets[0].id

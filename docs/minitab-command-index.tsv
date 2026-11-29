@@ -417,7 +417,7 @@ RCOUNT	command	78	23	unverified
 RCPREDICT	command	875	23	unverified
 RDIDENTIFICATION	command	765	23	session_command_subset
 RDOVIEW	command	768	23	session_command_subset
-READ	command	1211	23	unverified
+READ	command	1211	23	session_command_subset
 RECTANGLE	subcommand	1145	23	unverified
 REFERENCE	subcommand	1146	23	unverified
 REGRESS	command	170	23	session_command_subset

@@ -88,6 +88,7 @@ struct CraftSigmaTabApp: App {
             DisplayDataDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+        matrixWindow(.importFile)
         matrixWindow(.transpose)
         matrixWindow(.invert)
         matrixWindow(.define)

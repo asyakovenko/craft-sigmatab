@@ -68,6 +68,7 @@ struct CalculatorDialog: View {
 }
 
 enum MatrixOperation: String, CaseIterable {
+    case importFile = "import-matrix"
     case arithmetic = "matrix-arithmetic"
     case transpose = "transpose-matrix"
     case invert = "invert-matrix"
@@ -77,6 +78,7 @@ enum MatrixOperation: String, CaseIterable {
 
     var title: String {
         switch self {
+        case .importFile: "Импортировать матрицу"
         case .arithmetic: "Арифметика"
         case .transpose: "Транспонировать матрицу"
         case .invert: "Обратить матрицу"
@@ -88,7 +90,7 @@ enum MatrixOperation: String, CaseIterable {
 
     func available(in sheet: Worksheet?) -> Bool {
         guard let sheet else { return false }
-        return self == .arithmetic || self == .define || !sheet.storedMatrixIDs.isEmpty
+        return self == .importFile || self == .arithmetic || self == .define || !sheet.storedMatrixIDs.isEmpty
             || (self == .diagonal && sheet.columns.contains { $0.kind == .numeric })
     }
 }
@@ -138,6 +140,10 @@ struct MatrixAnalysisDialog: View {
                   let output = variable(destination, literal: false) else { return nil }
             return "\(arithmetic) \(a) \(b) \(output)."
         }
+        if operation == .importFile {
+            guard let r = Int(rows), r > 0, let c = Int(columns), c > 0, let target else { return nil }
+            return "READ \(r) \(c) \(target);"
+        }
         if operation == .define {
             let literal = fillValue.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             guard let value = Double(literal), value.isFinite, let r = Int(rows), r > 0,
@@ -156,7 +162,7 @@ struct MatrixAnalysisDialog: View {
         case .eigen:
             guard let column, target != nil || destination.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
             return "EIGEN M\(source) " + column + (target.map { " " + $0 } ?? "") + "."
-        case .define, .arithmetic: return nil
+        case .define, .arithmetic, .importFile: return nil
         }
     }
 
@@ -178,8 +184,8 @@ struct MatrixAnalysisDialog: View {
                     }
                     TextField("Первый операнд", text: $left, prompt: Text("Матрица, столбец, константа или число"))
                     TextField("Второй операнд", text: $right, prompt: Text("Матрица, столбец, константа или число"))
-                } else if operation == .define {
-                    TextField("Значение", text: $fillValue)
+                } else if operation == .define || operation == .importFile {
+                    if operation == .define { TextField("Значение", text: $fillValue) }
                     TextField("Число строк", text: $rows)
                     TextField("Число столбцов", text: $columns)
                 } else if operation == .diagonal && !extract {
@@ -209,8 +215,16 @@ struct MatrixAnalysisDialog: View {
                 HStack {
                     Spacer()
                     Button("Закрыть", role: .cancel) { dismissWindow(id: operation.rawValue) }
-                    Button(operation == .invert ? "Обратить" : "Вычислить") {
-                        guard let instruction = command(sheet) else { return }
+                    Button(operation == .importFile ? "Выбрать файл…" : operation == .invert ? "Обратить" : "Вычислить") {
+                        guard var instruction = command(sheet) else { return }
+                        if operation == .importFile {
+                            let panel = NSOpenPanel()
+                            panel.title = "Выберите текстовый файл матрицы"
+                            panel.canChooseDirectories = false
+                            guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+                            guard !path.contains(where: \.isNewline) else { workspace.error = "Путь содержит перевод строки."; return }
+                            instruction += "\nFILE '" + path.replacingOccurrences(of: "'", with: "''") + "'."
+                        }
                         submitted = true
                         workspace.runSession(instruction, action: operation.title)
                     }
