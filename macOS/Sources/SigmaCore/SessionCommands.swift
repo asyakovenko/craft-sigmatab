@@ -8325,8 +8325,10 @@ public enum SessionCommands {
         var frequencies: [Column] = []
         var options = IntervalPlot.Options()
         var seen = Set<String>()
-        let flags = ["INTBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "NOMISS", "NOEMPTY", "NODTITLE", "OVERLAY"]
-        let supported = flags + ["CIBAR", "ERRBAR", "SIDE", "GROUP", "FREQUENCY", "TITLE", "AXLABEL", "REFERENCE", "PANEL", "SEPARATE", "SAME"]
+        let flags = ["INTBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "NOMISS", "NOEMPTY", "NODTITLE", "OVERLAY",
+                     "VFIRST", "VLAST"]
+        let supported = flags + ["CIBAR", "ERRBAR", "SIDE", "GROUP", "FREQUENCY", "TITLE", "AXLABEL", "REFERENCE",
+                                 "PANEL", "SEPARATE", "SAME", "RC", "MARGIN"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для INTPLOT.")
@@ -8363,6 +8365,20 @@ public enum SessionCommands {
                     options.layout = .panels
                 }
                 if key == "SEPARATE" { options.splitBy = true }
+            case "VFIRST", "VLAST":
+                guard options.panelLayout.variablesFirst == nil else { throw error }
+                options.panelLayout.variablesFirst = key == "VFIRST"
+            case "RC":
+                guard args.count == 2, let rows = try scalarArgument(args[0], sheet: sheet),
+                      let columns = try scalarArgument(args[1], sheet: sheet),
+                      (1...32).contains(rows), (1...32).contains(columns),
+                      let rowCount = Int(exactly: rows), let columnCount = Int(exactly: columns) else { throw error }
+                options.panelLayout.rows = rowCount
+                options.panelLayout.columns = columnCount
+            case "MARGIN":
+                guard args.count == 1, let margin = try scalarArgument(args[0], sheet: sheet),
+                      (0...0.25).contains(margin) else { throw error }
+                options.panelLayout.margin = margin
             case "SAME":
                 guard args.count == 1, try scalarArgument(args[0], sheet: sheet) == 2,
                       responses.allSatisfy({ $0.kind == .numeric }) else { throw error }
@@ -8398,6 +8414,14 @@ public enum SessionCommands {
         let grouping = factors + by
         guard factors.count <= 4, Set(grouping.map(\.id)).count == grouping.count, !options.splitBy || !by.isEmpty else {
             throw SigmaError.invalid("Укажите до четырёх факторов, отдельные столбцы панелей и столбцы для SEPARATE.")
+        }
+        if options.panelLayout.variablesFirst != nil,
+           (options.layout != .panels || responses.count < 2 || by.isEmpty || options.splitBy) {
+            throw SigmaError.invalid("VFIRST и VLAST требуют панелей по переменным и категориям.")
+        }
+        if (options.panelLayout.rows != nil || options.panelLayout.margin != nil),
+           !(options.layout == .panels && responses.count > 1 || !by.isEmpty && !options.splitBy) {
+            throw SigmaError.invalid("Для RC или MARGIN включите панели.")
         }
         return try IntervalPlot.report(responses, factors: factors, by: by, frequencies: frequencies, sheet: sheet,
                                        command: command.text.components(separatedBy: .newlines),

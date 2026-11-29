@@ -48,11 +48,48 @@ struct MinitabImportedGraphView: View {
         }
     }
 
+    @ViewBuilder
     private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot) -> some View {
-        let showsObservations = plot.showsIndividualSymbols != false
         let seriesNames = Set(plot.panels.flatMap(\.groups).compactMap(\.series)).sorted()
-        return ForEach(plot.panels.indices, id: \.self) { index in
-            let panel = plot.panels[index]
+        if let layout = plot.panelLayout {
+            let columns = layout.columns ?? Int(ceil(sqrt(Double(plot.panels.count))))
+            let rows = layout.rows ?? (plot.panels.count + columns - 1) / columns
+            let horizontal = layout.margin.map { $0 * 480 } ?? 14
+            let vertical = layout.margin.map { $0 * 320 } ?? 14
+            let minimumWidth = 220 * Double(columns) + horizontal * Double(columns - 1)
+            let grid = Grid(alignment: .topLeading, horizontalSpacing: horizontal, verticalSpacing: vertical) {
+                ForEach(0..<rows, id: \.self) { row in
+                    GridRow {
+                        ForEach(0..<columns, id: \.self) { column in
+                            let index = row * columns + column
+                            if plot.panels.indices.contains(index) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    individualChart(plot.panels[index], plot: plot, seriesNames: seriesNames)
+                                }
+                                .frame(minWidth: 220, maxWidth: .infinity, alignment: .topLeading)
+                            } else {
+                                Color.clear.frame(minWidth: 220, minHeight: 240).accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(minWidth: minimumWidth)
+            ViewThatFits(in: .horizontal) {
+                grid
+                ScrollView(.horizontal) { grid }
+            }
+        } else {
+            ForEach(plot.panels.indices, id: \.self) { index in
+                individualChart(plot.panels[index], plot: plot, seriesNames: seriesNames)
+            }
+        }
+    }
+
+    private func individualChart(_ panel: MinitabProjectGraph.IndividualValuePlot.Panel,
+                                 plot: MinitabProjectGraph.IndividualValuePlot, seriesNames: [String]) -> some View {
+        let showsObservations = plot.showsIndividualSymbols != false
+        return Group {
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
             if let multiplier = plot.errorBarMultiplier {
                 Text("Стандартная ошибка × \(multiplier.formatted())").font(.caption).foregroundStyle(.secondary)

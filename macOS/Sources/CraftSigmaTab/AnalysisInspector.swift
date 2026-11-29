@@ -394,6 +394,10 @@ struct AnalysisInspector: View {
         var layout = Layout.separate
         var splitBy = false
         var sameY = false
+        var panelVariablesFirst = true
+        var panelRows = ""
+        var panelColumns = ""
+        var panelMargin = ""
         var frequency: String?
         var standardError = false
         var confidence = "95"
@@ -3305,6 +3309,7 @@ struct AnalysisInspector: View {
             if !intervalPlot.by.isEmpty {
                 Toggle("Отдельный график на категорию", isOn: $intervalPlot.splitBy)
             }
+            intervalPanelArrangementFields
             if sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
                intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
                 Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
@@ -3326,6 +3331,23 @@ struct AnalysisInspector: View {
                 Text("От среднего вверх").tag(Alternative.greater)
             }
             Toggle("Объединять дисперсии групп", isOn: $intervalPlot.pooled)
+        }
+    }
+
+    @ViewBuilder
+    private var intervalPanelArrangementFields: some View {
+        let byVariable = intervalPlot.responses.count > 1 && intervalPlot.layout == .panels
+        let byCategory = !intervalPlot.by.isEmpty && !intervalPlot.splitBy
+        if byVariable && byCategory {
+            Picker("Порядок панелей", selection: $intervalPlot.panelVariablesFirst) {
+                Text("Сначала измерение").tag(true)
+                Text("Сначала категория").tag(false)
+            }
+        }
+        if byVariable || byCategory {
+            field("Строки панелей", text: $intervalPlot.panelRows, hint: "Авто")
+            field("Столбцы панелей", text: $intervalPlot.panelColumns, hint: "Авто")
+            field("Промежуток между панелями", text: $intervalPlot.panelMargin, hint: "От 0 до 0,25")
         }
     }
 
@@ -4104,6 +4126,20 @@ struct AnalysisInspector: View {
             if !by.isEmpty {
                 let mode = input.splitBy ? "SEPARATE" : "PANEL"
                 lines.append("\(mode) " + by.joined(separator: " "))
+            }
+            let byVariable = responses.count > 1 && input.layout == .panels
+            let byCategory = !by.isEmpty && !input.splitBy
+            if byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
+            if byVariable || byCategory {
+                if !input.panelRows.isEmpty || !input.panelColumns.isEmpty {
+                    let rows = try integer(input.panelRows, name: "Строки панелей")
+                    let columns = try integer(input.panelColumns, name: "Столбцы панелей")
+                    lines.append("RC \(rows) \(columns)")
+                }
+                if !input.panelMargin.isEmpty {
+                    let margin = try number(input.panelMargin, name: "Промежуток между панелями")
+                    lines.append("MARGIN \(margin)")
+                }
             }
             if input.sameY, sheet.columns.filter({ input.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }) {
                 lines.append("SAME 2")

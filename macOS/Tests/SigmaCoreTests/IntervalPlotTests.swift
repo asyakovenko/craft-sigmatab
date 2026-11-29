@@ -27,6 +27,20 @@ final class IntervalPlotTests: XCTestCase {
         XCTAssertEqual(laidOut.count, 1)
         XCTAssertEqual(laidOut.first?.panels.map(\.label), ["A", "B"])
 
+        let byCategory = try execute("INTPLOT C1 C2;\nPANEL;\nPANEL C3;\nVLAST;\nRC 2 2;\nMARGIN .04.")
+        XCTAssertEqual(byCategory.first?.panels.map(\.label), ["A · High", "B · High", "A · Low", "B · Low"])
+        XCTAssertEqual(byCategory.first?.panelLayout, .init(rows: 2, columns: 2, margin: 0.04, variablesFirst: false))
+        let byResponse = try execute("INTPLOT C1 C2;\nPANEL;\nPANEL C3;\nVFIRST;\nRC 1 4.")
+        XCTAssertEqual(byResponse.first?.panels.map(\.label), ["A · High", "A · Low", "B · High", "B · Low"])
+        XCTAssertEqual(byResponse.first?.panelLayout, .init(rows: 1, columns: 4, variablesFirst: true))
+
+        for command in ["INTPLOT C1 C2;\nPANEL;\nRC 1 1.", "INTPLOT C1 C2;\nPANEL;\nMARGIN .26.",
+                        "INTPLOT C1 C2;\nPANEL;\nVLAST.", "INTPLOT C1 C2;\nRC 0 2."] {
+            let invalid = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNotNil(invalid.issue, command)
+            XCTAssertTrue(invalid.reports.isEmpty, command)
+        }
+
         let overlaid = try execute("INTPLOT C1 C2;\nOVERLAY;\nPANEL C3;\nSAME 2.")
         let plot = try XCTUnwrap(overlaid.first)
         XCTAssertEqual(overlaid.count, 1)

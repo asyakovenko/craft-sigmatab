@@ -23,6 +23,7 @@ enum IntervalPlot {
         var layout = Layout.separate
         var splitBy = false
         var sameY = false
+        var panelLayout = MinitabProjectGraph.IndividualValuePlot.PanelLayout()
     }
 
     private struct Batch {
@@ -82,6 +83,12 @@ enum IntervalPlot {
         let order = grouping.map {
             Dictionary(($0.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
         }
+        func precedes(_ a: [Cell], _ b: [Cell]) -> Bool {
+            guard let index = a.indices.first(where: { a[$0] != b[$0] }) else { return false }
+            if a[index] == .missing || b[index] == .missing { return a[index] != .missing }
+            let x = order[index][a[index]] ?? Int.max, y = order[index][b[index]] ?? Int.max
+            return x == y ? Cell.levelPrecedes(a[index], b[index]) : x < y
+        }
         let sources = responses + grouping + frequencies
         var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
                               inputs: responses.map(\.name), parameters: [], metrics: [])
@@ -116,12 +123,7 @@ enum IntervalPlot {
                 data[levels, default: []].append(.init(value: value, weight: weight))
             }
             guard !data.isEmpty else { throw SigmaError.invalid("Для интервального графика нужны наблюдения.") }
-            let levels = data.keys.sorted { a, b in
-                guard let index = a.indices.first(where: { a[$0] != b[$0] }) else { return false }
-                if a[index] == .missing || b[index] == .missing { return a[index] != .missing }
-                let x = order[index][a[index]] ?? Int.max, y = order[index][b[index]] ?? Int.max
-                return x == y ? Cell.levelPrecedes(a[index], b[index]) : x < y
-            }
+            let levels = data.keys.sorted(by: precedes)
             let byLevels = Dictionary(grouping: levels) { Array($0.prefix(by.count)) }
             var seen = Set<[Cell]>()
             for level in levels {
@@ -142,7 +144,10 @@ enum IntervalPlot {
         for key in keys where graphsSeen.insert(key).inserted {
             guard let indices = parts[key], let index = indices.first else { continue }
             let first = batches[index].response
-            let chartBatches = indices.map { batches[$0] }
+            var chartBatches = indices.map { batches[$0] }
+            if options.panelLayout.variablesFirst == false {
+                chartBatches.sort { precedes($0.panel, $1.panel) }
+            }
             let date = first.kind == .dateSerial ? first.dateDisplay ?? .dateTime : nil
             guard chartBatches.allSatisfy({ ($0.response.kind == .dateSerial ? $0.response.dateDisplay ?? .dateTime : nil) == date }) else {
                 throw SigmaError.invalid("Для общего графика выберите переменные с одинаковым форматом дат или числовые переменные.")
@@ -206,6 +211,9 @@ enum IntervalPlot {
                 }
             }
             let panels = zip(panelNames, panelGroups).map { MinitabProjectGraph.IndividualValuePlot.Panel(label: $0, groups: $1) }
+            guard options.panelLayout.isValid(for: panels.count) else {
+                throw SigmaError.invalid("В сетке RC недостаточно мест для панелей графика.")
+            }
             let intervalTitle: String
             if let multiplier {
                 intervalTitle = "Стандартная ошибка × \(multiplier.formatted())"
@@ -217,7 +225,8 @@ enum IntervalPlot {
             tables.append(.init(section: graphTitle, title: intervalTitle, headers: headers, rows: rows))
             let plot = MinitabProjectGraph.IndividualValuePlot(categoryAxis: categoryAxis, valueAxis: valueAxis,
                     panels: panels, showsIndividualSymbols: false, reference: options.reference,
-                    errorBarMultiplier: multiplier, valueDateDisplay: date)
+                    errorBarMultiplier: multiplier, valueDateDisplay: date,
+                    panelLayout: options.panelLayout == .init() ? nil : options.panelLayout)
             guard plot.isValid else { throw Statistics.rangeError }
             var graph = MinitabProjectGraph(title: graphTitle)
             graph.individualValuePlots = [plot]

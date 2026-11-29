@@ -71,7 +71,7 @@ enum MinitabCategoryPlotWriting {
             let output = try document(kind: .interval, samples: samples, title: title, categoryAxis: plot.categoryAxis,
                 valueAxis: plot.valueAxis, tTest: nil, confidence: confidence, reference: plot.reference,
                 errorBarMultiplier: plot.errorBarMultiplier, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
-                panelIndex: i, panelLabel: panel.label, nodeOffset: nodeOffset, series: series,
+                panelIndex: i, panelLabel: panel.label, panelLayout: plot.panelLayout, nodeOffset: nodeOffset, series: series,
                 base: base, index: index, worksheetID: worksheetID, worksheetName: worksheetName)
             nodeOffset += samples.count + 1
             return output
@@ -90,7 +90,7 @@ enum MinitabCategoryPlotWriting {
         representation["PanelIndices"] = Array(pieces.indices)
         figure["DataRepList"] = [representation]
         figure["PanelNextID"] = pieces.count
-        figure["PanelAutoPosition"] = true
+        figure["PanelAutoPosition"] = plot.panelLayout?.rows == nil
         figure["PanelResetRequired"] = true
         figure["ShowPanelLabels"] = true
         body["Graphsheets"] = graphs.flatMap { $0["Graphsheets"] as? [String] ?? [] }
@@ -114,6 +114,7 @@ enum MinitabCategoryPlotWriting {
                                  confidence: Double? = nil, reference: Double? = nil,
                                  errorBarMultiplier: Double? = nil, dateDisplay: Column.DateDisplay? = nil,
                                  valueRange: ClosedRange<Double>? = nil, panelIndex: Int = 0, panelLabel: String = "",
+                                 panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? = nil,
                                  nodeOffset: Int = 0, series: [String] = [],
                                  base: String, index: Int, worksheetID: String,
                                  worksheetName: String) throws -> MinitabGraphWriting.Documents {
@@ -281,7 +282,23 @@ enum MinitabCategoryPlotWriting {
             active["VarEntered"] = 2
             figureState["IndPlotActive"] = active
         }
-        let figure = MinitabGraphWriting.element(boxplot ? 203 : 248, type: 2).merging([
+        if let panelLayout {
+            var attributes: [String: Any] = ["ClassId": 0, "UserEntered": true, "Class_Version": [1, 1]]
+            func setting(_ key: String, _ value: Double) {
+                var option = MinitabGraphWriting.setting(value)
+                option["VarEntered"] = 2
+                attributes[key] = option
+            }
+            if let rows = panelLayout.rows, let columns = panelLayout.columns {
+                setting("Rows", Double(rows))
+                setting("Cols", Double(columns))
+            }
+            if let margin = panelLayout.margin { setting("Margin", margin) }
+            if let first = panelLayout.variablesFirst { setting(first ? "VFirst" : "VLast", 1) }
+            figureState["RegionMgr"] = ["ClassId": 0, "Class_Version": [3], "UserEntered": true,
+                                        "PanelEntered": true, "PanelAttr": attributes]
+        }
+        var figure = MinitabGraphWriting.element(boxplot ? 203 : 248, type: 2).merging([
             "GraphModels": [model], "Panels": [panel], "DataRepList": [dataRepList],
             "ScaleStates": [categoryScale, MinitabGraphWriting.scaleState(axis: 2, type: 2)],
             "AxisLabelStates": [try MinitabGraphWriting.axisLabel(categoryAxis, axis: 1),
@@ -293,6 +310,10 @@ enum MinitabCategoryPlotWriting {
             "ShowPanelLabels": !panelLabel.isEmpty, "FigureStateType": boxplot ? 36 : 37,
             "FigureState": figureState, "Class_Version": [1, 2, 3, 8, 1]
         ]) { _, value in value }
+        if let panelLayout {
+            figure["PanelAutoPosition"] = panelLayout.rows == nil
+            if let margin = panelLayout.margin { figure["UsePanelMargins"] = margin > 0 }
+        }
         let lines: [[String: Any]]
         if let reference {
             lines = [try MinitabBoxplotIntervalAnnotations.horizontalReference(reference, range: xRange, parent: modelPath)]

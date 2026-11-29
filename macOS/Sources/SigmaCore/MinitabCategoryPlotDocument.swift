@@ -192,6 +192,33 @@ struct MinitabCategoryPlotDocument: Decodable {
                     .filter { !$0.isEmpty && $0 != "Default Axis Label" }.joined(separator: " · ")
             }
         }
+        struct State: Decodable {
+            struct RegionManager: Decodable {
+                struct PanelAttributes: Decodable {
+                    struct Option: Decodable {
+                        let VarEntered: Int?
+                        let Value: Double?
+                        var entered: Double? { VarEntered == 2 || VarEntered == 3 ? Value : nil }
+                    }
+                    let Rows: Option?
+                    let Cols: Option?
+                    let Margin: Option?
+                    let VFirst: Option?
+                    let VLast: Option?
+
+                    var layout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? {
+                        let result = MinitabProjectGraph.IndividualValuePlot.PanelLayout(
+                            rows: Rows?.entered.flatMap { Int(exactly: $0) },
+                            columns: Cols?.entered.flatMap { Int(exactly: $0) },
+                            margin: Margin?.entered,
+                            variablesFirst: VFirst?.entered == 1 ? true : (VLast?.entered == 1 ? false : nil))
+                        return result == .init() ? nil : result
+                    }
+                }
+                let PanelAttr: PanelAttributes?
+            }
+            let RegionMgr: RegionManager?
+        }
 
         let ClassId: Int
         let GraphModels: [GraphModel]
@@ -202,6 +229,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         let OverallCategoryTree: Node?
         let PanelCategoryTrees: [PanelTree]?
         let YScaleShared: Bool?
+        let FigureState: State?
     }
 
     private let Figure: FigureData
@@ -289,12 +317,14 @@ struct MinitabCategoryPlotDocument: Decodable {
            let minimum = scale.DataMin, let maximum = scale.DataMax, minimum <= maximum, (maximum - minimum).isFinite {
             valueRange = minimum...maximum
         }
+        let layout = figure.FigureState?.RegionMgr?.PanelAttr?.layout
         let plot = MinitabProjectGraph.IndividualValuePlot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
             showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
             showsIndividualSymbols: individuals ? nil : false, reference: reference,
-            errorBarMultiplier: multiplier, valueDateDisplay: date, valueRange: valueRange
+            errorBarMultiplier: multiplier, valueDateDisplay: date, valueRange: valueRange,
+            panelLayout: layout?.isValid(for: panels.count) == true ? layout : nil
         )
         return plot.isValid ? plot : nil
     }

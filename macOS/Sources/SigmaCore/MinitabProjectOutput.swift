@@ -57,6 +57,21 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let groups: [Group]
         }
 
+        public struct PanelLayout: Codable, Equatable, Sendable {
+            public internal(set) var rows: Int? = nil
+            public internal(set) var columns: Int? = nil
+            public internal(set) var margin: Double? = nil
+            public internal(set) var variablesFirst: Bool? = nil
+
+            func isValid(for count: Int) -> Bool {
+                if rows != nil || columns != nil {
+                    guard let rows, let columns, (1...32).contains(rows), (1...32).contains(columns),
+                          count <= rows * columns else { return false }
+                }
+                return margin.map { (0...0.25).contains($0) } != false
+            }
+        }
+
         public let categoryAxis: String
         public let valueAxis: String
         public let panels: [Panel]
@@ -67,11 +82,13 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public var errorBarMultiplier: Double? = nil
         public var valueDateDisplay: Column.DateDisplay? = nil
         public internal(set) var valueRange: ClosedRange<Double>? = nil
+        public internal(set) var panelLayout: PanelLayout? = nil
 
         var isValid: Bool {
             guard (1...32).contains(panels.count), reference?.isFinite != false,
                   errorBarMultiplier.map({ $0.isFinite && $0 > 0 }) != false,
-                  valueRange.map({ ($0.upperBound - $0.lowerBound).isFinite }) != false else { return false }
+                  valueRange.map({ ($0.upperBound - $0.lowerBound).isFinite }) != false,
+                  panelLayout?.isValid(for: panels.count) != false else { return false }
             var total = 0
             for panel in panels {
                 guard (1...2_048).contains(panel.groups.count) else { return false }
