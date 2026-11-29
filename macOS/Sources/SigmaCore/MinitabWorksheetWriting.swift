@@ -27,10 +27,18 @@ public enum MinitabWorksheetWriting {
         if let count = sheet.unimportedMatrixCount, count > 0 {
             throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» есть матрицы без импорта (\(count)).")
         }
+        var conditionalFormats: [[String: Any]] = []
         let columns = try sheet.columns.map { column in
             guard let match = column.id.wholeMatch(of: #/C([1-9][0-9]*)/#),
                   let number = Int(match.1), (1...2_048).contains(number) else {
                 throw SigmaError.invalid("Столбец «\(column.name)» не имеет идентификатора Minitab.")
+            }
+            if let format = column.minitabConditionalFormat {
+                guard var value = try JSONSerialization.jsonObject(with: format) as? [String: Any] else {
+                    throw WorkbookReading.archiveError
+                }
+                value["ColumnId"] = number
+                conditionalFormats.append(["Key": number, "Value": value])
             }
             return try variable(column, number: number, type: 3, identifier: columnIDs[column.id], locked: sheet.formulas?[column.id] != nil)
         }
@@ -65,7 +73,7 @@ public enum MinitabWorksheetWriting {
             "Columns": columns, "Constants": constants, "Matrices": matrices, "HasDOE": design != nil, "DDE": [], "Unknown_DEP": [],
             "FormulaManager": ["ClassId": 0, "UpdateAutomatically": !manualFormulas, "RecalcNeeded": sheet.formulas?.values.contains { $0.stale == true } == true,
                                "StatusUpdateNeeded": false, "SetNodes": models.nodes, "Class_Version": [1, 1]],
-            "ConditionalFormatManager": ["ClassId": 0, "Formats": [], "Class_Version": [1, 1]],
+            "ConditionalFormatManager": ["ClassId": 0, "Formats": conditionalFormats, "Class_Version": [1, 1]],
             "CellPropertiesManager": ["ClassId": 0, "CellStyles": [], "UserDefinedCellStyle": [],
                                       "CellComments": [], "Class_Version": [1, 1]],
             "RegressionModel": models.regressions, "ResponseSurfaceModel": models.surfaces, "FactorialModel": models.factorials, "BinaryLogisticModel": models.binary,

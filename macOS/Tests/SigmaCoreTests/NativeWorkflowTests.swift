@@ -658,6 +658,12 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual(profit.displayText(for: .missing), Cell.missing.text)
         }
         let sales = try XCTUnwrap(restored.workbook.sheets.first { $0.columns.contains { $0.name == "Difference" } })
+        let originalFormat = try XCTUnwrap(project.workbook.sheets.flatMap(\.columns).first { $0.name == "Difference" }?.minitabConditionalFormat)
+        XCTAssertEqual(sales.columns.first { $0.id == "C5" }?.minitabConditionalFormat, originalFormat)
+        var standalone = sales
+        try standalone.renameColumn(id: "C5", name: "Отклонение")
+        let mwx = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(standalone), isProject: false)
+        XCTAssertEqual(mwx.sheets.first?.columns.first { $0.name == "Отклонение" }?.minitabConditionalFormat, originalFormat)
         XCTAssertEqual(sales.formulas?["C5"]?.expression, "C3 - C4")
         let edit = try SessionCommands.execute("LET C3[1] = 7000", workbook: restored.workbook, sheetID: sales.id)
         XCTAssertNil(edit.issue)

@@ -88,6 +88,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var kind: Kind
     public var values: [Cell]
+    var minitabConditionalFormat: Data?
     public var columnDescription: String?
     private var customLevelOrder: [Cell]?
     public internal(set) var worksheetLevelOrder: Bool?
@@ -104,7 +105,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, currencyFormat, worksheetLevelOrder, columnDescription
+        case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat
         case customLevelOrder = "levelOrder"
     }
     public internal(set) var dateDisplay: DateDisplay?
@@ -399,6 +400,19 @@ public enum WorkbookReading {
                 try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount, numericBlob: numericBlob)
             }
             var worksheet = Worksheet(id: index, name: link.Name, rowCount: rowCount, columns: columns)
+            if sheet.Data.ConditionalFormatManager?.Formats?.isEmpty == false {
+                guard let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
+                      let payload = document["Data"] as? [String: Any],
+                      let manager = payload["ConditionalFormatManager"] as? [String: Any],
+                      let formats = manager["Formats"] as? [[String: Any]] else { throw archiveError }
+                let positions = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+                for format in formats {
+                    guard let key = format["Key"] as? Int, let position = positions[key],
+                          let value = format["Value"] as? [String: Any], value["ColumnId"] as? Int == key,
+                          worksheet.columns[position].minitabConditionalFormat == nil else { throw archiveError }
+                    worksheet.columns[position].minitabConditionalFormat = try JSONSerialization.data(withJSONObject: value, options: .sortedKeys)
+                }
+            }
             let listed = Worksheet.Description(link.Creator, link.Date, link.Comments)
             let bodyDescription = Worksheet.Description(sheet.Creator, sheet.Date, sheet.Comment)
             if listed != Worksheet.Description() { worksheet.listingDescription = listed }
@@ -746,6 +760,8 @@ private struct IgnoredObject: Decodable {
 
 private struct Sheet: Decodable {
     struct Payload: Decodable {
+        struct ConditionalFormats: Decodable { let Formats: [IgnoredObject]? }
+        let ConditionalFormatManager: ConditionalFormats?
         let WorksheetId_DEP: String?
         let Columns: [RawWorksheetVariable]
         let HasDOE: Bool?
