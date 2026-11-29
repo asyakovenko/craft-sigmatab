@@ -401,6 +401,11 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if command.main.verb == "INFO", command.main.tokens.first?.quoted == false {
+                reports.append(try worksheetInfo(command, sheet: sheet, manual: working.usesManualFormulas, cancellation: cancellation))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["TEXT", "NUMERIC", "NUME"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let written = try convertWorksheetColumns(command, sheet: &draft, cancellation: cancellation)
@@ -11859,6 +11864,49 @@ public enum SessionCommands {
             }
         }
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
+    }
+
+    private static func worksheetInfo(_ command: Command, sheet: Worksheet, manual: Bool,
+                                      cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+            throw SigmaError.invalid("Команда INFO принимает только список столбцов.")
+        }
+        let selection = try expandColumns(Array(command.main.tokens.dropFirst()))
+        let columns = selection.isEmpty ? sheet.columns : try selection.map { try column($0, in: sheet) }
+        var rows: [[Cell]] = []
+        for col in columns {
+            try cancellation()
+            let count = col.dataRowCount
+            let present = col.values.prefix(count).reduce(0) { $0 + ($1 == .missing ? 0 : 1) }
+            let formula = sheet.formulas?[col.id]
+            let type = col.kind == .text ? "T" : (col.kind == .dateSerial ? "D" : "")
+            rows.append([.text(type), .text(col.id), .text(col.name), .number(Double(count)),
+                         .number(Double(count - present)), .text(formula?.expression ?? ""),
+                         .text(formula == nil ? "" : (manual ? "Ручной" : "Автоматический"))])
+        }
+        var tables = [MinitabProjectTable(section: nil, title: "Столбцы",
+                        headers: ["Тип", "Столбец", "Имя", "Строки", "Пропуски", "Формула", "Пересчёт"], rows: rows)]
+        if selection.isEmpty {
+            if let constants = sheet.constants, !constants.isEmpty {
+                let rows: [[Cell]] = constants.sorted { $0.key < $1.key }.map { id, constant in
+                    [.text("K\(id)"), .text(constant.name ?? ""), constant.cell]
+                }
+                tables.append(.init(section: nil, title: "Константы", headers: ["Константа", "Имя", "Значение"], rows: rows))
+            }
+            if let matrices = sheet.matrices, !matrices.isEmpty {
+                let rows: [[Cell]] = matrices.sorted { $0.key < $1.key }.map { id, matrix in
+                    [.text("M\(id)"), .text(sheet.matrixName(id) ?? ""), .number(Double(matrix.first?.count ?? 0)),
+                     .number(Double(matrix.count))]
+                }
+                tables.append(.init(section: nil, title: "Матрицы", headers: ["Матрица", "Имя", "Строки", "Столбцы"], rows: rows))
+            }
+        }
+        var report = AnalysisRun(title: "Сведения о рабочем листе", worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: selection.map(\.text), parameters: [], metrics: [])
+        report.minitabTables = tables
+        report.minitabSourceColumns = columns.map(\.id)
+        report.minitabCommandLines = [command.text]
+        return report
     }
 
     private static func eraseVariables(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws {

@@ -2,6 +2,28 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testInfoListsWorksheetObjectsAndRestrictsSelectedColumns() throws {
+        let book = try DelimitedWorkbook.read(Data("A,Label\n1,a\n*,b\n3,c\n".utf8), name: "Data")
+        let setup = try SessionCommands.execute("LET K1 = 2\nFORMULA C3=C1*K1\nCFMANUALLY\nCOPY C1 M1.", workbook: book, sheetID: 0)
+        XCTAssertNil(setup.issue)
+        let result = try SessionCommands.execute("INFO.\nINFO 'Label' C1.", workbook: setup.workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, setup.workbook)
+        let all = try XCTUnwrap(result.reports.first?.minitabTables)
+        XCTAssertEqual(all.map(\.rows.count), [3, 1, 1])
+        XCTAssertEqual(Array(all[0].rows[0][3...4]), [.number(3), .number(1)])
+        XCTAssertEqual(all[0].rows[2].last, .text("Ручной"))
+        XCTAssertEqual(all[1].rows[0].last, .number(2))
+        XCTAssertEqual(Array(all[2].rows[0].suffix(2)), [.number(3), .number(1)])
+        let filtered = try XCTUnwrap(result.reports.last?.minitabTables)
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertEqual(filtered[0].rows.map { $0[1] }, [.text("C2"), .text("C1")])
+        XCTAssertEqual(filtered[0].rows[0][0], .text("T"))
+        let bad = try SessionCommands.execute("INFO C1 M1.", workbook: setup.workbook, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertTrue(bad.reports.isEmpty)
+    }
+
     func testEraseMixedVariablesIsAtomicAndProtectsSurvivingFormulas() throws {
         let book = try DelimitedWorkbook.read(Data("A,B,Keep\n1,2,3\n".utf8), name: "Erase")
         let setup = try SessionCommands.execute("LET K1 = 2\nLET K2 = 3\nFORMULA C4 = C2 * K1\nREAD 1 1 M1\n7\nEND\nNAME M1 'Weights'.", workbook: book, sheetID: 0)
