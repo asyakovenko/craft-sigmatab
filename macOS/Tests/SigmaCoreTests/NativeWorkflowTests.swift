@@ -1325,6 +1325,26 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try WorkbookReading.readMinitab(XCTUnwrap(archive.data), isProject: false))
     }
 
+    func testFixedDecimalPlacesSurviveWorksheetAndProjectExport() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
+            throw XCTSkip("MINITAB_EXERCISES is not set")
+        }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("Visualizing Data.mwx")
+        let project = try SigmaProject.decode(WorkbookReading.openProject(file).encode())
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false), (try MinitabProjectWriting.encode(project), true)] {
+            let reopened = try WorkbookReading.readMinitab(data, isProject: isProject)
+            for (name, places, rounded) in [("Data 3", 1, 15.1), ("Data 6", 2, 6.53)] {
+                let column = try XCTUnwrap(reopened.sheets[0].columns.first { $0.name == name })
+                XCTAssertEqual(column.fixedDecimalPlaces, places)
+                XCTAssertEqual(column.values, sheet.columns.first { $0.name == name }?.values)
+                XCTAssertEqual(column.displayText(for: column.values[0]), rounded.formatted(.number.precision(.fractionLength(places))))
+                XCTAssertEqual(column.displayText(for: .number(10)), 10.0.formatted(.number.precision(.fractionLength(places))))
+                XCTAssertEqual(column.editingText(for: column.values[0]), column.values[0].editingText)
+            }
+        }
+    }
+
     func testExportsRealProjectWorksheetWithDatesAndValueOrder() throws {
         let source = try read("Reports.MPX").sheets[0]
         let data = try MinitabWorksheetWriting.encode(source)

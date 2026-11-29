@@ -143,6 +143,12 @@ public enum MinitabWorksheetWriting {
                                           "DecimalPlaces": currency.decimals, "PositiveFormat": currency.placement,
                                           "UseMinusForNegative": currency.negativeSign, "Class_Version": [1, 1]] as [String: Any]
         }
+        if column.kind == .numeric, column.currencyFormat == nil, let places = column.fixedDecimalPlaces {
+            guard (0...16).contains(places) else { throw SigmaError.invalid("Недопустимое число десятичных знаков.") }
+            format["AutoFormat"] = false
+            format["Subtype"] = 1
+            format["NumDecPlaces"] = places
+        }
         let order = column.levelOrder ?? []
         var ordering: [String: Any] = ["ClassId": 0, "DefinedSortOrder": order.isEmpty ? 0 : 2,
                                        "NumericOrder": [], "TextOrder": []]

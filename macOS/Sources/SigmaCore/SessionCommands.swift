@@ -10672,6 +10672,7 @@ public enum SessionCommands {
             try cancellation()
             var result = Column(id: "C" + String(index + 1), name: col.name, kind: col.kind, values: rows.map { col.values[$0] },
                                 storedRowCount: count, dateDisplay: col.dateDisplay)
+            result.fixedDecimalPlaces = col.fixedDecimalPlaces
             result.currencyFormat = col.currencyFormat
             result.levelOrder = col.levelOrder
             return result

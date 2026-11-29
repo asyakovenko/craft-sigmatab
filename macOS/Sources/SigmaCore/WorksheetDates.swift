@@ -5,6 +5,9 @@ extension Column {
         if kind == .numeric, let currencyFormat, let value = cell.number {
             return currencyFormat.display(value) ?? cell.text
         }
+        if kind == .numeric, let places = fixedDecimalPlaces, (0...16).contains(places), let number = cell.number {
+            return number.formatted(.number.grouping(.never).precision(.fractionLength(places)))
+        }
         guard kind == .dateSerial, let serial = cell.number else { return cell.text }
         return WorksheetDates.format(serial, as: dateDisplay ?? .dateTime) ?? cell.text
     }

@@ -82,6 +82,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    public var fixedDecimalPlaces: Int?
     public var currencyFormat: CurrencyFormat?
     public var id: String
     public var name: String
@@ -634,6 +635,7 @@ public enum WorkbookReading {
         }
         var column = Column(id: id, name: name, kind: kind,
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
+        column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
         column.currencyFormat = kind == .numeric ? raw.Format.currency : nil
         if kind == .text, let order = raw.Ordering?.TextOrder, !order.isEmpty {
             column.levelOrder = order.map(Cell.text)
@@ -906,9 +908,12 @@ private struct RawColumn: Decodable {
         struct Detail: Decodable {
             let TimeFmt: [UInt32]?
             let Subtype: Int?
+            let NumDecPlaces: Int?
+            let ShowFullPrecision: Bool?
             let AutoFormat: Bool?
             let NumericFmtSubtype: Column.CurrencyFormat?
         }
+        let fixedDecimals: Int?
         let currency: Column.CurrencyFormat?
         let Key: Int
         let timeFormat: [UInt32]?
@@ -920,6 +925,12 @@ private struct RawColumn: Decodable {
             Key = try fields.decode(Int.self, forKey: .Key)
             let detail = try? fields.decode(Detail.self, forKey: .Value)
             timeFormat = Key == 2 ? detail?.TimeFmt : nil
+            if Key == 1, detail?.AutoFormat == false, detail?.Subtype == 1, detail?.ShowFullPrecision != true,
+               let places = detail?.NumDecPlaces, (0...16).contains(places) {
+                fixedDecimals = places
+            } else {
+                fixedDecimals = nil
+            }
             currency = Key == 1 && detail?.AutoFormat == false && detail?.Subtype == 3 ? detail?.NumericFmtSubtype : nil
         }
     }

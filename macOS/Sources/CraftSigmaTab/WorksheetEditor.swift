@@ -9,7 +9,7 @@ struct WorksheetEditor: View {
     @State private var selectedRows = IndexSet()
     @State private var form: NameForm?
     @State private var name = ""
-    @State private var currencyColumn: Column?
+    @State private var formatColumn: Column?
     @State private var kind = Column.Kind.numeric
 
     private enum NameForm: Identifiable {
@@ -78,11 +78,12 @@ struct WorksheetEditor: View {
                        onEdit: editCell, onSelection: { selectedRows = $0 })
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .sheet(item: $currencyColumn) { column in
-            CurrencyForm(column: column) { format in
-                workspace.editSheet(sheet.id, action: "Денежный формат") { draft in
+        .sheet(item: $formatColumn) { column in
+            NumericFormatForm(column: column) { currency, places in
+                workspace.editSheet(sheet.id, action: "Формат чисел") { draft in
                     guard let index = draft.columns.firstIndex(where: { $0.id == column.id && $0.kind == .numeric }) else { return }
-                    draft.columns[index].currencyFormat = format
+                    draft.columns[index].currencyFormat = currency
+                    draft.columns[index].fixedDecimalPlaces = places
                 }
             }
         }
@@ -142,9 +143,9 @@ struct WorksheetEditor: View {
                 }
             }
             .disabled(sheet.columns.isEmpty)
-            Menu("Денежный формат") {
+            Menu("Формат чисел") {
                 ForEach(sheet.columns.filter { $0.kind == .numeric }) { column in
-                    Button(columnTitle(column)) { currencyColumn = column }
+                    Button(columnTitle(column)) { formatColumn = column }
                 }
             }
             .disabled(!sheet.columns.contains { $0.kind == .numeric })
@@ -242,25 +243,35 @@ struct WorksheetEditor: View {
     }
 }
 
-private struct CurrencyForm: View {
+private struct NumericFormatForm: View {
     let column: Column
-    let save: (Column.CurrencyFormat?) -> Void
+    let save: (Column.CurrencyFormat?, Int?) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var enabled: Bool
+    private enum Mode { case automatic, fixed, currency }
+    @State private var mode: Mode
+    @State private var places: Int
     @State private var format: Column.CurrencyFormat
 
-    init(column: Column, save: @escaping (Column.CurrencyFormat?) -> Void) {
+    init(column: Column, save: @escaping (Column.CurrencyFormat?, Int?) -> Void) {
         self.column = column
         self.save = save
-        _enabled = State(initialValue: true)
+        _mode = State(initialValue: column.currencyFormat != nil ? .currency : (column.fixedDecimalPlaces == nil ? .automatic : .fixed))
+        _places = State(initialValue: column.fixedDecimalPlaces ?? 2)
         _format = State(initialValue: column.currencyFormat ?? Column.CurrencyFormat(locale: .current))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(column.name).font(.headline)
-            Toggle("Денежный формат", isOn: $enabled)
-            if enabled {
+            Picker("Формат чисел", selection: $mode) {
+                Text("Автоматический").tag(Mode.automatic)
+                Text("Фиксированное число знаков").tag(Mode.fixed)
+                Text("Денежный").tag(Mode.currency)
+            }
+            if mode == .fixed {
+                Stepper("Десятичных знаков: " + String(places), value: $places, in: 0...16)
+            }
+            if mode == .currency {
                 TextField("Символ валюты", text: $format.symbol)
                 Stepper("Десятичных знаков: " + String(format.decimals), value: $format.decimals, in: 0...16)
                 Picker("Положение символа", selection: $format.placement) {
@@ -276,7 +287,7 @@ private struct CurrencyForm: View {
                 Spacer()
                 Button("Отменить") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Готово") {
-                    save(enabled ? format : nil)
+                    save(mode == .currency ? format : nil, mode == .fixed ? places : nil)
                     dismiss()
                 }.keyboardShortcut(.defaultAction)
             }
