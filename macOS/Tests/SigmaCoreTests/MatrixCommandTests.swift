@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testSetRangeRepeatAndFixedWidthFile() throws {
+        let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let script = "LET K1 = 2\nLET K2 = 4\nSET C3\n4:1 1:3/.5\nK1(1:3)2 K1-K2 *\nEND"
+        let result = try SessionCommands.execute(script, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.first?.numbers, [4, 3, 2, 1, 1, 1.5, 2, 2.5, 3,
+                                                                 1, 1, 2, 2, 3, 3, 1, 1, 2, 2, 3, 3, 2, 4, nil])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dat")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("header\n01020304050607080910\n11121314151617181920\n".utf8).write(to: url)
+        let file = try SessionCommands.execute("SET C1;\nFILE '\(url.path)';\nFORMAT(10F2);\nSKIP 1;\nNOBS 12.", workbook: book, sheetID: 0)
+        XCTAssertNil(file.issue)
+        XCTAssertEqual(file.worksheet.columns.first?.numbers, (1...12).map { Double($0) })
+        for pattern in ["1:10/0", "1:10/-1", "1:", "1:100000000", "1(2(3))"] {
+            let bad = try SessionCommands.execute("SET C3\n" + pattern + "\nEND", workbook: result.workbook, sheetID: 0)
+            XCTAssertNotNil(bad.issue)
+            XCTAssertEqual(bad.workbook, result.workbook)
+        }
+    }
+
     func testTextPatternReferenceAndFile() throws {
         let book = Workbook(name: "Pattern", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let setup = try SessionCommands.execute("LET K1 = \"Low\"\nLET K2 = 10", workbook: book, sheetID: 0)

@@ -466,8 +466,8 @@ SCHART	command	471	24	unverified
 SCREEN	command	261	24	unverified
 SEPARATE	subcommand	1152	24	unverified
 SES	command	957	24	session_command_subset
-SET	command	1211	23	unverified
-SET	command	81	24	unverified
+SET	command	1211	23	session_command_subset
+SET	command	81	24	session_command_subset
 SFIT	subcommand	1152	24	unverified
 SHELFLIFE	command	184	24	unverified
 SIMPLEX	command	385	24	unverified

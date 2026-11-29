@@ -240,11 +240,33 @@ public enum SessionCommands {
             currentLine = header.number
             let args = Array(header.tokens.dropFirst())
             var draft = sheet
-            if header.verb == "TSET" {
-                guard args.count == 1 else { throw SigmaError.invalid("Укажите один столбец для TSET.") }
+            if header.verb == "SET" || header.verb == "TSET" {
+                guard args.count == 1 else { throw SigmaError.invalid("Укажите один столбец для \(header.verb).") }
                 let id = try destination(args[0], in: &draft)
-                let cells = try TextPattern.values(rows, sheet: sheet, cancellation: cancellation)
-                let output = Column(id: id, name: id, kind: .text, values: cells, storedRowCount: cells.count)
+                var remaining = rows.dropFirst(skip)
+                var kind: Column.Kind = header.verb == "TSET" ? .text : .numeric
+                var cells: [Cell] = []
+                if let format {
+                    let kinds = format.kinds
+                    guard let first = kinds.first, kinds.allSatisfy({ $0 == first }) else {
+                        throw SigmaError.invalid("Поля FORMAT для SET должны быть одного типа.")
+                    }
+                    kind = first
+                    var record = 0
+                    while cells.count < (limit ?? Int.max), let raw = remaining.popFirst() {
+                        try cancellation()
+                        record += 1
+                        let next = try format.read(raw, remaining: &remaining, decimalComma: decimalComma, row: record)
+                        let count = min(next.count, (limit ?? Int.max) - cells.count)
+                        guard count <= WorkbookReading.maxCells - cells.count else { throw SigmaError.invalid("Превышен размер SET.") }
+                        cells.append(contentsOf: next.prefix(count))
+                    }
+                } else {
+                    cells = try SessionPattern.values(remaining, sheet: sheet, text: kind == .text, decimalComma: decimalComma,
+                                                      limit: limit, cancellation: cancellation)
+                }
+                let output = Column(id: id, name: id, kind: kind, values: cells, storedRowCount: cells.count,
+                                    dateDisplay: kind == .dateSerial ? .date : nil)
                 try draft.storeAnalysisColumns([output], replacing: [id])
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
                 sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
@@ -345,7 +367,7 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
-            if ["READ", "TSET"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["READ", "SET", "TSET"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
                 var fileToken: Token?, skipped: Int?, limit: Int?, decimal: String?
                 var format: FixedWidthReadFormat?
@@ -376,7 +398,7 @@ public enum SessionCommands {
                     }
                 }
                 if let inline {
-                    guard decimal == nil else { throw SigmaError.invalid("DECIMAL применяется только при чтении из файла.") }
+                    guard decimal == nil || command.main.verb == "SET" else { throw SigmaError.invalid("DECIMAL применяется только при чтении из файла.") }
                     try readData(command.main, rows: inline, historyText: historyText ?? command.text,
                                  skip: skipped ?? 0, limit: limit, decimalComma: decimal == ",", format: format)
                     return
@@ -1105,7 +1127,7 @@ public enum SessionCommands {
                     }
                     open.subcommands.append(line)
                     if line.ending == .period {
-                        if ["READ", "TSET"].contains(open.main.verb), !open.subcommands.contains(where: { $0.verb == "FILE" }) {
+                        if ["READ", "SET", "TSET"].contains(open.main.verb), !open.subcommands.contains(where: { $0.verb == "FILE" }) {
                             try applyInline(open)
                         } else { try apply(open) }
                         pending = nil
@@ -1114,7 +1136,7 @@ public enum SessionCommands {
                     }
                 } else if !line.tokens.isEmpty {
                     let command = Command(main: line)
-                    if ["READ", "TSET"].contains(line.verb), !line.tokens[0].quoted, line.ending != .subcommand {
+                    if ["READ", "SET", "TSET"].contains(line.verb), !line.tokens[0].quoted, line.ending != .subcommand {
                         try applyInline(command)
                         continue
                     }
