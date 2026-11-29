@@ -10759,9 +10759,6 @@ public enum SessionCommands {
         }
         let height = append ? max(sheets[0].rowCount, total) : total
         guard (1...2048).contains(output.count), height <= WorkbookReading.maxCells / output.count else { throw invalid }
-        if append {
-            for col in sheets[0].columns { try sheets[0].requireUnassigned(col.id) }
-        }
         for i in output.indices {
             output[i].values = Array(repeating: .missing, count: height)
             output[i].storedRowCount = 0
@@ -10774,11 +10771,13 @@ public enum SessionCommands {
                 guard let i = offsets[col.name.lowercased()] else { throw invalid }
                 let n = col.dataRowCount
                 if n > 0 {
+                    if append && index > 0 { try sheets[0].requireUnassigned(output[i].id) }
                     output[i].values.replaceSubrange(start..<(start + n), with: col.values.prefix(n))
                     output[i].storedRowCount = start + n
                 }
             }
             if let i = sourceIndex, !hadSource || index > 0, end > start {
+                if hadSource { try sheets[0].requireUnassigned(output[i].id) }
                 output[i].values.replaceSubrange(start..<end, with: repeatElement(.text(sheet.name), count: end - start))
                 output[i].storedRowCount = end
             }
@@ -10791,7 +10790,8 @@ public enum SessionCommands {
             master.rowCount = height
             master.dataRevision = UUID()
             try workbook.replaceSheet(master, cancellation: cancellation)
-            dest = master
+            guard let updated = workbook.sheets.first(where: { $0.id == master.id }) else { throw invalid }
+            dest = updated
         } else {
             var name = newName ?? ""
             if name.isEmpty {

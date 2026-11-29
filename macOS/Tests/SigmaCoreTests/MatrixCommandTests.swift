@@ -22,6 +22,33 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testAppendWorksheetsPreservesMasterFormulas() throws {
+        let sheets = [[2.0, 3], [4.0]].enumerated().map { i, values in
+            Worksheet(id: i, name: i == 0 ? "Master" : "Incoming", rowCount: values.count,
+                      columns: [Column(id: "C1", name: "Input", kind: .numeric, values: values.map(Cell.number))])
+        }
+        let book = Workbook(name: "Formula", sheets: sheets)
+        let assigned = try SessionCommands.execute("FORMULA C2=C1*2\nFORMULA C3=C2+1", workbook: book, sheetID: 0)
+        XCTAssertNil(assigned.issue)
+        let command = "WSTACK 'Master' 'Incoming';\nAPPEND."
+        let auto = try SessionCommands.execute(command, workbook: assigned.workbook, sheetID: 0)
+        XCTAssertNil(auto.issue)
+        XCTAssertEqual(auto.worksheet.columns[2].sampleNumbers, [5,7,9])
+        XCTAssertEqual(auto.reports.first?.worksheetRevision, auto.worksheet.dataRevision)
+        let manual = try SessionCommands.execute("CFMANUALLY\n" + command, workbook: assigned.workbook, sheetID: 0)
+        XCTAssertNil(manual.issue)
+        XCTAssertEqual(manual.worksheet.formulas?["C3"]?.stale, true)
+        XCTAssertEqual(manual.worksheet.columns[2].sampleNumbers, [5,7])
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: manual.workbook).encode())
+        let refreshed = try SessionCommands.execute("CFNOW", workbook: reopened.workbook, sheetID: 0)
+        XCTAssertNil(refreshed.issue)
+        XCTAssertEqual(refreshed.worksheet.columns[2].sampleNumbers, [5,7,9])
+        let collision = try SessionCommands.execute("LET C2=C1", workbook: assigned.workbook, sheetID: 1)
+        let rejected = try SessionCommands.execute(command, workbook: collision.workbook, sheetID: 0)
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertEqual(rejected.workbook, collision.workbook)
+    }
+
     func testStackWorksheetsByNameAndAppend() throws {
         let a = Worksheet(id: 0, name: "Q1", rowCount: 2, columns: [
             Column(id: "C2", name: "Sales", kind: .numeric, values: [20,22].map(Cell.number)),
