@@ -629,6 +629,14 @@ final class NativeWorkflowTests: XCTestCase {
         let project = try SigmaProject.decode(WorkbookReading.openProject(source).encode())
         let recode = try XCTUnwrap(project.runs.first { $0.title == "Recode" })
         XCTAssertEqual(recode.worksheetID, project.workbook.sheets.first?.id)
+        try MinitabProjectWriting.validateExport(project)
+        var modified = project
+        modified.workbook.sheets[0].columns.swapAt(0, 1)
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(modified)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("порядок исходных столбцов"))
+        }
+        modified.workbook.sheets.removeFirst()
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(modified))
         let tables = try XCTUnwrap(recode.minitabTables)
         XCTAssertEqual(tables.count, 2)
         XCTAssertEqual(tables[0].rows.map { $0[0].text }, ["A", "B", "C", "D"])

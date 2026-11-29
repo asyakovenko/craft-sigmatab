@@ -2,15 +2,41 @@ import Foundation
 
 public enum MinitabProjectWriting {
     public static func validateExport(_ project: SigmaProject) throws {
+        _ = try savedCommandMetadata(project)
+    }
+
+    private static func savedCommandMetadata(_ project: SigmaProject) throws -> [String: [String: Any]] {
         if let losses = project.workbook.mpxExportLosses, !losses.isEmpty {
             throw SigmaError.invalid("Экспорт MPX остановлен. При записи будут потеряны результаты: \(losses.joined(separator: ", ")).")
         }
+        let sheets = project.workbook.sheets
+        guard !sheets.isEmpty else { throw SigmaError.invalid("Добавьте хотя бы один лист для экспорта MPX.") }
+        let originalIDs = Set(sheets.compactMap { $0.minitabIdentity?.id })
+        var commands: [String: [String: Any]] = [:]
+        for saved in project.runs.compactMap(\.minitabGraphCommand) {
+            try saved.validate()
+            guard let info = try JSONSerialization.jsonObject(with: saved.metadata) as? [String: Any],
+                  info["Uri"] as? String == "/" + saved.prefix + "/command"
+                    || info["Uri"] as? String == saved.prefix + "/command" else { throw WorkbookReading.archiveError }
+            let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
+                + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
+            guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
+                throw SigmaError.invalid("Восстановите исходные листы сохранённых графиков Minitab перед экспортом MPX.")
+            }
+            for sheet in sheets {
+                if let original = sheet.minitabIdentity, let id = original.id, dependencies.contains(id),
+                   !sheet.columns.map(\.id).starts(with: original.columnOrder) {
+                    throw SigmaError.invalid("Для экспорта сохранённых графиков Minitab восстановите порядок исходных столбцов листа «\(sheet.name)».")
+                }
+            }
+            guard commands.updateValue(info, forKey: saved.prefix) == nil else { throw WorkbookReading.archiveError }
+        }
+        return commands
     }
 
     public static func encode(_ project: SigmaProject) throws -> Data {
-        try validateExport(project)
+        let metadata = try savedCommandMetadata(project)
         let sheets = project.workbook.sheets
-        guard !sheets.isEmpty else { throw SigmaError.invalid("Добавьте хотя бы один лист для экспорта MPX.") }
         try Workbook.checkDimensions(sheets)
 
         var documents: [(String, [String: Any])] = []
@@ -18,17 +44,16 @@ public enum MinitabProjectWriting {
         var links: [[String: Any]] = []
         var identifiers: [Int: String] = [:]
         var sourceColumnIDs: [Int: [String: String]] = [:]
-        let savedCommands = project.runs.compactMap(\.minitabGraphCommand)
-        let prefixes = Set(savedCommands.map(\.prefix))
-        let originalSheets = savedCommands.isEmpty ? [] : sheets.compactMap(\.minitabIdentity)
+        let prefixes = Set(metadata.keys)
+        let originalSheets = metadata.isEmpty ? [] : sheets.compactMap(\.minitabIdentity)
         let originalPaths = Set(originalSheets.map(\.uri))
         let originalIDs = Set(originalSheets.compactMap(\.id))
-        guard prefixes.count == savedCommands.count, originalPaths.count == originalSheets.count,
+        guard originalPaths.count == originalSheets.count,
               originalIDs.count == originalSheets.compactMap(\.id).count else { throw WorkbookReading.archiveError }
         var nextSheet = 0
         var highestSheet = 0
         for sheet in sheets {
-            let original = savedCommands.isEmpty ? nil : sheet.minitabIdentity
+            let original = metadata.isEmpty ? nil : sheet.minitabIdentity
             let uri: String
             if let original {
                 guard let path = original.uri.wholeMatch(of: #/\/sheets\/([0-9]+)\/sheet/#),
@@ -55,21 +80,7 @@ public enum MinitabProjectWriting {
         var index = 1
         for run in project.runs {
             if let saved = run.minitabGraphCommand {
-                try saved.validate()
-                guard let info = try JSONSerialization.jsonObject(with: saved.metadata) as? [String: Any],
-                      info["Uri"] as? String == "/" + saved.prefix + "/command"
-                        || info["Uri"] as? String == saved.prefix + "/command" else { throw WorkbookReading.archiveError }
-                let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
-                    + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
-                guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
-                    throw SigmaError.invalid("Восстановите исходные листы сохранённых графиков Minitab перед экспортом MPX.")
-                }
-                for sheet in sheets {
-                    if let original = sheet.minitabIdentity, let id = original.id, dependencies.contains(id),
-                       !sheet.columns.map(\.id).starts(with: original.columnOrder) {
-                        throw SigmaError.invalid("Для экспорта сохранённых графиков Minitab восстановите порядок исходных столбцов листа «\(sheet.name)».")
-                    }
-                }
+                guard let info = metadata[saved.prefix] else { throw WorkbookReading.archiveError }
                 commands.append(info)
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
                 continue

@@ -242,9 +242,13 @@ final class Workspace {
         guard !loading, commitEditing(), let project else { return }
         do { try MinitabProjectWriting.validateExport(project) }
         catch { self.error = error.localizedDescription; return }
-        var details = ["В файл MPX войдут листы, история команд и поддерживаемые таблицы результатов."]
+        var details = ["MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."]
         if project.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) {
             details.append("Формулы будут записаны как значения.")
+        }
+        let matrixSheets = project.workbook.sheets.filter { !$0.storedMatrixIDs.isEmpty }.map(\.name)
+        if !matrixSheets.isEmpty {
+            details.append("Матрицы на листах «" + matrixSheets.joined(separator: "», «") + "» сохраняются только в проекте Craft SigmaTab.")
         }
         if project.workbook.sheets.contains(where: { $0.factorialLayout != nil }) {
             details.append("В файл войдут факторные планы листов.")
