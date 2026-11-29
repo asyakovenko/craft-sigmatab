@@ -8,6 +8,17 @@ struct MinitabImportedGraphView: View {
 
     var body: some View {
         if showTitle, !graph.title.isEmpty { Text(graph.title).font(.headline).textSelection(.enabled) }
+        if let tables = graph.tables {
+            ForEach(tables.indices, id: \.self) { index in
+                let table = tables[index]
+                if let title = table.title { Text(title).font(.headline) }
+                if table.rows.isEmpty {
+                    Text(table.headers.joined(separator: " ")).font(.headline)
+                } else {
+                    DisplayedDataTable(table: table)
+                }
+            }
+        }
         if let bars = graph.bars {
             Chart {
                 ForEach(bars.categories.indices, id: \.self) { category in
@@ -41,7 +52,7 @@ struct MinitabImportedGraphView: View {
             if let plots = graph.individualValuePlots {
                 ForEach(plots.indices, id: \.self) { index in individualCharts(plots[index]) }
             }
-        } else {
+        } else if graph.tables == nil {
             Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(.secondary)

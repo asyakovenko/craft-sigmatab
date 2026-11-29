@@ -16,6 +16,7 @@ public struct MinitabProjectTable: Codable, Equatable, Sendable {
 
 public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public let title: String
+    public internal(set) var tables: [MinitabProjectTable]? = nil
     public internal(set) var bars: Bars? = nil
     public internal(set) var heatmap: Heatmap? = nil
     public internal(set) var histograms: [Histogram]? = nil
@@ -23,7 +24,8 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
 
     var isValid: Bool {
-        bars?.isValid != false && heatmap?.isValid != false
+        tables?.allSatisfy { (try? $0.validate()) != nil } != false
+            && bars?.isValid != false && heatmap?.isValid != false
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
             && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
@@ -265,7 +267,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 9
+    static let currentPreviewVersion = 10
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -317,14 +319,33 @@ struct MinitabProjectOutput: Decodable {
     struct GraphDocument: Decodable {
         struct Body: Decodable {
             struct FigureGroup: Decodable {
+                private struct Region: Decodable {
+                    let Show: Bool?
+                    let OutputElements: [Keyed<Payload>]
+                }
                 let Figures: [String]?
+                private let regions: [Region]
+
+                func tables(budget: inout Int) -> [MinitabProjectTable] {
+                    var result: [MinitabProjectTable] = []
+                    for region in regions where region.Show != false {
+                        for element in region.OutputElements {
+                            if let table = element.Value.table(section: nil, budget: &budget, inFigure: true) {
+                                result.append(table)
+                            }
+                        }
+                    }
+                    return result
+                }
+
 
                 init(from decoder: any Decoder) throws {
                     let fields = try? decoder.container(keyedBy: CodingKeys.self)
+                    regions = (try? fields?.decode([Region].self, forKey: .OutputElements)) ?? []
                     Figures = try? fields?.decode([String].self, forKey: .Figures)
                 }
 
-                private enum CodingKeys: String, CodingKey { case Figures }
+                private enum CodingKeys: String, CodingKey { case Figures, OutputElements }
             }
             let Title: String?
             let FigureList: [FigureGroup]?
@@ -427,7 +448,7 @@ struct MinitabProjectOutput: Decodable {
         let Tables: [Payload]?
         let Strings: [Keyed<TextValue>]?
 
-        func table(section: String?, budget: inout Int, recodeSummary: Bool = false) -> MinitabProjectTable? {
+        func table(section: String?, budget: inout Int, recodeSummary: Bool = false, inFigure: Bool = false) -> MinitabProjectTable? {
             guard ClassId == 406, budget > 0, let columns = TableCol?.map(\.Value), !columns.isEmpty, columns.count <= 2_048 else { return nil }
             let footer = recodeSummary && Tag == "SummaryTableBottom" && columns.count == 2
             let labels: [String]
@@ -440,10 +461,10 @@ struct MinitabProjectOutput: Decodable {
                 guard columns.allSatisfy({ $0.UnformattedLabels?.count == 1 }) else { return nil }
                 labels = columns.compactMap { $0.UnformattedLabels?.first?.Label }
             }
-            let cells = columns.compactMap { $0.cells(allowSummaryCells: footer) }
+            let cells = columns.compactMap { $0.cells(allowSummaryCells: footer || inFigure) }
             guard cells.count == columns.count, let count = cells.map(\.count).max(),
-                  count > 0, count <= budget / columns.count else { return nil }
-            budget -= count * columns.count
+                  (count > 0 || inFigure && labels.count == 1 && !labels[0].isEmpty), count <= budget / columns.count else { return nil }
+            budget -= max(1, count * columns.count)
             let rows = (0..<count).map { row in cells.map { $0.indices.contains(row) ? $0[row] : .missing } }
             return MinitabProjectTable(section: section, title: Titles?.first?.Value.Base,
                                        headers: labels, rows: rows)
@@ -626,6 +647,9 @@ struct MinitabProjectOutput: Decodable {
               key.dropFirst(command.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil,
               let bytes = read(key), let graph = try? decoder.decode(GraphDocument.self, from: bytes) else { return nil }
         var plot = MinitabProjectGraph(title: graph.Graph.Title ?? "")
+        var budget = WorkbookReading.maxCells
+        let tables = graph.Graph.FigureList?.flatMap { $0.tables(budget: &budget) } ?? []
+        if !tables.isEmpty { plot.tables = tables }
         var figures = Set<String>()
         for value in graph.figurePaths.prefix(16) {
             guard let reference = try? WorkbookReading.archiveKey(value), reference.hasPrefix(command + "/figures/"),

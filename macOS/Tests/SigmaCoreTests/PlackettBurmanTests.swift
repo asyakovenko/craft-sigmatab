@@ -18,6 +18,12 @@ final class PlackettBurmanTests: XCTestCase {
             let original = try WorkbookReading.openProject(root.appending(path: name))
             if key == "assistant" {
                 XCTAssertTrue(original.runs.contains { $0.offersScreeningModel == true && $0.offersExperimentChecklist == true && $0.offersCollectionForm == true })
+                let tables = try XCTUnwrap(original.runs.compactMap(\.minitabGraphs).flatMap { $0 }.first { $0.title.hasSuffix("Summary Report") }?.tables)
+                XCTAssertEqual(tables.count, 3)
+                XCTAssertEqual(tables[0].rows.last, [.text("Total runs"), .text("12")])
+                XCTAssertEqual(tables[1].headers, ["Factors and Settings"])
+                XCTAssertEqual(tables[2].rows.count, 9)
+                XCTAssertEqual(tables[2].rows.first, [.text("ExtPr"), .text("30"), .text("50")])
                 let instruction = try XCTUnwrap(original.runs.compactMap(\.minitabOutputText).first?.first)
                 XCTAssertTrue(instruction.contains("3. Enter the response data in column C14."))
                 XCTAssertTrue(instruction.contains("5. Identify the critical few factors"))

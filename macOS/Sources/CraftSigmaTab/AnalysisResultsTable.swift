@@ -15,12 +15,14 @@ struct AnalysisResultsTable: View {
 
     private var cells: some View {
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
-            GridRow {
-                ForEach(header.indices, id: \.self) { i in
-                    Text(header[i]).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            if header.contains(where: { !$0.isEmpty }) {
+                GridRow {
+                    ForEach(header.indices, id: \.self) { i in
+                        Text(header[i]).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
                 }
+                Divider().gridCellUnsizedAxes(.horizontal)
             }
-            Divider().gridCellUnsizedAxes(.horizontal)
             ForEach(rows.indices, id: \.self) { i in
                 GridRow {
                     ForEach(rows[i].indices, id: \.self) { j in

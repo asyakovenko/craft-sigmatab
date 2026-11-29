@@ -899,7 +899,7 @@ private func optimizationModel(_ run: AnalysisRun) -> LinearRegressionModel? {
     return model
 }
 
-private struct DisplayedDataTable: View {
+struct DisplayedDataTable: View {
     let table: MinitabProjectTable
     @State private var page = 0
 
