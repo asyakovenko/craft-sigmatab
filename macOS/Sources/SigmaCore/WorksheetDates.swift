@@ -2,6 +2,9 @@ import Foundation
 
 extension Column {
     public func displayText(for cell: Cell) -> String {
+        if kind == .numeric, let currencyFormat, let value = cell.number {
+            return currencyFormat.display(value) ?? cell.text
+        }
         guard kind == .dateSerial, let serial = cell.number else { return cell.text }
         return WorksheetDates.format(serial, as: dateDisplay ?? .dateTime) ?? cell.text
     }

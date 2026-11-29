@@ -45,6 +45,44 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         case date, dateTime, time, elapsedMinutes, elapsedHours
     }
 
+    public struct CurrencyFormat: Codable, Equatable, Sendable {
+        public var symbol: String
+        let language: UInt32
+        public var decimals: Int
+        public var placement: Int
+        public var negativeSign: Bool
+
+        public init(locale: Locale) {
+            let code = NSLocale.windowsLocaleCode(fromLocaleIdentifier: locale.identifier)
+            language = code == 0 ? 1033 : code
+            let formatter = NumberFormatter()
+            formatter.locale = locale
+            formatter.numberStyle = .currency
+            symbol = formatter.currencySymbol ?? "$"
+            decimals = formatter.maximumFractionDigits
+            let suffix = formatter.positiveSuffix ?? ""
+            let follows = !symbol.isEmpty && suffix.contains(symbol)
+            let affix = follows ? suffix : formatter.positivePrefix ?? ""
+            placement = (follows ? 1 : 0) + (affix.contains(where: \.isWhitespace) ? 2 : 0)
+            negativeSign = true
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case symbol = "Symbol", language = "LanguageId", decimals = "DecimalPlaces"
+            case placement = "PositiveFormat", negativeSign = "UseMinusForNegative"
+        }
+
+        public func display(_ number: Double) -> String? {
+            guard (0...16).contains(decimals), (0...3).contains(placement),
+                  let identifier = NSLocale.localeIdentifier(fromWindowsLocaleCode: language) else { return nil }
+            let amount = abs(number).formatted(.number.locale(Locale(identifier: identifier)).precision(.fractionLength(decimals)))
+            let space = placement >= 2 ? " " : ""
+            let text = placement.isMultiple(of: 2) ? symbol + space + amount : amount + space + symbol
+            return number < 0 ? (negativeSign ? "-" + text : "(" + text + ")") : text
+        }
+    }
+
+    public var currencyFormat: CurrencyFormat?
     public var id: String
     public var name: String
     public var kind: Kind
@@ -596,6 +634,7 @@ public enum WorkbookReading {
         }
         var column = Column(id: id, name: name, kind: kind,
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
+        column.currencyFormat = kind == .numeric ? raw.Format.currency : nil
         if kind == .text, let order = raw.Ordering?.TextOrder, !order.isEmpty {
             column.levelOrder = order.map(Cell.text)
         }
@@ -864,7 +903,13 @@ private struct RawColumn: Decodable {
         }
     }
     struct Formatting: Decodable {
-        struct Detail: Decodable { let TimeFmt: [UInt32]? }
+        struct Detail: Decodable {
+            let TimeFmt: [UInt32]?
+            let Subtype: Int?
+            let AutoFormat: Bool?
+            let NumericFmtSubtype: Column.CurrencyFormat?
+        }
+        let currency: Column.CurrencyFormat?
         let Key: Int
         let timeFormat: [UInt32]?
 
@@ -873,7 +918,9 @@ private struct RawColumn: Decodable {
         init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             Key = try fields.decode(Int.self, forKey: .Key)
-            timeFormat = Key == 2 ? (try? fields.decode(Detail.self, forKey: .Value))?.TimeFmt : nil
+            let detail = try? fields.decode(Detail.self, forKey: .Value)
+            timeFormat = Key == 2 ? detail?.TimeFmt : nil
+            currency = Key == 1 && detail?.AutoFormat == false && detail?.Subtype == 3 ? detail?.NumericFmtSubtype : nil
         }
     }
     struct Variable: Decodable {

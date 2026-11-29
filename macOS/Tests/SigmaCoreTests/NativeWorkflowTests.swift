@@ -650,6 +650,13 @@ final class NativeWorkflowTests: XCTestCase {
         defer { for url in [roundtrip, unsupported, blocked] { try? FileManager.default.removeItem(at: url) } }
         try MinitabProjectWriting.encode(project).write(to: roundtrip)
         let restored = try WorkbookReading.openProject(roundtrip)
+        for book in [project.workbook, restored.workbook] {
+            let profit = try XCTUnwrap(book.sheets[0].columns.first { $0.name == "Profit" })
+            XCTAssertEqual(profit.displayText(for: profit.values[0]), "$6,190")
+            XCTAssertEqual(profit.editingText(for: profit.values[0]), "6190.0")
+            XCTAssertEqual(profit.displayText(for: .number(-6190.25)), "-$6,190")
+            XCTAssertEqual(profit.displayText(for: .missing), Cell.missing.text)
+        }
         let sales = try XCTUnwrap(restored.workbook.sheets.first { $0.columns.contains { $0.name == "Difference" } })
         XCTAssertEqual(sales.formulas?["C5"]?.expression, "C3 - C4")
         let edit = try SessionCommands.execute("LET C3[1] = 7000", workbook: restored.workbook, sheetID: sales.id)

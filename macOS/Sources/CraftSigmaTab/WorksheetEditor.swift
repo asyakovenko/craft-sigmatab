@@ -9,6 +9,7 @@ struct WorksheetEditor: View {
     @State private var selectedRows = IndexSet()
     @State private var form: NameForm?
     @State private var name = ""
+    @State private var currencyColumn: Column?
     @State private var kind = Column.Kind.numeric
 
     private enum NameForm: Identifiable {
@@ -77,6 +78,14 @@ struct WorksheetEditor: View {
                        onEdit: editCell, onSelection: { selectedRows = $0 })
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(item: $currencyColumn) { column in
+            CurrencyForm(column: column) { format in
+                workspace.editSheet(sheet.id, action: "Денежный формат") { draft in
+                    guard let index = draft.columns.firstIndex(where: { $0.id == column.id && $0.kind == .numeric }) else { return }
+                    draft.columns[index].currencyFormat = format
+                }
+            }
+        }
         .sheet(item: $form) { item in
             VStack(alignment: .leading, spacing: 14) {
                 Text(item.title).font(.headline)
@@ -133,6 +142,12 @@ struct WorksheetEditor: View {
                 }
             }
             .disabled(sheet.columns.isEmpty)
+            Menu("Денежный формат") {
+                ForEach(sheet.columns.filter { $0.kind == .numeric }) { column in
+                    Button(columnTitle(column)) { currencyColumn = column }
+                }
+            }
+            .disabled(!sheet.columns.contains { $0.kind == .numeric })
             Menu("Удалить столбец") {
                 ForEach(sheet.columns) { column in
                     Button(columnTitle(column), role: .destructive) {
@@ -224,5 +239,47 @@ struct WorksheetEditor: View {
             }
         }
         form = nil
+    }
+}
+
+private struct CurrencyForm: View {
+    let column: Column
+    let save: (Column.CurrencyFormat?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var enabled: Bool
+    @State private var format: Column.CurrencyFormat
+
+    init(column: Column, save: @escaping (Column.CurrencyFormat?) -> Void) {
+        self.column = column
+        self.save = save
+        _enabled = State(initialValue: true)
+        _format = State(initialValue: column.currencyFormat ?? Column.CurrencyFormat(locale: .current))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(column.name).font(.headline)
+            Toggle("Денежный формат", isOn: $enabled)
+            if enabled {
+                TextField("Символ валюты", text: $format.symbol)
+                Stepper("Десятичных знаков: " + String(format.decimals), value: $format.decimals, in: 0...16)
+                Picker("Положение символа", selection: $format.placement) {
+                    Text("Перед числом").tag(0)
+                    Text("После числа").tag(1)
+                    Text("Перед числом с пробелом").tag(2)
+                    Text("После числа с пробелом").tag(3)
+                }
+                Toggle("Минус перед отрицательной суммой", isOn: $format.negativeSign)
+                if let sample = format.display(-1234.56) { Text(sample).monospacedDigit() }
+            }
+            HStack {
+                Spacer()
+                Button("Отменить") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Готово") {
+                    save(enabled ? format : nil)
+                    dismiss()
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(20).frame(width: 380)
     }
 }

@@ -135,6 +135,14 @@ public enum MinitabWorksheetWriting {
                               "ShowFullPrecision": false, "Class_Version": [3, 1]]) { _, new in new }
             }
         }
+        if column.kind == .numeric, let currency = column.currencyFormat {
+            format["AutoFormat"] = false
+            format["Subtype"] = 3
+            format["NumDecPlaces"] = currency.decimals
+            format["NumericFmtSubtype"] = ["ClassId": 0, "Symbol": currency.symbol, "LanguageId": currency.language,
+                                          "DecimalPlaces": currency.decimals, "PositiveFormat": currency.placement,
+                                          "UseMinusForNegative": currency.negativeSign, "Class_Version": [1, 1]] as [String: Any]
+        }
         let order = column.levelOrder ?? []
         var ordering: [String: Any] = ["ClassId": 0, "DefinedSortOrder": order.isEmpty ? 0 : 2,
                                        "NumericOrder": [], "TextOrder": []]

@@ -210,6 +210,9 @@ extension Worksheet {
                 try draft.addColumn(name: values.name, kind: values.kind)
                 index = draft.columns.count - 1
             }
+            if values.currencyFormat != nil || values.kind != .numeric {
+                draft.columns[index].currencyFormat = values.currencyFormat
+            }
             draft.columns[index].kind = values.kind
             draft.columns[index].dateDisplay = values.dateDisplay
             if let order = values.levelOrder { draft.columns[index].levelOrder = order }
@@ -260,6 +263,7 @@ extension Worksheet {
         }
         try insertRows(count: max(0, row - rowCount), at: rowCount)
         if changesKind {
+            columns[index].currencyFormat = nil
             columns[index].kind = kind
             columns[index].dateDisplay = display
             dataRevision = UUID()
