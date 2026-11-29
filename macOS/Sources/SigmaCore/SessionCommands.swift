@@ -82,7 +82,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
-        case histogram = "HISTOGRAM", heatmap = "HMAP"
+        case histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
         case processRunChart = "RUNCHART"
@@ -963,6 +963,9 @@ public enum SessionCommands {
         if verb == .equalVariances {
             return try equalVariances(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .intervalPlot {
+            return ([try intervalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .oneProportion {
             return try oneProportion(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1025,7 +1028,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -8301,6 +8304,87 @@ public enum SessionCommands {
         return [try BarChartAnalysis.report(in: sheet, categories: categories, series: series, response: response,
                                              statistic: calculation ?? (response == nil ? .count : .mean),
                                              stacked: stacked, cancellation: cancellation)]
+    }
+
+    private static func intervalPlot(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                      cancellation: () throws -> Void) throws -> AnalysisRun {
+        func matches(_ token: Token, _ symbol: String) -> Bool { !token.quoted && token.value == symbol }
+        let separator = arguments.firstIndex { matches($0, "*") } ?? arguments.endIndex
+        var response = Array(arguments[..<separator])
+        if let first = response.first, let last = response.last, matches(first, "("), matches(last, ")") {
+            response = Array(response.dropFirst().dropLast())
+        }
+        let responses = try expandColumns(response).map { try column($0, in: sheet) }
+        let groupTokens = separator < arguments.endIndex ? Array(arguments.dropFirst(separator + 1)) : []
+        guard !responses.isEmpty, Set(responses.map(\.id)).count == responses.count,
+              responses.allSatisfy({ $0.kind != .text }), separator == arguments.endIndex || !groupTokens.isEmpty else {
+            throw SigmaError.invalid("Для INTPLOT укажите числовые столбцы или даты и при необходимости столбцы групп после *.")
+        }
+        var factors = try expandColumns(groupTokens).map { try column($0, in: sheet) }
+        var frequencies: [Column] = []
+        var options = IntervalPlot.Options()
+        var seen = Set<String>()
+        let flags = ["INTBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "NOMISS", "NOEMPTY", "NODTITLE"]
+        let supported = flags + ["CIBAR", "ERRBAR", "SIDE", "GROUP", "FREQUENCY", "TITLE", "AXLABEL", "REFERENCE"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для INTPLOT.")
+            guard !clause.tokens[0].quoted,
+                  let key = supported.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw error }
+            if !["CIBAR", "ERRBAR", "POOL", "NOPOOL", "BONFERRONI", "NOBONFERRONI", "AXLABEL"].contains(key),
+               !seen.insert(key).inserted { throw error }
+            if flags.contains(key) { guard args.isEmpty else { throw error } }
+            switch key {
+            case "CIBAR", "ERRBAR":
+                guard args.count <= 1 else { throw error }
+                let fallback = key == "CIBAR" ? 95.0 : 1.0
+                let value: Double
+                if let first = args.first {
+                    guard let amount = try scalarArgument(first, sheet: sheet) else { throw error }
+                    value = amount
+                } else { value = fallback }
+                options.bars = key == "ERRBAR" ? .standardError(value) : .confidence(value >= 1 ? value / 100 : value)
+            case "SIDE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      [-1, 0, 1].contains(value) else { throw error }
+                options.side = Int(value)
+            case "GROUP":
+                guard factors.isEmpty, !args.isEmpty else { throw error }
+                factors = try expandColumns(args).map { try column($0, in: sheet) }
+            case "FREQUENCY":
+                frequencies = try expandColumns(args).map { try column($0, in: sheet) }
+                guard (frequencies.count == 1 || frequencies.count == responses.count),
+                      frequencies.allSatisfy({ $0.kind == .numeric }) else { throw error }
+            case "AXLABEL":
+                guard args.count == 2, let axis = try scalarArgument(args[0], sheet: sheet), [1, 2].contains(axis) else { throw error }
+                let label: String
+                if args[1].quoted { label = args[1].value }
+                else {
+                    let source = try column(args[1], in: sheet)
+                    guard source.dataRowCount == 1, let item = source.values.first, item != .missing else { throw error }
+                    label = source.displayText(for: item)
+                }
+                if axis == 1 { options.categoryAxis = label } else { options.valueAxis = label }
+            case "TITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                options.title = args[0].value
+            case "REFERENCE":
+                guard args.count == 2, try scalarArgument(args[0], sheet: sheet) == 2,
+                      let value = try scalarArgument(args[1], sheet: sheet), value.isFinite else { throw error }
+                options.reference = value
+            case "POOL", "NOPOOL": options.pooled = key == "POOL"
+            case "BONFERRONI", "NOBONFERRONI": options.bonferroni = key == "BONFERRONI"
+            case "NOMISS": options.omitMissing = true
+            case "NODTITLE": options.title = ""
+            default: break
+            }
+        }
+        guard factors.count <= 4, Set(factors.map(\.id)).count == factors.count else {
+            throw SigmaError.invalid("Для INTPLOT укажите до четырёх разных столбцов группировки.")
+        }
+        return try IntervalPlot.report(responses, factors: factors, frequencies: frequencies, sheet: sheet,
+                                       command: command.text.components(separatedBy: .newlines),
+                                       options: options, cancellation: cancellation)
     }
 
     private static func histogramReports(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {

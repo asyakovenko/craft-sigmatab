@@ -63,9 +63,12 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public var connectsMeans: Bool? = nil
         public var showsIndividualSymbols: Bool? = nil
         public var reference: Double? = nil
+        public var errorBarMultiplier: Double? = nil
+        public var valueDateDisplay: Column.DateDisplay? = nil
 
         var isValid: Bool {
-            guard (1...32).contains(panels.count), reference?.isFinite != false else { return false }
+            guard (1...32).contains(panels.count), reference?.isFinite != false,
+                  errorBarMultiplier.map({ $0.isFinite && $0 > 0 }) != false else { return false }
             var total = 0
             for panel in panels {
                 guard (1...2_048).contains(panel.groups.count) else { return false }

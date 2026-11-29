@@ -9,6 +9,26 @@ struct MinitabHistogramDocument: Decodable {
                     let VarDataBody: Values
                 }
                 let VarData: Storage
+                private let Format: DateFormat?
+
+                private struct DateFormat: Decodable {
+                    struct Fields: Decodable { let TimeFmt: [UInt32]? }
+                    let Key: Int
+                    let Value: Fields
+                }
+
+                var dateDisplay: SigmaCore.Column.DateDisplay? {
+                    guard Format?.Key == 2 else { return nil }
+                    return WorksheetDates.importedDisplay(Format?.Value.TimeFmt) ?? .dateTime
+                }
+
+                private enum CodingKeys: CodingKey { case VarData, Format }
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    VarData = try fields.decode(Storage.self, forKey: .VarData)
+                    Format = try? fields.decode(DateFormat.self, forKey: .Format)
+                }
             }
             let WorksheetVarBody: Body
             var values: Body.Storage.Values { WorksheetVarBody.VarData.VarDataBody }

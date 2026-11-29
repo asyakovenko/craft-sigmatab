@@ -37,7 +37,8 @@ enum MinitabCategoryPlotWriting {
 
     static func intervalDocument(_ rows: [TwoVarianceSummary.Interval], confidence: Double, reference: Double?,
                                  title: String, categoryAxis: String, valueAxis: String, base: String, index: Int,
-                                 worksheetID: String, worksheetName: String) throws -> MinitabGraphWriting.Documents {
+                                 worksheetID: String, worksheetName: String, errorBarMultiplier: Double? = nil,
+                                 dateDisplay: Column.DateDisplay? = nil) throws -> MinitabGraphWriting.Documents {
         let missing = WorkbookReading.minitabMissingNumber
         guard !rows.isEmpty, rows.allSatisfy({
             [$0.estimate, $0.lower, $0.upper].compactMap { $0 }.allSatisfy { abs($0) != missing }
@@ -47,13 +48,15 @@ enum MinitabCategoryPlotWriting {
             ($0.label, [$0.lower ?? missing, $0.estimate, $0.upper ?? missing], $0.estimate, $0.lower, $0.upper, nil)
         }
         return try document(kind: .interval, samples: samples, title: title, categoryAxis: categoryAxis,
-                            valueAxis: valueAxis, tTest: nil, confidence: confidence, reference: reference, base: base,
+                            valueAxis: valueAxis, tTest: nil, confidence: confidence, reference: reference,
+                            errorBarMultiplier: errorBarMultiplier, dateDisplay: dateDisplay, base: base,
                             index: index, worksheetID: worksheetID, worksheetName: worksheetName)
     }
 
     private static func document(kind: MinitabGraphWriting.Kind, samples: [Sample], title: String,
                                  categoryAxis: String, valueAxis: String, tTest: TTestPlots?,
                                  confidence: Double? = nil, reference: Double? = nil,
+                                 errorBarMultiplier: Double? = nil, dateDisplay: Column.DateDisplay? = nil,
                                  base: String, index: Int, worksheetID: String,
                                  worksheetName: String) throws -> MinitabGraphWriting.Documents {
         let boxplot = kind == .boxplot
@@ -74,7 +77,8 @@ enum MinitabCategoryPlotWriting {
                   count: samples[index].values.count)
         }
         let cells = values.map { external && $0 == missing ? Cell.missing : .number($0) }
-        let columns = [Column(id: "C1", name: external ? valueAxis : "Значение", kind: .numeric, values: cells),
+        let columns = [Column(id: "C1", name: external ? valueAxis : "Значение", kind: dateDisplay == nil ? .numeric : .dateSerial,
+                              values: cells, dateDisplay: dateDisplay),
                        Column(id: "C2", name: categoryAxis, kind: .text, values: keys)]
         let response = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/0", index: 1)
         let grouping = MinitabGraphWriting.reference(to: export.graphsheetLink + "/Columns/1", index: 2)
@@ -193,6 +197,7 @@ enum MinitabCategoryPlotWriting {
                 "ShowSymbols": external, "VerticalBar": true, "NumOfCIBarsOnFig": samples.count
             ]
             if external { state["ExternalFlag"] = option(1) }
+            if let errorBarMultiplier { state["ErrbarMultiplier"] = option(errorBarMultiplier) }
             representations.append(representation(type: 30, id: external ? 0 : firstAvailableID + means.count,
                 tag: "Confidence Interval Bar", state: state, version: [3, 1, 3, 1, 1],
                 settings: ["NumXValuesPerMarker": 1, "NumYValuesPerMarker": 2, "NodeIDsBeingRendered": [Int]()]))

@@ -18,6 +18,8 @@
 
 «Проверка равенства дисперсий» и команда `VARTEST` сравнивают группы по одному или нескольким факторам либо по отдельным столбцам. Поддерживаются множественные сравнения, критерии Левена и Бартлетта, F-тест, интервалы и запись результатов в столбцы. [Проверка равенства дисперсий](docs/craft-sigmatab-macos.md#проверка-равенства-дисперсий)
 
+«Интервальный график» и `INTPLOT` строят средние и интервалы для числовых измерений или дат. Доступны группировка, частоты, интервалы Бонферрони, общая дисперсия и границы по стандартной ошибке. [Интервальный график](docs/craft-sigmatab-macos.md#интервальный-график)
+
 «Оценка и проверка одной доли» и команда `PONE` рассчитывают интервалы и проверяют гипотезы по сводным числам или двоичным столбцам. Включены методы Блейкера, Клоппера–Пирсона, Уилсона, Агрести–Коулла и Вальда. [Оценка и проверка одной доли](docs/craft-sigmatab-macos.md#оценка-и-проверка-одной-доли)
 
 «Сравнение двух долей» и команда `PTWO` принимают два столбца, общий столбец с метками групп или число событий и испытаний. Результат включает оценку разности долей, доверительный интервал, Z-тест и точный критерий Фишера при нулевой разности в H₀. [Сравнение двух долей](docs/craft-sigmatab-macos.md#сравнение-двух-долей)
@@ -192,6 +194,7 @@ MINITAB_RUN_CHART_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-comp
 MINITAB_ONE_VARIANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-variance" \
 MINITAB_TWO_VARIANCES_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-variances" \
 MINITAB_EQUAL_VARIANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/equal-variances" \
+MINITAB_INTERVAL_PLOT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/interval-plot" \
 MINITAB_ONE_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate" \
 MINITAB_TWO_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-poisson-rates" \
 MINITAB_ONE_Z_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z" \

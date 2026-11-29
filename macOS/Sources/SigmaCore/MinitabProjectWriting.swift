@@ -98,8 +98,9 @@ public enum MinitabProjectWriting {
             let tTestHistogram = run.tTestPlots?.samples.first.flatMap { sample in
                 sample.bins.map { (sample: sample, bins: $0) }
             }
-            let varianceGraphs = [TwoVariances.title, EqualVariances.title].contains(run.title) ? run.minitabGraphs ?? [] : []
-            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !varianceGraphs.isEmpty else { continue }
+            let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title].contains(run.title)
+                ? run.minitabGraphs ?? [] : []
+            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -171,7 +172,7 @@ public enum MinitabProjectWriting {
                     base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
                 ))
             }
-            for graph in varianceGraphs {
+            for graph in authoredGraphs {
                 for histogram in graph.histograms ?? [] {
                     for panel in histogram.panels {
                         graphDocuments.append(try MinitabHistogramWriting.frequency(
@@ -192,7 +193,8 @@ public enum MinitabProjectWriting {
                         graphDocuments.append(try MinitabCategoryPlotWriting.intervalDocument(
                             rows, confidence: groups.compactMap(\.confidenceInterval).first?.level ?? 0.95,
                             reference: plot.reference, title: graph.title, categoryAxis: plot.categoryAxis, valueAxis: plot.valueAxis,
-                            base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
+                            base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet,
+                            errorBarMultiplier: plot.errorBarMultiplier, dateDisplay: plot.valueDateDisplay
                         ))
                     } else {
                         graphDocuments.append(try MinitabCategoryPlotWriting.document(

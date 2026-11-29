@@ -53,6 +53,12 @@ struct MinitabImportedGraphView: View {
         return ForEach(plot.panels.indices, id: \.self) { index in
             let panel = plot.panels[index]
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
+            if let multiplier = plot.errorBarMultiplier {
+                Text("Стандартная ошибка × \(multiplier.formatted())").font(.caption).foregroundStyle(.secondary)
+            }
+            let dateColumn = plot.valueDateDisplay.map {
+                Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: $0)
+            }
             let bounds = panel.groups.flatMap { [$0.confidenceInterval?.lower, $0.confidenceInterval?.upper].compactMap { $0 } }
                 + [plot.reference].compactMap { $0 }
             let minimum = (panel.groups.compactMap { $0.values.min() } + bounds).min() ?? 0
@@ -63,11 +69,11 @@ struct MinitabImportedGraphView: View {
             let scale = (high - low).isFinite ? low...high : minimum...maximum
             Chart {
                 if let reference = plot.reference {
-                    RuleMark(y: .value("Отношение при H₀", reference))
+                    RuleMark(y: .value("Опорная линия", reference))
                         .foregroundStyle(.secondary)
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .accessibilityLabel("Отношение при H₀")
-                        .accessibilityValue(reference.formatted())
+                        .accessibilityLabel("Опорная линия")
+                        .accessibilityValue(dateColumn?.displayText(for: .number(reference)) ?? reference.formatted())
                 }
                 ForEach(panel.groups.indices, id: \.self) { index in
                     let group = panel.groups[index]
@@ -82,11 +88,12 @@ struct MinitabImportedGraphView: View {
                         PointMark(x: .value("Выборка", Double(index)), y: .value("Оценка", estimate))
                             .foregroundStyle(Color.accentColor)
                             .accessibilityLabel(group.label)
-                            .accessibilityValue(estimate.formatted())
+                            .accessibilityValue(dateColumn?.displayText(for: .number(estimate)) ?? estimate.formatted())
                     }
                     if let interval = group.confidenceInterval {
                         confidenceInterval(interval, label: group.label, at: index, in: scale,
-                                           description: showsObservations ? "доверительный интервал" : "интервал")
+                                           description: showsObservations ? "доверительный интервал" : "интервал",
+                                           errorBarMultiplier: plot.errorBarMultiplier)
                     }
                 }
             }
@@ -105,6 +112,19 @@ struct MinitabImportedGraphView: View {
             }
             .chartXAxisLabel(plot.categoryAxis)
             .chartYAxisLabel(plot.valueAxis)
+            .chartYAxis {
+                if let dateColumn {
+                    AxisMarks { tick in
+                        AxisGridLine()
+                        AxisTick()
+                        if let value = tick.as(Double.self) {
+                            AxisValueLabel { Text(dateColumn.displayText(for: .number(value))) }
+                        }
+                    }
+                } else {
+                    AxisMarks()
+                }
+            }
             .chartOverlay {
                 if showsObservations {
                     ComparisonPlotPoints(groups: panel.groups.map(\.values), scale: scale, accent: .accentColor,
@@ -158,14 +178,16 @@ struct MinitabImportedGraphView: View {
 
     private func confidenceInterval(_ interval: MinitabProjectGraph.ConfidenceInterval, label: String,
                                     at index: Int, in range: ClosedRange<Double>,
-                                    description: String = "доверительный интервал") -> some ChartContent {
-        let confidence = interval.level.formatted(.percent)
+                                    description: String = "доверительный интервал",
+                                    errorBarMultiplier: Double? = nil) -> some ChartContent {
+        let kind = errorBarMultiplier.map { "стандартная ошибка × \($0.formatted())" }
+            ?? "\(description) \(interval.level.formatted(.percent))"
         return RuleMark(x: .value("Выборка", Double(index)),
                         yStart: .value("Граница ДИ", interval.lower ?? range.lowerBound),
                         yEnd: .value("Граница ДИ", interval.upper ?? range.upperBound))
             .foregroundStyle(Color.orange)
             .lineStyle(StrokeStyle(lineWidth: 2))
-            .accessibilityLabel("\(label), \(description) \(confidence)")
+            .accessibilityLabel("\(label), \(kind)")
     }
 
     @ChartContentBuilder

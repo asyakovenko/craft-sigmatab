@@ -211,7 +211,7 @@ INFO	command	107	17	unverified
 INTBAR	subcommand	1110	17	unverified
 INTERACT	command	255	17	unverified
 INTLAB	subcommand	1112	17	unverified
-INTPLOT	command	251	17	unverified
+INTPLOT	command	251	17	session_command_subset
 INVCDF	command	95	17	unverified
 INVERT	command	106	17	unverified
 IQRBOX	subcommand	1114	17	unverified

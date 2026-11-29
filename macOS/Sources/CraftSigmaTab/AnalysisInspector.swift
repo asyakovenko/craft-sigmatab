@@ -30,6 +30,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case principalComponents = "Метод главных компонент"
     case describe = "Описательная статистика"
     case histogram = "Гистограмма"
+    case intervalPlot = "Интервальный график"
     case heatmap = "Тепловая карта"
     case barChart = "Столбчатая диаграмма"
     case pareto = "Диаграмма Парето"
@@ -381,6 +382,18 @@ struct AnalysisInspector: View {
         var individualPlot = false
     }
 
+    private struct IntervalPlotInputs {
+        var responses = Set<String>()
+        var groups = Set<String>()
+        var frequency: String?
+        var standardError = false
+        var confidence = "95"
+        var multiplier = "1"
+        var side = Alternative.twoSided
+        var pooled = false
+        var bonferroni = false
+    }
+
     private struct EqualVarianceInputs {
         var unstacked = false
         var response: String?
@@ -418,6 +431,7 @@ struct AnalysisInspector: View {
     @State private var oneVariance = VarianceInputs()
     @State private var twoVariances = VarianceComparisonInputs()
     @State private var equalVariances = EqualVarianceInputs()
+    @State private var intervalPlot = IntervalPlotInputs()
     @State private var oneZ = OneZInputs()
     @State private var onePoissonRate = PoissonRateInputs()
     @State private var twoPoissonRates = TwoPoissonRateInputs()
@@ -2410,7 +2424,7 @@ struct AnalysisInspector: View {
     }
 
     private var allowsNoInputColumn: Bool {
-        method == .heatmap || method == .barChart || method == .pareto || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
+        method == .heatmap || method == .barChart || method == .pareto || method == .intervalPlot || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
@@ -3262,7 +3276,33 @@ struct AnalysisInspector: View {
 
     @ViewBuilder private var defaultInputFields: some View {
         if method == .histogram { histogramFields }
+        else if method == .intervalPlot { intervalPlotFields }
         else { columnPicker(inputLabel, selection: $firstID, columns: inputColumns) }
+    }
+
+    private var intervalPlotFields: some View {
+        Group {
+            selectVariables("Измерения", in: $intervalPlot.responses, candidates: sheet.columns.filter { $0.kind != .text })
+            selectVariables("Группировка", in: $intervalPlot.groups,
+                            candidates: sheet.columns.filter { !intervalPlot.responses.contains($0.id) })
+            columnPicker("Частоты", selection: $intervalPlot.frequency, columns: numeric, emptyLabel: "Без частот")
+            Picker("Вид интервала", selection: $intervalPlot.standardError) {
+                Text("Доверительный интервал").tag(false)
+                Text("Стандартная ошибка").tag(true)
+            }
+            if intervalPlot.standardError {
+                field("Множитель стандартной ошибки", text: $intervalPlot.multiplier, hint: "1")
+            } else {
+                field("Уровень доверия, %", text: $intervalPlot.confidence, hint: "95")
+                Toggle("Поправка Бонферрони", isOn: $intervalPlot.bonferroni)
+            }
+            Picker("Сторона интервала", selection: $intervalPlot.side) {
+                Text("Двусторонний").tag(Alternative.twoSided)
+                Text("От среднего вниз").tag(Alternative.less)
+                Text("От среднего вверх").tag(Alternative.greater)
+            }
+            Toggle("Объединять дисперсии групп", isOn: $intervalPlot.pooled)
+        }
     }
 
     private var histogramFields: some View {
@@ -3366,6 +3406,7 @@ struct AnalysisInspector: View {
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
+        if method == .intervalPlot { runIntervalPlot(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
         if method == .pareto {
@@ -3998,6 +4039,34 @@ struct AnalysisInspector: View {
             if input.summaryPlot { lines.append("GINTERVAL") }
             if input.histograms && input.layout != .summary { lines.append("GHISTOGRAM") }
             if input.individualPlot && input.layout != .summary { lines.append("GINDPLOT") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runIntervalPlot() {
+        do {
+            let input = intervalPlot
+            let responses = sheet.columns.filter { input.responses.contains($0.id) && $0.kind != .text }.map(\.id)
+            let groups = sheet.columns.filter { input.groups.contains($0.id) && !input.responses.contains($0.id) }.map(\.id)
+            guard !responses.isEmpty, groups.count <= 4 else {
+                throw SigmaError.invalid("Выберите столбцы измерений и до четырёх группирующих столбцов.")
+            }
+            let grouping = groups.isEmpty ? "" : " * " + groups.joined(separator: " ")
+            var lines = ["INTPLOT " + responses.joined(separator: " ") + grouping, "INTBAR"]
+            if input.standardError {
+                let multiplier = try number(input.multiplier, name: "Множитель стандартной ошибки")
+                lines.append("ERRBAR \(multiplier)")
+            } else {
+                let confidence = try number(input.confidence, name: "Уровень доверия")
+                guard confidence >= 1, confidence < 100 else {
+                    throw SigmaError.invalid("Введите уровень доверия в процентах от 1 до 100.")
+                }
+                lines.append("CIBAR \(confidence)")
+                if input.bonferroni { lines.append("BONFERRONI") }
+            }
+            if input.pooled { lines.append("POOL") }
+            if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
+            if let frequency = input.frequency { lines.append("FREQUENCY \(frequency)") }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }
@@ -4971,7 +5040,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .histogram, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .histogram, .intervalPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

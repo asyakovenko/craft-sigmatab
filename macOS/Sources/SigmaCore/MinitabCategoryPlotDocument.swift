@@ -135,14 +135,16 @@ struct MinitabCategoryPlotDocument: Decodable {
             struct Element: Decodable {
                 struct Plot: Decodable {
                     struct State: Decodable {
-                        struct Option: Decodable { let Value: Double? }
+                        struct Option: Decodable { let Value: Double?; let VarEntered: Int? }
                         let Hinge: Option?
                         let CICoeff: Option?
                         let CIFlag: Option?
                         let ExternalFlag: Option?
+                        let ErrbarFlag: Option?
+                        let ErrbarMultiplier: Option?
                         let Side: Option?
 
-                        private enum CodingKeys: CodingKey { case Hinge, CICoeff, CIFlag, ExternalFlag, Side }
+                        private enum CodingKeys: CodingKey { case Hinge, CICoeff, CIFlag, ExternalFlag, ErrbarFlag, ErrbarMultiplier, Side }
 
                         init(from decoder: any Decoder) throws {
                             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -150,6 +152,8 @@ struct MinitabCategoryPlotDocument: Decodable {
                             CICoeff = try? values.decode(Option.self, forKey: .CICoeff)
                             CIFlag = try? values.decode(Option.self, forKey: .CIFlag)
                             ExternalFlag = try? values.decode(Option.self, forKey: .ExternalFlag)
+                            ErrbarFlag = try? values.decode(Option.self, forKey: .ErrbarFlag)
+                            ErrbarMultiplier = try? values.decode(Option.self, forKey: .ErrbarMultiplier)
                             Side = try? values.decode(Option.self, forKey: .Side)
                         }
                     }
@@ -237,8 +241,11 @@ struct MinitabCategoryPlotDocument: Decodable {
         let connect = model.shows(16)
         let intervalState = model.DataReps.first { $0.Key == 30 && $0.Value.Show != false && $0.Value.Active != false }?
             .Value.DataRepState
-        let hasConfidence = intervalState?.CIFlag?.Value == 1 || intervalState?.ExternalFlag?.Value == 1
-        let level = hasConfidence ? intervalState?.CICoeff?.Value : nil
+        let external = intervalState?.ExternalFlag?.Value == 1
+        let errors = intervalState?.ErrbarFlag?.Value == 1 || (external && intervalState?.ErrbarMultiplier?.VarEntered == 2)
+        let multiplier = errors ? intervalState?.ErrbarMultiplier?.Value ?? 1 : nil
+        let hasConfidence = intervalState?.CIFlag?.Value == 1 || external
+        let level = errors ? 0.95 : (hasConfidence ? intervalState?.CICoeff?.Value : nil)
         guard individuals || level != nil else { return nil }
         var remaining = WorkbookReading.maxCells
         var panels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
@@ -269,11 +276,13 @@ struct MinitabCategoryPlotDocument: Decodable {
             }
             if !groups.isEmpty { panels.append(.init(label: panel.label, groups: groups)) }
         }
+        let date = categories.first.flatMap { columnBody(panel: $0.index, model: 0, path: path, allowingUnmodified: true)?.dateDisplay }
         let plot = MinitabProjectGraph.IndividualValuePlot(
             categoryAxis: figure.AxisLabelStates?.first?.text ?? "",
             valueAxis: figure.AxisLabelStates?.dropFirst().first?.text ?? "", panels: panels,
             showsMeanSymbols: symbols ? true : nil, connectsMeans: connect ? true : nil,
-            showsIndividualSymbols: individuals ? nil : false, reference: reference
+            showsIndividualSymbols: individuals ? nil : false, reference: reference,
+            errorBarMultiplier: multiplier, valueDateDisplay: date
         )
         return plot.isValid ? plot : nil
     }
@@ -327,6 +336,11 @@ struct MinitabCategoryPlotDocument: Decodable {
     }
 
     private func values(panel: Int, model index: Int, path: String, allowingUnmodified: Bool = false) -> [Double]? {
+        columnBody(panel: panel, model: index, path: path, allowingUnmodified: allowingUnmodified)?.VarData.VarDataBody.NumericData
+    }
+
+    private func columnBody(panel: Int, model index: Int, path: String,
+                            allowingUnmodified: Bool) -> FigureStorage.Column.Body? {
         let models = Figure.GraphModels
         let root = "/" + path + "/Figure/GraphModels/"
         guard Figure.Panels.indices.contains(panel), let modelLinks = Figure.Panels[panel].GraphModels,
@@ -335,7 +349,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         guard let body = model.NewModifiedYCol?.WorksheetVarBody
             ?? (allowingUnmodified ? model.YCol?.variable?.WorksheetVarBody : nil) else { return nil }
         switch body {
-        case .embedded(let column): return column.VarData.VarDataBody.NumericData
+        case .embedded(let column): return column
         case .reference(let reference):
             guard reference.hasPrefix(root),
                   let match = reference.dropFirst(root.count)
@@ -345,7 +359,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             let axis = match.2 == "XCol" ? models[modelIndex].XCol : models[modelIndex].YCol
             guard let columns = axis?.sheet?.Columns, columns.indices.contains(columnIndex),
                   case .embedded(let column) = columns[columnIndex].WorksheetVarBody else { return nil }
-            return column.VarData.VarDataBody.NumericData
+            return column
         }
     }
 }

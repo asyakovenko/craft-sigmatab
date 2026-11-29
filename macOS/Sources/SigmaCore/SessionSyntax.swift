@@ -45,7 +45,7 @@ enum SessionSyntax {
             : ["NESTED", "NEST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["LREGRESSION", "LREG"].contains(command) ? "=*"
-            : command == "CHART" ? "*()"
+            : ["CHART", "INTPLOT", "INTP"].contains(command) ? "*()"
             : ["PROBIT", "PROB"].contains(command) ? "=" : ""
         if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
             var quote: Character?
