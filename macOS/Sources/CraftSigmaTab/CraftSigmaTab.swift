@@ -121,6 +121,10 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "concatenate-data") }
                 }
                 .disabled((workspace.activeSheet?.columns.filter { $0.kind == .text }.count ?? 0) < 2 || workspace.loading || workspace.sessionTask != nil)
+                Button("Удалить переменные…") {
+                    if workspace.commitEditing() { openWindow(id: "erase-variables") }
+                }
+                .disabled(workspace.activeSheet?.displayVariables.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 Button("Показать данные…") {
                     if workspace.commitEditing() { openWindow(id: "display-data") }
                 }
@@ -187,8 +191,12 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.project?.workbook.usesManualFormulas != true || workspace.loading || workspace.sessionTask != nil)
             }
         }
+        Window("Удалить переменные", id: "erase-variables") {
+            WorksheetVariablesDialog(workspace: workspace, erase: true)
+        }
+        .windowResizability(.contentSize)
         Window("Показать данные", id: "display-data") {
-            DisplayDataDialog(workspace: workspace)
+            WorksheetVariablesDialog(workspace: workspace, erase: false)
         }
         .windowResizability(.contentSize)
         matrixWindow(.importFile)

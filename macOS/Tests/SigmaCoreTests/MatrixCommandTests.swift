@@ -2,6 +2,23 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testEraseMixedVariablesIsAtomicAndProtectsSurvivingFormulas() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B,Keep\n1,2,3\n".utf8), name: "Erase")
+        let setup = try SessionCommands.execute("LET K1 = 2\nLET K2 = 3\nFORMULA C4 = C2 * K1\nREAD 1 1 M1\n7\nEND\nNAME M1 'Weights'.", workbook: book, sheetID: 0)
+        XCTAssertNil(setup.issue)
+        for command in ["ERASE C1 K1.", "ERASE C1 'Absent'.", "ERASE M1 C2."] {
+            let failed = try SessionCommands.execute(command, workbook: setup.workbook, sheetID: 0)
+            XCTAssertNotNil(failed.issue)
+            XCTAssertEqual(failed.workbook, setup.workbook)
+        }
+        let run = try SessionCommands.execute("ERAS C2-C1 C4 K1-K2 'Weights'.", workbook: setup.workbook, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.displayVariables.map(\.id), ["C3"])
+        XCTAssertEqual(run.worksheet.columns.first?.values, [.number(3)])
+        XCTAssertNil(run.worksheet.formulas)
+        XCTAssertNil(run.worksheet.matrixName(1))
+    }
+
     func testNumericFormatCommandPreservesDataAndRoundTrips() throws {
         let columns = ["Revenue", "Cost"].enumerated().map { index, name in
             Column(id: "C" + String(index + 1), name: name, kind: .numeric, values: [.number(-1.125), .missing])

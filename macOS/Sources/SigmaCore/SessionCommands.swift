@@ -416,6 +416,15 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if ["ERASE", "ERAS"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                var draft = sheet
+                try eraseVariables(command, sheet: &draft, cancellation: cancellation)
+                try working.replaceSheet(draft, cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                lastColumnID = nil
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["DELETE", "DELE"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 try deleteRows(command, sheet: &draft)
@@ -11850,6 +11859,60 @@ public enum SessionCommands {
             }
         }
         try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true, cancellation: cancellation)
+    }
+
+    private static func eraseVariables(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws {
+        let arguments = command.main.tokens.dropFirst()
+        guard !arguments.isEmpty, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+            throw SigmaError.invalid("Укажите столбцы, константы или матрицы для ERASE.")
+        }
+        let variables = sheet.displayVariables
+        let existing = Set(variables.map(\.id))
+        var targets = Set<String>()
+        for token in arguments {
+            try cancellation()
+            let text = token.value.uppercased()
+            if !token.quoted, let range = text.wholeMatch(of: #/([CKM])([0-9]+)-([CKM])([0-9]+)/#) {
+                guard range.1 == range.3, let start = Int(range.2), let end = Int(range.4), min(start, end) > 0 else {
+                    throw SigmaError.invalid("Некорректный диапазон переменных \(token.value).")
+                }
+                if range.1 == "C" { try validateColumnNumber(max(start, end)) }
+                if range.1 == "K" { _ = try SessionCalculator.constantID(.init(value: "K" + String(max(start, end)))) }
+                let bounds = min(start, end)...max(start, end)
+                let members = existing.filter { id in
+                    id.first == range.1.first && Int(id.dropFirst()).map(bounds.contains) == true
+                }
+                targets.formUnion(members)
+            } else if !token.quoted, existing.contains(text) {
+                targets.insert(text)
+            } else {
+                let matches = variables.filter { $0.name.caseInsensitiveCompare(token.value) == .orderedSame }
+                guard matches.count == 1 else {
+                    throw SigmaError.invalid("Переменная \(token.text) отсутствует или имя неоднозначно. Укажите номер переменной.")
+                }
+                targets.insert(matches[0].id)
+            }
+        }
+        guard !targets.isEmpty else { return }
+        if let dependent = sheet.formulas?.first(where: { !targets.contains($0.key) && !targets.isDisjoint(with: $0.value.dependencies) }) {
+            throw SigmaError.invalid("Переменная используется формулой \(dependent.key). Снимите формулу перед удалением.")
+        }
+        sheet.removeFormulas(for: Array(targets))
+        for id in targets.sorted() {
+            try cancellation()
+            if id.first == "C" { try sheet.deleteColumn(id: id) }
+            else if let index = Int(id.dropFirst()) {
+                if id.first == "K" { sheet.constants?.removeValue(forKey: index) }
+                else {
+                    sheet.matrices?.removeValue(forKey: index)
+                    sheet.matrixIdentities?.removeValue(forKey: index)
+                }
+            }
+        }
+        if sheet.constants?.isEmpty == true { sheet.constants = nil }
+        if sheet.matrices?.isEmpty == true { sheet.matrices = nil }
+        if sheet.matrixIdentities?.isEmpty == true { sheet.matrixIdentities = nil }
+        sheet.dataRevision = UUID()
     }
 
     private static func roundDates(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> Column {
