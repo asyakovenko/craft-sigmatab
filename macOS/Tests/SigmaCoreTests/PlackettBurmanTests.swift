@@ -16,6 +16,11 @@ final class PlackettBurmanTests: XCTestCase {
         let reference = try JSONDecoder().decode([String: Reference].self, from: Data(contentsOf: root.appending(path: "reference.json")))
         for (name, key) in [("PlackettBurman.MPX", "training"), ("Assistant_PlackettBurman.MPX", "assistant")] {
             let original = try WorkbookReading.openProject(root.appending(path: name))
+            if key == "assistant" {
+                let instruction = try XCTUnwrap(original.runs.compactMap(\.minitabOutputText).first?.first)
+                XCTAssertTrue(instruction.contains("3. Enter the response data in column C14."))
+                XCTAssertTrue(instruction.contains("5. Identify the critical few factors"))
+            }
             let sheet = try XCTUnwrap(original.workbook.sheets.first)
             let layout = try XCTUnwrap(sheet.factorialLayout)
             XCTAssertEqual(layout.plackettBurmanRuns, 12)

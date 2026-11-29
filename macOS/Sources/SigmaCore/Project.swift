@@ -29,6 +29,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var tTestPlots: TTestPlots? = nil
     public var minitabTables: [MinitabProjectTable]? = nil
     public var minitabCommandLines: [String]? = nil
+    public internal(set) var minitabOutputText: [String]?
     var minitabSourceColumns: [String]? = nil
     public internal(set) var minitabGraphs: [MinitabProjectGraph]? = nil
     public var twoVarianceSummary: TwoVarianceSummary? {
@@ -336,8 +337,9 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             guard var command = project.runs[index].minitabGraphCommand,
                   (command.previewVersion ?? 0) < MinitabGraphCommand.currentPreviewVersion else { continue }
             try command.validate()
-            let graphs = command.rebuildGraphs()
-            if !graphs.isEmpty { project.runs[index].minitabGraphs = graphs }
+            let preview = command.rebuildPreview()
+            if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
+            if !preview.text.isEmpty { project.runs[index].minitabOutputText = preview.text }
             command.previewVersion = MinitabGraphCommand.currentPreviewVersion
             project.runs[index].minitabGraphCommand = command
         }

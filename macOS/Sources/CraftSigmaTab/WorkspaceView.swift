@@ -725,6 +725,12 @@ private struct ResultView: View {
                     NormalProbabilityPlotView(plot: normality.plot, count: normality.count, title: normality.graphTitle,
                                               accent: accent, confidence: nil, normality: normality)
                 }
+                if let paragraphs = run.minitabOutputText {
+                    ForEach(paragraphs.indices, id: \.self) { index in
+                        Text(verbatim: paragraphs[index]).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first
                     let visibleGraphs = graphs.indices.filter { index in

@@ -265,7 +265,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 5
+    static let currentPreviewVersion = 6
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -285,17 +285,22 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
               }) else { throw WorkbookReading.archiveError }
     }
 
-    func rebuildGraphs() -> [MinitabProjectGraph] {
+    func rebuildPreview() -> (graphs: [MinitabProjectGraph], text: [String]) {
         let command = try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata)
         var budget = 0
-        return (command?.OutputGroups ?? []).flatMap { group -> [MinitabProjectGraph] in
+        var graphs: [MinitabProjectGraph] = []
+        var text: [String] = []
+        for group in command?.OutputGroups ?? [] {
             guard let uri = group.Uri, let key = try? WorkbookReading.archiveKey(uri + ".json"),
                   key.hasPrefix(prefix + "/groups/"), let bytes = members[key],
-                  let output = try? MinitabProjectOutput.decode(bytes) else { return [] }
-            return output.results(budget: &budget) { uri in
+                  let output = try? MinitabProjectOutput.decode(bytes) else { continue }
+            let preview = output.results(budget: &budget) { uri in
                 MinitabProjectOutput.linkedGraph(uri, in: prefix) { members[$0] }
-            }.graphs
+            }
+            graphs += preview.graphs
+            text += preview.text
         }
+        return (graphs, text)
     }
 }
 
@@ -411,6 +416,7 @@ struct MinitabProjectOutput: Decodable {
         let TableCol: [Keyed<TableColumn>]?
         let Tag: String?
         let Tables: [Payload]?
+        let Strings: [Keyed<TextValue>]?
 
         func table(section: String?, budget: inout Int, recodeSummary: Bool = false) -> MinitabProjectTable? {
             guard ClassId == 406, budget > 0, let columns = TableCol?.map(\.Value), !columns.isEmpty, columns.count <= 2_048 else { return nil }
@@ -565,7 +571,7 @@ struct MinitabProjectOutput: Decodable {
         }
 
         func collect(section: String?, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
-                     complete: inout Bool, recode: inout Bool, budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
+                     text: inout [String], complete: inout Bool, recode: inout Bool, budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
             guard Visible != false else { return }
             let heading = Data?.ClassId == 1365 ? Data?.Title?.Base ?? section : section
             if let summary = Data?.recodeTables(section: heading, budget: &budget) {
@@ -573,6 +579,9 @@ struct MinitabProjectOutput: Decodable {
                 recode = true
             } else if let table = Data?.table(section: heading, budget: &budget) {
                 tables.append(table)
+            } else if Data?.ClassId == 403, let strings = Data?.Strings, !strings.isEmpty,
+                      strings.allSatisfy({ $0.Value.Base != nil }) {
+                text += strings.compactMap { $0.Value.Base }
             } else if let path = GraphDoc, !path.isEmpty, let graph = linkedGraph(path) {
                 graphs.append(graph)
             } else if let inlineGraph {
@@ -583,7 +592,7 @@ struct MinitabProjectOutput: Decodable {
                 complete = false
             }
             for child in Outputs {
-                child.collect(section: heading, tables: &tables, graphs: &graphs, complete: &complete,
+                child.collect(section: heading, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
                               recode: &recode, budget: &budget, linkedGraph: linkedGraph)
             }
         }
@@ -638,15 +647,16 @@ struct MinitabProjectOutput: Decodable {
     }
 
     func results(budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?)
-        -> (tables: [MinitabProjectTable], graphs: [MinitabProjectGraph], complete: Bool, recode: Bool) {
+        -> (tables: [MinitabProjectTable], graphs: [MinitabProjectGraph], text: [String], complete: Bool, recode: Bool) {
         var tables: [MinitabProjectTable] = []
         var graphs: [MinitabProjectGraph] = []
+        var text: [String] = []
         var complete = !Outputs.isEmpty
         var recode = false
         for node in Outputs {
-            node.collect(section: nil, tables: &tables, graphs: &graphs, complete: &complete,
+            node.collect(section: nil, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
                          recode: &recode, budget: &budget, linkedGraph: linkedGraph)
         }
-        return (tables, graphs, complete, recode)
+        return (tables, graphs, text, complete, recode)
     }
 }

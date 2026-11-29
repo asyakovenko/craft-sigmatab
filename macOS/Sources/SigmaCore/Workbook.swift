@@ -634,7 +634,7 @@ public enum WorkbookReading {
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
-                    if !selection.tables.isEmpty || !selection.graphs.isEmpty {
+                    if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty {
                         var run = AnalysisRun(title: group.Title ?? "Результаты Minitab", worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: source?.dataRevision, inputs: [], metrics: [])
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
@@ -644,6 +644,7 @@ public enum WorkbookReading {
                             run.minitabSourceColumns = sourceColumns
                         }
                         if !selection.tables.isEmpty { run.minitabTables = selection.tables }
+                        if !selection.text.isEmpty { run.minitabOutputText = selection.text }
                         if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
                         let lines = command.CommandLines?.compactMap(\.Original) ?? []
                         if !lines.isEmpty { run.minitabCommandLines = lines }
@@ -654,15 +655,16 @@ public enum WorkbookReading {
                         output.append(run)
                     }
                     if selection.recode && selection.complete { recode = true }
-                    if !selection.complete || selection.tables.isEmpty { complete = false }
-                    if !selection.complete || selection.tables.isEmpty && selection.graphs.isEmpty {
+                    if !selection.complete || selection.tables.isEmpty && selection.text.isEmpty { complete = false }
+                    if !selection.complete || selection.tables.isEmpty && selection.graphs.isEmpty && selection.text.isEmpty {
                         unpreservedGroups.append(group.Title ?? uri)
                     }
                 }
                 let containsGraphs = output.contains { $0.minitabGraphs != nil }
                 // Retain the original group document for its formatting, footnotes and command metadata.
                 let singleTableGroup = complete && groups.count == 1 && output.count == 1
-                let preserveCommand = singleTableGroup || containsGraphs || recode || (!output.isEmpty && sourceColumns.count != dependencies.count)
+                let containsText = output.contains { $0.minitabOutputText != nil }
+                let preserveCommand = (containsText && complete) || singleTableGroup || containsGraphs || recode || (!output.isEmpty && sourceColumns.count != dependencies.count)
                 if preserveCommand, checkedLinks, content != nil,
                    let nativeCommands, nativeCommands.indices.contains(index),
                    let item = nativeCommands[index] as? [String: Any],
@@ -675,10 +677,11 @@ public enum WorkbookReading {
                        runIDs.insert(identifier).inserted { run.id = identifier }
                     run.minitabTables = output.contains { $0.minitabTables != nil }
                         ? output.flatMap { $0.minitabTables ?? [] } : nil
+                    run.minitabOutputText = containsText ? output.flatMap { $0.minitabOutputText ?? [] } : nil
                     run.minitabGraphs = containsGraphs ? output.flatMap { $0.minitabGraphs ?? [] } : nil
                     run.minitabGraphCommand = .init(prefix: base, metadata: record, members: members,
                                                     previewVersion: MinitabGraphCommand.currentPreviewVersion)
-                    if singleTableGroup, !containsGraphs, !recode, members.count == 2, sourceColumns.count == dependencies.count,
+                    if singleTableGroup, !containsText, !containsGraphs, !recode, members.count == 2, sourceColumns.count == dependencies.count,
                        let uri = groups[0].Uri {
                         run.minitabGraphCommand?.tableGroupPath = try archiveKey(uri + ".json")
                     }
@@ -687,7 +690,7 @@ public enum WorkbookReading {
                     unpreservedGroups.removeAll()
                 } else if preserveCommand {
                     for index in output.indices { output[index].minitabGraphs = nil }
-                    output.removeAll { $0.minitabTables == nil }
+                    output.removeAll { $0.minitabTables == nil && $0.minitabOutputText == nil }
                     unpreservedGroups += groups.map { $0.Title ?? $0.Uri ?? "Результат Minitab" }
                     complete = false
                 }
