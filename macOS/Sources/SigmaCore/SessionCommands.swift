@@ -381,6 +381,14 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if ["MERGE", "MERG"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                if let note = try mergeWorksheets(command, active: sheet, workbook: &working, cancellation: cancellation) {
+                    reports.append(note)
+                }
+                updatesFormulaModeOrAllSheets = true
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["WSTACK", "WSTA"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 if let summary = try stackWorksheets(command, active: sheet, workbook: &working, cancellation: cancellation) {
                     reports.append(summary)
@@ -10677,6 +10685,135 @@ public enum SessionCommands {
         }
         guard group == nil else { throw invalid }
         return groups
+    }
+
+    private static func mergeWorksheets(_ command: Command, active: Worksheet, workbook: inout Workbook,
+                                        cancellation: () throws -> Void) throws -> AnalysisRun? {
+        struct Side {
+            let sheet: Worksheet
+            var keys: [Column] = [], columns: [Column] = []
+            var multiples = true, unmatched = true
+        }
+        let invalid = SigmaError.invalid("Проверьте листы, пары ключей и параметры MERGE.")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        var sides: [Side] = [], name: String?, missings = false
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            switch line.verb {
+            case "NAME", "WORKSHEET", "WORK":
+                guard args.count == 1 else { throw invalid }
+                let label: String
+                if args[0].quoted { label = args[0].value }
+                else if let k = try SessionCalculator.constantID(args[0]), let text = active.constants?[k]?.text { label = text }
+                else { label = args[0].value }
+                if line.verb == "NAME" {
+                    guard name == nil, !label.isEmpty else { throw invalid }
+                    name = label
+                } else {
+                    let matches = workbook.sheets.filter { $0.name.caseInsensitiveCompare(label) == .orderedSame }
+                    guard sides.count < 2, matches.count == 1, let sheet = matches.first, sides.first?.sheet.id != sheet.id else { throw invalid }
+                    sides.append(Side(sheet: sheet))
+                }
+            case "MISSINGS", "MISS": guard args.isEmpty, !missings else { throw invalid }; missings = true
+            default:
+                guard let i = sides.indices.last else { throw invalid }
+                switch line.verb {
+                case "BY", "INCLUDE", "INCL":
+                    let cols = try expandColumns(args).map { try column($0, in: sides[i].sheet) }
+                    guard !cols.isEmpty, Set(cols.map(\.id)).count == cols.count else { throw invalid }
+                    if line.verb == "BY" {
+                        guard sides[i].keys.isEmpty else { throw invalid }
+                        sides[i].keys = cols
+                    } else {
+                        guard sides[i].columns.isEmpty else { throw invalid }
+                        sides[i].columns = cols
+                    }
+                case "NOMULTIPLES", "NOMU": guard args.isEmpty, sides[i].multiples else { throw invalid }; sides[i].multiples = false
+                case "NOUNMATCHED", "NOUN": guard args.isEmpty, sides[i].unmatched else { throw invalid }; sides[i].unmatched = false
+                default: throw invalid
+                }
+            }
+        }
+        guard sides.count == 2, sides[0].keys.count == sides[1].keys.count else { throw invalid }
+        for (a,b) in zip(sides[0].keys, sides[1].keys) {
+            guard a.kind == b.kind, a.kind != .text || a.levelOrder ?? [] == b.levelOrder ?? [] else { throw invalid }
+        }
+        var excluded: [String] = []
+        var groups = Array(repeating: [[Cell]: [Int]](), count: 2)
+        for i in sides.indices {
+            let side = sides[i]
+            let selected = side.columns.isEmpty ? side.sheet.columns : side.columns
+            if let n = side.keys.first?.dataRowCount {
+                guard side.keys.allSatisfy({ $0.dataRowCount == n }) else { throw invalid }
+                sides[i].columns = selected.filter { $0.dataRowCount == n }
+                excluded += selected.filter { $0.dataRowCount != n }.map { side.sheet.name + " · " + $0.name }
+                for row in 0..<n {
+                    if row.isMultiple(of: 256) { try cancellation() }
+                    let key = side.keys.map { $0.values[row] }
+                    if !missings && key.contains(.missing) { continue }
+                    if side.multiples || groups[i][key] == nil { groups[i][key, default: []].append(row) }
+                }
+            } else {
+                guard !missings, side.multiples, side.unmatched else { throw invalid }
+                sides[i].columns = selected
+            }
+        }
+        let columns = sides.flatMap(\.columns)
+        guard (1...2048).contains(columns.count) else { throw invalid }
+        let limit = WorkbookReading.maxCells / columns.count
+        var pairs: [(Int?, Int?)] = []
+        let keyed = !sides[0].keys.isEmpty
+        if keyed {
+            let keys = Array(Set(groups[0].keys).union(groups[1].keys))
+            let sortColumns = sides[0].keys.enumerated().map { i, col in
+                var result = col
+                result.values = keys.map { $0[i] }
+                return result
+            }
+            for index in Worksheet.sortedRowIndices(count: keys.count, keys: sortColumns, descending: []) {
+                try cancellation()
+                let a = groups[0][keys[index]] ?? [], b = groups[1][keys[index]] ?? []
+                if a.isEmpty && !sides[1].unmatched || b.isEmpty && !sides[0].unmatched { continue }
+                guard max(1,a.count) <= (limit - pairs.count) / max(1,b.count) else { throw invalid }
+                if a.isEmpty { pairs += b.map { (nil,$0) } }
+                else if b.isEmpty { pairs += a.map { ($0,nil) } }
+                else {
+                    for row in a {
+                        try cancellation()
+                        pairs += b.map { (row,$0) }
+                    }
+                }
+            }
+        }
+        let height = keyed ? pairs.count : columns.map(\.dataRowCount).max() ?? 0
+        guard height <= limit else { throw invalid }
+        let counts = Dictionary(grouping: columns, by: { $0.name.lowercased() }).mapValues(\.count)
+        var output: [Column] = [], used = Set<String>()
+        for (i, side) in sides.enumerated() {
+            for col in side.columns {
+                try cancellation()
+                var result = col
+                result.id = "C" + String(output.count + 1)
+                let base = counts[col.name.lowercased()] == 1 ? col.name : col.name + ":" + side.sheet.name
+                result.name = base
+                var suffix = 1
+                while !used.insert(result.name.lowercased()).inserted { suffix += 1; result.name = base + "_" + String(suffix) }
+                if keyed {
+                    result.values = pairs.map { (i == 0 ? $0.0 : $0.1).map { col.values[$0] } ?? .missing }
+                    result.storedRowCount = height
+                } else {
+                    let n = col.dataRowCount
+                    result.values = Array(col.values.prefix(n)) + Array(repeating: .missing, count: height - n)
+                    result.storedRowCount = n
+                }
+                output.append(result)
+            }
+        }
+        let title = name ?? "Merge Worksheet"
+        let id = try workbook.addSheet(name: title, columns: output)
+        guard !excluded.isEmpty else { return nil }
+        return AnalysisRun(title: "Исключены столбцы другой длины", worksheet: title, worksheetID: id,
+                           inputs: excluded, metrics: [AnalysisMetric("Столбцов исключено", Double(excluded.count))])
     }
 
     private static func stackWorksheets(_ command: Command, active: Worksheet, workbook: inout Workbook,

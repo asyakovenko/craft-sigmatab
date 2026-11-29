@@ -77,6 +77,28 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testMergeWorksheetKeysAndRepeatedObservations() throws {
+        func sheet(_ id: Int, _ names: [String], _ values: [[Double]]) -> Worksheet {
+            Worksheet(id: id, name: "Plant" + String(id), rowCount: 4, columns: names.indices.map {
+                Column(id: "C" + String($0 + 1), name: names[$0], kind: .numeric, values: values[$0].map(Cell.number))
+            })
+        }
+        let left = sheet(1, ["Plant","Profit"], [[2,1,2,4],[23,24,29,30]])
+        let right = sheet(2, ["Facility","Expense"], [[1,4,2,4],[12,10,14,15]])
+        let book = Workbook(name: "Plants", sheets: [left,right])
+        let cmd = "MERGE;\nWORKSHEET 'Plant1';\nBY C1;\nWORKSHEET 'Plant2';\nBY C1."
+        let run = try SessionCommands.execute(cmd, workbook: book, sheetID: 1)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.workbook.sheets.last?.columns.map(\.sampleNumbers), [[1,2,2,4,4],[24,23,29,30,30],[1,2,2,4,4],[12,14,14,10,15]])
+        let unique = try SessionCommands.execute(cmd.replacingOccurrences(of: "BY C1;", with: "BY C1;\nNOMULTIPLES;"), workbook: book, sheetID: 1)
+        XCTAssertEqual(unique.workbook.sheets.last?.columns[1].sampleNumbers, [24,23,30,30])
+        let side = try SessionCommands.execute("MERGE;\nWORK 'Plant1';\nINCLUDE C2;\nWORK 'Plant2';\nINCLUDE C2.", workbook: book, sheetID: 1)
+        XCTAssertEqual(side.workbook.sheets.last?.columns.map(\.sampleNumbers), [[23,24,29,30],[12,10,14,15]])
+        let bad = try SessionCommands.execute(cmd.replacingOccurrences(of: "BY C1.", with: "BY C1 C2."), workbook: book, sheetID: 1)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, book)
+    }
+
     func testStackColumnsAndBlocks() throws {
         let book = Workbook(name: "Stack", sheets: [Worksheet(id: 0, name: "Source", rowCount: 0, columns: [])])
         let data = try SessionCommands.execute("READ C1-C4\n66 130 70 155\n64 125 66 145\n65 115 69 160\nEND", workbook: book, sheetID: 0)
