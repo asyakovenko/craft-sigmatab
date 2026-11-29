@@ -1300,7 +1300,7 @@ public enum SessionCommands {
             return number
         }
         guard parameters.count <= (distribution.thirdLabel == nil ? 2 : 3),
-              distribution != .triangular || parameters.count == 3, distribution != .binomial || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
+              distribution != .poisson || parameters.count == 1, distribution != .triangular || parameters.count == 3, distribution != .binomial || parameters.count == 2, distribution != .uniform || parameters.count != 1 else {
             throw SigmaError.invalid("Проверьте число параметров распределения.")
         }
         let first = parameters.first ?? distribution.defaults.first
@@ -1331,13 +1331,13 @@ public enum SessionCommands {
             try sheet.storeValue(output, at: id)
             return ([], id)
         }
-        let heading = verb == "PDF" ? (distribution == .binomial ? "Вероятность" : "Плотность") : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
+        let heading = verb == "PDF" ? (distribution.isDiscrete ? "Вероятность" : "Плотность") : (verb == "CDF" ? "Накопленная вероятность" : "Квантиль")
         var report = AnalysisRun(title: heading + " — " + (distribution.fullTitle.prefix(1).lowercased() + distribution.fullTitle.dropFirst()), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [args[0].text], parameters: [], metrics: [])
-        let description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first), \(distribution.labels.second.lowercased()) = \(second)"
+        let description = distribution == .uniform ? "Границы: \(first) … \(second)" : "\(distribution.labels.first) = \(first)" + (distribution.labels.second.map { ", \($0.lowercased()) = \(second)" } ?? "")
         var headers = [verb.hasPrefix("INV") ? "Вероятность" : "x", heading]
         var rows = zip(input.cells, output.cells).map { [$0, $1] }
-        if distribution == .binomial && verb == "INVCDF" {
+        if distribution.isDiscrete && verb == "INVCDF" {
             headers = ["Заданная вероятность", "x", "Накопленная вероятность"]
             rows.removeAll(keepingCapacity: true)
             for (request, result) in zip(input.cells, output.cells) {

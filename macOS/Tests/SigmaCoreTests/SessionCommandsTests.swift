@@ -3,6 +3,26 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testPoissonComplaintProbabilitiesAndQuantileReport() throws {
+        let book = try DelimitedWorkbook.read(Data("Complaints,P\n5,0\n10,0.5\n15,1\n".utf8), name: "Complaints")
+        let run = try execute("PDF C1 C3;\nPOISSON 10.\nCDF C1 C4;\nPOIS 10.\nINVCDF C2 C5;\nPOIS 10.\nINVCDF 0.5;\nPOIS 10.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        let mass = try XCTUnwrap(cols.first { $0.id == "C3" }).numbers
+        XCTAssertEqual(mass.count, 3)
+        for (value, expected) in zip(mass, [0.037833, 0.125110, 0.034718]) {
+            XCTAssertEqual(try XCTUnwrap(value), expected, accuracy: 0.0000005)
+        }
+        XCTAssertEqual(cols.first { $0.id == "C5" }?.numbers, [0, 10, nil])
+        let rows = try XCTUnwrap(run.reports.last?.minitabTables?.first?.rows)
+        XCTAssertEqual(rows.map { $0[1].number }, [9, 10])
+        XCTAssertEqual(try XCTUnwrap(rows[0][2].number), 0.4579297144718523, accuracy: 1e-13)
+        XCTAssertEqual(try XCTUnwrap(rows[1][2].number), 0.5830397501929855, accuracy: 1e-13)
+        for clause in ["POIS", "POIS -1", "POIS 10 1"] {
+            XCTAssertNotNil(try execute("PDF 3;\n" + clause + ".", workbook: book).issue)
+        }
+    }
+
     func testBinomialInverseReportsBracketingCountsAndStoresUpperCount() throws {
         let book = try DelimitedWorkbook.read(Data("Events,P\n1,0\n2,0.5\n5,1\n".utf8), name: "Trials")
         let run = try execute("PDF C1 C3;\nBINOMIAL 5 0.4.\nCDF C1 C4;\nBINO 5 0.4.\nINVCDF C2 C5;\nBINO 5 0.4.\nINVCDF 0.5;\nBINO 5 0.4.", workbook: book)

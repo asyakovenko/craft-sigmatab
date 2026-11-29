@@ -5,7 +5,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
-    case triangular = "TRIANGULAR", binomial = "BINOMIAL"
+    case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -18,6 +18,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
         case .binomial: "Биномиальное"
+        case .poisson: "Распределение Пуассона"
         case .triangular: "Треугольное"
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
@@ -28,10 +29,13 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta].contains(self) ? title : title + " распределение" }
+    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson].contains(self) ? title : title + " распределение" }
 
-    public var labels: (first: String, second: String) {
+    public var isDiscrete: Bool { self == .binomial || self == .poisson }
+
+    public var labels: (first: String, second: String?) {
         switch self {
+        case .poisson: ("Среднее", nil)
         case .binomial: ("Число испытаний", "Вероятность события")
         case .beta: ("Первый параметр формы", "Второй параметр формы")
         case .weibull, .gamma: ("Форма", "Масштаб")
@@ -49,6 +53,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
 
     public var defaults: (first: Double, second: Double) {
         switch self {
+        case .poisson: (1, 0)
         case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
         case .exponential: (1, 0)
@@ -60,6 +65,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     func validate(first: Double, second: Double, third: Double) throws {
         if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
+        case .poisson:
+            guard first > 0 else { throw SigmaError.invalid("Среднее должно быть больше нуля.") }
         case .binomial:
             guard let n = Int(exactly: first), n > 0, (0...1).contains(second) else {
                 throw SigmaError.invalid("Укажите целое положительное число испытаний и вероятность события от 0 до 1.")
@@ -103,6 +110,33 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
+        case .poisson:
+            let mean = first
+            if verb == "PDF" {
+                guard x >= 0, x.rounded(.down) == x else { return 0 }
+                return exp(x * log(mean) - mean - lgamma(x + 1))
+            }
+            if verb == "CDF" {
+                guard x >= 0 else { return 0 }
+                return try ChiSquare.gammaTails(mean, shape: floor(x) + 1).upper
+            }
+            guard x >= 0, x < 1 else { return .nan }
+            if x == 0 { return 0 }
+            func belowQuantile(_ k: Int) throws -> Bool {
+                let tails = try ChiSquare.gammaTails(mean, shape: Double(k) + 1)
+                return x <= 0.5 ? tails.upper < x : tails.lower > 1 - x && tails.upper != x
+            }
+            guard var high = Int(exactly: ceil(mean)) else { throw Statistics.rangeError }
+            while try belowQuantile(high) {
+                guard high <= Int.max / 2 else { throw Statistics.rangeError }
+                high *= 2
+            }
+            var low = 0
+            while low < high {
+                let middle = low + (high - low) / 2
+                if try belowQuantile(middle) { low = middle + 1 } else { high = middle }
+            }
+            return Double(low)
         case .binomial:
             let n = Int(first), p = second
             if verb == "PDF" {

@@ -27,12 +27,12 @@ struct ProbabilityDistributionDialog: View {
     var body: some View {
         Form {
             Picker("Вычислить", selection: $operation) {
-                Text(distribution == .binomial ? "Вероятность" : "Плотность вероятности").tag("PDF")
+                Text(distribution.isDiscrete ? "Вероятность" : "Плотность вероятности").tag("PDF")
                 Text("Накопленная вероятность").tag("CDF")
                 Text("Обратная накопленная вероятность").tag("INVCDF")
             }
             TextField(distribution.labels.first, text: $firstParameter)
-            TextField(distribution.labels.second, text: $secondParameter)
+            if let label = distribution.labels.second { TextField(label, text: $secondParameter) }
             if let label = distribution.thirdLabel { TextField(label, text: $thirdParameter) }
             TextField(operation == "INVCDF" ? "Вероятность или столбец" : "Значение или столбец", text: $input)
             TextField("Сохранить результат в", text: $output, prompt: Text("Оставьте пустым для вывода в отчёт"))
@@ -42,8 +42,9 @@ struct ProbabilityDistributionDialog: View {
                 Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
                 Button("Вычислить") {
                     submitted = true
+                    let second = distribution.labels.second == nil ? "" : " " + secondParameter
                     let suffix = distribution.thirdLabel != nil && !thirdParameter.isEmpty ? " " + thirdParameter : ""
-                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter) \(secondParameter)\(suffix).", action: title)
+                    workspace.runSession("\(operation) \(input) \(output);\n\(distribution.rawValue) \(firstParameter)\(second)\(suffix).", action: title)
                 }.keyboardShortcut(.defaultAction)
                     .disabled(input.isEmpty || firstParameter.isEmpty || secondParameter.isEmpty || (distribution == .triangular && thirdParameter.isEmpty) || workspace.loading || workspace.sessionTask != nil ||
                               [input, output, firstParameter, secondParameter, thirdParameter].contains { $0.contains(where: \.isNewline) || $0.contains(";") || $0.contains("#") })
