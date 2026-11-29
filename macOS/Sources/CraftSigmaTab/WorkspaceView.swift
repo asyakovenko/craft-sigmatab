@@ -377,6 +377,7 @@ struct WorkspaceView: View {
 }
 
 private struct ResultView: View {
+    @State private var showsExperimentChecklist = false
     let run: AnalysisRun
     let source: Worksheet?
     let outdated: Bool
@@ -743,6 +744,34 @@ private struct ResultView: View {
                 if run.offersScreeningModel == true, let source,
                    ResponseSurfaceAnalysis.designColumns(for: source, screening: true) != nil {
                     Button("Подобрать модель отсеивающего плана…", action: fitScreeningModel)
+                }
+                if run.offersExperimentChecklist == true {
+                    Button("Подготовка к эксперименту…") { showsExperimentChecklist = true }
+                        .sheet(isPresented: $showsExperimentChecklist) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text("Подготовка к эксперименту").font(.title2.bold())
+                                DisclosureGroup("Подготовьте участников") {
+                                    Text("Согласуйте, кто выставляет уровни факторов, кто измеряет отклик и куда записывает результат каждого опыта.")
+                                }
+                                DisclosureGroup("Проверьте измерительную систему") {
+                                    Text("Измерьте один и тот же образец несколько раз. Если измерения выполняют разные люди, сравните их результаты с учётом величины эффекта, который нужно обнаружить.")
+                                }
+                                DisclosureGroup("Проверьте сочетания уровней факторов") {
+                                    Text("Просмотрите строки плана вместе с исполнителями. Убедитесь, что каждое сочетание настроек достижимо и опыт можно провести безопасно.")
+                                }
+                                DisclosureGroup("Проведите пробный опыт") {
+                                    Text("Если позволяют время и материалы, пройдите весь цикл от настройки до записи отклика. Уточните инструкцию до начала основной серии.")
+                                }
+                                HStack {
+                                    Spacer()
+                                    Button("Закрыть") { showsExperimentChecklist = false }
+                                        .keyboardShortcut(.cancelAction)
+                                }
+                            }
+                            .padding(24)
+                            .frame(width: 490)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
                 }
                 if let graphs = run.minitabGraphs {
                     let sample = run.tTestPlots?.samples.first

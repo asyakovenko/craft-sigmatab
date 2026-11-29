@@ -265,7 +265,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 7
+    static let currentPreviewVersion = 8
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -285,12 +285,12 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
               }) else { throw WorkbookReading.archiveError }
     }
 
-    func rebuildPreview() -> (graphs: [MinitabProjectGraph], text: [String], fitScreening: Bool) {
+    func rebuildPreview() -> (graphs: [MinitabProjectGraph], text: [String], actions: Set<MinitabProjectOutput.AssistantAction>) {
         let command = try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata)
         var budget = 0
         var graphs: [MinitabProjectGraph] = []
         var text: [String] = []
-        var fitScreening = false
+        var actions = Set<MinitabProjectOutput.AssistantAction>()
         for group in command?.OutputGroups ?? [] {
             guard let uri = group.Uri, let key = try? WorkbookReading.archiveKey(uri + ".json"),
                   key.hasPrefix(prefix + "/groups/"), let bytes = members[key],
@@ -298,15 +298,20 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
             let preview = output.results(budget: &budget) { uri in
                 MinitabProjectOutput.linkedGraph(uri, in: prefix) { members[$0] }
             }
-            fitScreening = fitScreening || output.offersScreeningModel
+            actions.formUnion(output.assistantActions)
             graphs += preview.graphs
             text += preview.text
         }
-        return (graphs, text, fitScreening)
+        return (graphs, text, actions)
     }
 }
 
 struct MinitabProjectOutput: Decodable {
+    enum AssistantAction: String {
+        case fitScreening = "FITSCREENINGMODEL"
+        case checklist = "PRE_EXPERIMENT_CHECKLIST.HTML"
+    }
+
     struct CommandDocument: Decodable { let Cmnds: [String] }
     struct GraphDocument: Decodable {
         struct Body: Decodable {
@@ -573,9 +578,12 @@ struct MinitabProjectOutput: Decodable {
             inlineGraph = Data == nil || Data?.ClassId == 1384 ? try? fields.decode(InlineGraph.self, forKey: .Data) : nil
         }
 
-        var offersScreeningModel: Bool {
-            Visible != false && ((Data?.ClassId == 1367 && Data?.Destination == "FITSCREENINGMODEL")
-                || Outputs.contains(where: \.offersScreeningModel))
+        func collectActions(into actions: inout Set<AssistantAction>) {
+            guard Visible != false else { return }
+            if Data?.ClassId == 1367, let name = Data?.Destination, let action = AssistantAction(rawValue: name) {
+                actions.insert(action)
+            }
+            for child in Outputs { child.collectActions(into: &actions) }
         }
 
         func collect(section: String?, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
@@ -607,7 +615,9 @@ struct MinitabProjectOutput: Decodable {
     }
 
     private let Outputs: [Node]
-    var offersScreeningModel: Bool { Outputs.contains(where: \.offersScreeningModel) }
+    var assistantActions: Set<AssistantAction> {
+        Outputs.reduce(into: []) { actions, node in node.collectActions(into: &actions) }
+    }
 
     static func linkedGraph(_ uri: String, in command: String, read: (String) -> Data?) -> MinitabProjectGraph? {
         let decoder = JSONDecoder()
