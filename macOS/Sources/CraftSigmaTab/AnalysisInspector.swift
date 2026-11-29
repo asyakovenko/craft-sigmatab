@@ -411,6 +411,8 @@ struct AnalysisInspector: View {
         var pooled = false
         var bonferroni = false
         var jitterPoints = true
+        var jitterX = ""
+        var jitterY = ""
         var showMean = false
         var connectMeans = false
     }
@@ -3372,7 +3374,13 @@ struct AnalysisInspector: View {
             if method == .intervalPlot {
                 intervalBarFields
             } else {
-                if method == .individualPlot { Toggle("Смещать точки", isOn: $intervalPlot.jitterPoints) }
+                if method == .individualPlot {
+                    Toggle("Смещать точки", isOn: $intervalPlot.jitterPoints)
+                    if intervalPlot.jitterPoints {
+                        field("Смещение по X", text: $intervalPlot.jitterX, hint: "Доля ширины от 0 до 1")
+                        field("Смещение по Y", text: $intervalPlot.jitterY, hint: "Доля высоты от 0 до 1")
+                    }
+                }
                 Toggle("Показывать средние", isOn: $intervalPlot.showMean)
                 Toggle("Соединять средние", isOn: $intervalPlot.connectMeans)
             }
@@ -4207,7 +4215,21 @@ struct AnalysisInspector: View {
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
             } else {
-                if method == .individualPlot && !input.jitterPoints { lines.append("NOJITTER") }
+                if method == .individualPlot {
+                    if input.jitterPoints {
+                        let x = try optionalNumber(input.jitterX, name: "Смещение по X")
+                        let y = try optionalNumber(input.jitterY, name: "Смещение по Y")
+                        if x != nil || y != nil {
+                            let horizontal = x ?? 0, vertical = y ?? 0
+                            guard (0...1).contains(horizontal), (0...1).contains(vertical) else {
+                                throw SigmaError.invalid("Смещение по каждой оси должно быть от 0 до 1.")
+                            }
+                            lines.append("JITTER \(horizontal) \(vertical)")
+                        }
+                    } else {
+                        lines.append("NOJITTER")
+                    }
+                }
                 if input.showMean { lines.append("MEAN") }
                 if input.connectMeans { lines.append("CMEAN") }
             }
