@@ -2,6 +2,31 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testMatrixArithmeticAndScalarBroadcast() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B,C\n1,2,3\n4,5,6\n".utf8), name: "Arithmetic")
+        let id = book.sheets[0].id
+        let run = try SessionCommands.execute("""
+            COPY C1-C3 M1.
+            TRANSPOSE M1 M2.
+            MULTIPLY M1 M2 M3.
+            MULTIPLY M1 11 M2.
+            ADD M1 M2 M2.
+            SUBTRACT 100 M2 M4.
+            LET K1 = 2
+            ADD K1 C1 C2 C4.
+            MULTIPLY C1 C2 C5.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.matrices?[3], [[14, 32], [32, 77]])
+        XCTAssertEqual(run.worksheet.matrices?[2], [[12, 48], [24, 60], [36, 72]])
+        XCTAssertEqual(run.worksheet.matrices?[4], [[88, 52], [76, 40], [64, 28]])
+        XCTAssertEqual(run.worksheet.columns[3].values, [.number(5), .number(11)])
+        XCTAssertEqual(run.worksheet.columns[4].values, [.number(2), .number(20)])
+        let bad = try SessionCommands.execute("MULTIPLY M1 M1 M3.", workbook: run.workbook, sheetID: id)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertEqual(bad.workbook, run.workbook)
+    }
+
     func testPrintMixesNamedMatricesConstantsAndColumnsInMinitabOrder() throws {
         let book = try DelimitedWorkbook.read(Data("A,B\n1,3\n2,4\n".utf8), name: "Data")
         let setup = try SessionCommands.execute("COPY C1-C2 M1.\nLET K2 = 5\nNAME M1 \"Pair\" K2 \"Scale\".", workbook: book, sheetID: book.sheets[0].id)

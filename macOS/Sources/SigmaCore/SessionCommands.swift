@@ -168,6 +168,7 @@ public enum SessionCommands {
             default: nil
             }
         }
+        case add = "ADD", subtract = "SUBTRACT", multiply = "MULTIPLY"
         case printData = "PRINT", name = "NAME", eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
         case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
         case formula = "FORMULA", removeFormula = "RFORMULA"
@@ -1036,7 +1037,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .printData, .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .add, .subtract, .multiply, .printData, .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -1115,6 +1116,11 @@ public enum SessionCommands {
             }
             sheet.removeFormulas(for: ids)
             return ([], nil)
+        case .add, .subtract, .multiply:
+            guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }), (3...51).contains(tokens.count) else {
+                throw SigmaError.invalid("Укажите операнды и одну переменную назначения.")
+            }
+            return ([], try arithmetic(verb, tokens: tokens, sheet: &sheet, cancellation: cancellation))
         case .printData:
             guard !tokens.isEmpty, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                 throw SigmaError.invalid("Для PRINT укажите столбцы, константы или матрицы. FORMAT пока не поддерживается.")
@@ -10401,6 +10407,94 @@ public enum SessionCommands {
             let lengths = allowed.map(String.init).joined(separator: " или ")
             throw SigmaError.invalid("Для \(verb.rawValue) укажите \(lengths) столбца.")
         }
+    }
+
+    private static func arithmetic(_ verb: Verb, tokens: [Token], sheet: inout Worksheet,
+                                   cancellation: () throws -> Void) throws -> String? {
+        enum Kind { case scalar, column, matrix }
+        typealias Operand = (kind: Kind, columns: [[Double?]])
+        func constant(_ token: Token) throws -> Int? {
+            if !token.quoted { return try SessionCalculator.constantID(token) }
+            let matches = sheet.constants?.filter { $0.value.name?.caseInsensitiveCompare(token.value) == .orderedSame }
+            guard let first = matches?.first else { return nil }
+            guard matches?.count == 1, try find(token, in: sheet) == nil else {
+                throw SigmaError.invalid("Укажите номер переменной вместо неоднозначного имени.")
+            }
+            return first.key
+        }
+        func read(_ token: Token) throws -> Operand {
+            if let id = try matrixNumber(token, in: sheet) {
+                guard let matrix = sheet.matrices?[id] else { throw SigmaError.invalid("На листе нет матрицы M\(id).") }
+                return (.matrix, matrix)
+            }
+            if let id = try constant(token) {
+                guard let k = sheet.constants?[id], k.kind == .numeric else { throw SigmaError.invalid("Нужна числовая константа K\(id).") }
+                return (.scalar, [[k.value]])
+            }
+            if let n = token.number, n.isFinite { return (.scalar, [[n]]) }
+            let c = try column(token, in: sheet)
+            guard c.kind == .numeric else { throw SigmaError.invalid("Нужен числовой столбец.") }
+            return (.column, [c.values.prefix(c.dataRowCount).map(\.number)])
+        }
+        func packed(_ columns: [[Double?]]) -> MixedMatrix {
+            var matrix = MixedMatrix(rows: columns[0].count, columns: columns.count)
+            for (j, values) in columns.enumerated() {
+                for (i, value) in values.enumerated() { matrix[i, j] = value ?? .nan }
+            }
+            return matrix
+        }
+        var result = try read(tokens[0])
+        for token in tokens.dropFirst().dropLast() {
+            try cancellation()
+            let right = try read(token)
+            let a = result.columns, b = right.columns
+            let m = a[0].count, n = b[0].count
+            let kind: Kind = result.kind == .matrix || right.kind == .matrix ? .matrix
+                : result.kind == .column || right.kind == .column ? .column : .scalar
+            if kind == .matrix, result.kind != .scalar, right.kind != .scalar, verb == .multiply {
+                guard a.count == n, m > 0, m <= WorkbookReading.maxCells / b.count else {
+                    throw SigmaError.invalid("Для умножения число столбцов слева должно совпадать с числом строк справа, а результат должен помещаться на листе.")
+                }
+                let product = packed(a).multiply(packed(b))
+                result = (.matrix, (0..<product.columns).map { j in
+                    (0..<product.rows).map { i in SessionCalculator.Value.finite(product[i, j]) }
+                })
+                continue
+            }
+            if kind == .matrix, result.kind != .scalar, right.kind != .scalar, m != n || a.count != b.count {
+                throw SigmaError.invalid("Для этой операции размеры матриц должны совпадать.")
+            }
+            let rowCount = result.kind == .scalar ? n : right.kind == .scalar ? m : max(m, n)
+            let width = max(a.count, b.count)
+            let leftScalar = result.kind == .scalar, rightScalar = right.kind == .scalar
+            var columns: [[Double?]] = []
+            for j in 0..<width {
+                let values = try (0..<rowCount).map { i -> Double? in
+                    if i.isMultiple(of: 4096) { try cancellation() }
+                    guard let x = leftScalar ? a[0][0] : (i < m ? a[j][i] : nil),
+                          let y = rightScalar ? b[0][0] : (i < n ? b[j][i] : nil) else { return nil }
+                    return SessionCalculator.Value.finite(verb == .add ? x + y : verb == .subtract ? x - y : x * y)
+                }
+                columns.append(values)
+            }
+            result = (kind, columns)
+        }
+        try cancellation()
+        let target = tokens[tokens.count - 1]
+        if let id = try matrixNumber(target, in: sheet) {
+            guard !result.columns[0].isEmpty else { throw SigmaError.invalid("Нельзя сохранить пустую матрицу.") }
+            sheet.setMatrix(result.columns, id: id)
+            return nil
+        }
+        if let id = try constant(target) {
+            guard result.columns.count == 1, result.columns[0].count == 1 else { throw SigmaError.invalid("Для константы нужен один элемент.") }
+            try sheet.storeValue(.scalar(result.columns[0][0]), at: "K\(id)", row: nil)
+            return nil
+        }
+        guard result.columns.count == 1 else { throw SigmaError.invalid("Для результата из нескольких столбцов укажите матрицу назначения.") }
+        let values = result.columns[0].map { $0.map(Cell.number) ?? .missing }
+        let output = Column(id: "", name: verb.rawValue, kind: .numeric, values: values, storedRowCount: values.count)
+        return try store([output], in: &sheet, at: tokens.suffix(1)).last
     }
 
     private static func matrixNumber(_ token: Token, in sheet: Worksheet) throws -> Int? {

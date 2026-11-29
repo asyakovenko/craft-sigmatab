@@ -68,6 +68,7 @@ struct CalculatorDialog: View {
 }
 
 enum MatrixOperation: String, CaseIterable {
+    case arithmetic = "matrix-arithmetic"
     case transpose = "transpose-matrix"
     case invert = "invert-matrix"
     case define = "define-matrix"
@@ -76,6 +77,7 @@ enum MatrixOperation: String, CaseIterable {
 
     var title: String {
         switch self {
+        case .arithmetic: "Арифметика"
         case .transpose: "Транспонировать матрицу"
         case .invert: "Обратить матрицу"
         case .define: "Задать постоянную матрицу"
@@ -86,7 +88,7 @@ enum MatrixOperation: String, CaseIterable {
 
     func available(in sheet: Worksheet?) -> Bool {
         guard let sheet else { return false }
-        return self == .define || !sheet.storedMatrixIDs.isEmpty
+        return self == .arithmetic || self == .define || !sheet.storedMatrixIDs.isEmpty
             || (self == .diagonal && sheet.columns.contains { $0.kind == .numeric })
     }
 }
@@ -102,6 +104,9 @@ struct MatrixAnalysisDialog: View {
     @State private var fillValue = ""
     @State private var rows = ""
     @State private var columns = ""
+    @State private var arithmetic = "ADD"
+    @State private var left = ""
+    @State private var right = ""
     @State private var extract = false
     @State private var submitted = false
 
@@ -118,6 +123,21 @@ struct MatrixAnalysisDialog: View {
     private func command(_ sheet: Worksheet) -> String? {
         let target = operand(destination, prefix: "M", sheet: sheet)
         let column = operand(valueColumn, prefix: "C", sheet: sheet)
+        if operation == .arithmetic {
+            func variable(_ input: String, literal: Bool) -> String? {
+                let text = input.trimmingCharacters(in: .whitespaces)
+                if literal, let n = Double(text.replacingOccurrences(of: ",", with: ".")), n.isFinite { return String(n) }
+                if let type = text.uppercased().first, "MCK".contains(type),
+                   text.dropFirst().allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(text.dropFirst()), n > 0 {
+                    return "\(type)\(n)"
+                }
+                let matches = sheet.displayVariables.filter { $0.name.caseInsensitiveCompare(text) == .orderedSame }
+                return matches.count == 1 ? matches[0].id : nil
+            }
+            guard let a = variable(left, literal: true), let b = variable(right, literal: true),
+                  let output = variable(destination, literal: false) else { return nil }
+            return "\(arithmetic) \(a) \(b) \(output)."
+        }
         if operation == .define {
             let literal = fillValue.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             guard let value = Double(literal), value.isFinite, let r = Int(rows), r > 0,
@@ -136,7 +156,7 @@ struct MatrixAnalysisDialog: View {
         case .eigen:
             guard let column, target != nil || destination.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
             return "EIGEN M\(source) " + column + (target.map { " " + $0 } ?? "") + "."
-        case .define: return nil
+        case .define, .arithmetic: return nil
         }
     }
 
@@ -150,7 +170,15 @@ struct MatrixAnalysisDialog: View {
                         Text("Записать диагональ в столбец").tag(true)
                     }
                 }
-                if operation == .define {
+                if operation == .arithmetic {
+                    Picker("Операция", selection: $arithmetic) {
+                        Text("Сложить").tag("ADD")
+                        Text("Вычесть").tag("SUBTRACT")
+                        Text("Умножить").tag("MULTIPLY")
+                    }
+                    TextField("Первый операнд", text: $left, prompt: Text("Матрица, столбец, константа или число"))
+                    TextField("Второй операнд", text: $right, prompt: Text("Матрица, столбец, константа или число"))
+                } else if operation == .define {
                     TextField("Значение", text: $fillValue)
                     TextField("Число строк", text: $rows)
                     TextField("Число столбцов", text: $columns)
@@ -171,7 +199,7 @@ struct MatrixAnalysisDialog: View {
                     TextField(operation == .eigen ? "Столбец собственных значений" : "Столбец назначения", text: $valueColumn)
                 }
                 if operation != .diagonal || !extract {
-                    TextField(operation == .eigen ? "Матрица векторов (необязательно)" : "Матрица назначения", text: $destination)
+                    TextField(operation == .eigen ? "Матрица векторов (необязательно)" : operation == .arithmetic ? "Сохранить результат в" : "Матрица назначения", text: $destination)
                 }
                 if submitted, let issue = workspace.sessionIssue {
                     Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
@@ -197,6 +225,10 @@ struct MatrixAnalysisDialog: View {
             guard let sheet = workspace.activeSheet else { return }
             let ids = sheet.storedMatrixIDs
             source = ids.first
+            if operation == .arithmetic {
+                left = ids.first.map { "M\($0)" } ?? ""
+                right = ids.dropFirst().first.map { "M\($0)" } ?? ""
+            }
             inputColumn = sheet.columns.first { $0.kind == .numeric }?.id ?? ""
             extract = inputColumn.isEmpty && !ids.isEmpty
             let used = Set(sheet.columns.map(\.id))

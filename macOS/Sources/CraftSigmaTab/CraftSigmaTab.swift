@@ -93,6 +93,7 @@ struct CraftSigmaTabApp: App {
         matrixWindow(.define)
         matrixWindow(.diagonal)
         matrixWindow(.eigen)
+        matrixWindow(.arithmetic)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
         }

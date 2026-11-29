@@ -8,7 +8,7 @@ ABORT	subcommand	57	11	unverified
 ACF	command	932	11	session_command_subset
 ACTMODEL	command	901	11	unverified
 ACTPREDICT	command	904	11	unverified
-ADD	command	64	11	unverified
+ADD	command	64	11	session_command_subset
 ADF	command	933	11	session_command_subset
 ALTTESTPLAN	command	761	11	session_command_subset
 ANOM	command	224	11	unverified
@@ -298,7 +298,7 @@ MSURFACE	command	1181	19	unverified
 MTITLE	command	1204	19	unverified
 MTYPE	command	1192	18	unverified
 MTYPE	command	1192	19	unverified
-MULTIPLY	command	76	19	unverified
+MULTIPLY	command	76	19	session_command_subset
 MVARCHART	command	429	19	unverified
 N	command	77	20	unverified
 NAME	command	56	20	session_command_subset
