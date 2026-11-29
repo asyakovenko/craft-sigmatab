@@ -381,9 +381,11 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if ["SORT", "STACK", "STAC"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["SORT", "STACK", "STAC", "UNSTACK", "UNST"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 if command.main.verb == "SORT" {
                     try sortColumns(command, source: sheet, workbook: &working, cancellation: cancellation)
+                } else if ["UNSTACK", "UNST"].contains(command.main.verb) {
+                    try unstackColumns(command, source: sheet, workbook: &working, cancellation: cancellation)
                 } else {
                     try stackColumns(command, source: sheet, workbook: &working, cancellation: cancellation)
                 }
@@ -10647,11 +10649,10 @@ public enum SessionCommands {
         return value
     }
 
-    private static func stackColumns(_ command: Command, source: Worksheet, workbook: inout Workbook,
-                                     cancellation: () throws -> Void) throws {
-        let invalid = SigmaError.invalid("Проверьте блоки, типы столбцов и назначения STACK.")
+    private static func columnBlocks(_ tokens: ArraySlice<Token>) throws -> [[Token]] {
+        let invalid = SigmaError.invalid("Заключите каждый блок столбцов в одну пару скобок.")
         var groups: [[Token]] = [], group: [Token]? = nil
-        for token in command.main.tokens.dropFirst() {
+        for token in tokens {
             if !token.quoted, token.value == "(" {
                 guard group == nil else { throw invalid }
                 group = []
@@ -10665,6 +10666,14 @@ public enum SessionCommands {
                 groups += try expandColumns([token]).map { [$0] }
             }
         }
+        guard group == nil else { throw invalid }
+        return groups
+    }
+
+    private static func stackColumns(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                     cancellation: () throws -> Void) throws {
+        let invalid = SigmaError.invalid("Проверьте блоки, типы столбцов и назначения STACK.")
+        var groups = try columnBlocks(command.main.tokens.dropFirst())
         var sheetName: String?, subscriptTarget: Token?, useNames = false
         for line in command.subcommands where !line.tokens.isEmpty {
             let args = line.tokens.dropFirst()
@@ -10686,7 +10695,7 @@ public enum SessionCommands {
             default: throw invalid
             }
         }
-        guard group == nil, !groups.isEmpty else { throw invalid }
+        guard !groups.isEmpty else { throw invalid }
         let targets = sheetName == nil ? groups.removeLast() : []
         // The single-column form also accepts its input list in one pair of parentheses.
         if groups.count == 1, targets.count <= 1 { groups = groups[0].map { [$0] } }
@@ -10747,6 +10756,103 @@ public enum SessionCommands {
             _ = try workbook.addSheet(name: name, columns: output)
         } else {
             try draft.storeAnalysisColumns(output, replacing: ids)
+            try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+        }
+    }
+
+    private static func unstackColumns(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                       cancellation: () throws -> Void) throws {
+        let invalid = SigmaError.invalid("Проверьте исходные столбцы, индексы и назначения UNSTACK.")
+        let blocks = try columnBlocks(command.main.tokens.dropFirst())
+        guard let first = blocks.first else { throw invalid }
+        let inputs = try first.map { try column($0, in: source) }
+        let targets = blocks.dropFirst()
+        var keys: [Column] = [], sheetName: String?, after = false, named = false, missings = false
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            switch line.verb {
+            case "SUBSCRIPTS", "SUBS":
+                guard keys.isEmpty, !args.isEmpty else { throw invalid }
+                keys = try expandColumns(args).map { try column($0, in: source) }
+            case "VARNAMES", "VARN": guard !named, args.isEmpty else { throw invalid }; named = true
+            case "MISSINGS", "MISS": guard !missings, args.isEmpty else { throw invalid }; missings = true
+            case "AFTER", "AFTE": guard !after, sheetName == nil, args.isEmpty else { throw invalid }; after = true
+            case "NEWWS", "NEWW":
+                guard !after, sheetName == nil, args.count <= 1 else { throw invalid }
+                sheetName = ""
+                if let token = args.first {
+                    if token.quoted { sheetName = token.value }
+                    else if let id = try SessionCalculator.constantID(token), let text = source.constants?[id]?.text { sheetName = text }
+                    else { throw invalid }
+                }
+            default: throw invalid
+            }
+        }
+        guard targets.isEmpty == (after || sheetName != nil), targets.allSatisfy({ $0.count == inputs.count }),
+              !missings || !keys.isEmpty else { throw invalid }
+        let n = (inputs + keys).map(\.dataRowCount).max() ?? 0
+        let order = keys.isEmpty ? Array(0..<n) : Worksheet.sortedRowIndices(count: n, keys: keys, descending: [])
+        var groups: [[Int]] = [], previous: [Cell]?
+        for row in order {
+            if row.isMultiple(of: 256) { try cancellation() }
+            let key = keys.map { $0.values[row] }
+            if !missings && key.contains(.missing) { continue }
+            if keys.isEmpty || key != previous {
+                guard groups.count < (targets.isEmpty ? 2048 : targets.count) else { throw invalid }
+                groups.append([])
+                previous = key
+            }
+            groups[groups.count - 1].append(row)
+        }
+        guard let height = groups.map(\.count).max(), targets.isEmpty || targets.count == groups.count else { throw invalid }
+        var draft = source
+        var output: [Column] = [], ids: [String] = []
+        var destinations = Set<String>()
+        var nextID = after ? (source.columns.compactMap { columnNumber($0.id) }.max() ?? 0) + 1 : 1
+        for (groupIndex, rows) in groups.enumerated() {
+            try cancellation()
+            let label = keys.isEmpty ? "Row" + String(rows[0] + 1) : keys.map {
+                let cell = $0.values[rows[0]]
+                return cell == .missing ? "*" : $0.displayText(for: cell)
+            }.joined(separator: "_")
+            for (offset, input) in inputs.enumerated() {
+                var id: String
+                if targets.isEmpty {
+                    try validateColumnNumber(nextID)
+                    id = "C" + String(nextID)
+                    nextID += 1
+                    if after { try draft.addColumn(id: id, name: id, kind: input.kind) }
+                } else {
+                    let target = targets[targets.startIndex + groupIndex][offset]
+                    if let k = try SessionCalculator.constantID(target) {
+                        id = "K" + String(k)
+                        guard rows.count == 1, destinations.insert(id).inserted else { throw invalid }
+                        try draft.storeValue(.init(cells: [input.values[rows[0]]], kind: input.kind, isScalar: true), at: id)
+                        continue
+                    }
+                    id = try destination(target, in: &draft, allowBareName: true)
+                }
+                guard destinations.insert(id).inserted, height <= WorkbookReading.maxCells / (output.count + 1) else { throw invalid }
+                var col = input
+                col.id = id
+                col.name = named ? input.name + "_" + label : id
+                col.values = rows.map { input.values[$0] } + Array(repeating: .missing, count: height - rows.count)
+                col.storedRowCount = rows.count
+                output.append(col)
+                ids.append(id)
+            }
+        }
+        if var name = sheetName {
+            if name.isEmpty {
+                var i = workbook.sheets.count + 1
+                repeat { name = "Лист " + String(i); i += 1 } while workbook.sheets.contains(where: { $0.name == name })
+            }
+            _ = try workbook.addSheet(name: name, columns: output)
+        } else {
+            if !output.isEmpty { try draft.storeAnalysisColumns(output, replacing: ids) }
+            if named {
+                for col in output { try draft.renameColumn(id: col.id, name: col.name) }
+            }
             try workbook.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
         }
     }

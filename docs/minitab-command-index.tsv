@@ -538,7 +538,7 @@ TWOVARIANCE	subcommand	1009	26	unverified
 TWOVARIANCES	command	159	26	session_command_subset
 UCHART	command	565	26	ui_subset_no_session_command
 UDIAGNOSTIC	command	570	26	ui_subset_no_session_command
-UNSTACK	command	128	26	unverified
+UNSTACK	command	128	26	session_command_subset
 UPRIMECHART	command	559	26	ui_subset_no_session_command
 VARTEST	command	250	27	session_command_subset
 VASAMPLING	command	753	27	session_command_subset

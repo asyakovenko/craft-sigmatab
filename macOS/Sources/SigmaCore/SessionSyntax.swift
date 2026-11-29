@@ -43,7 +43,7 @@ enum SessionSyntax {
         let takesCommas = ["SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST"].contains(command)
         let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP"].contains(command)
         let modelCharacters = formulaTerms ? "=*()|!-" : ["TERMS", "TERM", "MEANS", "MEAN"].contains(command) ? "*"
-            : ["NESTED", "NEST", "STACK", "STAC"].contains(command) ? "()"
+            : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["LREGRESSION", "LREG"].contains(command) ? "=*"
             : ["CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP"].contains(command) ? "*()"

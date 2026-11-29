@@ -65,6 +65,9 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "stack-rows") }
                     }
                 }.disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
+                Button("Разложить по столбцам…") {
+                    if workspace.commitEditing() { openWindow(id: "unstack") }
+                }.disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 Button("Разделить лист…") {
                     if workspace.commitEditing() { openWindow(id: "split-data") }
                 }
@@ -141,6 +144,8 @@ struct CraftSigmaTabApp: App {
         Window("Уложить столбцы", id: "stack-columns") { StackColumnsDialog(workspace: workspace, blocks: false) }
             .windowResizability(.contentSize)
         Window("Уложить блоки столбцов", id: "stack-blocks") { StackColumnsDialog(workspace: workspace, blocks: true) }
+            .windowResizability(.contentSize)
+        Window("Разложить по столбцам", id: "unstack") { UnstackDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Уложить строки", id: "stack-rows") { StackRowsDialog(workspace: workspace) }
             .windowResizability(.contentSize)

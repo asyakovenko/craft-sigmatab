@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testUnstackGroupsWithMissingValuesAndConstants() throws {
+        let data = Column(id: "C2", name: "Data", kind: .numeric, values: [.number(1),.number(2),.number(3),.missing,.number(5),.number(6)])
+        let key = Column(id: "C1", name: "Group", kind: .text, values: [.missing,.text("A"),.missing,.text("B"),.text("A"),.text("B")])
+        let book = Workbook(name: "Data", sheets: [Worksheet(id: 0, name: "Input", rowCount: 6, columns: [key,data])])
+        let run = try SessionCommands.execute("UNSTACK C2;\nSUBS C1;\nAFTER;\nVARNAMES.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.suffix(2).map(\.name), ["Data_A","Data_B"])
+        XCTAssertEqual(run.worksheet.columns.suffix(2).map(\.sampleNumbers), [[2,5],[nil,6]])
+        let new = try SessionCommands.execute("UNST (C1 C2);\nSUBS C1;\nMISSINGS;\nNEWWS 'Groups'.", workbook: book, sheetID: 0)
+        XCTAssertNil(new.issue)
+        XCTAssertEqual(new.workbook.sheets.last?.columns.count, 6)
+        XCTAssertEqual(new.workbook.sheets.last?.columns[1].sampleNumbers, [1,3])
+        let constants = try SessionCommands.execute("UNST C2 K1 K2 K3 K4 K5 K6.", workbook: book, sheetID: 0)
+        XCTAssertNil(constants.issue)
+        XCTAssertEqual(constants.worksheet.constants?[5]?.value, 5)
+        let invalid = try SessionCommands.execute("UNST C2 C3 C3;\nSUBS C1.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, book)
+    }
+
     func testStackColumnsAndBlocks() throws {
         let book = Workbook(name: "Stack", sheets: [Worksheet(id: 0, name: "Source", rowCount: 0, columns: [])])
         let data = try SessionCommands.execute("READ C1-C4\n66 130 70 155\n64 125 66 145\n65 115 69 160\nEND", workbook: book, sheetID: 0)
