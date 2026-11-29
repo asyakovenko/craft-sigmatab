@@ -3,6 +3,25 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testBetaProbabilityCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("X,P\n0,0\n0.5,0.3125\n1,1\n".utf8), name: "Fractions")
+        let run = try execute("CDF C1 C3;\nBETA 3 2.\nPDF C1 C4;\nBETA 3 2.\nINVCDF C2 C5;\nBETA 3 2.\nINVCDF 1e-40 K1;\nBETA 0.5 0.5.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        let cdf = try XCTUnwrap(cols.first { $0.id == "C3" }).numbers
+        XCTAssertEqual(cdf[0], 0)
+        XCTAssertEqual(try XCTUnwrap(cdf[1]), 0.3125, accuracy: 1e-14)
+        XCTAssertEqual(cdf[2], 1)
+        let pdf = try XCTUnwrap(cols.first { $0.id == "C4" }).numbers
+        XCTAssertEqual(try XCTUnwrap(pdf[1]), 1.5, accuracy: 1e-14)
+        let q = try XCTUnwrap(cols.first { $0.id == "C5" }).numbers
+        XCTAssertEqual(q[0], 0)
+        XCTAssertEqual(try XCTUnwrap(q[1]), 0.5, accuracy: 1e-14)
+        XCTAssertEqual(q[2], 1)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value) / 1e-80, pow(Double.pi / 2, 2), accuracy: 1e-12)
+        XCTAssertNotNil(try execute("PDF 0.5;\nBETA 1 0.", workbook: book).issue)
+    }
+
     func testGammaProbabilityCommands() throws {
         let book = try DelimitedWorkbook.read(Data("Time,P\n4,0\n5,0.5\n8,1\n".utf8), name: "Waiting time")
         let run = try execute("CDF C1 C3;\nGAMMA 2 3 5.\nPDF C1 C4;\nGAMM 2 3 5.\nINVCDF C2 C5;\nGAMMA 2 3 5.\nINVCDF 1e-40 K1;\nGAMMA 0.5 1.", workbook: book)

@@ -224,6 +224,7 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.uniform)
         distributionWindow(.exponential)
         distributionWindow(.logistic)
+        distributionWindow(.beta)
         distributionWindow(.gamma)
         distributionWindow(.weibull)
         distributionWindow(.lognormal)

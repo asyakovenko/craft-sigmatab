@@ -4,7 +4,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
-    case weibull = "WEIBULL", gamma = "GAMMA"
+    case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -15,6 +15,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .loglogistic: CapabilityDistribution.loglogistic.title
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
+        case .beta: "Бета-распределение"
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
         case .exponential: "Экспоненциальное"
@@ -24,10 +25,11 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma].contains(self) ? title : title + " распределение" }
+    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta].contains(self) ? title : title + " распределение" }
 
     public var labels: (first: String, second: String) {
         switch self {
+        case .beta: ("Первый параметр формы", "Второй параметр формы")
         case .weibull, .gamma: ("Форма", "Масштаб")
         case .normal: ("Среднее", "Стандартное отклонение")
         case .uniform: ("Нижняя граница", "Верхняя граница")
@@ -41,7 +43,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     public var defaults: (first: Double, second: Double) {
         switch self {
         case .exponential: (1, 0)
-        case .weibull, .gamma: (1, 1)
+        case .weibull, .gamma, .beta: (1, 1)
         default: (0, 1)
         }
     }
@@ -49,6 +51,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     func validate(first: Double, second: Double) throws {
         if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
+        case .beta:
+            guard first > 0, second > 0 else { throw SigmaError.invalid("Оба параметра формы должны быть больше нуля.") }
         case .normal:
             guard second > 0 else { throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.") }
         case .uniform:
@@ -82,6 +86,36 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                 guard (0...1).contains(x) else { return .nan }
                 return try model.quantile(x)
             }
+        case .beta:
+            if verb == "CDF" { return try StudentT.regularizedBeta(x, a: first, b: second) }
+            if verb == "PDF" {
+                guard (0...1).contains(x) else { return 0 }
+                if x == 0 || x == 1 {
+                    let shape = x == 0 ? first : second
+                    if shape == 1 { return x == 0 ? second : first }
+                    return shape < 1 ? .infinity : 0
+                }
+                let logNormalizer = lgamma(first + second) - lgamma(first) - lgamma(second)
+                return exp(logNormalizer + (first - 1) * log(x) + (second - 1) * log1p(-x))
+            }
+            guard (0...1).contains(x) else { return .nan }
+            if x == 0 || x == 1 { return x }
+            if first == 1 { return -expm1(log1p(-x) / second) }
+            if second == 1 { return pow(x, 1 / first) }
+            // Bisect the ordered floating-point values to also resolve tiny lower quantiles.
+            var low: UInt64 = 0, high = Double(1).bitPattern
+            while high - low > 1 {
+                let middle = low + (high - low) / 2
+                let value = Double(bitPattern: middle)
+                let below: Bool
+                if x > 0.5 && value > 0.5 {
+                    below = try StudentT.regularizedBeta(1 - value, a: second, b: first) > 1 - x
+                } else {
+                    below = try StudentT.regularizedBeta(value, a: first, b: second) < x
+                }
+                if below { low = middle } else { high = middle }
+            }
+            return Double(bitPattern: high)
         case .cauchy:
             if verb == "PDF" || verb == "CDF" {
                 let delta = x - first
