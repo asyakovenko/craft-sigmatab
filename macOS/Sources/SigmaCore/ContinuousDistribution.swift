@@ -3,9 +3,12 @@ import Foundation
 public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
     case logistic = "LOGISTIC", laplace = "LAPLACE"
+    case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
         switch self {
+        case .largestExtreme: CapabilityDistribution.largestExtreme.title
+        case .smallestExtreme: CapabilityDistribution.smallestExtreme.title
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
         case .exponential: "Экспоненциальное"
@@ -21,7 +24,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .normal: ("Среднее", "Стандартное отклонение")
         case .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
-        case .logistic, .laplace: ("Положение", "Масштаб")
+        case .logistic, .laplace, .largestExtreme, .smallestExtreme: ("Положение", "Масштаб")
         }
     }
 
@@ -31,14 +34,24 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         switch self {
         case .normal where second <= 0: throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.")
         case .uniform where first >= second: throw SigmaError.invalid("Нижняя граница должна быть меньше верхней.")
-        case .laplace where second <= 0, .logistic where second <= 0, .exponential where first <= 0: throw SigmaError.invalid("Масштаб должен быть больше нуля.")
+        case .largestExtreme where second <= 0, .smallestExtreme where second <= 0, .laplace where second <= 0, .logistic where second <= 0, .exponential where first <= 0: throw SigmaError.invalid("Масштаб должен быть больше нуля.")
         default: break
         }
     }
 
-    func calculate(_ verb: String, x: Double, first: Double, second: Double) -> Double {
+    func calculate(_ verb: String, x: Double, first: Double, second: Double) throws -> Double {
         let result: Double
         switch self {
+        case .largestExtreme, .smallestExtreme:
+            let family: CapabilityDistribution = self == .largestExtreme ? .largestExtreme : .smallestExtreme
+            let model = CapabilityDistribution.Fit(family, [first, second])
+            switch verb {
+            case "PDF": return model.density(x)
+            case "CDF": return try model.tails(x).lower
+            default:
+                guard x > 0, x < 1 else { return .nan }
+                return try model.quantile(x)
+            }
         case .uniform:
             let lower = first, upper = second
             let width = upper - lower
@@ -95,7 +108,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         return result
     }
 
-    private static func standardize(_ value: Double, location: Double, scale: Double) -> Double {
+    static func standardize(_ value: Double, location: Double, scale: Double) -> Double {
         let difference = value - location
         return difference.isFinite ? difference / scale : value / scale - location / scale
     }

@@ -225,6 +225,8 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.exponential)
         distributionWindow(.logistic)
         distributionWindow(.laplace)
+        distributionWindow(.largestExtreme)
+        distributionWindow(.smallestExtreme)
         Window("Стандартизация столбцов", id: "standardize") {
             StandardizeDialog(workspace: workspace)
         }

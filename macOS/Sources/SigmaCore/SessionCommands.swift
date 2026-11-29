@@ -1317,7 +1317,7 @@ public enum SessionCommands {
         }
         let output = try SessionCalculator.Value.rows([input], kind: .numeric, cancellation: cancellation) { row in
             guard let x = row[0].number else { return .missing }
-            let result = distribution.calculate(verb, x: x, first: first, second: second)
+            let result = try distribution.calculate(verb, x: x, first: first, second: second)
             return result.isFinite ? .number(result) : .missing
         }
         if args.count == 2 {

@@ -76,11 +76,11 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
             let location = self[.location] ?? 0, shape = self[.shape] ?? 1
             switch distribution.base {
             case .weibull, .exponential, .smallestExtreme:
-                let power = distribution.base == .smallestExtreme ? exp((x - location) / scale)
+                let power = distribution.base == .smallestExtreme ? exp(ContinuousDistribution.standardize(x, location: location, scale: scale))
                     : x <= 0 ? 0 : exp(shape * (log(x) - log(scale)))
                 return (-expm1(-power), exp(-power))
             case .largestExtreme:
-                let power = exp(-(x - location) / scale)
+                let power = exp(-ContinuousDistribution.standardize(x, location: location, scale: scale))
                 return (exp(-power), -expm1(-power))
             case .gamma:
                 if x <= 0 { return (0, 1) }
@@ -114,8 +114,8 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
             case .weibull, .exponential:
                 return threshold + scale * pow(-log1p(-p), 1 / shape)
             case .lognormal: return threshold + exp(location + scale * Statistics.normalQuantile(p))
-            case .largestExtreme: return location - scale * log(-log(p))
-            case .smallestExtreme: return location + scale * log(-log1p(-p))
+            case .largestExtreme: return location.addingProduct(-scale, log(-log(p)))
+            case .smallestExtreme: return location.addingProduct(scale, log(-log1p(-p)))
             case .logistic: return location + scale * (log(p) - log1p(-p))
             case .loglogistic: return threshold + exp(location + scale * (log(p) - log1p(-p)))
             default:
@@ -146,7 +146,8 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
                 let z = (log(x) - location) / scale
                 return -0.5 * (log(2 * Double.pi) + z * z) - logScale - log(x)
             case .largestExtreme, .smallestExtreme:
-                let z = (x - location) / scale * (distribution.base == .largestExtreme ? -1 : 1)
+                let z = ContinuousDistribution.standardize(x, location: location, scale: scale) * (distribution.base == .largestExtreme ? -1 : 1)
+                guard z.isFinite else { return -.infinity }
                 return z - exp(z) - logScale
             case .foldedNormal:
                 if x < 0 { return -.infinity }
