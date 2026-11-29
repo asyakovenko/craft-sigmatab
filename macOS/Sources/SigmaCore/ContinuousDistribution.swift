@@ -7,7 +7,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case weibull = "WEIBULL", gamma = "GAMMA", beta = "BETA"
     case triangular = "TRIANGULAR", binomial = "BINOMIAL", poisson = "POISSON"
     case geometric = "GEOMETRIC", negativeBinomial = "NEGBINOMIAL"
-    case chiSquare = "CHISQUARE", fisher = "F"
+    case chiSquare = "CHISQUARE", fisher = "F", student = "T"
     case discrete = "DISCRETE"
     case integer = "INTEGER", hypergeometric = "HYPERGEOMETRIC"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
@@ -21,6 +21,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .weibull: "Распределение Вейбулла"
         case .gamma: "Гамма-распределение"
         case .beta: "Бета-распределение"
+        case .student: "Распределение Стьюдента"
         case .chiSquare: "Распределение χ²"
         case .fisher: "Распределение Фишера"
         case .discrete: "Дискретное по таблице"
@@ -40,7 +41,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson, .chiSquare, .fisher].contains(self) ? title : title + " распределение" }
+    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma, .beta, .poisson, .chiSquare, .fisher, .student].contains(self) ? title : title + " распределение" }
 
     public var hasTrialCountMode: Bool { self == .geometric || self == .negativeBinomial }
 
@@ -51,7 +52,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .geometric: ("Вероятность события", nil)
         case .negativeBinomial: ("Вероятность события", "Требуемое число событий")
         case .fisher: ("Степени свободы числителя", "Степени свободы знаменателя")
-        case .chiSquare: ("Степени свободы", "Параметр нецентральности")
+        case .student, .chiSquare: ("Степени свободы", "Параметр нецентральности")
         case .discrete: ("Столбец значений", "Столбец вероятностей")
         case .poisson: ("Среднее", nil)
         case .binomial: ("Число испытаний", "Вероятность события")
@@ -83,7 +84,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .hypergeometric: (50, 10)
         case .geometric: (0.5, 1)
         case .negativeBinomial: (0.5, 5)
-        case .chiSquare, .poisson: (1, 0)
+        case .student, .chiSquare, .poisson: (1, 0)
         case .binomial: (10, 0.5)
         case .triangular: (0, 0.5)
         case .exponential: (1, 0)
@@ -111,6 +112,8 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
             guard first > 0, second > 0, third >= 0 else {
                 throw SigmaError.invalid("Степени свободы должны быть положительными, параметр нецентральности — неотрицательным.")
             }
+        case .student:
+            guard first > 0 else { throw SigmaError.invalid("Степени свободы должны быть положительными.") }
         case .chiSquare:
             guard first > 0, second >= 0 else { throw SigmaError.invalid("Степени свободы должны быть положительными, параметр нецентральности — неотрицательным.") }
         case .poisson:
@@ -234,6 +237,17 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
             }
             if verb == "CDF" { return try tail(x, upper: false) }
             return try ChiSquare.positiveQuantile(x, initialBound: 1 + third / first, tail: tail)
+        case .student:
+            if verb == "PDF" {
+                let r = abs(x) / sqrt(first)
+                let logTerm = r > 1 ? 2 * log(r) + log1p(1 / r / r) : log1p(r * r)
+                return exp(lgamma((first + 1) / 2) - lgamma(first / 2) - (log(first) + log(Double.pi)) / 2 - (first + 1) / 2 * logTerm)
+            }
+            if verb == "CDF" {
+                return second == 0 ? try StudentT.survival(-x, df: first) : try StudentT.noncentralTail(x, df: first, delta: second, upper: false)
+            }
+            guard x > 0, x < 1 else { return .nan }
+            return second == 0 ? try -StudentT.inverseSurvival(x, df: first) : try StudentT.noncentralQuantile(x, df: first, delta: second)
         case .chiSquare:
             if second == 0 {
                 return try Self.gamma.calculate(verb, x: x, first: first / 2, second: 2, third: 0)

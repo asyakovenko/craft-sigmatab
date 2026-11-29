@@ -26,6 +26,48 @@ enum StudentT {
         return probability < 0.5 ? magnitude : -magnitude
     }
 
+    static func noncentralTail(_ x: Double, df: Double, delta: Double, upper: Bool) throws -> Double {
+        if x == 0 { return erfc((upper ? -delta : delta) / sqrt(2)) / 2 }
+        if x < 0 { return try noncentralTail(-x, df: df, delta: -delta, upper: !upper) }
+        // Condition on the normal numerator Z + delta. For a positive numerator,
+        // T > x exactly when the independent chi-square denominator is below its cutoff.
+        let shape = df / 2
+        var cuts = (-8...8).map { x * (1 + Double($0) / sqrt(2 * df)) - delta }
+        for exponent in -48...5 { cuts.append(x * pow(2.0, Double(exponent)) - delta) }
+        let area = try NormalIntegration.integrate(from: -delta, to: .infinity, transitions: cuts) { z in
+            let ratio = (z + delta) / x
+            let tails = try ChiSquare.gammaTails(shape * ratio * ratio, shape: shape)
+            return upper ? tails.lower : tails.upper
+        }
+        return min(1, area + (upper ? 0 : erfc(delta / sqrt(2)) / 2))
+    }
+
+    static func noncentralQuantile(_ p: Double, df: Double, delta: Double) throws -> Double {
+        guard p > 0, p < 1 else { return .nan }
+        if p == erfc(delta / sqrt(2)) / 2 { return 0 }
+        func below(_ x: Double) throws -> Bool {
+            if p <= 0.5 { return try noncentralTail(x, df: df, delta: delta, upper: false) < p }
+            return try noncentralTail(x, df: df, delta: delta, upper: true) > 1 - p
+        }
+        var low = -max(1, abs(delta)), high = -low
+        while try below(high) {
+            low = high
+            high *= 2
+            guard high.isFinite else { throw convergenceError }
+        }
+        while try !below(low) {
+            high = low
+            low *= 2
+            guard low.isFinite else { throw convergenceError }
+        }
+        for _ in 0..<80 {
+            let mid = low / 2 + high / 2
+            if mid == low || mid == high { break }
+            if try below(mid) { low = mid } else { high = mid }
+        }
+        return low / 2 + high / 2
+    }
+
     private static let convergenceError = SigmaError.invalid("Расчёт распределения Стьюдента не сошёлся.")
 
     static func regularizedBeta(_ x: Double, a: Double, b: Double) throws -> Double {

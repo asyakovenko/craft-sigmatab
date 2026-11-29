@@ -168,3 +168,7 @@ CHISQUARE принимает число степеней свободы, а дл
 ### Распределение Фишера в калькуляторе вероятностей
 
 Подкоманда F принимает степени свободы числителя и знаменателя. Для CDF и INVCDF можно также задать нецентральность λ. При обеих степенях свободы, равных 2, накопленная вероятность выражается как z·exp(−λ(1−z)/2), где z = x/(1+x). Поэтому при x = 1 и λ = 4 результат равен 1/(2e), а центральная плотность в той же точке равна 1/4. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/fisher-probability-distribution/Ratios.mpx) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+### Распределение Стьюдента в калькуляторе вероятностей
+
+Подкоманда T принимает число степеней свободы. Для CDF и INVCDF можно указать положительную или отрицательную нецентральность δ. Для проверки при двух степенях свободы и δ = 1 использовано представление T = (Z + 1)/√(V/2), где Z стандартно нормально, а V независимо и имеет распределение χ² с двумя степенями свободы. Тогда CDF(1) = Φ(−1) + exp(−1/3)·Φ(1/√3)/√3. Для δ = −1 значение CDF(−1) дополняет эту вероятность до единицы. [Контрольный проект](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/student-probability-distribution/Student.mpx) · [Определение нецентрального t](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.nct.html) · [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)

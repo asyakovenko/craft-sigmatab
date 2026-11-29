@@ -49,9 +49,9 @@ public struct GageMisclassification: Codable, Equatable, Sendable {
         func reject(_ z: Double) -> Double {
             cdf((left - z * partSigma) / gageSigma) + cdf((z * partSigma - right) / gageSigma)
         }
-        let jointAccept = integrate(from: -.infinity, to: a, transitions: transitions, probability: accept)
-            + integrate(from: b, to: .infinity, transitions: transitions, probability: accept)
-        let jointReject = integrate(from: a, to: b, transitions: transitions, probability: reject)
+        let jointAccept = NormalIntegration.integrate(from: -.infinity, to: a, transitions: transitions, probability: accept)
+            + NormalIntegration.integrate(from: b, to: .infinity, transitions: transitions, probability: accept)
+        let jointReject = NormalIntegration.integrate(from: a, to: b, transitions: transitions, probability: reject)
         return estimate(jointAccept: jointAccept, jointReject: jointReject, trueBad: trueBad, trueGood: trueGood)
     }
 
@@ -61,18 +61,21 @@ public struct GageMisclassification: Codable, Equatable, Sendable {
         lower >= 0 ? cdf(-lower) - cdf(-upper) : cdf(upper) - cdf(lower)
     }
 
+}
+
+enum NormalIntegration {
     private static let quadrature = [
         (0.1834346424956498, 0.3626837833783620), (0.5255324099163290, 0.3137066458778873),
         (0.7966664774136267, 0.2223810344533745), (0.9602898564975363, 0.1012285362903763)
     ]
 
-    private static func integrate(from a: Double, to b: Double, transitions: [Double],
-                                  probability: (Double) -> Double) -> Double {
+    static func integrate(from a: Double, to b: Double, transitions: [Double],
+                                  probability: (Double) throws -> Double) rethrows -> Double {
         // Beyond this range the standard normal tail underflows in Double.
         let lower = max(a, -38.5), upper = min(b, 38.5)
         guard lower < upper else { return 0 }
         let cuts = [lower] + Set(transitions.filter { lower < $0 && $0 < upper }).sorted() + [upper]
-        func integrand(_ z: Double) -> Double { exp(-z * z / 2) * probability(z) / sqrt(2 * .pi) }
+        func integrand(_ z: Double) throws -> Double { try exp(-z * z / 2) * probability(z) / sqrt(2 * .pi) }
         var sum = 0.0
         for (left, right) in zip(cuts, cuts.dropFirst()) {
             let sections = max(1, Int(ceil((right - left) / 0.5)))
@@ -81,7 +84,7 @@ public struct GageMisclassification: Codable, Equatable, Sendable {
             for index in 0..<sections {
                 let center = left + (Double(index) + 0.5) * width
                 for (node, weight) in quadrature {
-                    sum += half * weight * (integrand(center - node * half) + integrand(center + node * half))
+                    sum += try half * weight * (integrand(center - node * half) + integrand(center + node * half))
                 }
             }
         }

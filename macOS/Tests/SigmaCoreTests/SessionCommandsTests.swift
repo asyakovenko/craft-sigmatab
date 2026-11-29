@@ -3,6 +3,26 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testStudentProbabilityCommandsWithSignedNoncentrality() throws {
+        let phi = { (z: Double) in erfc(-z / sqrt(2.0)) / 2 }
+        let reference = phi(-1) + exp(-1.0 / 3) * phi(1 / sqrt(3.0)) / sqrt(3.0)
+        let book = try DelimitedWorkbook.read(Data("X,P\n-1,0\n0,\(reference)\n1,1\n".utf8), name: "Student")
+        let run = try execute("PDF C1 C3;\nT 1.\nCDF C1 C4;\nT 2 1.\nCDF C1 C5;\nT 2 -1.\nINVCDF C2 C6;\nT 2 1.\nINVCDF 0.75 K1;\nT 1.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        XCTAssertEqual(try XCTUnwrap(cols[2].numbers[1]), 1 / Double.pi, accuracy: 1e-13)
+        XCTAssertEqual(try XCTUnwrap(cols[3].numbers[1]), phi(-1), accuracy: 1e-13)
+        XCTAssertEqual(try XCTUnwrap(cols[3].numbers[2]), reference, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(cols[4].numbers[0]), 1 - reference, accuracy: 1e-12)
+        XCTAssertNil(cols[5].numbers[0])
+        XCTAssertEqual(try XCTUnwrap(cols[5].numbers[1]), 1, accuracy: 1e-11)
+        XCTAssertNil(cols[5].numbers[2])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 1, accuracy: 1e-13)
+        for command in ["CDF 1;\nT.", "PDF 1;\nT 2 1.", "CDF 1;\nT -2."] {
+            XCTAssertNotNil(try execute(command, workbook: book).issue)
+        }
+    }
+
     func testFisherProbabilityCommands() throws {
         let book = try DelimitedWorkbook.read(Data("X,P\n0,0\n1,0.18393972058572117\n3,1\n".utf8), name: "Ratios")
         let run = try execute("PDF C1 C3;\nF 2 2.\nCDF C1 C4;\nF 2 2 4.\nINVCDF C2 C5;\nF 2 2 4.\nCDF 1 K1;\nF 3 3.", workbook: book)
