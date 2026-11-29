@@ -367,10 +367,12 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
-            if ["DSET", "MESH"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+            if ["DSET", "MESH", "INDICATOR"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let output: [Column]
-                if command.main.verb == "MESH" {
+                if command.main.verb == "INDICATOR" {
+                    output = try indicatorColumns(command, sheet: &draft, cancellation: cancellation)
+                } else if command.main.verb == "MESH" {
                     output = try meshColumns(command, sheet: &draft, cancellation: cancellation)
                 } else {
                     guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец для DSET.") }
@@ -10607,6 +10609,27 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func indicatorColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {
+        guard command.main.tokens.count >= 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+            throw SigmaError.invalid("Укажите исходный столбец и столбцы для индикаторов.")
+        }
+        let source = try column(command.main.tokens[1], in: sheet)
+        let levels = try source.indicatorLevels()
+        let targets = try expandColumns(Array(command.main.tokens.dropFirst(2)))
+        guard targets.count == levels.count else { throw SigmaError.invalid("Число столбцов назначения должно совпадать с числом категорий.") }
+        let ids = try targets.map { try destination($0, in: &sheet, allowBareName: true) }
+        guard Set(ids).count == ids.count else { throw SigmaError.invalid("Для каждого индикатора укажите отдельный столбец.") }
+        let count = source.dataRowCount
+        guard sheet.rowCount <= WorkbookReading.maxCells / sheet.columns.count else { throw SigmaError.invalid("Превышен допустимый размер листа.") }
+        return try zip(ids, levels).map { id, level in
+            try cancellation()
+            let cells: [Cell] = source.values.prefix(count).map { value in
+                value == .missing || value == .text("") ? .missing : .number(value == level ? 1 : 0)
+            }
+            return Column(id: id, name: id, kind: .numeric, values: cells, storedRowCount: count)
+        }
     }
 
     private static func meshColumns(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> [Column] {

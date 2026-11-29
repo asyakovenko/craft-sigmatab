@@ -204,7 +204,7 @@ ILABEL	subcommand	1106	17	unverified
 IMRCHART	command	483	17	ui_subset_no_session_command
 INCLUDE	subcommand	1109	15	unverified
 INCLUDE	subcommand	1109	17	unverified
-INDICATOR	command	86	17	unverified
+INDICATOR	command	86	17	session_command_subset
 INDIVIDUAL	subcommand	1109	17	unverified
 INDPLOT	command	1053	17	session_command_subset
 INFO	command	107	17	unverified

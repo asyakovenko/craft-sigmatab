@@ -22,6 +22,22 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testIndicatorReferencePreservesMissingAndDestinations() throws {
+        let book = Workbook(name: "Indicators", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let source = try SessionCommands.execute("SET C2\n2 2 5 3 6 5 *\nEND", workbook: book, sheetID: 0)
+        let run = try SessionCommands.execute("INDICATOR C2, C11-C14.", workbook: source.workbook, sheetID: 0)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(run.worksheet.columns.dropFirst().map(\.id), ["C11","C12","C13","C14"])
+        XCTAssertEqual(run.worksheet.columns.dropFirst().map(\.numbers), [
+            [1,1,0,0,0,0,nil], [0,0,0,1,0,0,nil], [0,0,1,0,0,1,nil], [0,0,0,0,1,0,nil]
+        ])
+        for command in ["INDICATOR C2 C3-C5.", "INDICATOR C2 C11 C12 C13 C11."] {
+            let bad = try SessionCommands.execute(command, workbook: run.workbook, sheetID: 0)
+            XCTAssertNotNil(bad.issue)
+            XCTAssertEqual(bad.workbook, run.workbook)
+        }
+    }
+
     func testMeshGridOrderAndEggCartonReference() throws {
         let book = Workbook(name: "Mesh", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let result = try SessionCommands.execute("MESH X Y;\nEGGCARTON Z.", workbook: book, sheetID: 0)
