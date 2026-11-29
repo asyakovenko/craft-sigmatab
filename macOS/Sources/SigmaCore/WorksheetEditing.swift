@@ -28,11 +28,30 @@ extension Worksheet {
             value = .number(number)
         } else if let number = DelimitedWorkbook.number(text) {
             value = .number(number)
+        } else if let fraction = Self.enteredPercentage(text) {
+            value = .number(fraction)
+            if column.numericNotation == nil, column.fixedDecimalPlaces == nil, column.currencyFormat == nil,
+               column.values.allSatisfy({ $0 == .missing }) {
+                columns[index].numericNotation = .percentage
+                columns[index].fixedDecimalPlaces = 2
+            }
         } else {
             throw SigmaError.invalid("В столбце «\(column.name)» требуется число. Пустое значение — пропуск.")
         }
         let explicitMissing = value == .missing && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         writeCell(value, row: row, column: index, explicitMissing: explicitMissing)
+    }
+
+    private static func enteredPercentage(_ text: String) -> Double? {
+        let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard token.last == "%" else { return nil }
+        var amount = token.dropLast().trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "−", with: "-")
+        // Percentage labels in French and Russian use spaces between groups of three digits.
+        if amount.wholeMatch(of: #/[+-]?[0-9]{1,3}(?:[ \u{00A0}\u{202F}][0-9]{3})+(?:[.,][0-9]+)?/#) != nil {
+            amount.removeAll(where: \.isWhitespace)
+        }
+        return DelimitedWorkbook.number(amount).map { $0 / 100 }
     }
 
     private mutating func writeCell(_ value: Cell, row: Int, column index: Int, explicitMissing: Bool) {

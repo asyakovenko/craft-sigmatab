@@ -2,6 +2,31 @@ import XCTest
 @testable import SigmaCore
 
 final class WorksheetEditingTests: XCTestCase {
+    func testPercentageEntryAndFormulaRoundTrip() throws {
+        let sheet = Worksheet(id: 0, name: "Доли", rowCount: 3, columns: [
+            Column(id: "C1", name: "Доля", kind: .numeric, values: [.missing, .missing, .missing])
+        ])
+        let book = Workbook(name: "Проценты", sheets: [sheet])
+        let formula = try SessionCommands.execute("FORMULA C2=C1*200", workbook: book, sheetID: 0)
+        XCTAssertNil(formula.issue)
+        var edited = formula.worksheet
+        try edited.editCell(row: 0, columnID: "C1", text: "12%")
+        try edited.editCell(row: 1, columnID: "C1", text: "−1\u{202F}234,5 %")
+        try edited.editCell(row: 2, columnID: "C1", text: "0.5")
+        let retained = edited
+        for invalid in ["12%%", "1 2%", "nan%"] {
+            XCTAssertThrowsError(try edited.editCell(row: 0, columnID: "C1", text: invalid))
+            XCTAssertEqual(edited, retained)
+        }
+        var current = formula.workbook
+        try current.replaceSheet(edited)
+        XCTAssertEqual(current.sheets[0].columns[1].numbers, [24, -2469, 100])
+        let project = try SigmaProject.decode(SigmaProject(workbook: current).encode())
+        let saved = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(project.workbook.sheets[0]), isProject: false)
+        XCTAssertEqual(saved.sheets[0].columns[0].numericNotation, .percentage)
+        XCTAssertEqual(saved.sheets[0].columns[0].numbers, [0.12, -12.345, 0.5])
+    }
+
     func testImportDelimitedWithQuotedFieldsCRLFAndMissing() throws {
         let data = Data("\u{FEFF}Деталь;Вес;Комментарий\r\n007;12,5;\"Серия; A\"\r\n008;;\"Строка\r\nс \"\"кавычкой\"\"\"\r\n".utf8)
         let sheet = try DelimitedWorkbook.read(data, name: "Измерения").sheets[0]
