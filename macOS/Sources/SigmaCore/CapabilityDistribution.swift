@@ -113,6 +113,22 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
             switch distribution.base {
             case .weibull, .exponential:
                 return threshold + scale * pow(-log1p(-p), 1 / shape)
+            case .gamma:
+                if shape == 1 { return threshold.addingProduct(-scale, log1p(-p)) }
+                func belowQuantile(_ x: Double) throws -> Bool {
+                    let tails = try ChiSquare.gammaTails(x, shape: shape)
+                    return p <= 0.5 ? tails.lower < p : tails.upper > 1 - p
+                }
+                var bound = max(1, shape)
+                while try belowQuantile(bound) { bound *= 2 }
+                // Positive IEEE 754 values sort by their bits, including subnormals.
+                // Bisecting that order also resolves quantiles many exponents below the mean.
+                var low: UInt64 = 0, high = bound.bitPattern
+                while high - low > 1 {
+                    let middle = low + (high - low) / 2
+                    if try belowQuantile(Double(bitPattern: middle)) { low = middle } else { high = middle }
+                }
+                return threshold.addingProduct(scale, Double(bitPattern: high))
             case .lognormal: return threshold + exp(location + scale * Statistics.normalQuantile(p))
             case .largestExtreme: return location.addingProduct(-scale, log(-log(p)))
             case .smallestExtreme: return location.addingProduct(scale, log(-log1p(-p)))

@@ -3,6 +3,23 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testGammaProbabilityCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("Time,P\n4,0\n5,0.5\n8,1\n".utf8), name: "Waiting time")
+        let run = try execute("CDF C1 C3;\nGAMMA 2 3 5.\nPDF C1 C4;\nGAMM 2 3 5.\nINVCDF C2 C5;\nGAMMA 2 3 5.\nINVCDF 1e-40 K1;\nGAMMA 0.5 1.", workbook: book)
+        XCTAssertNil(run.issue)
+        let cols = run.worksheet.columns
+        let cdf = try XCTUnwrap(cols.first { $0.id == "C3" }).numbers
+        XCTAssertEqual(Array(cdf.prefix(2)), [0, 0])
+        XCTAssertEqual(try XCTUnwrap(cdf[2]), 1 - 2 / exp(1.0), accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(cols.first { $0.id == "C4" }?.numbers[2]), 1 / (3 * exp(1.0)), accuracy: 1e-14)
+        let q = try XCTUnwrap(cols.first { $0.id == "C5" }).numbers
+        XCTAssertEqual(q[0], 5)
+        XCTAssertEqual(try XCTUnwrap(q[1]), 10.03504097004998, accuracy: 1e-13)
+        XCTAssertNil(q[2])
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value) / 1e-80, Double.pi / 4, accuracy: 1e-12)
+        XCTAssertNotNil(try execute("PDF 1;\nGAMMA -1 2.", workbook: book).issue)
+    }
+
     func testWeibullDistributionCommands() throws {
         let book = try DelimitedWorkbook.read(Data("Time,P\n4,0\n5,0.5\n8,1\n".utf8), name: "Failure times")
         let run = try execute("CDF C1 C3;\nWEIBULL 2 3 5.\nINVCDF C2 C4;\nWEIB 2 3 5.\nPDF 5 K1;\nWEIBULL 1 3 5.", workbook: book)

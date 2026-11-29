@@ -4,7 +4,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"
-    case weibull = "WEIBULL"
+    case weibull = "WEIBULL", gamma = "GAMMA"
     case largestExtreme = "LEXTREME", smallestExtreme = "SEXTREME"
 
     public var title: String {
@@ -14,6 +14,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         case .lognormal: CapabilityDistribution.lognormal.title
         case .loglogistic: CapabilityDistribution.loglogistic.title
         case .weibull: "Распределение Вейбулла"
+        case .gamma: "Гамма-распределение"
         case .normal: "Нормальное"
         case .uniform: "Равномерное"
         case .exponential: "Экспоненциальное"
@@ -23,11 +24,11 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var fullTitle: String { [.laplace, .cauchy, .weibull].contains(self) ? title : title + " распределение" }
+    public var fullTitle: String { [.laplace, .cauchy, .weibull, .gamma].contains(self) ? title : title + " распределение" }
 
     public var labels: (first: String, second: String) {
         switch self {
-        case .weibull: ("Форма", "Масштаб")
+        case .weibull, .gamma: ("Форма", "Масштаб")
         case .normal: ("Среднее", "Стандартное отклонение")
         case .uniform: ("Нижняя граница", "Верхняя граница")
         case .exponential: ("Масштаб", "Порог")
@@ -35,18 +36,18 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
         }
     }
 
-    public var hasOptionalThreshold: Bool { [.lognormal, .loglogistic, .weibull].contains(self) }
+    public var hasOptionalThreshold: Bool { [.lognormal, .loglogistic, .weibull, .gamma].contains(self) }
 
     public var defaults: (first: Double, second: Double) {
         switch self {
         case .exponential: (1, 0)
-        case .weibull: (1, 1)
+        case .weibull, .gamma: (1, 1)
         default: (0, 1)
         }
     }
 
     func validate(first: Double, second: Double) throws {
-        if self == .weibull, first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
+        if [.weibull, .gamma].contains(self), first <= 0 { throw SigmaError.invalid("Форма должна быть больше нуля.") }
         switch self {
         case .normal:
             guard second > 0 else { throw SigmaError.invalid("Стандартное отклонение должно быть больше нуля.") }
@@ -61,15 +62,15 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
     func calculate(_ verb: String, x: Double, first: Double, second: Double, threshold: Double) throws -> Double {
         let result: Double
         switch self {
-        case .largestExtreme, .smallestExtreme, .lognormal, .loglogistic, .weibull:
+        case .largestExtreme, .smallestExtreme, .lognormal, .loglogistic, .weibull, .gamma:
             let model: CapabilityDistribution.Fit
             switch self {
-            case .weibull:
+            case .weibull, .gamma:
                 if verb == "PDF", x == threshold {
                     if first == 1 { return 1 / second }
                     return first < 1 ? .infinity : 0
                 }
-                model = .init(.shiftedWeibull, [first, second, threshold])
+                model = .init(self == .gamma ? .shiftedGamma : .shiftedWeibull, [first, second, threshold])
             case .lognormal: model = .init(.shiftedLognormal, [first, second, threshold])
             case .loglogistic: model = .init(.shiftedLoglogistic, [first, second, threshold])
             default: model = .init(self == .largestExtreme ? .largestExtreme : .smallestExtreme, [first, second])
