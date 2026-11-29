@@ -561,6 +561,41 @@ enum SessionCalculator {
                 return .scalar(Double(name == "COUNT" ? total : (name == "N" ? present : total - present)))
             }
             try Value.requireNumeric(arguments)
+            if ["FACTORIAL", "COMBINATIONS", "PERMUTATIONS"].contains(name) {
+                let factorial = name == "FACTORIAL", combinations = name == "COMBINATIONS"
+                guard arguments.count == (factorial ? 1 : 2) else {
+                    throw SigmaError.invalid("Проверьте число аргументов \(name).")
+                }
+                try Value.require(arguments)
+                return try Value.rows(arguments, kind: .numeric, cancellation: cancellation) { cells in
+                    guard let n = cells[0].number, let k = cells.last?.number,
+                          n.rounded() == n, k.rounded() == k, n >= (factorial ? 0 : 1), k >= 0, k <= n else {
+                        if assignedFormula { return .missing }
+                        throw SigmaError.invalid("Для \(name) нужны целые числа без пропусков в допустимом диапазоне.")
+                    }
+                    let count = combinations ? min(k, n - k) : k
+                    // For combinations each factor is at least 2 when count <= n/2.
+                    // For ordered selections the product is at least count factorial.
+                    guard count <= (combinations ? 1023 : 170) else { return .missing }
+                    var result = 1.0
+                    for index in 0..<Int(count) {
+                        let numerator = n - Double(index)
+                        let divisor = combinations ? Double(index + 1) : 1
+                        if combinations, result <= 0x1p53, let factor = UInt64(exactly: numerator) {
+                            let full = UInt64(result).multipliedFullWidth(by: factor)
+                            let denominator = UInt64(index + 1)
+                            if full.high < denominator {
+                                result = Double(denominator.dividingFullWidth(full).quotient)
+                                continue
+                            }
+                        }
+                        let product = result * numerator
+                        result = product.isFinite ? product / divisor : (result / divisor) * numerator
+                        if !result.isFinite { return .missing }
+                    }
+                    return .number(result.rounded())
+                }
+            }
             if name == "MOD", arguments.count == 2 {
                 return try Value.rows(arguments, kind: .numeric, cancellation: cancellation) { cells in
                     guard let left = cells[0].number, let right = cells[1].number, right != 0 else { return .missing }

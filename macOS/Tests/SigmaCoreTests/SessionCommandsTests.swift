@@ -3,6 +3,24 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testCombinatorialFunctionsUseColumnsAndConstants() throws {
+        let book = try DelimitedWorkbook.read(Data("Items,Choose\n10,3\n6,0\n1,1\n".utf8), name: "Choices")
+        let result = try execute("FORMULA C3=COMBINATIONS(C1,C2)\nFORMULA C4=PERMUTATIONS(C1,C2)\nLET K1=FACTORIAL(6)\nLET K2=FACTORIAL(0)\nLET K3=COMBINATIONS(1000,999)\nLET K4=COMBINATIONS(56,24)", workbook: book)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.last(where: { $0.id == "C3" })?.sampleNumbers, [120, 1, 1])
+        XCTAssertEqual(result.worksheet.columns.last(where: { $0.id == "C4" })?.sampleNumbers, [720, 1, 1])
+        XCTAssertEqual(result.worksheet.constants?[1]?.value, 720)
+        XCTAssertEqual(result.worksheet.constants?[2]?.value, 1)
+        XCTAssertEqual(result.worksheet.constants?[3]?.value, 1000)
+        XCTAssertEqual(result.worksheet.constants?[4]?.value, 4_355_031_703_297_275)
+        for expression in ["FACTORIAL(2.5)", "COMBINATIONS(2,3)", "PERMUTATIONS(0,0)"] {
+            XCTAssertNotNil(try execute("LET K1=" + expression, workbook: book).issue)
+        }
+        let changed = try execute("LET C2[1]=11", workbook: result.workbook)
+        XCTAssertNil(changed.issue)
+        XCTAssertEqual(changed.worksheet.columns.last?.values.first, .missing)
+    }
+
     func testRunningTotalsAndProductsRecalculateAfterProjectReopen() throws {
         let data = Data("Values,Labels\n2,A\n5,B\n3,C\n,D\n-1,E\n0,F\n".utf8)
         let book = try DelimitedWorkbook.read(data, name: "Running totals")

@@ -19,7 +19,7 @@ struct CalculatorDialog: View {
         ("Статистика", ColumnStatistic.allCases.map { $0.rawValue + "(C1)" }
             + ["VARIANCE(C1)", "GMEAN(C1)", "NSCORES(C1)", "PERCENTILE(C1, 0.25)"]),
         ("Статистика строк", ColumnStatistic.allCases.map { $0.rowCommand + "(C1, C2)" }),
-        ("Арифметика", ["ABS(C1)", "CEIL(C1)", "FLOOR(C1)", "MOD(C1, 2)", "PARP(C1)", "PARS(C1)", "ROUND(C1, 2)", "SIGN(C1)", "SQRT(C1)"]),
+        ("Арифметика", ["ABS(C1)", "CEIL(C1)", "COMBINATIONS(C1, 2)", "FACTORIAL(C1)", "FLOOR(C1)", "MOD(C1, 2)", "PARP(C1)", "PARS(C1)", "PERMUTATIONS(C1, 2)", "ROUND(C1, 2)", "SIGN(C1)", "SQRT(C1)"]),
         ("Столбцы", ["DIFFERENCES(C1)", "LAG(C1, 1)", "RANK(C1)", "SORT(C1)"]),
         ("Дата и время", ["CTIME()", "DATE(C1)", "ELAPSED(C1)", "NETWORKDAYS(C1, C2)", "NOW()", "TIME(C1)", "TODAY()", "WDAYS(C1, 1)", "WHEN(C1)"]),
         ("Логарифмы", ["ANTILOG(C1)", "EXP(C1)", "LN(C1)", "LOGTEN(C1)"]),
