@@ -270,12 +270,13 @@ public enum SessionCommands {
                     return Column(id: id, name: id, kind: kind, values: [], dateDisplay: kind == .dateSerial ? .date : nil)
                 }
                 var row = 0
-                for raw in rows.dropFirst(skip).prefix(limit ?? Int.max) {
+                var remaining = rows.dropFirst(skip)
+                while row < (limit ?? Int.max), let raw = remaining.popFirst() {
                     try cancellation()
                     guard row < WorkbookReading.maxCells / width, height.map({ row < $0 }) ?? true else {
                         throw SigmaError.invalid("Превышен размер ввода READ.")
                     }
-                    let cells = try format.read(raw, decimalComma: decimalComma, row: row + 1)
+                    let cells = try format.read(raw, remaining: &remaining, decimalComma: decimalComma, row: row + 1)
                     for index in columns.indices { columns[index].values.append(cells[index]) }
                     row += 1
                 }
@@ -361,6 +362,7 @@ public enum SessionCommands {
                     }
                 }
                 if let inline {
+                    guard decimal == nil else { throw SigmaError.invalid("DECIMAL применяется только при чтении из файла.") }
                     try readData(command.main, rows: inline, historyText: historyText ?? command.text,
                                  skip: skipped ?? 0, limit: limit, decimalComma: decimal == ",", format: format)
                     return

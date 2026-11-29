@@ -46,6 +46,26 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(failed.workbook, result.workbook)
     }
 
+    func testReadRepeatedFieldsAcrossRecords() throws {
+        let book = Workbook(name: "READ", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
+        let format = "FORMAT (F2.1, 2(1X,F3), F4/F2)."
+        let records = "15 123 4567890\n42\n28 321 6549876\n13"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dat")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(("header\n" + records + "\n").utf8).write(to: url)
+        let file = "READ C11-C15;\nFILE '\(url.path)';\nSKIP 1;\nNOBS 1;\n" + format
+        let limited = try SessionCommands.execute(file, workbook: book, sheetID: 0)
+        XCTAssertNil(limited.issue)
+        XCTAssertEqual(limited.worksheet.columns.map(\.numbers), [[1.5], [123], [456], [7890], [42]])
+        let command = "READ C11-C15;\n" + format + "\n" + records
+        let inline = try SessionCommands.execute(command + "\nEND.", workbook: book, sheetID: 0)
+        XCTAssertNil(inline.issue)
+        XCTAssertEqual(inline.worksheet.columns.map(\.numbers), [[1.5, 2.8], [123, 321], [456, 654], [7890, 9876], [42, 13]])
+        let truncated = try SessionCommands.execute(command.dropLast(3) + "\nEND.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(truncated.issue)
+        XCTAssertEqual(truncated.workbook, book)
+    }
+
     func testReadMatrixInlineAndFileWithAtomicFailure() throws {
         let book = Workbook(name: "Import", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let inline = try SessionCommands.execute("READ 2 3 M1\n1,2,3\n4 * 6\nEND.\nPRINT M1.", workbook: book, sheetID: 0)
