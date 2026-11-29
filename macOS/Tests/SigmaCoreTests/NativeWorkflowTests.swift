@@ -665,6 +665,22 @@ final class NativeWorkflowTests: XCTestCase {
         try standalone.renameColumn(id: "C5", name: "Отклонение")
         let mwx = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(standalone), isProject: false)
         XCTAssertEqual(mwx.sheets.first?.columns.first { $0.name == "Отклонение" }?.minitabConditionalFormat, originalFormat)
+        var cleared = restored
+        let index = try XCTUnwrap(cleared.workbook.sheets.firstIndex { $0.id == sales.id })
+        var edited = sales
+        edited.clearConditionalFormatting(columnID: "C1")
+        XCTAssertEqual(edited, sales)
+        edited.clearConditionalFormatting(columnID: "C5")
+        try cleared.workbook.replaceSheet(edited)
+        let saved = try SigmaProject.decode(cleared.encode())
+        let exported = try WorkbookReading.readMinitab(MinitabProjectWriting.encode(saved), isProject: true)
+        let clearedSheet = exported.sheets[index]
+        XCTAssertFalse(clearedSheet.columns.contains(where: \.hasConditionalFormatting))
+        XCTAssertEqual(clearedSheet.formulas, sales.formulas)
+        XCTAssertEqual(clearedSheet.columns.map(\.values), sales.columns.map(\.values))
+        var all = sales
+        all.clearConditionalFormatting()
+        XCTAssertEqual(all, edited)
         XCTAssertEqual(sales.formulas?["C5"]?.expression, "C3 - C4")
         let edit = try SessionCommands.execute("LET C3[1] = 7000", workbook: restored.workbook, sheetID: sales.id)
         XCTAssertNil(edit.issue)

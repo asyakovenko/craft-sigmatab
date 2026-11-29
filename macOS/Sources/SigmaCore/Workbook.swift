@@ -89,6 +89,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var kind: Kind
     public var values: [Cell]
     var minitabConditionalFormat: Data?
+    public var hasConditionalFormatting: Bool { minitabConditionalFormat != nil }
     public var lightGreenHighlightThreshold: Double? {
         guard let data = minitabConditionalFormat, kind == .numeric,
               let format = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -223,6 +224,12 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
             listingDescription = link == Description() ? nil : link
         }
     }
+    public mutating func clearConditionalFormatting(columnID: String? = nil) {
+        for index in columns.indices where columnID == nil || columnID == columns[index].id {
+            columns[index].minitabConditionalFormat = nil
+        }
+    }
+
     var minitabIdentity: MinitabIdentity?
 
     private enum CodingKeys: String, CodingKey {

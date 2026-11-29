@@ -79,7 +79,8 @@ struct WorksheetEditor: View {
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
-                       onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true })
+                       onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
+                       onClearConditionalFormatting: { clearFormatting($0) })
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $describesSheet) {
@@ -183,6 +184,13 @@ struct WorksheetEditor: View {
                     Button(columnTitle(column)) { orderColumn = column }
                 }
             }.disabled(!sheet.columns.contains { $0.kind == .text })
+            Menu("Удалить правила условного форматирования") {
+                ForEach(sheet.columns.filter(\.hasConditionalFormatting)) { column in
+                    Button(columnTitle(column)) { clearFormatting(column.id) }
+                }
+                Divider()
+                Button("Со всего листа") { clearFormatting(nil) }
+            }.disabled(!sheet.columns.contains(where: \.hasConditionalFormatting))
             Menu("Формат чисел") {
                 ForEach(sheet.columns.filter { $0.kind == .numeric }) { column in
                     Button(columnTitle(column)) { formatColumn = column }
@@ -242,6 +250,12 @@ struct WorksheetEditor: View {
                     }
                 }
             }
+        }
+    }
+
+    private func clearFormatting(_ columnID: String?) {
+        workspace.editSheet(sheet.id, action: "Удалить правила условного форматирования") {
+            $0.clearConditionalFormatting(columnID: columnID)
         }
     }
 
