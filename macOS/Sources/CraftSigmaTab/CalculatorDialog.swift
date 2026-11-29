@@ -1,3 +1,4 @@
+import SigmaCore
 import SwiftUI
 
 struct CalculatorDialog: View {
@@ -66,63 +67,147 @@ struct CalculatorDialog: View {
     }
 }
 
+enum MatrixOperation: String, CaseIterable {
+    case transpose = "transpose-matrix"
+    case invert = "invert-matrix"
+    case define = "define-matrix"
+    case diagonal = "diagonal-matrix"
+    case eigen = "eigen-matrix"
+
+    var title: String {
+        switch self {
+        case .transpose: "Транспонировать матрицу"
+        case .invert: "Обратить матрицу"
+        case .define: "Задать постоянную матрицу"
+        case .diagonal: "Диагональ матрицы"
+        case .eigen: "Собственные значения и векторы"
+        }
+    }
+
+    func available(in sheet: Worksheet?) -> Bool {
+        guard let sheet else { return false }
+        return self == .define || !sheet.storedMatrixIDs.isEmpty
+            || (self == .diagonal && sheet.columns.contains { $0.kind == .numeric })
+    }
+}
+
 struct MatrixAnalysisDialog: View {
     let workspace: Workspace
-    let eigen: Bool
-    private var windowID: String { eigen ? "eigen-matrix" : "invert-matrix" }
-    @State private var valueColumn = ""
+    let operation: MatrixOperation
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var source: Int?
+    @State private var inputColumn = ""
+    @State private var valueColumn = ""
     @State private var destination = ""
+    @State private var fillValue = ""
+    @State private var rows = ""
+    @State private var columns = ""
+    @State private var extract = false
     @State private var submitted = false
 
+    private func operand(_ input: String, prefix: Character, sheet: Worksheet) -> String? {
+        let text = input.trimmingCharacters(in: .whitespaces)
+        let digits = text.dropFirst()
+        if text.uppercased().first == prefix, digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+           let n = Int(digits), n > 0, prefix != "C" || n <= 2048 { return "\(prefix)\(n)" }
+        guard !text.isEmpty else { return nil }
+        let matches = sheet.displayVariables.filter { $0.id.first == prefix && $0.name.caseInsensitiveCompare(text) == .orderedSame }
+        return matches.count == 1 ? matches[0].id : nil
+    }
+
+    private func command(_ sheet: Worksheet) -> String? {
+        let target = operand(destination, prefix: "M", sheet: sheet)
+        let column = operand(valueColumn, prefix: "C", sheet: sheet)
+        if operation == .define {
+            let literal = fillValue.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+            guard let value = Double(literal), value.isFinite, let r = Int(rows), r > 0,
+                  let c = Int(columns), c > 0, let target else { return nil }
+            return "DEFINE \(value) \(r) \(c) \(target)."
+        }
+        if operation == .diagonal && !extract {
+            guard let target, sheet.columns.contains(where: { $0.id == inputColumn && $0.kind == .numeric }) else { return nil }
+            return "DIAGONAL \(inputColumn) \(target)."
+        }
+        guard let source, sheet.storedMatrixIDs.contains(source) else { return nil }
+        switch operation {
+        case .transpose: return target.map { "TRANSPOSE M\(source) \($0)." }
+        case .invert: return target.map { "INVERT M\(source) \($0)." }
+        case .diagonal: return column.map { "DIAGONAL M\(source) \($0)." }
+        case .eigen:
+            guard let column, target != nil || destination.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return "EIGEN M\(source) " + column + (target.map { " " + $0 } ?? "") + "."
+        case .define: return nil
+        }
+    }
+
     var body: some View {
-        let ids = workspace.activeSheet?.storedMatrixIDs ?? []
-        let target = destination.trimmingCharacters(in: .whitespaces).uppercased()
-        let column = valueColumn.trimmingCharacters(in: .whitespaces).uppercased()
-        let digits = target.dropFirst()
-        let valid = target.first == "M" && digits.allSatisfy { $0.isASCII && $0.isNumber } && (Int(digits) ?? 0) > 0
-        let columnValid = column.first == "C" && column.dropFirst().allSatisfy { $0.isASCII && $0.isNumber } && (Int(column.dropFirst()) ?? 0) > 0
         VStack(alignment: .leading, spacing: 14) {
-            if let sheet = workspace.activeSheet { Text(sheet.name).font(.headline) }
-            Picker("Исходная матрица", selection: $source) {
-                ForEach(ids, id: \.self) { id in Text(["M\(id)", workspace.activeSheet?.matrixName(id)].compactMap { $0 }.joined(separator: " · ")).tag(Optional(id)) }
-            }
-            if eigen { TextField("Столбец собственных значений", text: $valueColumn) }
-            TextField(eigen ? "Матрица векторов (необязательно)" : "Матрица назначения", text: $destination)
-            if submitted, let issue = workspace.sessionIssue {
-                Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
-            } else if submitted, workspace.sessionTask == nil, let summary = workspace.sessionSummary {
-                Text(summary).foregroundStyle(.secondary)
-            }
-            HStack {
-                Spacer()
-                Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
-                Button(eigen ? "Вычислить" : "Обратить") {
-                    guard let source else { return }
-                    submitted = true
-                    let instruction = eigen ? "EIGEN M\(source) " + column : "INVERT M\(source)"
-                    workspace.runSession(instruction + (target.isEmpty ? "" : " " + target) + ".",
-                                         action: eigen ? "Собственные значения и векторы" : "Обратить матрицу")
+            if let sheet = workspace.activeSheet {
+                Text(sheet.name).font(.headline)
+                if operation == .diagonal {
+                    Picker("Операция", selection: $extract) {
+                        Text("Создать матрицу из столбца").tag(false)
+                        Text("Записать диагональ в столбец").tag(true)
+                    }
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!(valid || (eigen && target.isEmpty)) || (eigen && !columnValid) || source.map(ids.contains) != true || workspace.loading || workspace.sessionTask != nil)
+                if operation == .define {
+                    TextField("Значение", text: $fillValue)
+                    TextField("Число строк", text: $rows)
+                    TextField("Число столбцов", text: $columns)
+                } else if operation == .diagonal && !extract {
+                    Picker("Исходный столбец", selection: $inputColumn) {
+                        ForEach(sheet.columns.filter { $0.kind == .numeric }) { col in
+                            Text(col.name == col.id ? col.id : col.id + " · " + col.name).tag(col.id)
+                        }
+                    }
+                } else {
+                    Picker("Исходная матрица", selection: $source) {
+                        ForEach(sheet.storedMatrixIDs, id: \.self) { id in
+                            Text(["M\(id)", sheet.matrixName(id)].compactMap { $0 }.joined(separator: " · ")).tag(Optional(id))
+                        }
+                    }
+                }
+                if operation == .eigen || (operation == .diagonal && extract) {
+                    TextField(operation == .eigen ? "Столбец собственных значений" : "Столбец назначения", text: $valueColumn)
+                }
+                if operation != .diagonal || !extract {
+                    TextField(operation == .eigen ? "Матрица векторов (необязательно)" : "Матрица назначения", text: $destination)
+                }
+                if submitted, let issue = workspace.sessionIssue {
+                    Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.red)
+                } else if submitted, workspace.sessionTask == nil, let summary = workspace.sessionSummary {
+                    Text(summary).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer()
+                    Button("Закрыть", role: .cancel) { dismissWindow(id: operation.rawValue) }
+                    Button(operation == .invert ? "Обратить" : "Вычислить") {
+                        guard let instruction = command(sheet) else { return }
+                        submitted = true
+                        workspace.runSession(instruction, action: operation.title)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(command(sheet) == nil || workspace.loading || workspace.sessionTask != nil)
+                }
             }
         }
         .padding(22)
-        .frame(width: 380)
+        .frame(width: 400)
         .onAppear {
+            guard let sheet = workspace.activeSheet else { return }
+            let ids = sheet.storedMatrixIDs
             source = ids.first
-            let columns = Set(workspace.activeSheet?.columns.map(\.id) ?? [])
-            var free = 1
-            while columns.contains("C\(free)") { free += 1 }
-            valueColumn = "C\(free)"
+            inputColumn = sheet.columns.first { $0.kind == .numeric }?.id ?? ""
+            extract = inputColumn.isEmpty && !ids.isEmpty
+            let used = Set(sheet.columns.map(\.id))
+            valueColumn = (1...2048).first { !used.contains("C\($0)") }.map { "C\($0)" } ?? ""
             var next = 1
             for id in ids where id == next { next += 1 }
             destination = "M\(next)"
+            submitted = false
         }
-        .onChange(of: workspace.projectID) { dismissWindow(id: windowID) }
-        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: windowID) }
+        .onChange(of: workspace.projectID) { dismissWindow(id: operation.rawValue) }
+        .onChange(of: workspace.activeSheet?.id) { dismissWindow(id: operation.rawValue) }
     }
 }
 

@@ -65,14 +65,12 @@ struct CraftSigmaTabApp: App {
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Матрицы") {
-                    Button("Обратить матрицу…") {
-                        if workspace.commitEditing() { openWindow(id: "invert-matrix") }
+                    ForEach(MatrixOperation.allCases, id: \.self) { operation in
+                        Button(operation.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: operation.rawValue) }
+                        }
+                        .disabled(!operation.available(in: workspace.activeSheet) || workspace.loading || workspace.sessionTask != nil)
                     }
-                    .disabled(workspace.activeSheet?.storedMatrixIDs.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
-                    Button("Собственные значения и векторы…") {
-                        if workspace.commitEditing() { openWindow(id: "eigen-matrix") }
-                    }
-                    .disabled(workspace.activeSheet?.storedMatrixIDs.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 }
                 Divider()
                 Toggle("Пересчитывать формулы автоматически", isOn: Binding(
@@ -90,19 +88,24 @@ struct CraftSigmaTabApp: App {
             DisplayDataDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
-        Window("Обратить матрицу", id: "invert-matrix") {
-            MatrixAnalysisDialog(workspace: workspace, eigen: false)
-        }
-        .windowResizability(.contentSize)
-        Window("Собственные значения и векторы", id: "eigen-matrix") {
-            MatrixAnalysisDialog(workspace: workspace, eigen: true)
-        }
-        .windowResizability(.contentSize)
+        matrixWindow(.transpose)
+        matrixWindow(.invert)
+        matrixWindow(.define)
+        matrixWindow(.diagonal)
+        matrixWindow(.eigen)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
     }
+
+    private func matrixWindow(_ operation: MatrixOperation) -> some Scene {
+        Window(operation.title, id: operation.rawValue) {
+            MatrixAnalysisDialog(workspace: workspace, operation: operation)
+        }
+        .windowResizability(.contentSize)
+    }
+
 }
 
 @MainActor
