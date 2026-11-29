@@ -481,7 +481,7 @@ SORT	command	109	25	session_command_subset
 SPCONT	command	395	25	unverified
 SPDESIGN	command	285	25	unverified
 SPFACTORIAL	command	322	25	unverified
-SPLIT	command	113	25	unverified
+SPLIT	command	113	25	session_command_subset
 SPSIMP	command	387	25	unverified
 SSCI	command	1000	25	unverified
 SSQ	command	78	25	unverified

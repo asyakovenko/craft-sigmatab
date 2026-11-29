@@ -367,6 +367,12 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if ["SPLIT", "SPLI"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                try splitWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
+                updatesFormulaModeOrAllSheets = true
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["DELETE", "DELE"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 try deleteRows(command, sheet: &draft)
@@ -10633,6 +10639,82 @@ public enum SessionCommands {
             value = number == 1 ? .greater : .less
         }
         return value
+    }
+
+    private static func splitWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                       cancellation: () throws -> Void) throws {
+        let invalid = SigmaError.invalid("Проверьте столбцы группировки и параметры SPLIT.")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        var keys: [Column] = [], selected: [Column]?, matrices: [Int]?
+        var seen = Set<String>()
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let tokens = Array(line.tokens.dropFirst())
+            guard !line.tokens[0].quoted, seen.insert(line.verb).inserted else { throw invalid }
+            switch line.verb {
+            case "BY", "COLUMNS":
+                let cols = try expandColumns(tokens).map { try column($0, in: source) }
+                guard !cols.isEmpty, Set(cols.map(\.id)).count == cols.count else { throw invalid }
+                if line.verb == "BY" { keys = cols } else { selected = cols }
+            case "MATRICES":
+                guard matrices == nil, !tokens.isEmpty else { throw invalid }
+                matrices = try tokens.map {
+                    guard let id = try matrixNumber($0, in: source), source.matrices?[id] != nil else { throw invalid }
+                    return id
+                }
+            case "NOMATRICES":
+                guard tokens.isEmpty, matrices == nil else { throw invalid }
+                matrices = []
+            case "NOCONSTANTS", "MISSINGS": guard tokens.isEmpty else { throw invalid }
+            default: throw invalid
+            }
+        }
+        guard let count = keys.first?.dataRowCount, count > 0, keys.allSatisfy({ $0.dataRowCount == count }) else { throw invalid }
+        let cols = selected ?? source.columns.filter { $0.dataRowCount == count }
+        let mids = matrices ?? (source.matrices ?? [:]).keys.filter { source.matrices?[$0]?.first?.count == count }.sorted()
+        guard cols.allSatisfy({ $0.dataRowCount == count }), Set(mids).count == mids.count,
+              mids.allSatisfy({ source.matrices?[$0]?.first?.count == count }) else { throw invalid }
+        var groups: [[Cell]: [Int]] = [:], order: [[Cell]] = []
+        for row in 0..<count {
+            if row.isMultiple(of: 1024) { try cancellation() }
+            let key = keys.map { $0.values[row] }
+            if !seen.contains("MISSINGS") && key.contains(.missing) { continue }
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(row)
+        }
+        guard !order.isEmpty else { throw SigmaError.invalid("На листе нет строк для разделения.") }
+        var names = Set(workbook.sheets.map { $0.name.lowercased() })
+        var suffixes: [String: Int] = [:]
+        let sheets = try order.map { key -> Worksheet in
+            try cancellation()
+            let rows = groups[key]!
+            let base = zip(keys, key).map { col, cell in
+                col.name + "=" + (cell == .missing ? "*" : col.displayText(for: cell))
+            }.joined(separator: ", ")
+            var name = base
+            while !names.insert(name.lowercased()).inserted {
+                suffixes[base.lowercased(), default: 1] += 1
+                name = base + " (" + String(suffixes[base.lowercased()]!) + ")"
+            }
+            let output = cols.map { input in
+                var col = input
+                col.values = rows.map { input.values[$0] }
+                col.storedRowCount = rows.count
+                return col
+            }
+            var sheet = Worksheet(id: 0, name: name, rowCount: rows.count, columns: output)
+            if !seen.contains("NOCONSTANTS") { sheet.constants = source.constants }
+            for id in mids {
+                if let matrix = source.matrices?[id] {
+                    sheet.setMatrix(matrix.map { column in rows.map { column[$0] } }, id: id)
+                    if let label = source.matrixName(id) {
+                        if sheet.matrixIdentities == nil { sheet.matrixIdentities = [:] }
+                        sheet.matrixIdentities?[id] = .init(name: label, uuid: nil)
+                    }
+                }
+            }
+            return sheet
+        }
+        try workbook.appendSheets(sheets)
     }
 
     private static func deleteRows(_ command: Command, sheet: inout Worksheet) throws {

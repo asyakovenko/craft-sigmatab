@@ -22,6 +22,32 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testSplitByMultipleKeysWithMatricesConstantsAndMissingValues() throws {
+        let a = Column(id: "C1", name: "Shift", kind: .text, values: [.text("A"),.text("B"),.text("A"),.missing,.text("A")])
+        let b = Column(id: "C2", name: "Line", kind: .numeric, values: [1,1,2,2,1].map(Cell.number))
+        let y = Column(id: "C3", name: "Yield", kind: .numeric, values: [10,20,30,40,50].map(Cell.number))
+        var source = Worksheet(id: 0, name: "Data", rowCount: 5, columns: [a,b,y])
+        source.constants = [4: .init(value: 12)]
+        source.setMatrix([[1,2,3,4,5],[6,7,8,9,10]], id: 2)
+        let book = Workbook(name: "Split", sheets: [source])
+        let run = try SessionCommands.execute("SPLIT;\nBY C1 C2;\nCOLUMNS C3;\nMATRICES M2.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let sheets = Array(run.workbook.sheets.dropFirst())
+        XCTAssertEqual(sheets.map(\.name), ["Shift=A, Line=1","Shift=B, Line=1","Shift=A, Line=2"])
+        XCTAssertEqual(sheets.map { $0.columns[0].sampleNumbers }, [[10,50],[20],[30]])
+        XCTAssertEqual(sheets.first?.matrices?[2], [[1,5],[6,10]])
+        XCTAssertEqual(sheets.last?.constants?[4]?.value, 12)
+        XCTAssertEqual(run.workbook.sheets[0], source)
+        let all = try SessionCommands.execute("SPLIT;\nBY C1;\nMISSINGS;\nNOMATRICES;\nNOCONSTANTS.", workbook: book, sheetID: 0)
+        XCTAssertNil(all.issue)
+        XCTAssertEqual(all.workbook.sheets.dropFirst().map(\.rowCount), [3,1,1])
+        XCTAssertNil(all.workbook.sheets.last?.matrices)
+        XCTAssertNil(all.workbook.sheets.last?.constants)
+        let invalid = try SessionCommands.execute("SPLIT;\nBY C1;\nMATRICES M1.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, book)
+    }
+
     func testDeleteReferenceAndSelectedColumnRanges() throws {
         let book = Workbook(name: "Delete", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let source = try SessionCommands.execute("READ C2-C4\n23 4 154\n31 5 175\n22 4 143\n26 3 153\n32 6 167\n30 6 158\n24 4 155\nEND", workbook: book, sheetID: 0)

@@ -425,16 +425,24 @@ extension Workbook {
     }
 
     private mutating func appendSheet(_ source: Worksheet) throws -> Int {
-        let id = try availableSheetID()
-        guard id < Int.max else { throw SigmaError.invalid("Исчерпаны номера листов.") }
-        var source = source
-        source.id = id
-        source.dataRevision = UUID()
-        let replacement = sheets + [source]
+        try appendSheets([source])
+        return sheets[sheets.count - 1].id
+    }
+
+    mutating func appendSheets(_ additions: [Worksheet]) throws {
+        guard !additions.isEmpty else { return }
+        var id = try availableSheetID()
+        guard additions.count <= Int.max - id else { throw SigmaError.invalid("Исчерпаны номера листов.") }
+        var replacement = sheets
+        for var sheet in additions {
+            sheet.id = id
+            sheet.dataRevision = UUID()
+            replacement.append(sheet)
+            id += 1
+        }
         try Self.checkDimensions(replacement)
         sheets = replacement
-        nextSheetID = id + 1
-        return id
+        nextSheetID = id
     }
 
     private func availableSheetID() throws -> Int {
