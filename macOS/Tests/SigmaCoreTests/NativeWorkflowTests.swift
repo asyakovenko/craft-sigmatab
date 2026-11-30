@@ -596,7 +596,33 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertFalse(workbook.sheets.isEmpty, file.lastPathComponent)
             if file.lastPathComponent == "baby_doe.mwx" {
                 XCTAssertEqual(workbook.sheets[0].rowCount, 8)
-                XCTAssertTrue(workbook.unhandled.contains(where: { $0.contains("DOE") }))
+                let sheet = workbook.sheets[0]
+                let layout = try XCTUnwrap(sheet.factorialLayout)
+                XCTAssertEqual(layout.factors, ["C5", "C6", "C7"])
+                XCTAssertEqual(layout.levels["C5"], [.text("Warm"), .text("Hot")])
+                XCTAssertNil(layout.plackettBurmanRuns)
+                XCTAssertEqual(layout.standardOrder, "C1")
+                XCTAssertEqual(layout.runOrder, "C2")
+                let fit = try SessionCommands.execute("""
+                    FFACTORIAL;
+                      RESPONSE C8;
+                      FACTOR C5 C6 C7;
+                      TERMS C5 C6 C7;
+                      EFFECTS C9.
+                    """, workbook: workbook, sheetID: sheet.id)
+                XCTAssertNil(fit.issue)
+                let effects = try XCTUnwrap(fit.worksheet.columns.first { $0.id == "C9" }).sampleNumbers.compactMap { $0 }
+                XCTAssertEqual(effects.count, 3)
+                for (actual, expected) in zip(effects, [0.75, -2.75, -3.25]) {
+                    XCTAssertEqual(actual, expected, accuracy: 1e-10)
+                }
+                let project = try SigmaProject.decode(WorkbookReading.openProject(file).encode())
+                for (bytes, projectFile) in [(try MinitabWorksheetWriting.encode(project.workbook.sheets[0]), false),
+                                              (try MinitabProjectWriting.encode(project), true)] {
+                    let copy = try WorkbookReading.readMinitab(bytes, isProject: projectFile)
+                    XCTAssertEqual(copy.sheets[0].factorialLayout, layout)
+                    XCTAssertEqual(copy.sheets[0].columns[7].values, sheet.columns[7].values)
+                }
             }
             XCTAssertEqual(try Data(contentsOf: file), original)
         }

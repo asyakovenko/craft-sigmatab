@@ -1016,12 +1016,14 @@ private struct RawFactorialLayout: Decodable {
     }
 
     private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign }
+    private let hasCustomDesign: Bool?
     private let base: Base?
     private let created: Created?
 
     init(from decoder: any Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
-        base = (try? container?.decode(Bool.self, forKey: .HasCustomDesign)) == true
+        hasCustomDesign = try? container?.decode(Bool.self, forKey: .HasCustomDesign)
+        base = hasCustomDesign == true
             ? try? container?.decode(Base.self, forKey: .CustomDesign) : nil
         if let custom = try? container?.decode(Created.self, forKey: .CDesign) {
             created = custom
@@ -1056,8 +1058,10 @@ private struct RawFactorialLayout: Decodable {
         guard let created, created.TypeOfDesign == 0 else { return nil }
         let type = created.DOEDesign ?? 0
         guard let base else {
-            return type == MinitabFactorialDesignFormat.plackettBurmanType && !surface
-                ? stockPlackettBurmanLayout(created, columns: columns) : nil
+            guard !surface, let designType = created.DOEDesign else { return nil }
+            let plackettBurman = designType == MinitabFactorialDesignFormat.plackettBurmanType
+            guard plackettBurman || (designType == 0 && hasCustomDesign == false) else { return nil }
+            return stockTwoLevelLayout(created, columns: columns, plackettBurman: plackettBurman)
         }
         let screening = type == ResponseSurfaceAnalysis.Kind.definitiveScreening.rawValue
         guard base.DesignType == (surface ? (screening ? 4 : 1) : 0) else { return nil }
@@ -1092,9 +1096,10 @@ private struct RawFactorialLayout: Decodable {
                                         coded: base.UncodedDesign == false, levels: levels,
                                         isGeneralFull: general ? true : nil, standardOrder: standardOrder, plackettBurmanRuns: pbRuns)
     }
-    private func stockPlackettBurmanLayout(_ design: Created, columns: [Column]) -> FactorialAnalysis.Layout? {
+    private func stockTwoLevelLayout(_ design: Created, columns: [Column], plackettBurman: Bool) -> FactorialAnalysis.Layout? {
         guard let runs = design.Runs, let count = design.FactorCt,
-              PlackettBurman.runChoices(factors: count).contains(runs),
+              (2...50).contains(count), runs > 0,
+              !plackettBurman || PlackettBurman.runChoices(factors: count).contains(runs),
               let definitions = design.Factors, definitions.count >= count else { return nil }
         let byName = Dictionary(grouping: columns, by: \.name)
         func column(_ names: [String]) -> Column? {
@@ -1122,7 +1127,7 @@ private struct RawFactorialLayout: Decodable {
         }
         guard Set(factors + [block.id, center.id, standard.id, runOrder.id]).count == count + 4 else { return nil }
         return .init(factors: factors, block: block.id, center: center.id, runOrder: runOrder.id,
-                     coded: coded, levels: levels, standardOrder: standard.id, plackettBurmanRuns: runs)
+                     coded: coded, levels: levels, standardOrder: standard.id, plackettBurmanRuns: plackettBurman ? runs : nil)
     }
 
 }
