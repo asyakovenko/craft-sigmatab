@@ -86,7 +86,7 @@ struct WorksheetEditor: View {
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
-                       onEdit: editCell, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
+                       onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) })
             Divider()

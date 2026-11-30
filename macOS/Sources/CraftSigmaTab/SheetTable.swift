@@ -43,6 +43,7 @@ struct SheetTable: NSViewRepresentable {
     var destination: Destination? = nil
     var onGoTo: (() -> Void)? = nil
     let onEdit: (Int, String, String) -> Void
+    let onRename: (Column) -> Void
     let onResize: (String, Double) -> Void
     let onSelection: (IndexSet) -> Void
     let onValueOrder: (Column) -> Void
@@ -55,6 +56,10 @@ struct SheetTable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let table = NSTableView()
         let header = WorksheetTableHeader(frame: NSRect(x: 0, y: 0, width: 0, height: 42))
+        header.renameColumn = { [weak coordinator = context.coordinator] id in
+            guard let input = coordinator?.input, let column = input.sheet.columns.first(where: { $0.id == id }) else { return }
+            input.onRename(column)
+        }
         header.didResize = { [weak coordinator = context.coordinator] column in
             let characters = (column.width - 16) / WorksheetTableHeader.digitWidth
             coordinator?.input.onResize(column.identifier.rawValue, min(80, max(1, characters)))
@@ -404,9 +409,17 @@ struct SheetTable: NSViewRepresentable {
 
 private final class WorksheetTableHeader: NSTableHeaderView {
     static let digitWidth = ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]).width
+    var renameColumn: ((String) -> Void)?
     var didResize: ((NSTableColumn) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let index = column(at: point)
+        if event.clickCount == 2, index > 0, let tableView,
+           headerRect(ofColumn: index).insetBy(dx: 5, dy: 0).contains(point) {
+            renameColumn?(tableView.tableColumns[index].identifier.rawValue)
+            return
+        }
         let columns = tableView?.tableColumns.dropFirst() ?? []
         let widths = columns.map(\.width)
         super.mouseDown(with: event)
