@@ -108,17 +108,26 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
             try self.init(units: units, overrides: start.map { $0.map(Optional.some) }, increment: increment, today: today)
         }
 
-        init(units: [Unit], overrides: [Int?]?, increment: Int, monthsInYear: [Int]? = nil, today: Date = .now) throws {
+        public init(units: [Unit], overrides: [Int?]?, increment: Int, monthsInYear: [Int]? = nil, today: Date = .now) throws {
             guard Unit.supports(units), increment > 0, (overrides?.count ?? units.count) == units.count else {
                 throw SigmaError.invalid("Проверьте единицы времени, начальные значения и шаг.")
             }
+            if let monthsInYear {
+                guard units.first == .month, (1...12).contains(monthsInYear.count),
+                      monthsInYear.allSatisfy({ (1...12).contains($0) }),
+                      zip(monthsInYear, monthsInYear.dropFirst()).allSatisfy(<) else {
+                    throw SigmaError.invalid("Укажите месяцы от 1 до 12 по возрастанию без повторов.")
+                }
+            }
             let fields = Calendar(identifier: .gregorian).dateComponents(in: .current, from: today)
             let currentMonth = fields.month ?? 1
-            let defaults: [Unit: Int] = [.day: fields.day ?? 1, .month: currentMonth,
+            let defaults: [Unit: Int] = [.day: fields.day ?? 1, .month: monthsInYear?.first ?? currentMonth,
                                          .quarter: (currentMonth - 1) / 3 + 1, .year: fields.year ?? 2000]
             var values: [Unit: Int] = [:]
             for (offset, unit) in units.enumerated() {
-                let value = overrides?[offset] ?? defaults[unit] ?? 0
+                let defaultValue = unit == .quarter && values[.month] != nil
+                    ? values[.month].map { ($0 - 1) / 3 + 1 } : defaults[unit]
+                let value = overrides?[offset] ?? defaultValue ?? 0
                 guard unit.bounds.contains(value) else {
                     throw SigmaError.invalid("Недопустимое начальное значение для единицы «\(unit.title)».")
                 }
@@ -134,7 +143,7 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
                 throw SigmaError.invalid("Начальные значения задают несогласованную дату.")
             }
             if let monthsInYear, !monthsInYear.contains(month) {
-                throw SigmaError.invalid("Начальный месяц должен входить в заданный диапазон MONTH.")
+                throw SigmaError.invalid("Начальный месяц должен входить в выбранные месяцы наблюдений.")
             }
             self.monthsInYear = monthsInYear
             self.units = units

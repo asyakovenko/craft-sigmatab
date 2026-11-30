@@ -53,6 +53,16 @@ final class TimeSeriesAxisTests: XCTestCase {
         XCTAssertEqual(quarterly.options.timeScale?.labels(for: 2), ["2", "2025"])
     }
 
+    func testSelectedMonthsDefaultToFirstMonthAndMatchingQuarter() throws {
+        let season = try TimeSeriesAxis.CalendarScale(units: [.month, .quarter, .year],
+                                                      overrides: [nil, nil, 2024], increment: 1, monthsInYear: [3, 5, 12])
+        XCTAssertEqual((1...4).map { season.labels(for: $0) },
+                       [["3", "1", "2024"], ["5", "2", "2024"], ["12", "4", "2024"], ["3", "1", "2025"]])
+        for invalid in [[], [0], [13], [3, 3], [5, 3]] {
+            XCTAssertThrowsError(try TimeSeriesAxis.CalendarScale(units: [.month], overrides: nil, increment: 1, monthsInYear: invalid))
+        }
+    }
+
     func testClockMidnightAndIndexStayAlignedWithPeriods() throws {
         let book = workbook()
         let minutes = try run("""

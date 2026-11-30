@@ -16,6 +16,7 @@ struct TimeSeriesAxisFields: View {
         var calendarUnits: [TimeSeriesAxis.Unit] = [.day, .month, .year]
         var clockUnits: [TimeSeriesAxis.Unit] = [.hour, .minute, .second]
         var starts: [TimeSeriesAxis.Unit: String] = [:]
+        var observationMonths = ""
         var indexStart = ""
         var increment = ""
         var stamps = [String?](repeating: nil, count: 3)
@@ -41,11 +42,17 @@ struct TimeSeriesAxisFields: View {
             }
             let units = mode == .calendar ? calendarUnits : clockUnits
             let values = try units.map { try number(starts[$0, default: ""], field: $0.title) }
-            let explicit = values.compactMap { $0 }
-            guard explicit.isEmpty || explicit.count == units.count else {
-                throw SigmaError.invalid("Введите значения для всех выбранных единиц времени или оставьте поля пустыми.")
+            var months: [Int]?
+            if units.first == .month, !observationMonths.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let fields = observationMonths.split(separator: ",", omittingEmptySubsequences: false)
+                months = try fields.map { field in
+                    guard let value = Int(field.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                        throw SigmaError.invalid("Введите номера месяцев через запятую, например 3, 5, 7.")
+                    }
+                    return value
+                }
             }
-            return .init(scale: .calendar(try .init(units: units, start: explicit.isEmpty ? nil : explicit, increment: step)))
+            return .init(scale: .calendar(try .init(units: units, overrides: values, increment: step, monthsInYear: months)))
         }
 
         private func number(_ text: String, field: String) throws -> Int? {
@@ -70,6 +77,10 @@ struct TimeSeriesAxisFields: View {
                     input("Первый индекс", text: $form.indexStart, placeholder: "1")
                 case .calendar:
                     units(Unit.calendarCombinations, selection: $form.calendarUnits)
+                    if form.calendarUnits.first == .month {
+                        input("Месяцы наблюдений", text: $form.observationMonths, placeholder: "Все месяцы")
+                            .help("Введите номера месяцев через запятую, например 3, 5, 7.")
+                    }
                 case .clock:
                     units(Unit.clockCombinations, selection: $form.clockUnits)
                 case .stamps:
@@ -114,6 +125,10 @@ struct TimeSeriesAxisFields: View {
 
     private func defaultStart(for unit: Unit) -> String {
         switch unit {
+        case .month where form.calendarUnits.first == .month && !form.observationMonths.isEmpty:
+            "Первый выбранный месяц"
+        case .quarter where form.calendarUnits.first == .month:
+            "По начальному месяцу"
         case .hour, .minute, .second: "0"
         default: "Текущее значение"
         }
