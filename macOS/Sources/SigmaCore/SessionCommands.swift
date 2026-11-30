@@ -8881,7 +8881,8 @@ public enum SessionCommands {
     }
 
     private struct TimeScaleClauses {
-        private var units: [(unit: TimeSeriesAxis.Unit, first: Int?, last: Int?, step: Int?)] = []
+        private var units: [(unit: TimeSeriesAxis.Unit, first: Int?, step: Int?)] = []
+        private var months: [Int]?
         private var start: [Int]?
         private var stamps: [Column]?
         private var increment: Int?
@@ -8894,10 +8895,16 @@ public enum SessionCommands {
             let args = Array(line.tokens.dropFirst())
             if let unit = TimeSeriesAxis.Unit(rawValue: line.verb) ?? aliases[line.verb]
                 ?? TimeSeriesAxis.Unit.allCases.first(where: { $0.rawValue.prefix(4) == line.verb }) {
-                guard args.count <= 1, units.count < 3, !units.contains(where: { $0.unit == unit }),
+                let monthly = units.isEmpty && unit == .month
+                guard args.count <= (monthly ? 12 : 1), units.count < 3, !units.contains(where: { $0.unit == unit }),
                       start == nil, stamps == nil, !index else { throw invalid }
-                let argument = try args.first.map { try timeUnitRange($0, unit: unit, sheet: sheet) }
-                units.append((unit, argument?.first, argument?.last, argument?.step))
+                let ranges = try args.map { try timeUnitRange($0, unit: unit, sheet: sheet) }
+                if monthly, ranges.count > 1 || ranges.first?.last != nil {
+                    months = ranges.flatMap { range in
+                        (range.first...(range.last ?? range.first)).filter { ($0 - range.first).isMultiple(of: range.step ?? 1) }
+                    }
+                }
+                units.append((unit, ranges.first?.first, ranges.first?.step))
                 return true
             }
             switch line.verb {
@@ -8931,10 +8938,6 @@ public enum SessionCommands {
             }
             let innermost = units.last(where: { $0.unit.seconds != nil }) ?? units.first
             let overrides = start.map { $0.map(Optional.some) } ?? units.map(\.first)
-            var months: [Int]?
-            if let entry = units.first, entry.unit == .month, let first = entry.first, let last = entry.last {
-                months = (first...last).filter { ($0 - first).isMultiple(of: entry.step ?? 1) }
-            }
             let step = increment ?? (months == nil ? innermost?.step : nil) ?? 1
             let scale = try TimeSeriesAxis.CalendarScale(units: units.map(\.unit), overrides: overrides,
                                                          increment: step, monthsInYear: months)

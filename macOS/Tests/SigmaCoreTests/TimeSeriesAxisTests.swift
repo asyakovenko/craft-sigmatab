@@ -53,6 +53,27 @@ final class TimeSeriesAxisTests: XCTestCase {
         XCTAssertEqual(quarterly.options.timeScale?.labels(for: 2), ["2", "2025"])
     }
 
+    func testIrregularMonthListSurvivesSessionHistoryReplay() throws {
+        let book = workbook()
+        let input = "TSPLOT C1;\nMONTH 2 5:7/2 12;\nYEAR;\nSTART 5 2024."
+        let result = try SessionCommands.execute(input, workbook: book, sheetID: 1)
+        XCTAssertNil(result.issue)
+        var project = SigmaProject(workbook: book, runs: result.reports)
+        project.sessionHistory = result.history
+        let restored = try SigmaProject.decode(project.encode())
+        let command = try XCTUnwrap(restored.sessionHistory.first?.text)
+        let replay = try SessionCommands.execute(command, workbook: restored.workbook, sheetID: 1)
+        let plot = try XCTUnwrap(replay.reports.first?.timeSeriesPlot)
+        XCTAssertEqual(plot, restored.runs.first?.timeSeriesPlot)
+        XCTAssertEqual((1...5).map { plot.options.timeAxis.scale?.labels(for: $0) },
+                       [["5", "2024"], ["7", "2024"], ["12", "2024"], ["2", "2025"], ["5", "2025"]])
+        for months in ["5 3", "2:5 5", "2 13"] {
+            let invalid = try SessionCommands.execute("TSPLOT C1;\nMONTH " + months + ".", workbook: book, sheetID: 1)
+            XCTAssertNotNil(invalid.issue)
+            XCTAssertTrue(invalid.reports.isEmpty)
+        }
+    }
+
     func testSelectedMonthsDefaultToFirstMonthAndMatchingQuarter() throws {
         let season = try TimeSeriesAxis.CalendarScale(units: [.month, .quarter, .year],
                                                       overrides: [nil, nil, 2024], increment: 1, monthsInYear: [3, 5, 12])
