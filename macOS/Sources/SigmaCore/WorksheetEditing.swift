@@ -48,7 +48,15 @@ extension Worksheet {
         guard value != column.values[row] || storedEnd != column.storedRowCount else { return }
         columns[index].values[row] = value
         columns[index].storedRowCount = storedEnd
+        let previousRevision = dataRevision
         dataRevision = UUID()
+        if let design = minitabIdentity?.stockDesign, design.compatibleRevision == previousRevision {
+            let layout = design.layout
+            let id = columns[index].id
+            if !layout.factors.contains(id), ![layout.block, layout.center, layout.standardOrder, layout.runOrder].contains(id) {
+                minitabIdentity?.stockDesign?.compatibleRevision = dataRevision
+            }
+        }
     }
 
     public mutating func insertRows(count: Int, at row: Int) throws {

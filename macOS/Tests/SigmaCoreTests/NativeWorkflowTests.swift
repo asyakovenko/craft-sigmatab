@@ -634,6 +634,20 @@ final class NativeWorkflowTests: XCTestCase {
                     XCTAssertEqual(copy.sheets[0].factorialLayout, layout)
                     XCTAssertEqual(copy.sheets[0].columns[7].values, sheet.columns[7].values)
                 }
+                var measured = project
+                try measured.workbook.sheets[0].editCell(row: 0, columnID: "C8", text: "80")
+                try measured.workbook.sheets[0].editCell(row: 1, columnID: "C8", text: "81")
+                measured = try SigmaProject.decode(measured.encode())
+                for (bytes, projectFile) in [(try MinitabWorksheetWriting.encode(measured.workbook.sheets[0]), false),
+                                              (try MinitabProjectWriting.encode(measured), true)] {
+                    XCTAssertEqual(try designDocument(bytes), originalDesign)
+                    let copy = try WorkbookReading.readMinitab(bytes, isProject: projectFile)
+                    XCTAssertEqual(Array(copy.sheets[0].columns[7].values.prefix(2)), [.number(80), .number(81)])
+                }
+                try measured.workbook.sheets[0].editCell(row: 0, columnID: "C5", text: "Hot")
+                try measured.workbook.sheets[0].editCell(row: 0, columnID: "C8", text: "82")
+                let changedDesign = try MinitabWorksheetWriting.encode(measured.workbook.sheets[0])
+                XCTAssertEqual(try designDocument(changedDesign)["HasCustomDesign"] as? Bool, true)
                 var renamed = sheet
                 try renamed.renameColumn(id: "C5", name: "Temperature")
                 let revised = try MinitabWorksheetWriting.encode(renamed)

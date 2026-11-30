@@ -242,6 +242,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let columnNames: [String]
         let rowCount: Int
         let layout: FactorialAnalysis.Layout
+        var compatibleRevision: UUID? = nil
     }
 
     struct StoredConstant: Codable, Equatable, Sendable {
