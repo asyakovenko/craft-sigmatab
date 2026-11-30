@@ -14,6 +14,15 @@ public enum MinitabWorksheetWriting {
         return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", worksheet)])
     }
 
+    public static func validateExport(_ sheet: Worksheet) throws {
+        if let count = sheet.unimportedModelCount, count > 0 {
+            throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» не удалось прочитать сохранённые модели (как минимум \(count)).")
+        }
+        if let count = sheet.unimportedMatrixCount, count > 0 {
+            throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» есть матрицы без импорта (\(count)).")
+        }
+    }
+
     static func metadataLink(_ sheet: Worksheet, uri: String, identifier: String? = nil) -> [String: Any] {
         var link: [String: Any] = ["Name": sheet.name, "Uri": uri, "Comments": sheet.listingDescription?.comments ?? "",
                                   "Creator": sheet.listingDescription?.creator ?? "", "Date": sheet.listingDescription?.date ?? "",
@@ -24,9 +33,7 @@ public enum MinitabWorksheetWriting {
 
     static func document(_ sheet: Worksheet, identifier: String = UUID().uuidString.lowercased(),
                          uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:], manualFormulas: Bool = false) throws -> [String: Any] {
-        if let count = sheet.unimportedMatrixCount, count > 0 {
-            throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» есть матрицы без импорта (\(count)).")
-        }
+        try validateExport(sheet)
         var conditionalFormats: [[String: Any]] = []
         let columns = try sheet.columns.map { column in
             guard let match = column.id.wholeMatch(of: #/C([1-9][0-9]*)/#),

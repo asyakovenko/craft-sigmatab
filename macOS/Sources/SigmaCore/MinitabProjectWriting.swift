@@ -13,6 +13,7 @@ public enum MinitabProjectWriting {
         }
         let sheets = project.workbook.sheets
         guard !sheets.isEmpty else { throw SigmaError.invalid("Добавьте хотя бы один лист для экспорта MPX.") }
+        try sheets.forEach(MinitabWorksheetWriting.validateExport)
         let originalIDs = Set(sheets.compactMap { $0.minitabIdentity?.id })
         var commands: [String: [String: Any]] = [:]
         for run in project.runs {

@@ -221,6 +221,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let name: String
         let uuid: String?
     }
+    var unimportedModelCount: Int?
     var unimportedMatrixCount: Int?
     var matrixIdentities: [Int: MatrixIdentity]?
     public func matrixName(_ id: Int) -> String? {
@@ -274,7 +275,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity
-        case matrixIdentities, unimportedMatrixCount, listingDescription, documentDescription
+        case matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
 
@@ -555,6 +556,7 @@ public enum WorkbookReading {
             let screenings = sheet.Data.DefinitiveScreeningModel?.entries ?? []
             let families = [(binary, 7), (poisson, 9), (surfaces, 2), (regressions, 5), (generalLinear, 8), (factorials, 1), (screenings, 11)]
             let savedModelCount = families.reduce(0) { $0 + $1.0.count }
+            var importedModelCount = 0
             if restoreModels, ids == nativeIDs, Set(nativeIDs).count == nativeIDs.count, modelBudget > 0 {
                 var declarations: [(MinitabStoredModel.Entry, Int)] = []
                 for (entries, family) in families {
@@ -565,15 +567,17 @@ public enum WorkbookReading {
                 let imported = MinitabStoredModel.restore(declarations, objects: modelObjects, sheetURI: sheetURI,
                                                           worksheet: worksheet, archive: archive)
                 runs += imported
-                if imported.count != savedModelCount {
-                    unhandled.append("\(link.Name): сохранённые модели без импорта (\(savedModelCount - imported.count))")
-                }
-            } else if savedModelCount > 0 {
-                unhandled.append("\(link.Name): сохранённые модели без импорта (\(savedModelCount))")
+                importedModelCount = imported.count
+            }
+            let missingModels = savedModelCount - importedModelCount
+                + (sheet.Data.StabilityStudyModel?.count ?? 0) + (sheet.Data.REMLModel?.count ?? 0)
+            if missingModels > 0 {
+                // read(_:) requests worksheet data only. openProject(_:) attempts to restore saved models.
+                worksheet.unimportedModelCount = restoreModels ? missingModels : 0
+                unhandled.append("\(link.Name): сохранённые модели без импорта (\(missingModels))")
             }
             worksheetList.append(worksheet)
             if sheet.Data.HasDOE == true, worksheet.factorialLayout == nil, worksheet.responseSurfacePlan == nil { unhandled.append("\(link.Name): план эксперимента (DOE)") }
-            unhandled += sheet.Data.unsupportedFeatures.map { "\(link.Name): \($0)" }
         }
         let commands = meta.Commands?.Items ?? []
         let saved = commands.count
@@ -876,12 +880,6 @@ private struct Sheet: Decodable {
         let DefinitiveScreeningModel: MinitabStoredModel.Collection?
         let REMLModel: [IgnoredObject]?
 
-        var unsupportedFeatures: [String] {
-            var names: [String] = []
-            let models = [StabilityStudyModel, REMLModel]
-            if models.contains(where: { $0?.isEmpty == false }) { names.append("модели") }
-            return names
-        }
     }
     let Creator: String?
     let Date: String?

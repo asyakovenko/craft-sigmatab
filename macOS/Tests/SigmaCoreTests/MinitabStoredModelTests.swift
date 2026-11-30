@@ -49,10 +49,22 @@ final class MinitabStoredModelTests: XCTestCase {
         project.workbook.sheets[0].dataRevision = UUID()
         XCTAssertEqual(project.runs.map { project.isOutdated($0) }, [true, true, false])
 
-        let damaged = try open("DamagedStoredModels.MPX", folder: "MINITAB_STORED_MODEL_SAMPLES")
+        var damaged = try open("DamagedStoredModels.MPX", folder: "MINITAB_STORED_MODEL_SAMPLES")
         XCTAssertEqual(damaged.workbook.sheets.count, 2)
         XCTAssertEqual(damaged.runs.map(\.title), ["Модель Minitab · MasterCard", "Модель Minitab · Discoloration Defects"])
         XCTAssertTrue(damaged.workbook.unhandled.contains("CreditSurvey: сохранённые модели без импорта (2)"))
+        XCTAssertEqual(damaged.workbook.sheets[0].unimportedModelCount, 2)
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(damaged))
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(damaged))
+        XCTAssertNoThrow(try MinitabWorksheetWriting.encode(damaged.workbook.sheets[1], runs: damaged.runs))
+        damaged.workbook.sheets[0].unimportedModelCount = nil
+        var reopened = try SigmaProject.decode(damaged.encode())
+        XCTAssertEqual(reopened.workbook.sheets[0].unimportedModelCount, 2)
+        reopened.workbook.sheets[0].name = "Переименованный лист"
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(reopened.workbook.sheets[0], runs: reopened.runs)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Переименованный лист"))
+        }
+
     }
 
     func testImportsAndNewFitsKeepGeneralizedModelsInMWXAndMPX() throws {

@@ -461,6 +461,8 @@ final class Workspace {
 
     func exportMinitabWorksheet() {
         guard !loading, commitEditing(), let sheet = activeSheet, let project else { return }
+        do { try MinitabWorksheetWriting.validateExport(sheet) }
+        catch { self.error = error.localizedDescription; return }
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
         if sheet.formulas?.isEmpty == false { details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.") }
         if sheet.factorialLayout != nil { details.append("В файл войдёт факторный план листа.") }
