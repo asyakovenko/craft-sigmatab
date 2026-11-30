@@ -54,7 +54,7 @@ struct SheetTable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = NSTableView()
-        let header = WorksheetTableHeader()
+        let header = WorksheetTableHeader(frame: NSRect(x: 0, y: 0, width: 0, height: 42))
         header.didResize = { [weak coordinator = context.coordinator] column in
             let characters = (column.width - 16) / WorksheetTableHeader.digitWidth
             coordinator?.input.onResize(column.identifier.rawValue, min(80, max(1, characters)))
@@ -265,29 +265,34 @@ struct SheetTable: NSViewRepresentable {
 
         @MainActor
         func updateHeader(_ item: NSTableColumn, for column: Column) {
-            let kind: String = switch column.kind {
-            case .numeric: column.id
-            case .text: "\(column.id) · Текст"
-            case .dateSerial:
+            let suffix: String = switch column.kind {
+            case .numeric: ""
+            case .text: "-T"
+            case .dateSerial: "-D"
+            }
+            let formula = input.sheet.formulas?[column.id]
+            let marker = formula.map { $0.stale == true ? "  ƒ ◷" : "  ƒ" } ?? ""
+            let identifier = column.id + suffix + marker
+            item.title = identifier + "\n" + (column.name == column.id ? " " : column.name)
+            item.headerCell.usesSingleLineMode = false
+            item.headerCell.wraps = true
+            var detail = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if column.kind == .dateSerial {
                 switch column.dateDisplay ?? .dateTime {
-                case .date: "\(column.id) · Дата"
-                case .dateTime: "\(column.id) · Дата и время"
-                case .time: "\(column.id) · Время"
-                case .elapsedMinutes, .elapsedHours: "\(column.id) · Длительность"
+                case .date: detail += " · Дата"
+                case .dateTime: detail += " · Дата и время"
+                case .time: detail += " · Время"
+                case .elapsedMinutes, .elapsedHours: detail += " · Длительность"
                 }
             }
-            let title = column.name == column.id ? kind : "\(column.name)   \(kind)"
-            if let formula = input.sheet.formulas?[column.id] {
-                let stale = formula.stale == true
-                item.title = title + (stale ? "  ƒ ◷" : "  ƒ")
-                item.headerToolTip = "\(title) = \(formula.expression)" + (stale ? "\nОжидает пересчёта" : "")
-            } else {
-                item.title = title
-                item.headerToolTip = title
+            if let formula {
+                detail += " = " + formula.expression
+                if formula.stale == true { detail += "\nОжидает пересчёта" }
             }
+            item.headerToolTip = detail
             let description = column.columnDescription ?? ""
             (item.headerCell as? DescriptionHeaderCell)?.hasDescription = !description.isEmpty
-            if !description.isEmpty { item.headerToolTip = description + "\n" + (item.headerToolTip ?? title) }
+            if !description.isEmpty { item.headerToolTip = description + "\n" + detail }
             item.tableView?.headerView?.needsDisplay = true
         }
 
