@@ -204,7 +204,7 @@ public enum MinitabWorksheetWriting {
                 return ["Key": try numericValue(level, column: column.name), "Value": rank + 1]
             }
         }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "ClassId": 437, "Name": name, "Desc": column.columnDescription ?? "", "Format": ["Key": isText ? 3 : isDate ? 2 : 1, "Value": format],
             "VarData": ["ClassId": 439, "VariableType": type, "Data": isText ? 2 : 1, "VarDataBody": storage,
                         "Locked": locked, "Class_Version": [2]], "Ordering": ordering,
@@ -213,6 +213,9 @@ public enum MinitabWorksheetWriting {
                                               "DisplayedWidthInt": 0, "WidthSetIndividually": false],
             "Available": true, "Compressed": false, "HasChanged": false, "FormatDirty": false, "Class_Version": [2]
         ]
+        if type == 3, let layout = column.importedColumnLayout {
+            body["GeneralVarFmt"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(layout))
+        }
         return ["ClassId": type == 4 ? 436 : 434, "DefaultBody": false,
                 "VarId": ["ClassId": 440, "Variable": type, "Copy": false, "Attached": true, "VarId": number],
                 "WorksheetVarBody": body, "WorksheetVar": NSNull(), "Id": identifier ?? UUID().uuidString.lowercased(),

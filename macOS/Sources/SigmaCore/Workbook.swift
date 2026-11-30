@@ -158,7 +158,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, numericNotation, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat, importedDateFormat
-        case importedTextWidth
+        case importedTextWidth, importedColumnLayout
         case customLevelOrder = "levelOrder"
     }
     struct DateFormatWords: Codable, Equatable, Sendable {
@@ -167,6 +167,16 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         let legacy17: [UInt32]?
     }
     var importedDateFormat: DateFormatWords?
+    struct MinitabColumnLayout: Codable, Equatable, Sendable {
+        var ClassId = 0
+        var Hidden = false
+        var AutoWidening = true
+        var FormatSet = false
+        var DisplayedWidthDouble = 0.0
+        var DisplayedWidthInt = 0
+        var WidthSetIndividually = false
+    }
+    var importedColumnLayout: MinitabColumnLayout?
     var importedTextWidth: Int?
     public internal(set) var dateDisplay: DateDisplay? {
         didSet { if dateDisplay != oldValue { importedDateFormat = nil } }
@@ -469,7 +479,11 @@ public enum WorkbookReading {
             let ids = nativeIDs.count == rawColumns.count && Set(nativeIDs).count == nativeIDs.count
                 ? nativeIDs : Array(1..<(rawColumns.count + 1))
             let columns = try zip(rawColumns, ids).map {
-                try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount, numericBlob: numericBlob)
+                var column = try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount, numericBlob: numericBlob)
+                if let layout = $0.WorksheetVarBody.GeneralVarFmt, layout != Column.MinitabColumnLayout() {
+                    column.importedColumnLayout = layout
+                }
+                return column
             }
             var worksheet = Worksheet(id: index, name: link.Name, rowCount: rowCount, columns: columns)
             if sheet.Data.ConditionalFormatManager?.Formats?.isEmpty == false {
@@ -1207,8 +1221,9 @@ private struct RawColumn: Decodable {
     let Format: Formatting
     let VarData: Variable
     let Ordering: ValueOrdering?
+    let GeneralVarFmt: Column.MinitabColumnLayout?
 
-    private enum CodingKeys: String, CodingKey { case Name, Desc, Format, VarData, Ordering }
+    private enum CodingKeys: String, CodingKey { case Name, Desc, Format, VarData, Ordering, GeneralVarFmt }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -1217,5 +1232,6 @@ private struct RawColumn: Decodable {
         Format = try fields.decode(Formatting.self, forKey: .Format)
         VarData = try fields.decode(Variable.self, forKey: .VarData)
         Ordering = try? fields.decode(ValueOrdering.self, forKey: .Ordering)
+        GeneralVarFmt = try? fields.decode(Column.MinitabColumnLayout.self, forKey: .GeneralVarFmt)
     }
 }

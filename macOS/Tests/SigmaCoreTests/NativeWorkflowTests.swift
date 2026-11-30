@@ -553,6 +553,10 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual(column.importedTextWidth, 13)
             let encoded = try MinitabWorksheetWriting.encode(sheet)
             let copy = try WorkbookReading.readMinitab(encoded, isProject: false).sheets[0].columns[index]
+            let layout = try XCTUnwrap(column.importedColumnLayout)
+            XCTAssertEqual(layout.DisplayedWidthDouble, 12.11111111111111)
+            XCTAssertEqual(layout.DisplayedWidthInt, 12)
+            XCTAssertEqual(copy.importedColumnLayout, layout)
             XCTAssertEqual(copy.importedTextWidth, expected)
             XCTAssertEqual(copy.values, column.values)
         }
