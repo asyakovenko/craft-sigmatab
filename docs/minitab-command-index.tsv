@@ -85,7 +85,7 @@ CONVERT	command	122	13	unverified
 COPY	command	131	13	session_command_subset
 CORRELATION	command	161	13	unverified
 COUNT	command	77	13	session_command_subset
-COVARIANCE	command	163	13	unverified
+COVARIANCE	command	163	13	session_command_subset
 COXREGRESSION	command	811	13	session_command_subset
 CTPREDICT	command	841	13	unverified
 CTREE	command	835	14	unverified

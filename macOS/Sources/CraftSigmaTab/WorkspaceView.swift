@@ -80,9 +80,9 @@ struct WorkspaceView: View {
                 AnalysisInspector(sheet: sheet, screeningRequest: $screeningRequest) { run in
                     guard workspace.projectID == projectID else { return }
                     workspace.addResult(run)
-                } onTranspose: { command in
+                } onWorksheetCommand: { command, action in
                     guard workspace.projectID == projectID, workspace.sessionTask == nil else { return }
-                    workspace.runSession(command, action: "Транспонировать столбцы")
+                    workspace.runSession(command, action: action)
                     workspace.sessionVisible = true
                 } onStorePairs: { title, columns, destination, ids in
                     guard workspace.projectID == projectID else { return }
@@ -891,7 +891,8 @@ private struct ResultView: View {
         if let tables = run.minitabTables {
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace }.uppercased()
             let displayed = verb == "PRINT" || verb == "PRIN"
-            if !displayed, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
+            if !displayed, !covariance, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -915,8 +916,10 @@ private struct ResultView: View {
                 if displayed {
                     DisplayedDataTable(table: table).id("\(run.id)-\(index)")
                 } else {
-                    AnalysisResultsTable(header: table.headers, rows: table.rows.map { row in
-                        row.map { $0 == .missing ? "—" : $0.text }
+                    AnalysisResultsTable(header: table.headers, rows: table.rows.enumerated().map { row, values in
+                        values.enumerated().map { column, cell in
+                            covariance && column > row + 1 ? "" : cell.text
+                        }
                     })
                 }
             }

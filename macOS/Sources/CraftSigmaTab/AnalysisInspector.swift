@@ -29,6 +29,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case factorAnalysis = "Факторный анализ"
     case principalComponents = "Метод главных компонент"
     case describe = "Описательная статистика"
+    case covariance = "Ковариация"
     case transpose = "Транспонирование столбцов"
     case tally = "Таблица частот"
     case stem = "Стебель и листья"
@@ -443,7 +444,7 @@ struct AnalysisInspector: View {
     let sheet: Worksheet
     @Binding var screeningRequest: Int?
     let onRun: (AnalysisRun) -> Void
-    let onTranspose: (String) -> Void
+    let onWorksheetCommand: (String, String) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
     let onRunBoxCox: (AnalysisRun, TimeSeriesBoxCoxFields.Storage) -> Void
     let onCreateGageWorksheet: (GageWorksheet.Study, GageWorksheetFields.Form) -> Void
@@ -462,6 +463,8 @@ struct AnalysisInspector: View {
     @State private var transposeInputs = Set<String>()
     @State private var transposeNames: String?
     @State private var transposeAppend = false
+    @State private var covarianceInputs = Set<String>()
+    @State private var storeCovariance = false
     @State private var tallyInputs = Set<String>()
     @State private var tallyCounts = true
     @State private var tallyPercents = false
@@ -1020,6 +1023,9 @@ struct AnalysisInspector: View {
                 Text("Новый лист").tag(false)
                 Text("После последнего столбца").tag(true)
             }
+        } else if method == .covariance {
+            selectVariables("Переменные", in: $covarianceInputs, candidates: numeric)
+            Toggle("Сохранить матрицу на лист", isOn: $storeCovariance)
         } else if method == .tally {
             selectVariables("Переменные", in: $tallyInputs, candidates: sheet.columns)
             Toggle("Частоты", isOn: $tallyCounts)
@@ -3570,7 +3576,22 @@ struct AnalysisInspector: View {
             var lines = ["TRANSPOSE " + ids.joined(separator: " ")]
             if let transposeNames { lines.append("VARNAMES " + transposeNames) }
             if transposeAppend { lines.append("AFTER") }
-            onTranspose(lines.joined(separator: ";\n") + ".")
+            onWorksheetCommand(lines.joined(separator: ";\n") + ".", method.rawValue)
+            return
+        }
+        if method == .covariance {
+            let ids = numeric.filter { covarianceInputs.contains($0.id) }.map(\.id)
+            guard ids.count >= 2 else { error = "Выберите не менее двух числовых столбцов."; return }
+            let command = "COVARIANCE " + ids.joined(separator: " ")
+            if storeCovariance {
+                let usedIDs = Set(sheet.storedMatrixIDs)
+                let names = Set(sheet.displayVariables.map { $0.name.uppercased() })
+                let id = (1...(usedIDs.count + 1)).first { !usedIDs.contains($0) }!
+                let suffix = (1...(names.count + 1)).first { !names.contains("COVA\($0)") }!
+                onWorksheetCommand(command + " M\(id).\nNAME M\(id) 'COVA\(suffix)'.", method.rawValue)
+            } else {
+                runAnalysisCommand([command])
+            }
             return
         }
         if method == .tally {
@@ -5317,7 +5338,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

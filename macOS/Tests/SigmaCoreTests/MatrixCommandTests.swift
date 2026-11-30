@@ -2,6 +2,35 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testCovarianceUsesPairwiseRowsAndStoresSymmetricMatrix() throws {
+        let columns = [
+            Column(id: "C1", name: "A", kind: .numeric, values: [.number(1e12 + 1), .number(1e12 + 2), .number(1e12 + 3), .missing]),
+            Column(id: "C2", name: "B", kind: .numeric, values: [.number(2), .number(4), .missing, .number(8)]),
+            Column(id: "C3", name: "C", kind: .numeric, values: [.missing, .number(9), .number(7), .missing])
+        ]
+        let book = Workbook(name: "Data", sheets: [Worksheet(id: 0, name: "Data", rowCount: 4, columns: columns)])
+        let result = try SessionCommands.execute("COVARIANCE C1 C2.\nCOVARIANCE C1-C3.\nCOVARIANCE C1-C3 M1.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        XCTAssertEqual(result.reports.first?.minitabTables?.first?.rows, [[.number(1)]])
+        let matrix = result.worksheet.matrices?[1]
+        let values = try XCTUnwrap(matrix)
+        XCTAssertEqual(values[0], [1, 1, -1])
+        XCTAssertEqual(values[2], [-1, nil, 2])
+        XCTAssertEqual(values[1][0], 1)
+        XCTAssertEqual(try XCTUnwrap(values[1][1]), 28.0 / 3, accuracy: 1e-12)
+        XCTAssertNil(values[1][2])
+        XCTAssertEqual(result.reports.last?.minitabTables?.first?.rows.last, [.text("C"), .number(-1), .missing, .number(2)])
+
+        let restored = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+        XCTAssertEqual(restored.workbook.sheets[0].matrices?[1], matrix)
+        let mpx = try MinitabProjectWriting.encode(restored)
+        XCTAssertEqual(try WorkbookReading.readMinitab(mpx, isProject: true).sheets[0].matrices?[1], matrix)
+        let invalid = try SessionCommands.execute("COVARIANCE C1 C1 M2.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertTrue(invalid.worksheet.storedMatrixIDs.isEmpty)
+    }
+
     func testInfoListsWorksheetObjectsAndRestrictsSelectedColumns() throws {
         let book = try DelimitedWorkbook.read(Data("A,Label\n1,a\n*,b\n3,c\n".utf8), name: "Data")
         let setup = try SessionCommands.execute("LET K1 = 2\nFORMULA C3=C1*K1\nCFMANUALLY\nCOPY C1 M1.", workbook: book, sheetID: 0)

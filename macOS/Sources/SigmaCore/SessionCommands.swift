@@ -101,7 +101,7 @@ public enum SessionCommands {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
-        case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY"
+        case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY", covariance = "COVARIANCE"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -1681,6 +1681,8 @@ public enum SessionCommands {
                 throw SigmaError.invalid("Укажите операнды и одну переменную назначения.")
             }
             return ([], try arithmetic(verb, tokens: tokens, sheet: &sheet, cancellation: cancellation))
+        case .covariance:
+            return (try covariance(command, variables: tokens, sheet: &sheet, cancellation: cancellation), nil)
         case .printData:
             guard !tokens.isEmpty, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                 throw SigmaError.invalid("Для PRINT укажите столбцы, константы или матрицы. FORMAT пока не поддерживается.")
@@ -2318,6 +2320,70 @@ public enum SessionCommands {
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id) + (by.map { [$0.id] } ?? [])
         return run
+    }
+
+    private static func covariance(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                   cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        guard command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+            throw SigmaError.invalid("Команда COVARIANCE принимает столбцы и необязательную матрицу назначения.")
+        }
+        let target = try variables.last.flatMap { try matrixNumber($0, in: sheet) }
+        let inputs = try (target == nil ? variables[...] : variables.dropLast()).map { try column($0, in: sheet) }
+        let count = inputs.count
+        guard count >= 2, inputs.allSatisfy({ $0.kind == .numeric }), Set(inputs.map(\.id)).count == count else {
+            throw SigmaError.invalid("Для COVARIANCE выберите не менее двух разных числовых столбцов.")
+        }
+        guard count <= WorkbookReading.maxCells / (count + 1) else { throw Statistics.rangeError }
+
+        var matrix = Array(repeating: Array<Double?>(repeating: nil, count: count), count: count)
+        let lengths = inputs.map(\.dataRowCount)
+        for row in inputs.indices {
+            for column in 0...row {
+                if count == 2, target == nil, row == column { continue }
+                var n = 0
+                var originX = 0.0, originY = 0.0, meanX = 0.0, meanY = 0.0, sum = 0.0
+                for index in 0..<min(lengths[row], lengths[column]) {
+                    if index.isMultiple(of: 1024) { try cancellation() }
+                    guard let x = inputs[row].values[index].number, let y = inputs[column].values[index].number else { continue }
+                    if n == 0 { originX = x; originY = y }
+                    n += 1
+                    let dx = x - originX - meanX
+                    let dy = y - originY - meanY
+                    meanX += dx / Double(n)
+                    meanY += dy / Double(n)
+                    sum += dx * (y - originY - meanY)
+                }
+                if n > 1 {
+                    let value = sum / Double(n - 1)
+                    guard value.isFinite else { throw Statistics.rangeError }
+                    matrix[row][column] = value
+                    matrix[column][row] = value
+                }
+            }
+        }
+        if let target {
+            sheet.setMatrix(matrix, id: target)
+            return []
+        }
+        let names = inputs.map(\.name)
+        let table: MinitabProjectTable
+        if count == 2 {
+            table = .init(section: nil, title: nil, headers: ["Ковариация"],
+                          rows: [[matrix[1][0].map(Cell.number) ?? .missing]])
+        } else {
+            let rows = inputs.indices.map { row in
+                [Cell.text(names[row])] + inputs.indices.map { column in
+                    column > row ? .missing : (matrix[row][column].map(Cell.number) ?? .missing)
+                }
+            }
+            table = .init(section: nil, title: nil, headers: ["Переменная"] + names, rows: rows)
+        }
+        var run = AnalysisRun(title: "Ковариация", worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: names, parameters: [], metrics: [])
+        run.minitabTables = [table]
+        run.minitabCommandLines = [command.text]
+        run.minitabSourceColumns = inputs.map(\.id)
+        return [run]
     }
 
     private static func tally(_ command: Command, arguments: [Token], sheet: inout Worksheet,
