@@ -2,6 +2,33 @@ import Foundation
 
 public enum TwoProportions {
     public static let title = "Сравнение двух долей"
+    private static let samplesTitle = "Выборки"
+    private static let sampleHeaders = ["Выборка", "Событие", "Число событий", "N", "Доля"]
+    private static let settingsTitle = "Параметры теста"
+
+    static func exportSettings(_ report: AnalysisRun) -> MinitabProjectTable? {
+        guard report.title == title, !report.parameters.isEmpty else { return nil }
+        return MinitabProjectTable(section: title, title: settingsTitle, headers: ["Параметр"],
+                                   rows: report.parameters.map { [.text($0)] })
+    }
+
+    static func savedDetails(in tables: [MinitabProjectTable])
+    -> (inputs: [String], parameters: [String], settings: MinitabProjectTable?)? {
+        guard let samples = tables.first(where: {
+            $0.section == title && $0.title == samplesTitle && $0.headers == sampleHeaders
+        }), samples.rows.count == 2 else { return nil }
+        let inputs = samples.rows.compactMap { row -> String? in
+            if case .text(let label) = row.first { return label }
+            return nil
+        }
+        guard inputs.count == 2 else { return nil }
+        let settings = tables.first { $0.section == title && $0.title == settingsTitle && $0.headers == ["Параметр"] }
+        let parameters = settings?.rows.compactMap { row -> String? in
+            if case .text(let text) = row.first { return text }
+            return nil
+        } ?? []
+        return (inputs, parameters, settings)
+    }
 
     public struct Sample: Sendable {
         public let label: String
@@ -60,7 +87,7 @@ public enum TwoProportions {
             var tests: [[Cell]] = [[.text("Нормальное приближение"), number(z), number(p)]]
             if let fisherP { tests.append([.text("Точный критерий Фишера"), .missing, .number(fisherP)]) }
             let tables = [
-                MinitabProjectTable(section: title, title: "Выборки", headers: ["Выборка", "Событие", "Число событий", "N", "Доля"],
+                MinitabProjectTable(section: title, title: samplesTitle, headers: sampleHeaders,
                     rows: [first, second].map { [.text($0.label), $0.event ?? .text("Событие"), .number(Double($0.events)),
                                                  .number(Double($0.trials)), .number($0.proportion)] }),
                 MinitabProjectTable(section: title, title: "Оценка разности долей", headers: ["p₁ − p₂", "Нижняя граница", "Верхняя граница"],

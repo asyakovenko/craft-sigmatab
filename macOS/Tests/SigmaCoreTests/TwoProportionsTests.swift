@@ -25,6 +25,8 @@ final class TwoProportionsTests: XCTestCase {
         try MinitabProjectWriting.encode(project).write(to: file)
         let saved = try WorkbookReading.openProject(file)
         XCTAssertEqual(saved.runs.first?.minitabTables, report.minitabTables)
+        XCTAssertEqual(saved.runs.first?.inputs, report.inputs)
+        XCTAssertEqual(saved.runs.first?.parameters, report.parameters)
         XCTAssertEqual(saved.workbook.minitabHistory, output.history.map(\.text))
     }
 

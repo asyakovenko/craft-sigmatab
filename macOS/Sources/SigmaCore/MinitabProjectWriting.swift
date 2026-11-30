@@ -118,6 +118,7 @@ public enum MinitabProjectWriting {
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
+            if let settings = TwoProportions.exportSettings(run) { tables.append(settings) }
             let stratifiedSeries = run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
             if let stratifiedSeries, run.minitabTables == nil {
                 try stratifiedSeries.validate()

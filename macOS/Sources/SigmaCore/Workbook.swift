@@ -713,14 +713,16 @@ public enum WorkbookReading {
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
                         let title = archivedTitle ?? group.Title ?? "Результаты Minitab"
+                        let proportions = TwoProportions.savedDetails(in: selection.tables)
                         let moodInputs = mood == nil ? [] : sourceColumns.compactMap { id in
                             source?.columns.first { $0.id == id }?.name
                         }
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
-                                                ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? moodInputs,
-                                              parameters: line?.reportParameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
+                                                ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? proportions?.inputs ?? moodInputs,
+                                              parameters: line?.reportParameters ?? proportions?.parameters
+                                                ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
                                               metrics: line?.reportMetrics ?? [], moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
                                               gageLinearity: gage, attributeAgreement: agreement)
@@ -731,7 +733,9 @@ public enum WorkbookReading {
                         if !sourceColumns.isEmpty, sourceColumns.count == dependencies.count {
                             run.minitabSourceColumns = sourceColumns
                         }
-                        if !selection.tables.isEmpty { run.minitabTables = selection.tables }
+                        if !selection.tables.isEmpty {
+                            run.minitabTables = selection.tables.filter { $0 != proportions?.settings }
+                        }
                         let actions = content.assistantActions
                         if actions.contains(.printForm) { run.offersCollectionForm = true }
                         if actions.contains(.checklist) { run.offersExperimentChecklist = true }
