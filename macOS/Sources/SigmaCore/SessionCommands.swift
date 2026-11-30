@@ -165,6 +165,7 @@ public enum SessionCommands {
         case automatedCapability = "ATCAPA"
         case toleranceIntervals = "TOLINTERVALS", nonnormalToleranceIntervals = "NNTINTERVALS"
         case toleranceSampleSize = "SSTI"
+        case power = "POWER"
         case demonstrationTestPlan = "DTESTPLAN"
         case estimationTestPlan = "ETESTPLAN"
         case acceleratedTestPlan = "ALTTESTPLAN"
@@ -1233,7 +1234,7 @@ public enum SessionCommands {
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
                 let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
-                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest,
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power,
                                          preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
@@ -1544,6 +1545,9 @@ public enum SessionCommands {
         if verb == .marginalPlot {
             return ([try marginalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .power {
+            return try testPower(command, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
         }
@@ -1632,7 +1636,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -5141,6 +5145,88 @@ public enum SessionCommands {
         }
         return try DemonstrationTestPlan.run(goal: target, maxFailures: failures, request: request,
                                              options: options, cancellation: cancellation)
+    }
+
+    private static func testPower(_ command: Command, sheet: inout Worksheet,
+                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard command.main.tokens.count == 1, let first = clauses.first, first.tokens.count == 1, !first.tokens[0].quoted,
+              let method = TestPower.Method(rawValue: first.verb) ?? (first.verb == "TPAI" ? .paired : nil) else {
+            throw SigmaError.invalid("После POWER укажите TTWO, TPAIRED или PTWO.")
+        }
+        var reference: Double?
+        var alpha = 0.05
+        var alternative = Alternative.twoSided
+        var sizes: [Int] = [], extraSizes: [Int] = []
+        var effects: [Double] = [], targets: [Double] = []
+        var drawCurve = false
+        var writes: [(key: String, column: Token)] = []
+        var used = Set<String>()
+        let referenceKey = method == .proportions ? "PBASELINE" : "SIGMA"
+        let effectKey = method == .proportions ? "PCOMPARE" : "DIFFERENCE"
+        let storeEffect = method == .proportions ? "SPCOMPARE" : "SDIFFERENCE"
+        let keys = ["ALPHA", "ALTERNATIVE", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
+                    referenceKey, effectKey, storeEffect]
+        for clause in clauses.dropFirst() {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для POWER \(method.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw invalid }
+            func number(_ token: Token) throws -> Double {
+                guard !token.quoted, let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            switch key {
+            case "ALPHA", "ALTERNATIVE", referenceKey:
+                guard args.count == 1 else { throw invalid }
+                let value = try number(args[0])
+                if key == "ALPHA" { alpha = value }
+                else if key == referenceKey { reference = value }
+                else {
+                    guard (-1...1).contains(value), Int(exactly: value) != nil else { throw invalid }
+                    alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
+                }
+            case "SAMPLE", "NSIZE", "POWER", effectKey:
+                guard args.allSatisfy({ !$0.quoted }) else { throw invalid }
+                let values = try ToleranceSampleSize.expandList(args.map(\.value)) { try number(Token(value: $0)) }
+                if key == "POWER" { targets = values }
+                else if key == effectKey { effects = values }
+                else {
+                    let integers = values.compactMap(Int.init(exactly:))
+                    guard integers.count == values.count else { throw invalid }
+                    if key == "SAMPLE" { sizes = integers }
+                    else { extraSizes = integers }
+                }
+            case "GPCURVE":
+                guard args.isEmpty else { throw invalid }
+                drawCurve = true
+            default:
+                guard args.count == 1 else { throw invalid }
+                writes.append((key, args[0]))
+            }
+        }
+        guard let reference else { throw SigmaError.invalid("Для \(method.rawValue) требуется \(referenceKey).") }
+        let result = try TestPower.calculate(method: method, reference: reference, alpha: alpha, alternative: alternative,
+                                             sizes: sizes, effects: effects, targets: targets, draw: drawCurve || !extraSizes.isEmpty,
+                                             additionalSizes: extraSizes, cancellation: cancellation)
+        var report = result.report(in: sheet)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        let ids = try writes.map { try destination($0.column, in: &sheet) }
+        if !ids.isEmpty {
+            let columns = writes.map { write in
+                let values = result.rows.map { row -> Cell in
+                    switch write.key {
+                    case "SSAMPLE": .number(Double(row.size))
+                    case "SPOWER": .number(row.power)
+                    default: .number(row.effect)
+                    }
+                }
+                return Column(id: "", name: write.key, kind: .numeric, values: values)
+            }
+            try sheet.storeAnalysisColumns(columns, replacing: ids)
+        }
+        return ([report], ids.last)
     }
 
     private static func toleranceSampleSize(_ command: Command, sheet: inout Worksheet,

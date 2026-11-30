@@ -394,7 +394,7 @@ PLTX	command	1068	22	unverified
 POLYGON	subcommand	1136	22	unverified
 PONE	command	153	22	session_command_subset
 PONE	subcommand	996	22	unverified
-POWER	command	997	22	unverified
+POWER	command	997	22	session_command_subset
 PPLOT	command	1036	22	unverified
 PPRIMECHART	command	549	22	ui_subset_no_session_command
 PREDICT	command	1183	22	session_command_subset
@@ -405,7 +405,7 @@ PROPORTIONAL	subcommand	1139	20	unverified
 PROPORTIONAL	subcommand	1139	22	unverified
 PTILES	subcommand	1139	22	unverified
 PTWO	command	155	22	session_command_subset
-PTWO	subcommand	999	22	unverified
+PTWO	subcommand	999	22	session_command_subset
 PYSC	command	55	22	unverified
 RANDOM	command	88	22	unverified
 RANGE	command	78	22	session_command_subset
@@ -515,7 +515,7 @@ TOLINTERVALS	command	722	26	session_command_subset
 TONE	command	1003	26	unverified
 TOST	command	1004	26	unverified
 TOST	command	984	26	unverified
-TPAIRED	subcommand	1005	26	unverified
+TPAIRED	subcommand	1005	26	session_command_subset
 TRACE	command	391	26	unverified
 TRANSPOSE	command	106	26	session_command_subset
 TRANSPOSE	subcommand	1164	21	unverified
@@ -528,7 +528,7 @@ TSHOW	subcommand	1164	26	unverified
 TSPLOT	command	1060	26	session_command_subset
 TSQUARED	command	607	26	session_command_subset
 TSWINT	command	966	26	session_command_subset
-TTWO	subcommand	1006	26	unverified
+TTWO	subcommand	1006	26	session_command_subset
 TWARRANTY	command	825	26	session_command_subset
 TWORATE	command	157	26	session_command_subset
 TWORATE	subcommand	1008	26	unverified

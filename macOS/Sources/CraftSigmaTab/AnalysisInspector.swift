@@ -105,6 +105,9 @@ private enum Method: String, CaseIterable, Identifiable {
     case normalTolerance = "Нормальные толерантные интервалы"
     case nonnormalTolerance = "Ненормальные толерантные интервалы"
     case toleranceSampleSize = "Размер выборки для толерантных интервалов"
+    case independentPower = "Мощность двухвыборочного t-теста"
+    case pairedPower = "Мощность парного t-теста"
+    case proportionsPower = "Мощность теста двух долей"
     case demonstrationTestPlan = "Демонстрационный план испытаний"
     case estimationTestPlan = "План испытаний для оценки надёжности"
     case acceleratedTestPlan = "План ускоренных испытаний"
@@ -207,6 +210,15 @@ private enum Method: String, CaseIterable, Identifiable {
 
     var id: Self { self }
     var isTest: Bool { self == .one || self == .paired || self == .independent }
+    var powerMethod: TestPower.Method? {
+        switch self {
+        case .independentPower: .independent
+        case .pairedPower: .paired
+        case .proportionsPower: .proportions
+        default: nil
+        }
+    }
+
     var isRankTest: Bool {
         self == .mannWhitney || self == .kruskalWallis || self == .friedman || self == .moodMedian ||
             isOneSampleNonparametric
@@ -623,6 +635,7 @@ struct AnalysisInspector: View {
     @State private var normalToleranceForm = ToleranceForm()
     @State private var nonnormalToleranceForm = ToleranceForm()
     @State private var toleranceSampleSizeForm = ToleranceSampleSizeForm()
+    @State private var testPowerForm = TestPowerForm()
     @State private var demonstrationTestPlanForm = DemonstrationTestPlanForm()
     @State private var estimationTestPlanForm = EstimationTestPlanForm()
     @State private var acceleratedTestPlanForm = AcceleratedTestPlanForm()
@@ -907,7 +920,7 @@ struct AnalysisInspector: View {
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
-                        && $0 != .toleranceSampleSize && $0 != .acceptanceSampling && $0 != .demonstrationTestPlan && $0 != .estimationTestPlan
+                        && $0 != .toleranceSampleSize && $0.powerMethod == nil && $0 != .acceptanceSampling && $0 != .demonstrationTestPlan && $0 != .estimationTestPlan
                         && $0 != .acceleratedTestPlan && $0 != .reliabilityDistributionID && $0 != .intervalDistributionID && $0 != .intervalDistributionOverview && $0 != .reliabilityDistributionOverview && $0 != .reliabilityLifeTest && $0 != .intervalLifeTest && $0 != .warrantyPrediction && $0 != .repairableGrowth && $0 != .parametricGrowth && $0 != .probit && $0 != .lifeRegression && $0 != .acceleratedLife && $0 != .coxRegression
                         && $0 != .variableAcceptanceSampling && $0 != .acceptanceDecision
                         && $0 != .distributionIdentification && $0 != .automatedCapability && $0 != .capability && $0 != .betweenWithinCapability && $0 != .betweenWithinSixpack && $0 != .normalSixpack && $0 != .nonparametricCapability && $0 != .nonnormalCapability && $0 != .nonnormalSixpack && $0 != .principalComponents && $0 != .factorAnalysis && $0.clusterMode == nil && $0 != .kMeans && $0 != .discriminant && $0 != .itemAnalysis && $0 != .correspondence && $0 != .multipleCorrespondence && $0.seriesMethod == nil && !$0.isSeriesPreparation
@@ -944,7 +957,7 @@ struct AnalysisInspector: View {
                              .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .parametricGrowth, .repairableGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression])
             }
             Section("Мощность и размер выборки") {
-                methodItems([.toleranceSampleSize])
+                methodItems([.independentPower, .pairedPower, .proportionsPower, .toleranceSampleSize])
             }
             Section("Планирование экспериментов") {
                 methodItems([.twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign,
@@ -1230,6 +1243,8 @@ struct AnalysisInspector: View {
             demonstrationTestPlanFields
         } else if method == .toleranceSampleSize {
             toleranceSampleSizeFields
+        } else if let power = method.powerMethod {
+            TestPowerFields(method: power, form: $testPowerForm)
         } else if [.reliabilityLifeTest, .intervalLifeTest, .reliabilityDistributionOverview, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression,
                    .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionID].contains(method) {
             reliabilityDataFields
@@ -2640,7 +2655,7 @@ struct AnalysisInspector: View {
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
-            || method == .distributionPlot || (method == .normalTolerance && normalToleranceForm.input == .summary)
+            || method == .distributionPlot || method.powerMethod != nil || (method == .normalTolerance && normalToleranceForm.input == .summary)
     }
 
     private var oneZFields: some View {
@@ -3992,6 +4007,12 @@ struct AnalysisInspector: View {
                     try DemonstrationTestPlan.run(goal: goal, maxFailures: failures, request: request, options: options,
                                                   cancellation: Task.checkCancellation).report(in: source)
                 }
+            } catch { self.error = error.localizedDescription }
+            return
+        }
+        if let power = method.powerMethod {
+            do {
+                runAnalysisCommand(try testPowerForm.commands(for: power, number: number))
             } catch { self.error = error.localizedDescription }
             return
         }
@@ -5554,7 +5575,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

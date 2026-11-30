@@ -1001,6 +1001,23 @@ MARGPLOT 'Flash Recovery' * 'Volts After';
 
 На опубликованном листе FlashRecoveryTime обе гистограммы и диаграмма рассеяния используют 40 пар. Независимый расчёт дал r = −0,47819. Медианы напряжения и времени равны 1,1585 и 5,305. В .sigmatab и MPX сохраняются пары, настройки осей и данные боковых диаграмм. Формат нативного графического объекта Minitab и команды оформления графических областей ещё предстоит реализовать. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/marginal-plot/before-you-start/example/) · [Настройки Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/marginal-plot/) · [Сверка исходных данных](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/marginal-plot/reference.json)
 
+### Мощность теста и объём выборки
+
+В панели «Анализ» в группе «Мощность и размер выборки» выберите двухвыборочный t-тест, парный t-тест или тест двух долей. Заполните два из трёх параметров — объём, эффект и целевую мощность. Craft рассчитает третий. Для независимого теста объём указан на одну группу, для парного — в парах. Если нужен объём, в отчёте видна целевая и фактическая мощность при ближайшем подходящем целом числе. Для двустороннего теста двух долей расчёт эффекта показывает границы выше и ниже базовой доли.
+
+```text
+POWER;
+  PTWO;
+  PBASELINE 0.45;
+  PCOMPARE 0.55;
+  POWER 0.8;
+  GPCURVE.
+```
+
+В практикуме Green Belt для роста доли с 45% до 55% при α = 0,05 и мощности 80% нужны 392 наблюдения в каждой группе. Фактическая мощность равна 0,800741. При разнице 1 и общем стандартном отклонении 3 двухвыборочному t-тесту нужны 143, 191 и 235 наблюдений на группу для мощности 80%, 90% и 95%. При стандартном отклонении парных разностей 2 для той же разницы нужны 34, 44 и 54 пары. [Учебный модуль «Анализ»](</Users/ayakovenko/Downloads/Lean 6 Sigma/GB 3. Анализ.pdf>) · [Независимый расчёт](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-power/reference.json)
+
+`TTWO` и `TPAIRED` используют `SIGMA` и `DIFFERENCE`, `PTWO` — `PBASELINE` и `PCOMPARE`. `SAMPLE` задаёт объём, `ALPHA` — уровень значимости, `ALTERNATIVE −1/0/1` — направление. `GPCURVE` строит кривые, `NSIZE` добавляет кривые для указанных объёмов. `SSAMPLE`, `SPOWER`, `SDIFFERENCE` и `SPCOMPARE` записывают результаты на лист. В MPX кривые сохраняются таблицами, из которых их восстанавливает Craft. [Метод двухвыборочного t-теста](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/hypothesis-tests/power-and-sample-size-for-2-sample-t/methods-and-formulas/methods-and-formulas/) · [Метод парного t-теста](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/hypothesis-tests/power-and-sample-size-for-paired-t/methods-and-formulas/methods-and-formulas/) · [Метод двух долей](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/hypothesis-tests/power-and-sample-size-for-2-proportions/methods-and-formulas/methods-and-formulas/)
+
 ### Корреляция
 
 В панели «Анализ» выберите «Корреляция», отметьте числовые столбцы, укажите коэффициент Пирсона или Спирмена и уровень доверия. В отчёте есть матрица и таблица пар с числом наблюдений, границами доверительного интервала и двусторонним p-value. Для каждой пары учитываются только строки с двумя значениями. Коэффициент Спирмена рассчитывается по рангам. Совпадающим значениям присваивается средний ранг. [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/correlation/methods-and-formulas/methods-and-formulas/)

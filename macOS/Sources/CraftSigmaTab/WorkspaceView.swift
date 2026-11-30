@@ -899,9 +899,10 @@ private struct ResultView: View {
             if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
             let displayed = verb == "PRINT" || verb == "PRIN"
+            let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, plot?.isStandalone != true, ecdf == nil, distribution == nil, marginal == nil, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, distribution == nil, marginal == nil, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -910,6 +911,7 @@ private struct ResultView: View {
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
+                if !curves.isEmpty, TestPower.isCurveTable(tables[index]) { return false }
                 if plot != nil, CorrelationMatrixPlot.isPlotTable(tables[index]) { return false }
                 if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
                 if varianceSummary != nil && TwoVarianceSummary.isPlotTable(tables[index]) { return false }
@@ -937,6 +939,7 @@ private struct ResultView: View {
                     })
                 }
             }
+            if !curves.isEmpty { TestPowerChart(curves: curves).id(run.id) }
         }
     }
 

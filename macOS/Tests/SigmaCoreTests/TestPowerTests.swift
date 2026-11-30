@@ -1,0 +1,85 @@
+import XCTest
+@testable import SigmaCore
+
+final class TestPowerTests: XCTestCase {
+    func testGreenBeltSampleSizesAndWorksheetStorage() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Green Belt")
+        let program = """
+        POWER;
+          TTWO;
+          SIGMA 3;
+          DIFFERENCE 1;
+          POWER 0.8 0.9 0.95;
+          SSAMPLE C2.
+        POWER;
+          TPAIRED;
+          SIGMA 2;
+          DIFFERENCE 1;
+          POWER 0.8 0.9 0.95.
+        POWER;
+          PTWO;
+          PBASELINE 0.45;
+          PCOMPARE 0.55;
+          POWER 0.8.
+        """
+        let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        let tables = try result.reports.map { try XCTUnwrap($0.minitabTables?.first) }
+        XCTAssertEqual(tables.map { $0.rows.compactMap { $0[1].number } }, [[143, 191, 235], [34, 44, 54], [392]])
+        let storage = try XCTUnwrap(result.workbook.sheets.first?.columns.first { $0.id == "C2" })
+        XCTAssertEqual(storage.sampleNumbers, [143, 191, 235])
+        let achieved = try XCTUnwrap(tables.last?.rows.first?.last?.number)
+        XCTAssertEqual(achieved, 0.8007410170008556, accuracy: 1e-10)
+    }
+
+    func testVendorPowerAndDetectableProportions() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
+        let program = """
+        POWER;
+          TPAIRED;
+          SIGMA 5;
+          DIFFERENCE 3;
+          SAMPLE 10 20 50.
+        POWER;
+          PTWO;
+          PBASELINE 0.6;
+          SAMPLE 1000;
+          POWER 0.9;
+          GPCURVE.
+        """
+        let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let paired = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        for (row, expected) in zip(paired.rows, [0.395918, 0.721005, 0.986031]) {
+            XCTAssertEqual(try XCTUnwrap(row.last?.number), expected, accuracy: 5.1e-7)
+        }
+        let proportions = try XCTUnwrap(result.reports.last?.minitabTables)
+        let outcomes = try XCTUnwrap(proportions.first)
+        XCTAssertEqual(outcomes.rows.count, 2)
+        XCTAssertEqual(try XCTUnwrap(outcomes.rows.first?.first?.number), 0.669724, accuracy: 5.1e-7)
+        XCTAssertEqual(try XCTUnwrap(outcomes.rows.last?.first?.number), 0.528190, accuracy: 5.1e-7)
+        XCTAssertEqual(proportions.count, 2)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject.decode(project.encode())).write(to: file)
+        let restored = try XCTUnwrap(WorkbookReading.openProject(file).runs.last?.minitabTables)
+        let curve = try XCTUnwrap(TestPower.curves(in: restored).first)
+        XCTAssertEqual(curve.name, "n = 1000")
+        XCTAssertTrue(curve.points.contains { abs($0.power - 0.9) < 1e-10 })
+        XCTAssertTrue(curve.points.contains { $0.effect == 0.6 && $0.power == 0.05 })
+    }
+
+    func testLeftSidedDifferenceAndInvalidInputs() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
+        let result = try SessionCommands.execute("POWER;\nTPAIRED;\nSIGMA 2;\nALTERNATIVE -1;\nSAMPLE 20;\nPOWER 0.8.",
+                                                 workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let row = try XCTUnwrap(result.reports.first?.minitabTables?.first?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(row.first?.number), -1.1538340026767402, accuracy: 1e-9)
+        let invalid = try SessionCommands.execute("POWER;\nTPAIRED;\nSIGMA 2;\nALTERNATIVE -1;\nSAMPLE 20;\nDIFFERENCE 1.",
+                                                  workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+    }
+}
