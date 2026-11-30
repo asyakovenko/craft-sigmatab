@@ -37,7 +37,7 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
 
     public var adjustedParameter: Parameter { parameters.contains(.shape) ? .shape : .scale }
     public var shifted: Bool { base != self }
-    private var base: Self {
+    var base: Self {
         switch self {
         case .shiftedWeibull: .weibull
         case .shiftedLognormal: .lognormal

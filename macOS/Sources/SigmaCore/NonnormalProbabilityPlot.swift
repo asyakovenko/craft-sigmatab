@@ -153,7 +153,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
                 upper: lower.isFinite && upper.isFinite ? upper : nil)
         }
         let statistic = try andersonDarling(sorted, model: model, cancellation: cancellation)
-        let significance = statistic.flatMap { pValue($0, n: n, model: model, options: options) }
+        let significance = statistic.flatMap { pValue($0, n: n, model: model, options: options, calibratedAs: model.distribution) }
         let result = Self(statistic: statistic, pValue: significance?.value, pBound: significance?.bound,
                           logOrigin: logOrigin, points: points, quantiles: quantiles,
                           percentiles: percentiles.isEmpty ? nil : percentiles, thresholdFixedForIntervals: thresholdIsFixed ? true : nil)
@@ -193,10 +193,11 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
     ]
 
     private static func pValue(_ statistic: Double, n: Double, model: CapabilityDistribution.Fit,
-                               options: NonnormalCapability.Options) -> (value: Double, bound: Bound?)? {
+                               options: NonnormalCapability.Options,
+                               calibratedAs distribution: CapabilityDistribution) -> (value: Double, bound: Bound?)? {
         guard options.historical == nil, options.fixed == nil else { return nil }
         let table: [Double], adjusted: Double, probabilities: [Double]
-        switch model.distribution {
+        switch distribution {
         case .weibull, .largestExtreme, .smallestExtreme:
             table = [0.474, 0.637, 0.757, 0.877, 1.038]
             probabilities = [0.25, 0.10, 0.05, 0.025, 0.01]
@@ -214,12 +215,8 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             probabilities = [0.50, 0.25, 0.15, 0.10, 0.05, 0.025, 0.01, 0.005]
             adjusted = statistic
         case .gamma:
-            let shape = model[.shape] ?? 1
-            if shape <= 1 { table = [0.486, 0.657, 0.786, 0.917, 1.092, 1.227] }
-            else if shape <= 8 { table = [0.473, 0.637, 0.759, 0.883, 1.048, 1.173] }
-            else { table = [0.470, 0.631, 0.752, 0.873, 1.035, 1.159] }
-            probabilities = [0.25, 0.10, 0.05, 0.025, 0.01, 0.005]
-            adjusted = statistic
+            guard let shape = model[.shape] else { return nil }
+            return gammaSignificance(statistic, count: n, shape: shape, fixed: false)
         case .lognormal:
             let p = NormalProbabilityPlot.andersonDarlingPValue(statistic, count: n)
             return p < 0.005 ? (0.005, .upper) : (p, nil)
@@ -231,9 +228,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             return exponentialSignificance(statistic, count: n)
         case .shiftedExponential:
             guard options.threshold == nil else { return nil }
-            table = [0.736, 0.916, 1.062, 1.321, 1.591, 1.959]
-            probabilities = [0.25, 0.15, 0.10, 0.05, 0.025, 0.01]
-            adjusted = statistic * (1 + 5.4 / n - 11 / (n * n))
+            return shiftedExponentialSignificance(statistic, count: n)
         default:
             // shortcut: AD is available for every family, add significance where the family-specific calibration is verified.
             return nil
@@ -250,22 +245,84 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
                             probabilities: [0.25, 0.15, 0.10, 0.05, 0.025, 0.01, 0.005, 0.0025])
     }
 
-    static func conditionalSignificance(_ statistic: Double, distribution: CapabilityDistribution,
+    static func conditionalSignificance(_ statistic: Double, model: CapabilityDistribution.Fit,
                                         count: Double, options: NonnormalCapability.Options) -> (value: Double, bound: Bound?)? {
+        let distribution = options.threshold == nil ? model.distribution : model.distribution.base
+        if options.fixed == nil {
+            guard distribution != model.distribution else { return nil }
+            return pValue(statistic, n: count, model: model, options: options, calibratedAs: distribution)
+        }
         switch distribution {
         case .logistic, .loglogistic:
-            guard options.fixed != nil else { return nil }
             return significance(statistic + 0.15 / count, criticalValues: [0.615, 0.857, 1.046, 1.241, 1.505, 1.710],
                                 probabilities: [0.25, 0.10, 0.05, 0.025, 0.01, 0.005])
         case .weibull, .largestExtreme, .smallestExtreme:
-            guard options.fixed != nil else { return nil }
             return exponentialSignificance(statistic, count: count)
-        case .shiftedExponential, .shiftedWeibull:
-            guard options.threshold != nil, distribution == .shiftedExponential || options.fixed != nil else { return nil }
-            return exponentialSignificance(statistic, count: count)
+        case .shiftedWeibull:
+            return shiftedExponentialSignificance(statistic, count: count)
+        case .gamma:
+            guard let shape = model[.shape] else { return nil }
+            return gammaSignificance(statistic, count: count, shape: shape, fixed: true)
+        case .lognormal:
+            return historicalSignificance(statistic, allKnown: false)
         default:
             return nil
         }
+    }
+
+    private static func shiftedExponentialSignificance(_ statistic: Double, count: Double) -> (value: Double, bound: Bound?) {
+        significance(statistic * (1 + 5.4 / count - 11 / (count * count)),
+                     criticalValues: [0.736, 0.916, 1.062, 1.321, 1.591, 1.959],
+                     probabilities: [0.25, 0.15, 0.10, 0.05, 0.025, 0.01])
+    }
+
+    // The last row in each table is used for shapes above 20.
+    private static let gammaShapes: [Double] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20]
+    private static let gammaEstimatedShapeCriticalValues: [[Double]] = [
+        [0.486, 0.657, 0.786, 0.917, 1.092, 1.227],
+        [0.477, 0.643, 0.768, 0.894, 1.062, 1.190],
+        [0.475, 0.639, 0.762, 0.886, 1.052, 1.178],
+        [0.473, 0.637, 0.759, 0.883, 1.048, 1.173],
+        [0.472, 0.635, 0.758, 0.881, 1.045, 1.170],
+        [0.472, 0.635, 0.757, 0.880, 1.043, 1.168],
+        [0.471, 0.634, 0.755, 0.878, 1.041, 1.165],
+        [0.471, 0.633, 0.754, 0.877, 1.040, 1.164],
+        [0.471, 0.633, 0.754, 0.876, 1.039, 1.163],
+        [0.470, 0.632, 0.754, 0.876, 1.038, 1.162],
+        [0.470, 0.632, 0.753, 0.875, 1.037, 1.161],
+        [0.470, 0.631, 0.752, 0.873, 1.035, 1.159]
+    ]
+    private static let gammaFixedShapeCriticalValues: [[Double]] = [
+        [1.062, 1.321, 1.591, 1.959],
+        [0.989, 1.213, 1.441, 1.751],
+        [0.959, 1.172, 1.389, 1.683],
+        [0.944, 1.151, 1.362, 1.648],
+        [0.935, 1.139, 1.346, 1.627],
+        [0.928, 1.130, 1.335, 1.612],
+        [0.919, 1.120, 1.322, 1.595],
+        [0.915, 1.113, 1.314, 1.583],
+        [0.911, 1.110, 1.310, 1.578],
+        [0.908, 1.106, 1.304, 1.570],
+        [0.905, 1.101, 1.298, 1.562],
+        [0.893, 1.087, 1.281, 1.551]
+    ]
+
+    private static func gammaSignificance(_ statistic: Double, count: Double, shape: Double,
+                                          fixed: Bool) -> (value: Double, bound: Bound?) {
+        let table = fixed ? gammaFixedShapeCriticalValues : gammaEstimatedShapeCriticalValues
+        let probabilities = fixed ? [0.10, 0.05, 0.025, 0.01] : [0.25, 0.10, 0.05, 0.025, 0.01, 0.005]
+        var adjusted = statistic
+        if fixed {
+            adjusted = shape < 2 ? statistic * (1 + 0.6 / count) : statistic + (0.2 + 0.3 / shape) / count
+        }
+        let upper = gammaShapes.firstIndex(where: { shape <= $0 }) ?? gammaShapes.count
+        if upper == 0 || upper == gammaShapes.count {
+            return significance(adjusted, criticalValues: table[upper], probabilities: probabilities)
+        }
+        let lower = upper - 1
+        let fraction = (shape - gammaShapes[lower]) / (gammaShapes[upper] - gammaShapes[lower])
+        let cutoffs = zip(table[lower], table[upper]).map { a, b in a + fraction * (b - a) }
+        return significance(adjusted, criticalValues: cutoffs, probabilities: probabilities)
     }
 
     private static func exponentialSignificance(_ statistic: Double, count: Double) -> (value: Double, bound: Bound?) {

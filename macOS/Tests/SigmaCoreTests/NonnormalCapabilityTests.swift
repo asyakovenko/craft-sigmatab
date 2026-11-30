@@ -225,6 +225,50 @@ final class NonnormalCapabilityTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
+    func testGammaProbabilityPlotCalibratesADWithHistoricalParameters() throws {
+        let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"
+        let sample = URL(fileURLWithPath: folder).appendingPathComponent("CalciumContent.MWX")
+        guard FileManager.default.fileExists(atPath: sample.path) else { throw XCTSkip("Provide CalciumContent.MWX.") }
+        let workbook = try WorkbookReading.read(sample)
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              TGAMMA;
+              HPARAMETERS 3.5 * 44.
+            PPLOT C1;
+              TGAMMA;
+              HPARAMETERS 1.5 * 46.
+            PPLOT C1;
+              TGAMMA;
+              HPARAMETERS 2 * 45.
+            PPLOT C1;
+              GAMMA;
+              HPARAMETERS 351 *.
+            PPLOT C1;
+              TGAMMA;
+              HPARAMETERS * * 45.88376.
+            PPLOT C1;
+              TGAMMA.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 6)
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reports = try WorkbookReading.openProject(url).runs
+        let fits = try reports.map {
+            try XCTUnwrap($0.minitabTables.flatMap(GroupedProbabilityPlot.init)?.groups.first?.fit)
+        }
+        guard fits.count == 6 else { return }
+        XCTAssertEqual(try XCTUnwrap(fits[0].statistic), 1.012805309, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(fits[0].pValue), 0.084042954, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(fits[1].pValue), 0.027721714, accuracy: 1e-8)
+        XCTAssertEqual(fits.dropFirst(2).prefix(3).map(\.pValue), [0.01, 0.10, 0.25])
+        XCTAssertEqual(fits.map(\.pBound), [nil, nil, .upper, .lower, .lower, nil])
+        XCTAssertNil(fits[5].pValue)
+    }
+
     func testGammaProbabilityPlotTransformsEachShapeAndRestoresMPX() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"

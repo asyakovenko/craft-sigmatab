@@ -252,7 +252,7 @@ public struct GroupedProbabilityPlot {
                         }
                         let historicalP = plot.statistic.flatMap { statistic in
                             if allKnown { return NonnormalProbabilityPlot.historicalSignificance(statistic, allKnown: true) }
-                            return NonnormalProbabilityPlot.conditionalSignificance(statistic, distribution: family,
+                            return NonnormalProbabilityPlot.conditionalSignificance(statistic, model: model,
                                 count: Double(values.count), options: historical)
                         }
                         fit = Fit(firstParameter: model[.shape] ?? model[.location], scale: scale,
