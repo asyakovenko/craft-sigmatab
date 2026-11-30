@@ -52,6 +52,8 @@ final class BlockAndMedianTests: XCTestCase {
         let reopened = try WorkbookReading.openProject(url)
         XCTAssertEqual(reopened.runs.first?.minitabTables, tables)
         XCTAssertEqual(reopened.runs.first?.minitabSourceColumns, ["C1", "C2"])
+        XCTAssertEqual(reopened.runs.first?.inputs, ["Minutes"])
+        XCTAssertEqual(reopened.runs.first?.parameters, ["Product"])
     }
 
     func testPublishedFriedmanAndMoodReportsRoundTrip() throws {

@@ -3240,6 +3240,19 @@ public enum SessionCommands {
                                                   cancellation: cancellation)
     }
 
+    static func archivedProbabilityPlotInputCount(_ lines: [String]) -> Int? {
+        let lines = lines.joined(separator: "\n").split(whereSeparator: \.isNewline)
+        guard let main = lines.first.flatMap({ try? SessionSyntax.read($0, number: 1) }),
+              ["PPLOT", "PPLO"].contains(main.verb), main.tokens.first?.quoted == false else { return nil }
+        let overlay = lines.dropFirst().contains {
+            guard let line = try? SessionSyntax.read($0, number: 1), line.tokens.first?.quoted == false else { return false }
+            return ["OVERLAY", "OVER"].contains(line.verb)
+        }
+        if !overlay { return 1 }
+        guard let inputs = try? expandColumns(Array(main.tokens.dropFirst())), !inputs.isEmpty else { return nil }
+        return inputs.count
+    }
+
     private static func normality(_ command: Command, arguments: [Token], sheet: inout Worksheet,
                                   cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         guard arguments.count == 1 else { throw SigmaError.invalid("Для NORMTEST укажите один числовой столбец.") }

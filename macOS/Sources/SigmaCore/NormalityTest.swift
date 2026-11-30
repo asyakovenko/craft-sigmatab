@@ -3,6 +3,8 @@ import Foundation
 public struct NormalityTest: Equatable, Sendable {
     static let title = "Проверка нормальности"
     private static let summaryTitle = "Сводка проверки нормальности"
+    private static let summaryHeaders = ["Переменная", "Метод", "N", "Среднее", "Стандартное отклонение",
+                                         "Статистика", "p-value", "Шкала Y", "Подписи процентилей"]
     public static let pointsTitle = "Точки нормального вероятностного графика"
     public static let referenceTitle = "Процентили нормального вероятностного графика"
 
@@ -149,8 +151,7 @@ public struct NormalityTest: Equatable, Sendable {
         let p = plot.test.pValue
         let probability: Cell = if let pBound, method != .andersonDarling { .text(pBound.rawValue + String(p)) } else { .number(p) }
         var result: [MinitabProjectTable] = [
-            .init(section: Self.title, title: Self.summaryTitle, headers: ["Переменная", "Метод", "N", "Среднее",
-                "Стандартное отклонение", "Статистика", "p-value", "Шкала Y", "Подписи процентилей"],
+            .init(section: Self.title, title: Self.summaryTitle, headers: Self.summaryHeaders,
                 rows: [[.text(column), .text(method.rawValue), .number(Double(count)), .number(plot.mean),
                         .number(plot.sigma), .number(plot.test.statistic), probability, .text(scale.rawValue),
                         .number(labelsReferenceValues ? 1 : 0)]]),
@@ -162,6 +163,13 @@ public struct NormalityTest: Equatable, Sendable {
                                 rows: references.map { [.number($0.probability), .number($0.value)] }))
         }
         return result
+    }
+
+    static func savedInput(in tables: [MinitabProjectTable]) -> String? {
+        guard let summary = tables.first(where: { $0.section == title && $0.title == summaryTitle && $0.headers == summaryHeaders }),
+              summary.rows.count == 1, let row = summary.rows.first, row.count == summaryHeaders.count,
+              case .text(let name) = row[0], !name.isEmpty, Method(rawValue: row[1].text) != nil else { return nil }
+        return name
     }
 
     public static func read(_ tables: [MinitabProjectTable]) -> Self? {

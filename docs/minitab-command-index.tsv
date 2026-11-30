@@ -395,7 +395,7 @@ POLYGON	subcommand	1136	22	unverified
 PONE	command	153	22	session_command_subset
 PONE	subcommand	996	22	unverified
 POWER	command	997	22	session_command_subset
-PPLOT	command	1036	22	unverified
+PPLOT	command	1036	22	session_command_subset
 PPRIMECHART	command	549	22	ui_subset_no_session_command
 PREDICT	command	1183	22	session_command_subset
 PRINT	command	42	22	session_command_subset

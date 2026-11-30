@@ -724,6 +724,9 @@ public enum WorkbookReading {
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
                         let title = archivedTitle ?? factorial?.title ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
+                        let probabilityLabels = GroupedProbabilityPlot.savedLabels(in: selection.tables, lines: lines,
+                            source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
+                        let probabilityInputs = probabilityLabels?.inputs ?? NormalityTest.savedInput(in: selection.tables).map { [$0] }
                         let hasFactorialPlots = selection.tables.contains(where: FactorialEffectsPlot.isPlotTable)
                         let hasTableInputs = mood != nil || anova != nil || title == CrossTabulation.title || hasFactorialPlots
                         let tableInputs = hasTableInputs ? sourceColumns.compactMap { id in
@@ -731,10 +734,12 @@ public enum WorkbookReading {
                         } : []
                         let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
                             ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
-                        let parameters = line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters ?? tTest?.parameters
+                        let parameters = line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters
+                            ?? tTest?.parameters ?? probabilityLabels?.parameters
+                        let inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
-                                              inputs: snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? tableInputs,
+                                              inputs: inputs,
                                               parameters: parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
                                               metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? [],
                                               oneWayANOVA: anova, moodMedian: mood,

@@ -39,6 +39,7 @@ final class NormalityTestTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: file) }
             try MinitabProjectWriting.encode(native).write(to: file)
             let reopened = try WorkbookReading.openProject(file)
+            XCTAssertEqual(reopened.runs.first?.inputs, ["Percent Fat"])
             XCTAssertEqual(reopened.runs.first?.minitabTables, report.minitabTables)
             XCTAssertEqual(reopened.runs.first?.minitabTables.flatMap(NormalityTest.read), normality)
             XCTAssertEqual(try SigmaProject.decode(native.encode()).runs.first?.minitabTables, report.minitabTables)

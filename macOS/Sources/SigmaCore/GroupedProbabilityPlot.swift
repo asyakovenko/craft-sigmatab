@@ -31,9 +31,11 @@ public struct GroupedProbabilityPlot {
 
     private static let summary = "PPLOT · Параметры"
     private static let coordinates = "PPLOT · Точки"
+    private static let labels = "PPLOT · Столбцы"
+    private static let labelHeaders = ["Роль", "Столбец"]
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
-        table.section == summary || table.section == coordinates
+        table.section == summary || table.section == coordinates || table.section == labels
     }
 
     static func reports(in sheet: Worksheet, responses: [Column], by keys: [Column], options: Options,
@@ -79,6 +81,9 @@ public struct GroupedProbabilityPlot {
             let tables = [
                 MinitabProjectTable(section: summary, title: title,
                     headers: ["Группа", "N", "Расположение", "Масштаб", "AD", "p", "Распределение", "Шкала", "Доверие"], rows: rows),
+                MinitabProjectTable(section: labels, title: nil, headers: labelHeaders,
+                    rows: columns.map { [.text("Измерение"), .text($0.name)] }
+                        + keys.map { [.text("Группировка"), .text($0.name)] }),
                 MinitabProjectTable(section: coordinates, title: nil,
                     headers: ["Номер группы", "Ранг", axis, "Квантиль"], rows: points)
             ]
@@ -93,6 +98,37 @@ public struct GroupedProbabilityPlot {
             report.minitabCommandLines = command
             return report
         }
+    }
+
+    static func savedLabels(in tables: [MinitabProjectTable], lines: [String],
+                            source: Worksheet?, sourceColumns: [String]) -> (inputs: [String], parameters: [String])? {
+        guard let summary = tables.first(where: { $0.section == Self.summary }), !summary.rows.isEmpty,
+              let coordinates = tables.first(where: { $0.section == Self.coordinates }),
+              coordinates.headers.count == 4 else { return nil }
+        if let labelTable = tables.first(where: { $0.section == labels && $0.headers == labelHeaders }) {
+            var inputs: [String] = [], parameters: [String] = []
+            for row in labelTable.rows {
+                guard row.count == 2, case .text(let role) = row[0], case .text(let name) = row[1],
+                      !name.isEmpty else { return nil }
+                switch role {
+                case "Измерение": inputs.append(name)
+                case "Группировка": parameters.append(name)
+                default: return nil
+                }
+            }
+            guard (1...512).contains(inputs.count), parameters.count <= 3 else { return nil }
+            return (inputs, parameters)
+        }
+        let count = SessionCommands.archivedProbabilityPlotInputCount(lines) ?? 1
+        let names = sourceColumns.compactMap { id in source?.columns.first(where: { $0.id == id })?.name }
+        let parameters = names.count == sourceColumns.count && names.count >= count && names.count - count <= 3
+            ? Array(names.dropFirst(count)) : []
+        if count == 1 { return ([coordinates.headers[2]], parameters) }
+        if sourceColumns.count == count, summary.rows.count == count {
+            let originalNames = summary.rows.compactMap { $0.first?.text }.filter { !$0.isEmpty }
+            if originalNames.count == count { return (originalNames, []) }
+        }
+        return (names.count == sourceColumns.count && names.count >= count ? Array(names.prefix(count)) : [], parameters)
     }
 
     public init?(tables: [MinitabProjectTable]) {
