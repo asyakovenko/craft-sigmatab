@@ -21,6 +21,7 @@ struct FittedLineView: View {
     private var curve: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(result.graphTitle).font(.headline)
+            Text(result.equation).font(.caption).textSelection(.enabled)
             Chart {
                 if result.options.showPrediction {
                     ForEach(result.curve) { point in
@@ -52,6 +53,7 @@ struct FittedLineView: View {
                 key("Подгонка", color: tint)
                 if result.options.showConfidence { key("Доверительная полоса", color: tint.opacity(0.7)) }
                 if result.options.showPrediction { key("Предиктивная полоса", color: .orange) }
+                Text("S \(result.fit.s.formatted(.number.precision(.fractionLength(4)))) · R² \(result.fit.rSquared.formatted(.percent.precision(.fractionLength(2))))")
             }
             .font(.caption)
         }
@@ -80,7 +82,22 @@ struct FittedLineView: View {
         }
     }
 
+    @ViewBuilder
     private func diagnostic(_ panel: FittedLine.Panel) -> some View {
+        if panel.title == FittedLine.Diagnostic.normal.title {
+            if let plot = NormalProbabilityPlot.residuals(panel.points.map(\.y)) {
+                NormalProbabilityPlotView(plot: plot, count: panel.points.count, title: panel.title,
+                                          accent: tint, confidence: nil, variableLabel: "Остаток", minimumHeight: 150)
+            } else {
+                Text("Для нормального вероятностного графика нужен ненулевой разброс остатков.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        } else {
+            residualChart(panel)
+        }
+    }
+
+    private func residualChart(_ panel: FittedLine.Panel) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(panel.title).font(.subheadline.weight(.medium))
             Chart {
@@ -96,6 +113,11 @@ struct FittedLineView: View {
                     ForEach(panel.points) { point in
                         PointMark(x: .value("Значение", point.x), y: .value("Остаток", point.y))
                             .foregroundStyle(tint).symbolSize(15)
+                        if panel.title == FittedLine.Diagnostic.order.title {
+                            LineMark(x: .value("Строка", point.x), y: .value("Остаток", point.y))
+                                .foregroundStyle(tint.opacity(0.8))
+                                .lineStyle(StrokeStyle(lineWidth: 1))
+                        }
                     }
                 }
             }
@@ -124,7 +146,7 @@ struct FittedLineView: View {
                 .appendingPathComponent(base + String(format: "%03d", $0 + 1)).appendingPathExtension(format.fileExtension)
         }
         try SessionGraphFile.write(to: paths) { index in
-            SessionGraphFile.raster(figures[index].padding(16).frame(width: 820, height: index == 0 ? 410 : 460)
+            SessionGraphFile.raster(figures[index].padding(16).frame(width: 820, height: index == 0 ? 445 : 460)
                 .background(.white).environment(\.colorScheme, .light), format: format, dpi: dpi)
         }
         return figures.count

@@ -130,6 +130,12 @@ public enum MinitabProjectWriting {
                 tables += plots.tables
             }
             let sheetID = run.worksheetID ?? sheetsByName[run.worksheet].flatMap { $0.count == 1 ? $0[0].id : nil }
+            if run.minitabTables == nil, run.title == LinearRegressionResult.title,
+               let fit = run.regression, let sheet = sheets.first(where: { $0.id == sheetID }) {
+                let output = try fit.glmTables(in: sheet, requested: fit.model.hasConstant ? ["TEQUATION"] : [],
+                                               diagnostics: nil, tests: [], means: [])
+                tables = output + tables
+            }
             var columnIDs = sheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
             if run.minitabGraphCommand?.tableGroupPath != nil, project.isOutdated(run),
                let deleted = sheets.first(where: { $0.id == sheetID })?.minitabIdentity?.deletedColumns {
@@ -368,7 +374,8 @@ public enum MinitabProjectWriting {
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let hasVariables = storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
-                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE"].contains(verb)
+                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE",
+                                "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
             let matches = hasVariables ? original.matches(of: #/"[^"]*"|'[^']*'|\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in
                 guard let identifier = columnIDs[match.output.uppercased()] else { return nil }

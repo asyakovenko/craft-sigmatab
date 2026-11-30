@@ -256,7 +256,7 @@ public enum FittedLine {
                 for panel in Diagnostic.allCases where active.contains(panel) {
                     switch panel {
                     case .histogram:
-                        let bins = try Statistics.histogram(residuals.map { Optional($0.residual) })
+                        let bins = try HistogramAnalysis.automaticHistogram(residuals.map { Optional($0.residual) })
                         panels.append(Panel(title: panel.title, xLabel: "Остаток", points: [], histogram: bins))
                     case .normal:
                         let ordered = residuals.sorted { $0.residual < $1.residual }

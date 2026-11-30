@@ -189,14 +189,11 @@ struct RegressionResultView: View {
         return VStack(alignment: .leading, spacing: 16) {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 235), spacing: 12)], spacing: 12) {
                 scatter("Остатки и прогнозы", axis: "Прогноз") { $0.fitted }
-                scatter("Остатки по порядку", axis: "Строка") { Double($0.row) }
-                chartCard("Нормальный вероятностный график") {
-                    Chart(result.residualQuantiles) { point in
-                        PointMark(x: .value("Нормальный квантиль", point.normal), y: .value("Остаток", point.residual))
-                            .foregroundStyle(tint)
-                            .symbolSize(15)
-                    }
-                    .chartXAxisLabel("Нормальный квантиль")
+                scatter("Остатки по порядку", axis: "Строка", connected: true) { Double($0.row) }
+                if let plot = NormalProbabilityPlot.residuals(result.observations.map(\.residual)) {
+                    NormalProbabilityPlotView(plot: plot, count: result.observations.count,
+                                              title: "Нормальный вероятностный график", accent: tint,
+                                              confidence: nil, variableLabel: "Остаток", minimumHeight: 150)
                 }
                 chartCard("Гистограмма остатков") {
                     Chart(result.residualHistogram) { bin in
@@ -217,7 +214,8 @@ struct RegressionResultView: View {
         }
     }
 
-    private func scatter(_ title: String, axis: String, x: @escaping (RegressionObservation) -> Double) -> some View {
+    private func scatter(_ title: String, axis: String, connected: Bool = false,
+                         x: @escaping (RegressionObservation) -> Double) -> some View {
         chartCard(title) {
             Chart {
                 RuleMark(y: .value("Ноль", 0)).foregroundStyle(Color.secondary.opacity(0.65))
@@ -226,6 +224,11 @@ struct RegressionResultView: View {
                     PointMark(x: .value(axis, x(point)), y: .value("Остаток", point.residual))
                         .foregroundStyle(tint)
                         .symbolSize(15)
+                    if connected {
+                        LineMark(x: .value(axis, x(point)), y: .value("Остаток", point.residual))
+                            .foregroundStyle(tint.opacity(0.8))
+                            .lineStyle(StrokeStyle(lineWidth: 1))
+                    }
                 }
             }
             .chartXScale(domain: .automatic(includesZero: false))

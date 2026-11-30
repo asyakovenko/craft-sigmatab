@@ -19,6 +19,11 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
     public let sigma: Double
     public let points: [Point]
 
+    public static func residuals(_ values: [Double]) -> Self? {
+        guard values.count >= 2 else { return nil }
+        return try? fit(sorted: values.sorted(), adjustedScale: true, medianRank: true)
+    }
+
     var valid: Bool {
         test.valid && mean.isFinite && sigma.isFinite && sigma > 0 && (2...600).contains(points.count)
             && Set(points.map(\.id)).count == points.count

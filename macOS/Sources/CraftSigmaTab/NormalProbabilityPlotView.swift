@@ -10,6 +10,8 @@ struct NormalProbabilityPlotView: View {
     var showsTest = false
     var confidence: Double? = 0.95
     var normality: NormalityTest?
+    var variableLabel: String?
+    var minimumHeight: CGFloat = 220
 
     var body: some View {
         let axis = [-2.326347874, -1.281551566, -0.67448975, 0, 0.67448975, 1.281551566, 2.326347874]
@@ -96,9 +98,9 @@ struct NormalProbabilityPlotView: View {
                     }
                 }
             }
-            .chartXAxisLabel(normality?.column ?? "Измерение")
+            .chartXAxisLabel(variableLabel ?? normality?.column ?? "Измерение")
             .chartYAxisLabel(normality?.scale.label ?? "Накопленная доля")
-            .frame(minWidth: 250, minHeight: 220)
+            .frame(minWidth: 250, minHeight: minimumHeight)
             .accessibilityLabel("Нормальный вероятностный график. \(title)")
         }
         .padding(12)

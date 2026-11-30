@@ -2,6 +2,32 @@ import XCTest
 @testable import SigmaCore
 
 final class FittedLineTests: XCTestCase {
+    func testRegressionMPXPreservesInferenceAlongsidePredictiveModel() throws {
+        let sheet = Worksheet(id: 1, name: "Regression", rowCount: 6, columns: [
+            Column(id: "C1", name: "Y", kind: .numeric, values: [3, 8, 9, 10, 17, 21].map(Cell.number)),
+            Column(id: "C2", name: "X", kind: .numeric, values: [1, 2, 3, 4, 5, 6].map(Cell.number))
+        ])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            REGRESS;
+              RESPONSE C1;
+              CONTINUOUS C2.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let fitted = try XCTUnwrap(result.reports.first?.regression)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertNotNil(reopened.runs.first { $0.storedLinearRegression != nil })
+        let archived = try XCTUnwrap(reopened.runs.first { $0.title == "Линейная регрессия" })
+        let table = try XCTUnwrap(archived.minitabTables?.first { $0.title == "Коэффициенты" })
+        XCTAssertEqual(table.headers, ["Член модели", "Оценка", "SE", "t", "p", "VIF"])
+        XCTAssertEqual(table.rows.map { $0[4].number }, fitted.coefficients.map(\.p))
+        XCTAssertEqual(archived.minitabSourceColumns, ["C1", "C2"])
+        XCTAssertTrue(archived.minitabTables?.contains { $0.title == "ANOVA" } == true)
+    }
+
     func testPublishedParticleBoardAndCommandOutput() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_FITTED_LINE_SAMPLES"] else {
             throw XCTSkip("MINITAB_FITTED_LINE_SAMPLES is not set")

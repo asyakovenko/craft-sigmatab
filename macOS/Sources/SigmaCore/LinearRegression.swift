@@ -448,6 +448,8 @@ public struct RegressionQuantile: Identifiable, Sendable {
 }
 
 public struct LinearRegressionResult: Codable, Equatable, Sendable {
+    static let title = "Линейная регрессия"
+
     public internal(set) var model: LinearRegressionModel
     public let coefficients: [RegressionCoefficient]
     public internal(set) var anova: [RegressionANOVARow]
@@ -513,9 +515,15 @@ public struct LinearRegressionResult: Codable, Equatable, Sendable {
             if let s = step.validationS { metrics.append(AnalysisMetric(validation.holdout ? "Тестовое S" : "S перекрёстной проверки", s)) }
         }
         if let press { metrics.append(AnalysisMetric("PRESS", press)) }
-        return AnalysisRun(title: generalLinear ? "Общая линейная модель" : "Линейная регрессия", worksheet: sheet.name, worksheetID: sheet.id,
-                           worksheetRevision: sheet.dataRevision, inputs: ["\(model.response) ~ \(formula)"],
-                           parameters: parameters, metrics: metrics, regression: self)
+        var report = AnalysisRun(title: generalLinear ? "Общая линейная модель" : Self.title, worksheet: sheet.name,
+                                 worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+                                 inputs: ["\(model.response) ~ \(formula)"], parameters: parameters, metrics: metrics,
+                                 regression: self)
+        if !generalLinear, let response = model.responseColumnID {
+            let weights = model.weightColumn.flatMap { name in sheet.columns.first { $0.name == name }?.id }
+            report.minitabSourceColumns = [response] + model.predictors.map(\.id) + [weights].compactMap { $0 }
+        }
+        return report
     }
 
     func designColumns(in sheet: Worksheet, cancellation: () throws -> Void) throws -> [[Double]] {
@@ -894,7 +902,7 @@ public enum LinearRegression {
             anova.append(RegressionANOVARow(source: "Ошибка", df: 0, sumSquares: sse, meanSquare: nil, f: nil, p: nil))
         }
         anova.append(RegressionANOVARow(source: "Всего", df: n - 1, sumSquares: total, meanSquare: nil, f: nil, p: nil))
-        let histogram = try Statistics.histogram(checked.rows.map { Optional($0.residual) })
+        let histogram = try HistogramAnalysis.automaticHistogram(checked.rows.map { Optional($0.residual) })
         let meanTerms = means ?? (factorCoding == .effects
             ? predictorsInModel.filter(\.isCategorical).map { RegressionTerm([$0.id]) } : [])
         let requestedMeans = try marginalMeans(design, model: model, columns: usedPredictors, rows: rows,

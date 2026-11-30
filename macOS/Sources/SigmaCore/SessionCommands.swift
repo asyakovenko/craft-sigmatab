@@ -6451,11 +6451,11 @@ public enum SessionCommands {
             try sheet.storeMatrix(columns, id: designDestination)
         }
         var report = result.report(in: source, sequentialSS: sequentialSS, generalLinear: generalLinear)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         if generalLinear {
             report.generalLinearTablesOnly = seen.contains("NODEFAULT")
             let tables = try result.glmTables(in: source, requested: seen, diagnostics: diagnostics, tests: tests, means: means)
             report.minitabTables = tables.isEmpty ? nil : tables
-            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         }
         return ([report], destinations.last)
     }
