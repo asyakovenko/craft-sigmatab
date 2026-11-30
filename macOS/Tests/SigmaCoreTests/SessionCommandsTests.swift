@@ -516,6 +516,29 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertNotNil(try execute("LET C5=PARS(C2)", workbook: book).issue)
     }
 
+    func testCalculatorMissingAndEulerConstantsInWorksheetFormula() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Value\n-2\n3\n9\n".utf8), name: "Values")
+        let result = try execute("""
+            LET K1=15*E()
+            LET C1[2]=MISS()
+            FORMULA C2=IF(C1=MISS(),0,C1)
+            LET K2=MEAN(C1)
+            """, workbook: workbook)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(try XCTUnwrap(result.worksheet.constants?[1]?.value), 40.77422742688567, accuracy: 1e-14)
+        XCTAssertEqual(result.worksheet.constants?[2]?.value, 3.5)
+        XCTAssertEqual(result.worksheet.columns[0].numbers, [-2, nil, 9])
+        XCTAssertEqual(result.worksheet.columns[1].numbers, [-2, 0, 9])
+        let bytes = try MinitabWorksheetWriting.encode(result.worksheet)
+        let reopened = try WorkbookReading.readMinitab(bytes, isProject: false)
+        let edited = try execute("LET C1[2]=4", workbook: reopened)
+        XCTAssertNil(edited.issue)
+        XCTAssertEqual(edited.worksheet.columns[1].numbers, [-2, 4, 9])
+        for expression in ["E(1)", "MISS(1)"] {
+            XCTAssertNotNil(try execute("LET K1=" + expression, workbook: workbook).issue)
+        }
+    }
+
     func testPercentilesGeometricMeanAndNormalScores() throws {
         let csv = "Sample,Probability,Positive,Ranked\n2,0,6,1.1\n3,0.25,3,0.1\n,0.5,,2.3\n5,0.75,15,1.8\n7,1,,0.9\n"
         let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Statistics")

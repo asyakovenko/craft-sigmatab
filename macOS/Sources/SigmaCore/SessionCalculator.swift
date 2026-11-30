@@ -479,7 +479,14 @@ enum SessionCalculator {
 
         private static func function(_ name: String, _ arguments: [Value], assignedFormula: Bool, now: Date,
                                      cancellation: () throws -> Void) throws -> Value {
-            if name == "PI", arguments.isEmpty { return .scalar(.pi) }
+            if arguments.isEmpty {
+                switch name {
+                case "PI": return .scalar(.pi)
+                case "E": return .scalar(exp(1.0))
+                case "MISS": return .scalar(nil)
+                default: break
+                }
+            }
             if let date = try SessionDateFunctions.evaluate(name, arguments, now: now, cancellation: cancellation) { return date }
             guard let first = arguments.first else { throw SigmaError.invalid("У функции \(name) нет аргумента.") }
             if let statistic = ColumnStatistic.rowStatistic(name) {

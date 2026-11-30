@@ -1057,6 +1057,8 @@ PTWO 80 72 100 79;
 
 В строке «Функции» выберите категорию и откройте «Вставить функцию». Калькулятор вставит шаблон в выражение и выделит первый аргумент. Чтобы подставить столбец или константу текущего листа, выберите их через «Вставить переменную».
 
+В категории «Константы» доступны E(), MISS() и PI(). Выражение IF(C1<1,MISS(),C1) помечает значения меньше единицы как пропущенные. Среднее по такому столбцу учитывает только оставшиеся наблюдения. [Пример в справке Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/constants-calculator-functions/missing-data-code-function/).
+
 ```text
 LET K1 = MEAN(C1)
 LET C3 = C1 - K1

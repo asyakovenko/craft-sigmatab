@@ -26,7 +26,7 @@ struct CalculatorDialog: View {
         ("Логические", ["ANY(C1, 1, 2)", "IF(C1 > 0, 1, 0)"]),
         ("Текст", ["CLEAN(C1)", "CONCATENATE(C1, C2)", #"FIND("a", C1)"#, "FIXED(C1, 2)", "HTOD(C1)", "ITEM(C1, 1)", "LEFT(C1, 1)", "LEN(C1)", "LOWER(C1)", "MID(C1, 1, 2)", "PAD(C1, 8)", "PROPER(C1)", #"REPLACE(C1, 1, 1, "a")"#, "REPT(C1, 2)", "RIGHT(C1, 1)", #"SEARCH("a", C1)"#, #"SUBSTITUTE(C1, "a", "b")"#, "TEXT(C1)", "TRIM(C1)", "UPPER(C1)", "VALUE(C1)", "WORD(C1, 1)"]),
         ("Тригонометрия", ["ACOS", "ACSH", "ASIN", "ASNH", "ATAN", "ATNH", "COS", "COSH", "DEGREES", "RADIANS", "SIN", "SINH", "TAN", "TANH"].map { $0 + "(C1)" }),
-        ("Константы", ["PI()"])
+        ("Константы", ["E()", "MISS()", "PI()"])
     ]
 
     private func insert(_ text: String, selectArgument: Bool = false) {
