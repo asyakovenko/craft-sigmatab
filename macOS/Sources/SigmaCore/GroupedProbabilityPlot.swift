@@ -146,6 +146,13 @@ public struct GroupedProbabilityPlot {
         public let labels: PercentileLabels
     }
 
+    public struct FittedPercentile {
+        public let position: Double
+        public let probability: Double
+        public let measurement: Double
+        public let interval: ClosedRange<Double>?
+    }
+
     struct Options {
         var distribution: Distribution = .normal
         var scale: NormalityTest.Scale = .percent
@@ -419,6 +426,34 @@ public struct GroupedProbabilityPlot {
             let margin = multiplier.map { $0 * error }
             return .init(score: score, value: x, lower: margin.map { x - $0 }, upper: margin.map { x + $0 })
         }
+    }
+
+    public func fittedPercentile(at score: Double, in group: Group,
+                                 along curve: [NonnormalProbabilityPlot.Quantile]) -> FittedPercentile? {
+        guard let first = curve.first, score >= first.score,
+              let index = curve.firstIndex(where: { $0.score >= score }) else { return nil }
+        let line = distribution.line(group.fit)
+        let x = line.intercept.addingProduct(score, line.slope)
+        let threshold = group.fit.threshold ?? 0
+        let estimate = distribution.logarithmic ? threshold + exp(x) : x
+        let position = unadjustedX ? (logarithmicX ? log(estimate) : estimate) : x
+        let probability = distribution.probability(score, shape: group.fit.firstParameter ?? 1)
+        guard position.isFinite, estimate.isFinite, (0...1).contains(probability) else { return nil }
+        let right = curve[index]
+        let left = score == right.score ? right : curve[index - 1]
+        let fraction = score == right.score ? 0 : (score - left.score) / (right.score - left.score)
+        func measurement(_ coordinate: Double) -> Double {
+            guard logarithmicX else { return coordinate }
+            return (unadjustedX ? 0 : threshold) + exp(coordinate)
+        }
+        var interval: ClosedRange<Double>?
+        if let leftLower = left.lower, let rightLower = right.lower,
+           let leftUpper = left.upper, let rightUpper = right.upper {
+            let lower = measurement(leftLower.addingProduct(rightLower - leftLower, fraction))
+            let upper = measurement(leftUpper.addingProduct(rightUpper - leftUpper, fraction))
+            if lower.isFinite, upper.isFinite, lower <= upper { interval = lower...upper }
+        }
+        return .init(position: position, probability: probability, measurement: estimate, interval: interval)
     }
 
     static func savedLabels(in tables: [MinitabProjectTable], lines: [String],

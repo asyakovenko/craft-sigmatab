@@ -2,6 +2,51 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testFittedPercentileReadoutUsesOriginalUnitsAndRestoredCurves() throws {
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 4, columns: [
+            Column(id: "C1", name: "Time", kind: .numeric, values: [2, 4, 8, 16].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              LNORMAL.
+            PPLOT C1;
+              TEXPONENTIAL;
+              HPARAMETERS 4 1.
+            PPLOT C1;
+              TEXPONENTIAL;
+              HPARAMETERS 4 1;
+              UATHRESHOLD.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reports = try WorkbookReading.openProject(url).runs
+        XCTAssertEqual(reports.count, 3)
+        for (index, report) in reports.enumerated() {
+            let plot = try XCTUnwrap(report.minitabTables.flatMap(GroupedProbabilityPlot.init))
+            let group = try XCTUnwrap(plot.groups.first)
+            let score = plot.distribution.score(0.5)
+            let curve = plot.curve(for: group, scores: -3...3)
+            let target = try XCTUnwrap(plot.fittedPercentile(at: score, in: group, along: curve))
+            let expected = index == 0 ? sqrt(32) : 1 + 4 * log(2)
+            XCTAssertEqual(target.measurement, expected, accuracy: 1e-10)
+            XCTAssertEqual(target.probability, 0.5, accuracy: 1e-12)
+            XCTAssertEqual(target.position, log(expected - (index == 1 ? 1 : 0)), accuracy: 1e-10)
+            if index == 0 {
+                let margin = 1.95996398454 * group.fit.scale / 2
+                let interval = try XCTUnwrap(target.interval)
+                XCTAssertEqual(interval.lowerBound, expected * exp(-margin), accuracy: 1e-9)
+                XCTAssertEqual(interval.upperBound, expected * exp(margin), accuracy: 1e-9)
+            } else {
+                XCTAssertNil(target.interval)
+            }
+            XCTAssertNil(plot.fittedPercentile(at: .infinity, in: group, along: curve))
+        }
+    }
+
     func testProbabilityPlotPositionsKeepTiedRanksAndRestoreProjects() throws {
         let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 3, columns: [
             Column(id: "C1", name: "Time", kind: .numeric, values: [4, 1, 2].map(Cell.number)),

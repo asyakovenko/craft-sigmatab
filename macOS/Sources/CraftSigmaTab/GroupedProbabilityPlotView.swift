@@ -80,6 +80,9 @@ struct GroupedProbabilityPlotView: View {
                 }
             }
             .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
+            .chartOverlay { proxy in
+                FittedLineHover(plot: plot, curves: curves, proxy: proxy)
+            }
             .frame(height: 275)
             AnalysisResultsTable(header: ["Группа", "N"] + plot.distribution.parameterHeaders + ["AD", "p"],
                                  rows: plot.groups.map { group in
@@ -162,5 +165,76 @@ struct GroupedProbabilityPlotView: View {
 
     private func display(_ value: Double, digits: Int = 4) -> String {
         value.formatted(.number.precision(.significantDigits(1...digits)))
+    }
+}
+
+private struct FittedLineHover: View {
+    private struct Hit {
+        let group: Int
+        let value: GroupedProbabilityPlot.FittedPercentile
+        let point: CGPoint
+    }
+
+    let plot: GroupedProbabilityPlot
+    let curves: [[NonnormalProbabilityPlot.Quantile]]
+    let proxy: ChartProxy
+    @State private var hover: Hit?
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let plotFrame = proxy.plotFrame {
+                let frame = geometry[plotFrame]
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let pointer): inspect(pointer, in: frame)
+                        case .ended: hover = nil
+                        }
+                    }
+                if let hover {
+                    Circle().fill(.primary).frame(width: 6, height: 6)
+                        .position(hover.point)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(plot.groups[hover.group].label).fontWeight(.semibold)
+                        Text("Вероятность: " + hover.value.probability.formatted(.percent.precision(.fractionLength(0...2))))
+                        Text(plot.axis + ": " + number(hover.value.measurement))
+                        if let bounds = hover.value.interval, let confidence = plot.confidence {
+                            Text(confidence.formatted(.percent) + " ДИ: " + number(bounds.lowerBound) + " – " + number(bounds.upperBound))
+                        }
+                    }
+                    .font(.caption).monospacedDigit()
+                    .padding(8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: hover.point.x < frame.midX ? .topTrailing : .topLeading)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private func inspect(_ pointer: CGPoint, in frame: CGRect) {
+        guard frame.contains(pointer), let score = proxy.value(atY: pointer.y - frame.minY, as: Double.self) else {
+            hover = nil
+            return
+        }
+        var nearest: CGFloat = 8
+        var hit: Hit?
+        for index in plot.groups.indices {
+            guard let value = plot.fittedPercentile(at: score, in: plot.groups[index], along: curves[index]),
+                  let x = proxy.position(forX: value.position) else { continue }
+            let position = frame.minX + x
+            let distance = abs(position - pointer.x)
+            guard distance < nearest else { continue }
+            nearest = distance
+            hit = Hit(group: index, value: value, point: CGPoint(x: position, y: pointer.y))
+        }
+        hover = hit
+    }
+
+    private func number(_ value: Double) -> String {
+        value.formatted(.number.precision(.significantDigits(1...6)))
     }
 }
