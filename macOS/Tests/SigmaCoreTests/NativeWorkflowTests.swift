@@ -644,6 +644,14 @@ final class NativeWorkflowTests: XCTestCase {
                     let copy = try WorkbookReading.readMinitab(bytes, isProject: projectFile)
                     XCTAssertEqual(Array(copy.sheets[0].columns[7].values.prefix(2)), [.number(80), .number(81)])
                 }
+                let adjusted = try SessionCommands.execute("LET C8 = C8 + 1", workbook: measured.workbook, sheetID: sheet.id)
+                XCTAssertNil(adjusted.issue)
+                measured.workbook = adjusted.workbook
+                measured = try SigmaProject.decode(measured.encode())
+                let adjustedCopy = try MinitabProjectWriting.encode(measured)
+                XCTAssertEqual(try designDocument(adjustedCopy), originalDesign)
+                XCTAssertEqual(try WorkbookReading.readMinitab(adjustedCopy, isProject: true).sheets[0].columns[7].numbers,
+                               [81, 82, 71, 68, 73, 69, 76, 71])
                 try measured.workbook.sheets[0].editCell(row: 0, columnID: "C5", text: "Hot")
                 try measured.workbook.sheets[0].editCell(row: 0, columnID: "C8", text: "82")
                 let changedDesign = try MinitabWorksheetWriting.encode(measured.workbook.sheets[0])

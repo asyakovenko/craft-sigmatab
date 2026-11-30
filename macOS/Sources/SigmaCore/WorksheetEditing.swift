@@ -48,14 +48,17 @@ extension Worksheet {
         guard value != column.values[row] || storedEnd != column.storedRowCount else { return }
         columns[index].values[row] = value
         columns[index].storedRowCount = storedEnd
-        let previousRevision = dataRevision
+        recordColumnEdit([column.id])
+    }
+
+    private mutating func recordColumnEdit(_ ids: [String]?) {
+        let previous = dataRevision
         dataRevision = UUID()
-        if let design = minitabIdentity?.stockDesign, design.compatibleRevision == previousRevision {
-            let layout = design.layout
-            let id = columns[index].id
-            if !layout.factors.contains(id), ![layout.block, layout.center, layout.standardOrder, layout.runOrder].contains(id) {
-                minitabIdentity?.stockDesign?.compatibleRevision = dataRevision
-            }
+        guard let ids, let design = minitabIdentity?.stockDesign, design.compatibleRevision == previous else { return }
+        let layout = design.layout
+        let roles = layout.factors + [layout.block, layout.center, layout.standardOrder, layout.runOrder].compactMap { $0 }
+        if Set(roles).isDisjoint(with: ids) {
+            minitabIdentity?.stockDesign?.compatibleRevision = dataRevision
         }
     }
 
@@ -255,7 +258,8 @@ extension Worksheet {
             draft.columns[index].storedRowCount = values.storedRowCount ?? values.values.count
         }
         if draft != self {
-            draft.dataRevision = UUID()
+            let sameKinds = destinations?.allSatisfy { columns[$0].kind == draft.columns[$0].kind } == true
+            draft.recordColumnEdit(sameKinds ? destinationIDs : nil)
             self = draft
         }
     }
