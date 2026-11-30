@@ -35,6 +35,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case tally = "Таблица частот"
     case stem = "Стебель и листья"
     case histogram = "Гистограмма"
+    case empiricalCDF = "Эмпирическая функция распределения"
     case matrixPlot = "Матрица диаграмм рассеяния"
     case intervalPlot = "Интервальный график"
     case boxplot = "Диаграмма размаха"
@@ -465,6 +466,12 @@ struct AnalysisInspector: View {
     @State private var transposeInputs = Set<String>()
     @State private var transposeNames: String?
     @State private var transposeAppend = false
+    @State private var ecdfInputs = Set<String>()
+    @State private var ecdfGroups = Set<String>()
+    @State private var ecdfFrequency: String?
+    @State private var ecdfPercent = true
+    @State private var ecdfOverlay = false
+    @State private var ecdfFit = "NORMAL"
     @State private var matrixRows = Set<String>()
     @State private var matrixColumns = Set<String>()
     @State private var separateMatrixAxes = false
@@ -883,7 +890,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -894,7 +901,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.matrixPlot])
+                methodItems([.matrixPlot, .empiricalCDF])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1006,6 +1013,30 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var ecdfFields: some View {
+        Group {
+            selectVariables("Переменные", in: $ecdfInputs, candidates: numeric)
+            if !sheet.columns.isEmpty {
+                DisclosureGroup("Группировка") {
+                    selectVariables("До трёх столбцов", in: $ecdfGroups, candidates: sheet.columns)
+                }
+            }
+            columnPicker("Частоты", selection: $ecdfFrequency, columns: numeric, emptyLabel: "Каждая строка — одно наблюдение")
+            Picker("Шкала Y", selection: $ecdfPercent) {
+                Text("Проценты").tag(true)
+                Text("Вероятность").tag(false)
+            }
+            Picker("Распределение", selection: $ecdfFit) {
+                Text("Без подгонки").tag("")
+                Text("Нормальное").tag("NORMAL")
+                ForEach(CapabilityDistribution.allCases.filter { $0 != .foldedNormal }, id: \.self) { family in
+                    Text(family.title).tag(family.rawValue)
+                }
+            }
+            if ecdfInputs.count > 1 { Toggle("Совместить переменные", isOn: $ecdfOverlay) }
+        }
+    }
+
     private func applyDesignDefaults(for method: Method) {
         switch method {
         case .responseSurface: responseSurfaceForm.applyDefaults(sheet)
@@ -1038,6 +1069,8 @@ struct AnalysisInspector: View {
                 Text("Новый лист").tag(false)
                 Text("После последнего столбца").tag(true)
             }
+        } else if method == .empiricalCDF {
+            ecdfFields
         } else if method == .matrixPlot {
             Picker("Оси", selection: $separateMatrixAxes) {
                 Text("Один список").tag(false)
@@ -3633,6 +3666,18 @@ struct AnalysisInspector: View {
             onWorksheetCommand(lines.joined(separator: ";\n") + ".", method.rawValue)
             return
         }
+        if method == .empiricalCDF {
+            let ids = numeric.filter { ecdfInputs.contains($0.id) }.map(\.id)
+            let groups = sheet.columns.filter { ecdfGroups.contains($0.id) }.map(\.id)
+            guard !ids.isEmpty, groups.count <= 3 else { error = "Выберите переменные и до трёх столбцов группировки."; return }
+            var lines = ["ECDF " + ids.joined(separator: " "), ecdfPercent ? "PERCENT" : "PROBABILITY"]
+            if !groups.isEmpty { lines.append("CONNECT " + groups.joined(separator: " ")) }
+            if let ecdfFrequency { lines.append("FREQUENCY " + ecdfFrequency) }
+            if !ecdfFit.isEmpty { lines += ["DISTRIBUTION", ecdfFit] }
+            if ecdfOverlay { lines.append("OVERLAY") }
+            runAnalysisCommand(lines)
+            return
+        }
         if method == .matrixPlot {
             let ys = numeric.filter { matrixRows.contains($0.id) }.map(\.id)
             let xs = numeric.filter { matrixColumns.contains($0.id) }.map(\.id)
@@ -5425,7 +5470,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .empiricalCDF, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

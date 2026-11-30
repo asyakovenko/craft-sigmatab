@@ -889,18 +889,21 @@ private struct ResultView: View {
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
         if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
         if let tables = run.minitabTables {
+            let ecdf = EmpiricalCDF(tables: tables)
+            if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let plot = CorrelationMatrixPlot(tables: tables)
             if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
             let displayed = verb == "PRINT" || verb == "PRIN"
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, plot?.isStandalone != true, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, plot?.isStandalone != true, ecdf == nil, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
+                if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if plot != nil, CorrelationMatrixPlot.isPlotTable(tables[index]) { return false }
                 if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
                 if varianceSummary != nil && TwoVarianceSummary.isPlotTable(tables[index]) { return false }

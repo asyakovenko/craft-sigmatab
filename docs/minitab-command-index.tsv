@@ -117,7 +117,7 @@ DSDESIGN	command	258	14	unverified
 DSET	command	83	14	session_command_subset
 DTESTPLAN	command	757	14	session_command_subset
 DTYPE	command	1197	14	unverified
-ECDF	command	1041	14	unverified
+ECDF	command	1041	14	session_command_subset
 ECHO	command	1206	20	unverified
 EIGEN	command	64	14	session_command_subset
 ELLIPSE	subcommand	1095	14	unverified

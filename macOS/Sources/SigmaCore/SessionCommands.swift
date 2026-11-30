@@ -117,7 +117,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
-        case matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
+        case empiricalCDF = "ECDF", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
@@ -1534,6 +1534,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .empiricalCDF {
+            return (try empiricalCDF(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
         }
@@ -1622,7 +1625,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .empiricalCDF, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2326,6 +2329,81 @@ public enum SessionCommands {
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id) + (by.map { [$0.id] } ?? [])
         return run
+    }
+
+    private static func empiricalCDF(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                     cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let input = try expandColumns(arguments).map { try column($0, in: sheet) }
+        guard !input.isEmpty, input.allSatisfy({ $0.kind == .numeric }), Set(input.map(\.id)).count == input.count else {
+            throw SigmaError.invalid("Для ECDF выберите разные числовые столбцы.")
+        }
+        var groups: [Column] = []
+        var frequency: Column?
+        var scale: EmpiricalCDF.Scale?
+        var family: EmpiricalCDF.Fit?
+        var parameters: [Double]?
+        var hasFit = false, overlay = false, omitMissing = false
+        var customTitle: String?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ECDF.")
+            let tokens = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted, seen.insert(clause.verb).inserted else { throw invalid }
+            switch clause.verb {
+            case "PERCENT", "PROBABILITY":
+                guard tokens.isEmpty, scale == nil else { throw invalid }
+                scale = EmpiricalCDF.Scale(rawValue: clause.verb)
+            case "DISTRIBUTION", "CONNECT":
+                let selected = try expandColumns(tokens).map { try column($0, in: sheet) }
+                guard selected.count <= 3, Set(selected.map(\.id)).count == selected.count,
+                      groups.isEmpty || selected.isEmpty || selected.map(\.id) == groups.map(\.id) else { throw invalid }
+                if !selected.isEmpty { groups = selected }
+                if clause.verb == "DISTRIBUTION" { hasFit = true }
+            case "NORMAL":
+                guard tokens.isEmpty, family == nil else { throw invalid }
+                family = .normal
+            case "HPARAMETERS":
+                parameters = try tokens.compactMap { try scalarArgument($0, sheet: sheet) }
+                guard parameters?.count == tokens.count, !tokens.isEmpty else { throw invalid }
+            case "FREQUENCY":
+                guard tokens.count == 1 else { throw invalid }
+                let col = try column(tokens[0], in: sheet)
+                guard col.kind == .numeric else { throw invalid }
+                frequency = col
+            case "OVERLAY", "NOMISS":
+                guard tokens.isEmpty else { throw invalid }
+                if clause.verb == "OVERLAY" { overlay = true } else { omitMissing = true }
+            case "TITLE":
+                guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
+                customTitle = tokens[0].value
+            default:
+                guard let fit = CapabilityDistribution(rawValue: clause.verb), tokens.isEmpty, family == nil else { throw invalid }
+                family = .other(fit)
+            }
+        }
+        guard hasFit || (family == nil && parameters == nil) else {
+            throw SigmaError.invalid("Укажите DISTRIBUTION перед настройками распределения ECDF.")
+        }
+        if let parameters {
+            switch family ?? .normal {
+            case .normal:
+                guard parameters.count == 2, parameters[1] > 0 else {
+                    throw SigmaError.invalid("Для нормальной кривой укажите среднее и положительное стандартное отклонение.")
+                }
+            case .other:
+                break
+            }
+        }
+        return try (overlay ? [input] : input.map { [$0] }).map { columns in
+            var run = AnalysisRun(title: customTitle ?? "Эмпирическая функция распределения", worksheet: sheet.name,
+                                  worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), metrics: [])
+            run.minitabTables = try EmpiricalCDF.tables(columns: columns, groups: groups, frequency: frequency,
+                                                        scale: scale ?? .percent, fit: hasFit ? family ?? .normal : nil,
+                                                        parameters: parameters, omitMissing: omitMissing, cancellation: cancellation)
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            run.minitabSourceColumns = (columns + groups + (frequency.map { [$0] } ?? [])).map(\.id)
+            return run
+        }
     }
 
     private static func matrixPlot(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
