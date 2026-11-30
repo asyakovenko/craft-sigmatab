@@ -3,22 +3,25 @@ import Foundation
 public struct GroupedProbabilityPlot {
     public enum Distribution: String, CaseIterable, Sendable {
         case normal = "NORMAL", lognormal = "LNORMAL", weibull = "WEIBULL", exponential = "EXPONENTIAL"
+        case smallestExtreme = "SEXTREMEVALUE", largestExtreme = "LEXTREMEVALUE"
+        case logistic = "LOGISTIC", loglogistic = "LLOGISTIC"
 
         public var title: String {
+            capabilityDistribution?.title ?? (self == .normal ? "Нормальное" : "Логнормальное")
+        }
+
+        public var logarithmic: Bool {
             switch self {
-            case .normal: "Нормальное"
-            case .lognormal: "Логнормальное"
-            case .weibull: CapabilityDistribution.weibull.title
-            case .exponential: CapabilityDistribution.exponential.title
+            case .lognormal, .weibull, .exponential, .loglogistic: true
+            default: false
             }
         }
 
-        public var logarithmic: Bool { self != .normal }
         public var parameterTitle: String? {
             switch self {
-            case .normal, .lognormal: "Расположение"
             case .weibull: "Форма"
             case .exponential: nil
+            default: "Расположение"
             }
         }
 
@@ -27,23 +30,38 @@ public struct GroupedProbabilityPlot {
             case .normal, .lognormal: nil
             case .weibull: .weibull
             case .exponential: .exponential
+            case .smallestExtreme: .smallestExtreme
+            case .largestExtreme: .largestExtreme
+            case .logistic: .logistic
+            case .loglogistic: .loglogistic
             }
         }
 
-        public var usesSmallestExtremeScale: Bool { capabilityDistribution != nil }
+        public var hasNonnormalFit: Bool { capabilityDistribution != nil }
 
         public func score(_ probability: Double) -> Double {
-            usesSmallestExtremeScale ? NonnormalProbabilityPlot.smallestExtremeScore(probability)
-                : Statistics.normalQuantile(probability)
+            switch self {
+            case .weibull, .exponential, .smallestExtreme: NonnormalProbabilityPlot.smallestExtremeScore(probability)
+            case .largestExtreme: NonnormalProbabilityPlot.largestExtremeScore(probability)
+            case .logistic, .loglogistic: NonnormalProbabilityPlot.logisticScore(probability)
+            case .normal, .lognormal: Statistics.normalQuantile(probability)
+            }
         }
 
         public func probability(_ score: Double) -> Double {
-            usesSmallestExtremeScale ? -expm1(-exp(score)) : erfc(-score / sqrt(2)) / 2
+            switch self {
+            case .weibull, .exponential, .smallestExtreme: -expm1(-exp(score))
+            case .largestExtreme: exp(-exp(-score))
+            case .logistic, .loglogistic: 1 / (1 + exp(-score))
+            case .normal, .lognormal: erfc(-score / sqrt(2)) / 2
+            }
         }
 
         fileprivate func line(_ fit: Fit) -> (intercept: Double, slope: Double) {
-            usesSmallestExtremeScale ? (log(fit.scale), 1 / (fit.firstParameter ?? 1))
-                : (fit.firstParameter ?? 0, fit.scale)
+            switch self {
+            case .weibull, .exponential: (log(fit.scale), 1 / (fit.firstParameter ?? 1))
+            default: (fit.firstParameter ?? 0, fit.scale)
+            }
         }
     }
 
@@ -151,7 +169,8 @@ public struct GroupedProbabilityPlot {
                         let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: .init(),
                             confidence: options.confidence ?? 0.95, plotIntervals: options.confidence != nil,
                             cancellation: cancellation)
-                        fit = Fit(firstParameter: model[.shape], scale: scale, statistic: plot.statistic, pValue: plot.pValue,
+                        fit = Fit(firstParameter: model[.shape] ?? model[.location], scale: scale,
+                                  statistic: plot.statistic, pValue: plot.pValue,
                                   pBound: plot.pBound, points: plot.points, quantiles: plot.quantiles)
                     } else {
                         let input = logarithmic ? values.map(log) : values
@@ -196,7 +215,7 @@ public struct GroupedProbabilityPlot {
                 MinitabProjectTable(section: coordinates, title: nil,
                     headers: ["Номер группы", "Ранг", axis, "Квантиль"], rows: points)
             ]
-            if distribution.capabilityDistribution != nil {
+            if distribution.hasNonnormalFit {
                 let curve = groups.enumerated().flatMap { index, group in
                     group.fit.quantiles.map { value in
                         [Cell.number(Double(index)), .number(value.score), .number(value.value),
@@ -329,7 +348,7 @@ public struct GroupedProbabilityPlot {
               let confidenceCell = first.last,
               confidenceCell == .missing || confidenceCell.number.map({ $0 > 0 && $0 < 1 }) == true else { return nil }
         let scaleIndex = first.count - 6
-        let hasNonnormalFit = distribution.capabilityDistribution != nil
+        let hasNonnormalFit = distribution.hasNonnormalFit
         var points = Array(repeating: [NonnormalProbabilityPlot.Point](), count: summary.rows.count)
         for row in coordinates.rows {
             guard row.count == 4, let group = row[0].number.flatMap(Int.init(exactly:)), points.indices.contains(group),
@@ -345,11 +364,12 @@ public struct GroupedProbabilityPlot {
             for row in table.rows {
                 guard row.count == 5, let group = row[0].number.flatMap(Int.init(exactly:)), curves.indices.contains(group),
                       let y = row[1].number, y.isFinite, y > (curves[group].last?.score ?? -.infinity),
-                      let x = row[2].number, x.isFinite, exp(x).isFinite else { return nil }
+                      let x = row[2].number, x.isFinite, !distribution.logarithmic || exp(x).isFinite else { return nil }
                 let lower = row[3].number, upper = row[4].number
                 guard row[3] == .missing && row[4] == .missing
                         || (lower.map { $0.isFinite && $0 <= x } == true
-                            && upper.map { $0.isFinite && exp($0).isFinite && x <= $0 } == true) else { return nil }
+                            && upper.map { $0.isFinite && x <= $0 && (!distribution.logarithmic || exp($0).isFinite) } == true)
+                else { return nil }
                 curves[group].append(.init(score: y, value: x, lower: lower, upper: upper))
             }
             guard curves.allSatisfy({ $0.count == 41 }) else { return nil }

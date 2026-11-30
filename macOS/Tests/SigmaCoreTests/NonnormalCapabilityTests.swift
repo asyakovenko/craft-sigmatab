@@ -2,6 +2,47 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testLocationScaleProbabilityPlotsMatchIndependentFitsAndRestoreMPX() throws {
+        let values: [Double] = [1, 2, 3, 4, 8, 13]
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: values.count, columns: [
+            Column(id: "C1", name: "Offset -9", kind: .numeric, values: values.map { .number($0 - 9) }),
+            Column(id: "C2", name: "Offset +1000", kind: .numeric, values: values.map { .number($0 + 1000) }),
+            Column(id: "C3", name: "Positive", kind: .numeric, values: values.map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let reference = [
+            ("C1", "SEXTREMEVALUE", -1.60286772258, 4.50848717034, -3.25528652279, -8.0, -2.15561600611),
+            ("C1", "LEXTREMEVALUE", -5.67355117745, 2.84087666193, -4.63233317507, -8.0, -0.79433683068),
+            ("C2", "LOGISTIC", 1004.56036242119, 2.36716483263, 1004.56036242119, 1001.0, -2.09714111878),
+            ("C3", "LLOGISTIC", 1.29730471232, 0.50918870701, 3.65942017350, 0.0, -2.09714111878)
+        ]
+        let commands = reference.map { "PPLOT \($0.0);\n\($0.1);\nCONFIDENCE 95;\nPTILES 50." }.joined(separator: "\n")
+        let execution = try SessionCommands.execute(commands, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue)
+        XCTAssertEqual(execution.reports.count, 4)
+        for (report, expected) in zip(execution.reports, reference) {
+            let plot = try XCTUnwrap(report.minitabTables.flatMap(GroupedProbabilityPlot.init))
+            let group = try XCTUnwrap(plot.groups.first)
+            let first = try XCTUnwrap(group.fit.points.first)
+            XCTAssertEqual(plot.distribution.rawValue, expected.1)
+            XCTAssertEqual(try XCTUnwrap(group.fit.firstParameter), expected.2, accuracy: 1e-5)
+            XCTAssertEqual(group.fit.scale, expected.3, accuracy: 1e-5)
+            XCTAssertEqual(try XCTUnwrap(plot.percentileLines.first?.measurement), expected.4, accuracy: 1e-5)
+            XCTAssertEqual(first.value, expected.5, accuracy: 1e-10)
+            XCTAssertEqual(first.score, expected.6, accuracy: 1e-10)
+            let curve = try XCTUnwrap(report.minitabTables?.first { $0.section == "PPLOT · Подгонка" })
+            XCTAssertEqual(curve.rows.count, 41)
+            XCTAssertTrue(curve.rows.allSatisfy { $0[3].number != nil && $0[4].number != nil })
+        }
+        let project = SigmaProject(workbook: workbook, runs: execution.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let saved = try WorkbookReading.openProject(url)
+        XCTAssertEqual(saved.runs.map(\.minitabTables), execution.reports.map(\.minitabTables))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testExponentialProbabilityPlotUsesOneParameterAndRestoresIntervals() throws {
         let sheet = Worksheet(id: 1, name: "Intervals", rowCount: 4, columns: [
             Column(id: "C1", name: "Time", kind: .numeric, values: [0.5, 1.5, 2.5, 3.5].map(Cell.number))

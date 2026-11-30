@@ -80,7 +80,7 @@ struct GroupedProbabilityPlotView: View {
                 let fit = group.fit
                 let pValue = fit.pValue.map { value in
                     if let bound = fit.pBound { return bound.rawValue + " " + display(value) }
-                    if !plot.distribution.usesSmallestExtremeScale, value < 0.005 { return "< " + display(0.005) }
+                    if !plot.distribution.hasNonnormalFit, value < 0.005 { return "< " + display(0.005) }
                     return display(value)
                 }
                 let parameters = [fit.firstParameter, fit.scale].compactMap { $0 }.map { display($0) }
