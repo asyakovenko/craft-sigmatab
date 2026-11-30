@@ -49,7 +49,7 @@ enum SessionSyntax {
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["LREGRESSION", "LREG"].contains(command) ? "=*"
-            : ["CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR"].contains(command) ? "*()"
+            : ["CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC"].contains(command) ? "*()"
             : ["PROBIT", "PROB"].contains(command) ? "=" : ""
         if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
             var quote: Character?

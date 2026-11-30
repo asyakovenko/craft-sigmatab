@@ -1001,6 +1001,19 @@ MARGPLOT 'Flash Recovery' * 'Volts After';
 
 На опубликованном листе FlashRecoveryTime обе гистограммы и диаграмма рассеяния используют 40 пар. Независимый расчёт дал r = −0,47819. Медианы напряжения и времени равны 1,1585 и 5,305. В .sigmatab и MPX сохраняются пары, настройки осей и данные боковых диаграмм. Формат нативного графического объекта Minitab и команды оформления графических областей ещё предстоит реализовать. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/marginal-plot/before-you-start/example/) · [Настройки Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/marginal-plot/) · [Сверка исходных данных](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/marginal-plot/reference.json)
 
+### Круговая диаграмма
+
+В панели «Анализ» в группе «Графики» выберите «Круговая диаграмма». Для исходных данных укажите столбец категорий. Для сводных данных укажите числа в поле «Значения». При необходимости задайте группировку, частоты, порядок секторов, объединение малых секторов, подписи и форму диаграммы. Процент каждого сектора рассчитывается от суммы значений в его панели.
+
+```text
+PIECHART C3*C2;
+  PANEL C1;
+  SLABEL;
+  PERCENT.
+```
+
+В официальном листе PaintFlaws из 40 наблюдений частоты Peel, Scratch, Other и Smudge равны 15, 13, 6 и 6. В упражнении Green Belt Sales Pitch продажи составили 32 из 82 для Pitch 1 и 26 из 86 для Pitch 2. Частоты взяты из графика занятия. Craft сохраняет данные секторов и настройки в .sigmatab и в таблицах MPX, из которых восстанавливает диаграмму. Поддержка редактируемого графического объекта Minitab остаётся открытой. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/pie-chart/example/) · [Команды Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf#page=1058) · [Частоты из графика занятия](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-pie/course-counts.json)
+
 ### Мощность теста и объём выборки
 
 В панели «Анализ» в группе «Мощность и размер выборки» выберите двухвыборочный t-тест, парный t-тест или тест двух долей. Заполните два из трёх параметров — объём, эффект и целевую мощность. Craft рассчитает третий. Для независимого теста объём указан на одну группу, для парного — в парах. Если нужен объём, в отчёте видна целевая и фактическая мощность при ближайшем подходящем целом числе. Для двустороннего теста двух долей расчёт эффекта показывает границы выше и ниже базовой доли.

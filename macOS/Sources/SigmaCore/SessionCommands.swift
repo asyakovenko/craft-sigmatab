@@ -119,6 +119,7 @@ public enum SessionCommands {
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
         case empiricalCDF = "ECDF", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT"
+        case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
@@ -1545,6 +1546,9 @@ public enum SessionCommands {
         if verb == .marginalPlot {
             return ([try marginalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .pieChart {
+            return (try pieCharts(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .power {
             return try testPower(command, sheet: &sheet, cancellation: cancellation)
         }
@@ -1636,7 +1640,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2553,6 +2557,132 @@ public enum SessionCommands {
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
             run.minitabSourceColumns = columns.map(\.id)
             return run
+        }
+    }
+
+    private static func pieCharts(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                  cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let badInput = SigmaError.invalid("Для PIECHART укажите категории или пары вида Значение * Категория.")
+        var blocks: [[Token]] = [[]]
+        for token in arguments {
+            if token.value == "*", !token.quoted { blocks.append([]) }
+            else { blocks[blocks.count - 1].append(token) }
+        }
+        guard blocks.allSatisfy({ !$0.isEmpty }) else { throw badInput }
+        typealias Input = (category: Column, summary: Column?)
+        var inputs: [Input] = []
+        if blocks.count == 1 {
+            inputs = try expandColumns(blocks[0]).map { (try column($0, in: sheet), nil) }
+        } else {
+            for index in 0..<(blocks.count - 1) {
+                let summaries = index == 0 ? blocks[0] : Array(blocks[index].suffix(1))
+                let categories = index == blocks.count - 2 ? blocks[index + 1] : Array(blocks[index + 1].dropLast())
+                guard !categories.isEmpty else { throw badInput }
+                let groups = try expandColumns(categories).map { try column($0, in: sheet) }
+                for value in try expandColumns(summaries) {
+                    let summary = try column(value, in: sheet)
+                    inputs += groups.map { ($0, summary) }
+                    guard inputs.count <= 64 else { throw Statistics.rangeError }
+                }
+            }
+        }
+        guard (1...64).contains(inputs.count) else { throw badInput }
+        var options = PieChart.Options()
+        var groups: [Column] = [], frequencies: [Column] = []
+        var title: String?
+        var selection: (excluded: Bool, clause: SessionSyntax.Line)?
+        var pending: Bool?
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let tokens = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для PIECHART.")
+            guard !clause.tokens[0].quoted, used.insert(clause.verb).inserted else { throw invalid }
+            guard pending == nil || ["ROWS", "WHERE"].contains(clause.verb) else { throw invalid }
+            switch clause.verb {
+            case "PANEL", "SEPARATE":
+                guard !(used.contains("PANEL") && used.contains("SEPARATE")) else { throw invalid }
+                groups = try expandColumns(tokens).map { try column($0, in: sheet) }
+                guard groups.count <= 3, Set(groups.map(\.id)).count == groups.count else { throw invalid }
+                options.separate = clause.verb == "SEPARATE"
+            case "FREQUENCY":
+                frequencies = try expandColumns(tokens).map { try column($0, in: sheet) }
+                guard frequencies.count == inputs.count else { throw invalid }
+            case "DONUT", "SEMICIRCLE":
+                guard tokens.isEmpty, options.style == .pie else { throw invalid }
+                options.style = clause.verb == "DONUT" ? .donut : .semicircle
+            case "INCREASING", "DECREASING":
+                guard tokens.isEmpty, options.order == .original else { throw invalid }
+                options.order = clause.verb == "INCREASING" ? .increasing : .decreasing
+            case "COMBINE", "DIAMETER", "START", "MARGIN":
+                guard tokens.count == 1, let parameter = try scalarArgument(tokens[0], sheet: sheet), parameter.isFinite else { throw invalid }
+                switch clause.verb {
+                case "COMBINE": options.combine = parameter
+                case "DIAMETER": options.diameter = parameter
+                case "START": options.angle = parameter.truncatingRemainder(dividingBy: 360)
+                default:
+                    guard used.contains("PANEL"), (0...0.25).contains(parameter) else { throw invalid }
+                    options.margin = parameter
+                }
+            case "RC":
+                guard tokens.count == 2, used.contains("PANEL") else { throw invalid }
+                let sizes = try tokens.map { try seriesInteger($0, sheet: sheet) }
+                guard sizes.allSatisfy({ (1...64).contains($0) }) else { throw invalid }
+                options.columns = sizes[1]
+            case "SLABEL", "PCATEGORY", "PFREQUENCY", "PERCENT":
+                guard tokens.isEmpty, used.contains("SLABEL") else { throw invalid }
+                if clause.verb == "PCATEGORY" { options.labels.insert(.category) }
+                if clause.verb == "PFREQUENCY" { options.labels.insert(.amount) }
+                if clause.verb == "PERCENT" { options.labels.insert(.percent) }
+            case "NOLEGEND", "LEGEND", "NOMISS", "NOEMPTY":
+                guard tokens.isEmpty, !(used.contains("NOLEGEND") && used.contains("LEGEND")) else { throw invalid }
+                if clause.verb == "NOLEGEND" { options.legend = false }
+                if clause.verb == "NOMISS" { options.omitMissing = true }
+            case "TITLE":
+                guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
+                title = tokens[0].value
+            case "INCLUDE", "EXCLUDE":
+                guard tokens.isEmpty, selection == nil else { throw invalid }
+                pending = clause.verb == "EXCLUDE"
+            case "ROWS", "WHERE":
+                guard let excluded = pending, !tokens.isEmpty else { throw invalid }
+                selection = (excluded, clause)
+                pending = nil
+            default: throw invalid
+            }
+        }
+        guard pending == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
+        if used.contains("SLABEL"), options.labels.isEmpty { options.labels = .category }
+        return try inputs.enumerated().flatMap { index, input -> [AnalysisRun] in
+            let frequency = frequencies.indices.contains(index) ? frequencies[index] : nil
+            let length = input.category.dataRowCount
+            let rows: Set<Int>?
+            if let selection {
+                let clause = selection.clause
+                let tokens = Array(clause.tokens.dropFirst())
+                let invalid = AtLine(number: clause.number, detail: "Проверьте фильтр строк для PIECHART.")
+                if clause.verb == "WHERE" {
+                    guard tokens.count == 1, tokens[0].quoted else { throw invalid }
+                    let result = try SessionCalculator.evaluateFormula(tokens[0].value, in: sheet, cancellation: cancellation)
+                    guard result.kind == .numeric else { throw invalid }
+                    rows = Set((0..<length).compactMap { (result.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
+                } else {
+                    rows = try plotRows(tokens, length: length, in: sheet, invalid: invalid)
+                }
+            } else { rows = nil }
+            let tables = try PieChart.tables(categories: input.category, summary: input.summary, grouping: groups,
+                                             frequency: frequency, includedRows: rows, exclude: selection?.excluded ?? false,
+                                             options: options, cancellation: cancellation)
+            return tables.map { table in
+                let suffix = options.separate ? PieChart(table: table)?.panels.first?.name : nil
+                let title = title ?? ["Круговая диаграмма", input.category.name, suffix].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let sources = [input.category] + [input.summary, frequency].compactMap { $0 } + groups
+                var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+                                      worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
+                run.minitabTables = [table]
+                run.minitabSourceColumns = sources.map(\.id)
+                run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                return run
+            }
         }
     }
 
