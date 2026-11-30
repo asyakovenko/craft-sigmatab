@@ -11,10 +11,15 @@ struct SheetTable: NSViewRepresentable {
     }
 
     enum Boundary {
-        case first, lastUsed
+        case first, lastUsed, columnFirst, columnLastUsed
 
-        func destination(in sheet: Worksheet) -> Destination? {
+        func destination(in sheet: Worksheet, columnID: String? = nil) -> Destination? {
             guard sheet.rowCount > 0, let first = sheet.columns.first else { return nil }
+            if self == .columnFirst || self == .columnLastUsed {
+                guard let column = sheet.columns.first(where: { $0.id == columnID }) else { return nil }
+                let row = self == .columnFirst ? 0 : column.values.lastIndex(where: { $0 != .missing }) ?? 0
+                return Destination(sheetID: sheet.id, row: row, columnID: column.id)
+            }
             if self == .lastUsed {
                 var lastRow = -1
                 var lastColumn = first.id
@@ -64,9 +69,9 @@ struct SheetTable: NSViewRepresentable {
         context.coordinator.installColumns(in: table)
         context.coordinator.table = table
         let scroll = WorksheetScrollView()
-        scroll.onBoundary = { [weak coordinator = context.coordinator] boundary in
-            guard let coordinator, let target = boundary.destination(in: coordinator.input.sheet) else { return false }
-            coordinator.go(to: target)
+        scroll.onBoundary = { [weak coordinator = context.coordinator] boundary, field in
+            guard let coordinator, let target = boundary.destination(in: coordinator.input.sheet, columnID: field?.columnID) else { return false }
+            if field?.row != target.row || field?.columnID != target.columnID { coordinator.go(to: target) }
             return true
         }
         scroll.hasVerticalScroller = true
@@ -373,15 +378,16 @@ struct SheetTable: NSViewRepresentable {
 }
 
 private final class WorksheetScrollView: NSScrollView {
-    var onBoundary: ((SheetTable.Boundary) -> Bool)?
+    var onBoundary: ((SheetTable.Boundary, SheetTable.CellField?) -> Bool)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.control, .command, .option, .shift])
-        if modifiers == .control, let responder = window?.firstResponder as? NSView,
+        if (modifiers == .control || modifiers.isEmpty), let responder = window?.firstResponder as? NSView,
            responder.isDescendant(of: self) {
+            let field = (responder as? SheetTable.CellField) ?? ((responder as? NSTextView)?.delegate as? SheetTable.CellField)
             switch event.specialKey {
-            case .home: return onBoundary?(.first) == true
-            case .end: return onBoundary?(.lastUsed) == true
+            case .home: return onBoundary?(modifiers.isEmpty ? .columnFirst : .first, field) == true
+            case .end: return onBoundary?(modifiers.isEmpty ? .columnLastUsed : .lastUsed, field) == true
             default: break
             }
         }
