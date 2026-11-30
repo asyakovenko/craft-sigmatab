@@ -177,6 +177,13 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         var WidthSetIndividually = false
     }
     var importedColumnLayout: MinitabColumnLayout?
+    public var displayedWidthInCharacters: Double? {
+        guard let layout = importedColumnLayout else { return nil }
+        for width in [layout.DisplayedWidthDouble, Double(layout.DisplayedWidthInt)] where width > 0 && width <= 80 {
+            return width
+        }
+        return nil
+    }
     var importedTextWidth: Int?
     public internal(set) var dateDisplay: DateDisplay? {
         didSet { if dateDisplay != oldValue { importedDateFormat = nil } }

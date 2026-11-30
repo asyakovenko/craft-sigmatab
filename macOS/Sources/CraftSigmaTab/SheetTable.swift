@@ -90,7 +90,7 @@ struct SheetTable: NSViewRepresentable {
             coordinator.refreshHighlights()
             let oldColumns = previous.sheet.columns
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
-                .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind }
+                .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
             coordinator.isReloading = true
             if headerChanged { coordinator.installColumns(in: table) }
             else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
@@ -223,13 +223,20 @@ struct SheetTable: NSViewRepresentable {
             index.width = 54
             index.minWidth = 44
             table.addTableColumn(index)
+            let digitWidth = ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]).width
             for column in input.sheet.columns {
                 let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.id))
                 item.headerCell = DescriptionHeaderCell(textCell: "")
                 updateHeader(item, for: column)
-                let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
-                item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
-                item.minWidth = 90
+                if let characters = column.displayedWidthInCharacters {
+                    let width = ceil(characters * digitWidth) + 16
+                    item.minWidth = min(90, width)
+                    item.width = width
+                } else {
+                    let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
+                    item.minWidth = 90
+                    item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
+                }
                 table.addTableColumn(item)
             }
         }
