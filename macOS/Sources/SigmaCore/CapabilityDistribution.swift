@@ -239,6 +239,28 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
         }
         let width = maximum - minimum
         guard width.isFinite, width > 0 else { throw error }
+        let thresholdError = SigmaError.invalid("Порог распределения не удалось оценить. Задайте его или укажите исторические параметры.")
+        if self == .shiftedGamma {
+            // The threshold is determined by the first order statistic, at probability 1/(N+1).
+            let probability = 1 / (Double(values.count) + 1)
+            var offset = min(minimum.nextDown, minimum - 0.001 * width)
+            var previousShape = 0.0, previousScale = 0.0
+            for _ in 0..<200 {
+                let fit = try estimate(offset)
+                guard let shape = fit[.shape], let scale = fit[.scale] else { throw thresholdError }
+                let distance = try Fit(.gamma, [shape, scale]).quantile(probability)
+                let next = min(minimum.nextDown, minimum - distance)
+                guard next.isFinite else { throw thresholdError }
+                if next == offset || (abs(1 - previousShape / shape) < 0.0001
+                                      && abs(1 - previousScale / scale) < 0.0001) {
+                    return Fit(self, [shape, scale, next])
+                }
+                previousShape = shape
+                previousScale = scale
+                offset = next
+            }
+            throw thresholdError
+        }
         func loss(_ point: Double) throws -> Double {
             let offset = minimum - width * exp(point)
             guard offset < minimum, offset.isFinite else { return .infinity }
@@ -249,7 +271,7 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
         let losses = try grid.map(loss)
         let minima = (1..<grid.count - 1).filter { losses[$0] < losses[$0 - 1] && losses[$0] <= losses[$0 + 1] }
         guard let best = minima.min(by: { losses[$0] < losses[$1] }) else {
-            throw SigmaError.invalid("Порог распределения не удалось оценить. Задайте его или укажите исторические параметры.")
+            throw thresholdError
         }
         let location = try Self.minimize(grid[best - 1], grid[best + 1], loss)
         return try estimate(minimum - width * exp(location))
