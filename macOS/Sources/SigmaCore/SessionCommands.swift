@@ -3197,7 +3197,9 @@ public enum SessionCommands {
         let responses = try expandColumns(arguments).map { try column($0, in: sheet) }
         let distributions = GroupedProbabilityPlot.Distribution.allCases.map(\.rawValue)
         let scales = NormalityTest.Scale.allCases.map(\.rawValue)
-        let keys = distributions + scales + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE",
+        let positions = ReliabilityDistributionID.Position.allCases
+        let positionCommands = positions.map(\.command)
+        let keys = distributions + scales + positionCommands + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE",
                                                "PTILES", "DVALUE", "PSHOW", "FREQUENCY", "UATHRESHOLD", "HPARAMETERS"]
         var used = Set<String>()
         var groups: [Column] = []
@@ -3214,6 +3216,9 @@ public enum SessionCommands {
             } else if let scale = NormalityTest.Scale(rawValue: keyword) {
                 guard args.isEmpty, used.intersection(scales).count == 1 else { throw error }
                 options.scale = scale
+            } else if let position = positions.first(where: { $0.command == keyword }) {
+                guard args.isEmpty, used.intersection(positionCommands).count == 1 else { throw error }
+                options.position = position
             } else {
                 switch keyword {
                 case "SYMBOL", "FITD":
@@ -9010,7 +9015,7 @@ public enum SessionCommands {
         var seen: Set<String> = []
         let schemes = ["CENSOR", "UPTIME", "UPFAIL"]
         let methods = ["MLE", "LSXY"]
-        let positions = ["MEDRANK", "HJ", "MKM", "KM"]
+        let positions = Analysis.Position.allCases.map(\.command)
         let ties = ["ALLPTS", "AVEPTS", "MAXPTS"]
         let intervals = ["LOWCI", "UPCI", "TWOCI"]
         let parameters = ["FREQUENCY", "BY", "CVALUE", "PTILES", "TITLE", "SEPARATE", "XMINIMUM", "XMAXIMUM",

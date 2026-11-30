@@ -149,6 +149,7 @@ public struct GroupedProbabilityPlot {
     struct Options {
         var distribution: Distribution = .normal
         var scale: NormalityTest.Scale = .percent
+        var position: ReliabilityDistributionID.Position = .medianRank
         var confidence: Double? = 0.95
         var overlay = false
         var unadjustedX = false
@@ -164,6 +165,7 @@ public struct GroupedProbabilityPlot {
     public let axis: String
     public let distribution: Distribution
     public let scale: NormalityTest.Scale
+    public let position: ReliabilityDistributionID.Position
     public let confidence: Double?
     public let unadjustedX: Bool
     public let logarithmicX: Bool
@@ -179,6 +181,7 @@ public struct GroupedProbabilityPlot {
     private static let fittedLine = "PPLOT · Подгонка"
     private static let lineHeaders = ["Номер группы", "Квантиль", "Измерение", "Нижняя граница", "Верхняя граница"]
     private static let xScaleHeader = "Шкала X"
+    private static let positionHeader = "Позиции точек"
     static let maxPercentiles = 100
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
@@ -235,7 +238,7 @@ public struct GroupedProbabilityPlot {
                         if distribution == .shiftedLognormal && !allKnown { intervalOptions.threshold = model[.threshold] }
                         let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: intervalOptions,
                             confidence: confidence ?? 0.95, plotIntervals: confidence != nil,
-                            gammaLogScale: distribution.usesGammaScale, unadjustedPoints: unadjustedX,
+                            gammaLogScale: distribution.usesGammaScale, unadjustedPoints: unadjustedX, position: options.position,
                             cancellation: cancellation)
                         guard !logarithmic || plot.logOrigin != nil else {
                             throw SigmaError.invalid("Для ряда «\(label)» измерения должны превышать порог распределения.")
@@ -253,7 +256,7 @@ public struct GroupedProbabilityPlot {
                         let input = logarithmic ? values.map(log) : values
                         let specifiedScale = historical.historical?.last ?? historical.fixed
                         let plot = try NormalProbabilityPlot.fit(sorted: input.sorted(), adjustedScale: true,
-                            medianRank: true, historical: specifiedScale.map { (historical.historical?.first, $0) },
+                            position: options.position, historical: specifiedScale.map { (historical.historical?.first, $0) },
                             cancellation: cancellation)
                         let historicalP = specifiedScale.map { _ in
                             NonnormalProbabilityPlot.historicalSignificance(plot.test.statistic, allKnown: allKnown)
@@ -280,9 +283,11 @@ public struct GroupedProbabilityPlot {
             }
             let axis = columns.count == 1 ? columns[0].name : "Измерение"
             let title = options.title ?? "Вероятностный график · " + axis
+            let showPosition = options.position != .medianRank
             let settings: [Cell] = [.text(options.distribution.rawValue), .text(options.scale.rawValue),
                                     confidence.map(Cell.number) ?? .missing]
                 + (unadjustedX ? [.text("UATHRESHOLD")] : [])
+                + (showPosition ? [.text(options.position.command)] : [])
             let logUnadjusted = unadjustedX && groups.allSatisfy { $0.fit.points.allSatisfy { $0.value > 0 } }
             let rows = groups.map { group -> [Cell] in
                 let fit = group.fit
@@ -301,7 +306,7 @@ public struct GroupedProbabilityPlot {
             var tables = [
                 MinitabProjectTable(section: summary, title: title,
                     headers: ["Группа", "N"] + distribution.parameterHeaders + ["AD", "p", "Распределение", "Шкала", "Доверие"]
-                        + (unadjustedX ? [Self.xScaleHeader] : []),
+                        + (unadjustedX ? [Self.xScaleHeader] : []) + (showPosition ? [Self.positionHeader] : []),
                     rows: rows),
                 MinitabProjectTable(section: labels, title: nil, headers: labelHeaders,
                     rows: columns.map { [.text("Измерение"), .text($0.name)] }
@@ -453,11 +458,19 @@ public struct GroupedProbabilityPlot {
               let coordinates = tables.first(where: { $0.section == Self.coordinates }), coordinates.headers.count == 4,
               (1...512).contains(summary.rows.count), coordinates.rows.count <= summary.rows.count * 600,
               let first = summary.rows.first, summary.headers.count == first.count else { return nil }
-        let unadjustedX = summary.headers.last == Self.xScaleHeader
-        let end = first.count - (unadjustedX ? 1 : 0)
+        let hasPosition = summary.headers.last == Self.positionHeader
+        let position: ReliabilityDistributionID.Position
+        if hasPosition {
+            guard let method = ReliabilityDistributionID.Position.allCases.first(where: { $0.command == first.last?.text })
+            else { return nil }
+            position = method
+        } else { position = .medianRank }
+        let scaleEnd = first.count - (hasPosition ? 1 : 0)
+        let unadjustedX = summary.headers.prefix(scaleEnd).last == Self.xScaleHeader
+        let end = scaleEnd - (unadjustedX ? 1 : 0)
         guard (8...10).contains(end), let distribution = Distribution(rawValue: first[end - 3].text),
               end == 7 + distribution.parameterHeaders.count,
-              !unadjustedX || (distribution.hasThreshold && first.last == .text("UATHRESHOLD")),
+              !unadjustedX || (distribution.hasThreshold && first[scaleEnd - 1] == .text("UATHRESHOLD")),
               let scale = NormalityTest.Scale(rawValue: first[end - 2].text) else { return nil }
         let confidenceCell = first[end - 1]
         guard confidenceCell == .missing || confidenceCell.number.map({ $0 > 0 && $0 < 1 }) == true else { return nil }
@@ -489,8 +502,8 @@ public struct GroupedProbabilityPlot {
             guard curves.allSatisfy({ $0.count == 41 }) else { return nil }
         } else if hasNonnormalFit { return nil }
         var groups: [Group] = []
+        let settingsCount = first.count - end + 3
         for (i, row) in summary.rows.enumerated() {
-            let settingsCount = unadjustedX ? 4 : 3
             guard row.count == first.count, row.suffix(settingsCount) == first.suffix(settingsCount),
                   case .text(let name) = row[0], !name.isEmpty,
                   let count = row[1].number.flatMap(Int.init(exactly:)), (2...WorkbookReading.maxCells).contains(count),
@@ -537,6 +550,7 @@ public struct GroupedProbabilityPlot {
         axis = coordinates.headers[2]
         self.distribution = distribution
         self.scale = scale
+        self.position = position
         confidence = confidenceCell.number
         self.unadjustedX = unadjustedX
         self.logarithmicX = logarithmicX

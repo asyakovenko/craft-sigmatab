@@ -17,6 +17,25 @@ public enum ReliabilityDistributionID {
         case herdJohnson = "Херд — Джонсон"
         case modifiedKaplanMeier = "Модифицированный Каплан — Мейер"
         case kaplanMeier = "Каплан — Мейер"
+
+        public var command: String {
+            switch self {
+            case .medianRank: "MEDRANK"
+            case .herdJohnson: "HJ"
+            case .modifiedKaplanMeier: "MKM"
+            case .kaplanMeier: "KM"
+            }
+        }
+
+        func probability(forIndex index: Int, count: Int) -> Double {
+            let i = Double(index), n = Double(count)
+            switch self {
+            case .medianRank: return (i + 0.7) / (n + 0.4)
+            case .herdJohnson: return (i + 1) / (n + 1)
+            case .modifiedKaplanMeier: return (i + 0.5) / n
+            case .kaplanMeier: return index == count - 1 ? 1 - 0.1 / n : (i + 1) / n
+            }
+        }
     }
 
     public enum Ties: String, CaseIterable, Codable, Sendable {

@@ -2,6 +2,53 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testProbabilityPlotPositionsKeepTiedRanksAndRestoreProjects() throws {
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 3, columns: [
+            Column(id: "C1", name: "Time", kind: .numeric, values: [4, 1, 2].map(Cell.number)),
+            Column(id: "C2", name: "Count", kind: .numeric, values: [1, 2, 1].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let positions: [(String, [Double])] = [
+            ("MEDRANK", [0.7 / 4.4, 1.7 / 4.4, 2.7 / 4.4, 3.7 / 4.4]),
+            ("HJ", [0.2, 0.4, 0.6, 0.8]),
+            ("MKM", [0.125, 0.375, 0.625, 0.875]),
+            ("KM", [0.25, 0.5, 0.75, 0.975])
+        ]
+        let commands = ["NORMAL", "TEXPONENTIAL"].flatMap { distribution in
+            positions.map { "PPLOT C1;\n\(distribution);\nFREQUENCY C2;\n\($0.0)" +
+                (distribution == "TEXPONENTIAL" ? ";\nHPARAMETERS 4 0.5;\nUATHRESHOLD." : ".") }
+        }
+        let outcome = try SessionCommands.execute(commands.joined(separator: "\n"), workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, commands.count)
+        let plots = try outcome.reports.map { try XCTUnwrap($0.minitabTables.flatMap(GroupedProbabilityPlot.init)) }
+        for (index, plot) in plots.enumerated() {
+            let position = index % positions.count
+            let fit = plot.groups[0].fit
+            let baseline = plots[index - position].groups[0].fit
+            XCTAssertEqual(plot.position, ReliabilityDistributionID.Position.allCases[position])
+            XCTAssertEqual(fit.points.map(\.id), [0, 1, 2, 3])
+            XCTAssertEqual(fit.points[0].value, fit.points[1].value)
+            XCTAssertEqual(fit.parameters, baseline.parameters)
+            XCTAssertEqual(fit.statistic, baseline.statistic)
+            XCTAssertEqual(fit.pValue, baseline.pValue)
+            for (point, expected) in zip(fit.points, positions[position].1) {
+                XCTAssertEqual(plot.distribution.probability(point.score), expected, accuracy: 1e-9)
+            }
+        }
+        let invalid = try SessionCommands.execute("PPLOT C1;\nHJ;\nKM.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let saved = try WorkbookReading.openProject(url)
+        XCTAssertEqual(saved.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
+        let restored = try saved.runs.map { try XCTUnwrap($0.minitabTables.flatMap(GroupedProbabilityPlot.init)) }
+        XCTAssertEqual(restored.map(\.position), plots.map(\.position))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testProbabilityPlotHistoricalParametersAndConditionalFitsRestoreMPX() throws {
         let sample: [Double] = [1, 2, 3, 4, 8, 13]
         let sheet = Worksheet(id: 1, name: "Measurements", rowCount: sample.count, columns: [

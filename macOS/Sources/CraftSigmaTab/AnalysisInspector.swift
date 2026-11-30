@@ -492,6 +492,7 @@ struct AnalysisInspector: View {
     @State private var probabilityPlotFrequencies: [String: String] = [:]
     @State private var probabilityPlotDistribution = GroupedProbabilityPlot.Distribution.normal
     @State private var probabilityPlotScale = NormalityTest.Scale.percent
+    @AppStorage("probabilityPlotPosition") private var probabilityPlotPosition = ReliabilityDistributionID.Position.medianRank
     @State private var probabilityPlotOverlay = false
     @State private var probabilityPlotIntervals = true
     @State private var probabilityPlotAdjustsThreshold = true
@@ -1216,6 +1217,9 @@ struct AnalysisInspector: View {
             }
             Picker("Шкала Y", selection: $probabilityPlotScale) {
                 ForEach(NormalityTest.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            Picker("Позиции точек", selection: $probabilityPlotPosition) {
+                ForEach(ReliabilityDistributionID.Position.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             if probabilityPlotDistribution.hasThreshold {
                 Toggle("Вычитать порог на шкале X", isOn: $probabilityPlotAdjustsThreshold)
@@ -3887,6 +3891,7 @@ struct AnalysisInspector: View {
             }
             var lines = ["PPLOT " + inputs.joined(separator: " "), probabilityPlotDistribution.rawValue,
                          probabilityPlotScale.rawValue]
+            if probabilityPlotPosition != .medianRank { lines.append(probabilityPlotPosition.command) }
             let frequencies = probabilityPlotFrequency.map { [$0] }
                 ?? (inputs.count > 1 ? inputs.compactMap { probabilityPlotFrequencies[$0] } : [])
             guard probabilityPlotFrequency != nil || frequencies.isEmpty || frequencies.count == inputs.count else {

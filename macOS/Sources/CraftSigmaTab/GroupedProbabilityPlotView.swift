@@ -22,7 +22,8 @@ struct GroupedProbabilityPlotView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(plot.title).font(.headline)
             let level = plot.confidence.map { " · " + $0.formatted(.percent) + " ДИ" } ?? ""
-            Text(plot.distribution.title + level).font(.caption).foregroundStyle(.secondary)
+            let position = plot.position == .medianRank ? "" : " · " + plot.position.rawValue
+            Text(plot.distribution.title + level + position).font(.caption).foregroundStyle(.secondary)
             Chart {
                 percentileMarks(lower: lower, curves: curves)
                 ForEach(plot.groups.indices, id: \.self) { index in

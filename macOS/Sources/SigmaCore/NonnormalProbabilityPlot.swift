@@ -74,6 +74,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
     static func fit(_ values: [Double], model: CapabilityDistribution.Fit, options: NonnormalCapability.Options,
                     confidence: Double = 0.95, plotIntervals: Bool = true, requestedPercentiles: [Double] = [],
                     gammaLogScale: Bool = false, unadjustedPoints: Bool = false,
+                    position: ReliabilityDistributionID.Position = .medianRank,
                     cancellation: () throws -> Void) throws -> Self {
         guard values.count >= 2 else { throw SigmaError.invalid("Для вероятностного графика нужны два наблюдения.") }
         try cancellation()
@@ -86,7 +87,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             if let logOrigin { return log(x - logOrigin) }
             return x
         }
-        func medianRank(_ i: Int) -> Double { (Double(i) + 0.7) / (n + 0.4) }
+        func probability(_ index: Int) -> Double { position.probability(forIndex: index, count: count) }
         func plotScore(_ probability: Double) throws -> Double {
             if gammaLogScale, let shape = model[.shape] {
                 return try gammaLogScore(probability, shape: shape)
@@ -97,7 +98,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
         let points = try (0..<plotted).map { i in
             let row = i * (count - 1) / (plotted - 1)
             let value = unadjustedPoints ? sorted[row] : axisValue(sorted[row])
-            return Point(id: row, value: value, score: try plotScore(medianRank(row)))
+            return Point(id: row, value: value, score: try plotScore(probability(row)))
         }
         let multiplier = Statistics.normalQuantile((1 + confidence) / 2)
         var information: LikelihoodCovariance?
@@ -123,7 +124,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             let error = sqrt(variance)
             return error.isFinite ? error : nil
         }
-        let low = min(0.01, medianRank(0)), high = max(0.99, medianRank(count - 1))
+        let low = min(0.01, probability(0)), high = max(0.99, probability(count - 1))
         let quantiles = try (0...40).map { i in
             let fraction = Double(i) / 40
             let logit = log(low / (1 - low)) * (1 - fraction) + log(high / (1 - high)) * fraction
