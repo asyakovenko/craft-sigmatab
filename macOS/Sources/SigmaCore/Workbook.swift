@@ -406,8 +406,10 @@ public enum WorkbookReading {
             return try LegacyMinitabProject.read(fileData(url), name: name)
         case "csv", "tsv":
             return try DelimitedWorkbook.read(fileData(url), name: name, tabSeparated: ext == "tsv")
+        case "xlsx":
+            return try ExcelWorkbook(data: fileData(url), name: name).workbook()
         default:
-            throw SigmaError.invalid("Выберите файл MWX, MTW, MPX, MPJ, CSV или TSV.")
+            throw SigmaError.invalid("Выберите файл MWX, MTW, MPX, MPJ, XLSX, CSV или TSV.")
         }
     }
 
@@ -429,41 +431,13 @@ public enum WorkbookReading {
     }
 
     private static func parseMinitab(_ data: Data, isProject: Bool, name: String, restoreModels: Bool) throws -> SigmaProject {
-        guard data.count <= maxFile, let expected = zipEntryCount(data), expected <= maxArchiveEntries else {
-            throw archiveError
-        }
-        let archive: Archive
-        do { archive = try Archive(data: data, accessMode: .read) }
-        catch { throw archiveError }
-        var entries: [String: Entry] = [:]
-        var seen = Set<String>()
-        var expanded: UInt64 = 0
-        for entry in archive {
-            let key = entry.path == "/" && entry.type == .directory ? "" : try archiveKey(entry.path)
-            guard seen.insert(key).inserted, entry.type != .symlink,
-                  entry.uncompressedSize <= UInt64(maxInflated) - expanded else {
-                throw archiveError
-            }
-            expanded += entry.uncompressedSize
-            if entry.type == .file { entries[key] = entry }
-        }
-        // ZIPFoundation stops iteration on an invalid or encrypted central-directory entry.
-        guard seen.count == expected else { throw archiveError }
+        let archive = try Zip(data, malformed: archiveError)
+        let entries = archive.entries
         var used = Set<String>()
         func contents(at path: String, expectedSize: Int? = nil) throws -> Data {
-            guard let entry = entries[path] else { throw archiveError }
-            let limit = Int(entry.uncompressedSize)
-            if let expectedSize, limit != expectedSize { throw archiveError }
-            var contents = Data()
-            do {
-                let checksum = try archive.extract(entry) { chunk in
-                    guard chunk.count <= limit - contents.count else { throw archiveError }
-                    contents.append(chunk)
-                }
-                guard checksum == entry.checksum, contents.count == limit else { throw archiveError }
-            } catch { throw archiveError }
+            let data = try archive.contents(at: path, expectedSize: expectedSize)
             used.insert(path)
-            return contents
+            return data
         }
 
         func decode<T: Decodable>(_ type: T.Type, at path: String) throws -> T {
@@ -819,6 +793,51 @@ public enum WorkbookReading {
         }
         if formulaModes.contains(false) { workbook.manualFormulaCalculation = true }
         return SigmaProject(workbook: workbook, runs: runs)
+    }
+
+    struct Zip {
+        private let archive: Archive
+        let entries: [String: Entry]
+        private let malformed: SigmaError
+
+        init(_ data: Data, malformed: SigmaError) throws {
+            guard data.count <= maxFile, let expected = zipEntryCount(data), expected <= maxArchiveEntries else {
+                throw malformed
+            }
+            do { archive = try Archive(data: data, accessMode: .read) }
+            catch { throw malformed }
+            self.malformed = malformed
+            var entries: [String: Entry] = [:]
+            var seen = Set<String>()
+            var expanded: UInt64 = 0
+            for entry in archive {
+                let key: String
+                do { key = entry.path == "/" && entry.type == .directory ? "" : try archiveKey(entry.path) }
+                catch { throw malformed }
+                guard seen.insert(key).inserted, entry.type != .symlink,
+                      entry.uncompressedSize <= UInt64(maxInflated) - expanded else { throw malformed }
+                expanded += entry.uncompressedSize
+                if entry.type == .file { entries[key] = entry }
+            }
+            // ZIPFoundation stops iteration on an invalid or encrypted central-directory entry.
+            guard seen.count == expected else { throw malformed }
+            self.entries = entries
+        }
+
+        func contents(at path: String, expectedSize: Int? = nil) throws -> Data {
+            guard let entry = entries[path] else { throw malformed }
+            let limit = Int(entry.uncompressedSize)
+            if let expectedSize, limit != expectedSize { throw malformed }
+            var data = Data()
+            do {
+                let checksum = try archive.extract(entry) { chunk in
+                    guard chunk.count <= limit - data.count else { throw malformed }
+                    data.append(chunk)
+                }
+                guard checksum == entry.checksum, data.count == limit else { throw malformed }
+            } catch { throw malformed }
+            return data
+        }
     }
 
     static func archiveKey(_ name: String) throws -> String {

@@ -22,6 +22,9 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                 }
+                .sheet(item: $workspace.excelImport) { workbook in
+                    ExcelImportDialog(workbook: workbook) { workspace.finishExcelImport($0) }
+                }
                 .onOpenURL { workspace.open($0) }
         }
         .defaultSize(width: 1_200, height: 750)
@@ -338,6 +341,7 @@ final class Workspace {
     private(set) var sessionSummary: String?
     private(set) var sessionIssue: String?
     var loading = false
+    var excelImport: ExcelWorkbook?
     var dirty = false
     var error: String?
     private var projectURL: URL?
@@ -362,7 +366,8 @@ final class Workspace {
         panel.allowedContentTypes = [
             Self.projectType, UTType(filenameExtension: "mwx") ?? .data,
             UTType(filenameExtension: "mpx") ?? .data, UTType(filenameExtension: "mpj") ?? .data,
-            UTType(filenameExtension: "mtw") ?? .data, .commaSeparatedText, .tabSeparatedText
+            UTType(filenameExtension: "mtw") ?? .data, UTType(filenameExtension: "xlsx") ?? .data,
+            .commaSeparatedText, .tabSeparatedText
         ]
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
@@ -377,20 +382,31 @@ final class Workspace {
     }
 
     func open(_ url: URL) {
-        guard !loading, mayReplaceProject() else { return }
+        guard !loading, excelImport == nil, mayReplaceProject() else { return }
         loading = true
-        let native = url.pathExtension.lowercased() == "sigmatab"
+        let extensionName = url.pathExtension.lowercased()
         Task {
             do {
-                let opened = try await Task.detached(priority: .userInitiated) {
-                    try WorkbookReading.openProject(url)
-                }.value
-                load(opened, url: native ? url : nil)
+                if extensionName == "xlsx" {
+                    excelImport = try await Task.detached(priority: .userInitiated) {
+                        try ExcelWorkbook(data: WorkbookReading.fileData(url), name: url.deletingPathExtension().lastPathComponent)
+                    }.value
+                } else {
+                    let opened = try await Task.detached(priority: .userInitiated) {
+                        try WorkbookReading.openProject(url)
+                    }.value
+                    load(opened, url: extensionName == "sigmatab" ? url : nil)
+                }
             } catch {
                 self.error = "Не удалось открыть \(url.lastPathComponent). \(error.localizedDescription)"
             }
             loading = false
         }
+    }
+
+    func finishExcelImport(_ workbook: Workbook) {
+        excelImport = nil
+        load(SigmaProject(workbook: workbook), url: nil)
     }
 
     func openDemo() {
