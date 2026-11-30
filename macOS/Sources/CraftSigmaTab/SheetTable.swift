@@ -3,8 +3,17 @@ import SigmaCore
 import SwiftUI
 
 struct SheetTable: NSViewRepresentable {
+    struct Destination: Equatable {
+        let sheetID: Int
+        let row: Int
+        let columnID: String
+        let request = UUID()
+    }
+
     let sheet: Worksheet
     let revealColumnID: String?
+    var destination: Destination? = nil
+    var onGoTo: (() -> Void)? = nil
     let onEdit: (Int, String, String) -> Void
     let onSelection: (IndexSet) -> Void
     let onValueOrder: (Column) -> Void
@@ -68,6 +77,13 @@ struct SheetTable: NSViewRepresentable {
            let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == revealColumnID }) {
             table.scrollColumnToVisible(column)
         }
+        if let destination, previous.destination != destination {
+            // Leave the representable update before table selection publishes SwiftUI state.
+            DispatchQueue.main.async {
+                guard coordinator.input.destination == destination else { return }
+                coordinator.go(to: destination)
+            }
+        }
     }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
@@ -75,6 +91,10 @@ struct SheetTable: NSViewRepresentable {
         var input: SheetTable
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
+            if input.onGoTo != nil && input.sheet.rowCount > 0 && !input.sheet.columns.isEmpty {
+                menu.addItem(withTitle: "Перейти к ячейке…", action: #selector(chooseDestination), keyEquivalent: "").target = self
+                menu.addItem(.separator())
+            }
             let propertiesOfSheet = NSMenuItem(title: "Свойства листа", action: nil, keyEquivalent: "")
             let sheetMenu = NSMenu()
             sheetMenu.addItem(withTitle: "Описание…", action: #selector(openSheetDescription), keyEquivalent: "").target = self
@@ -104,6 +124,21 @@ struct SheetTable: NSViewRepresentable {
 
         @MainActor @objc private func clearFormatting(_ item: NSMenuItem) {
             if let id = item.representedObject as? String { input.onClearConditionalFormatting(id) }
+        }
+
+        @MainActor @objc private func chooseDestination() { input.onGoTo?() }
+
+        @MainActor func go(to destination: Destination) {
+            guard destination.sheetID == input.sheet.id, let table,
+                  (0..<table.numberOfRows).contains(destination.row),
+                  let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == destination.columnID }) else { return }
+            table.scrollRowToVisible(destination.row)
+            table.scrollColumnToVisible(column)
+            table.selectRowIndexes(IndexSet(integer: destination.row), byExtendingSelection: false)
+            if let cell = table.view(atColumn: column, row: destination.row, makeIfNecessary: true) as? NSTableCellView,
+               let field = cell.textField, table.window?.makeFirstResponder(field) == true {
+                field.currentEditor()?.selectAll(nil)
+            }
         }
 
         @MainActor @objc private func openSheetDescription() { input.onSheetDescription() }
@@ -208,7 +243,7 @@ struct SheetTable: NSViewRepresentable {
                   let cell = table.view(atColumn: table.clickedColumn, row: table.clickedRow,
                                         makeIfNecessary: true) as? NSTableCellView,
                   let field = cell.textField as? CellField, field.isEditable else { return }
-            if table.window?.makeFirstResponder(field) == true { field.selectText(nil) }
+            if table.window?.makeFirstResponder(field) == true { field.currentEditor()?.selectAll(nil) }
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -246,13 +281,6 @@ struct SheetTable: NSViewRepresentable {
                 field.setAccessibilityHelp(hint)
             }
             return cell
-        }
-
-        func controlTextDidBeginEditing(_ notification: Notification) {
-            guard let field = notification.object as? CellField,
-                  let editor = field.currentEditor() else { return }
-            editor.string = field.editValue
-            editor.selectAll(nil)
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
@@ -293,6 +321,14 @@ struct SheetTable: NSViewRepresentable {
             self.row = row
             self.columnID = columnID
             super.init(frame: .zero)
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let focused = super.becomeFirstResponder()
+            if focused, isEditable, let editor = currentEditor() {
+                editor.string = editValue
+            }
+            return focused
         }
 
         required init?(coder: NSCoder) { nil }

@@ -6,6 +6,11 @@ struct WorksheetEditor: View {
     let sheet: Worksheet
     let unhandled: [String]
 
+    @State private var showsDestination = false
+    @State private var destinationRow = ""
+    @State private var destinationColumn = ""
+    @State private var pendingCell: SheetTable.Destination?
+    @State private var revealCell: SheetTable.Destination?
     @State private var selectedRows = IndexSet()
     @State private var form: NameForm?
     @State private var name = ""
@@ -80,6 +85,7 @@ struct WorksheetEditor: View {
             Divider()
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
+                       destination: revealCell, onGoTo: showDestination,
                        onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) })
@@ -87,6 +93,27 @@ struct WorksheetEditor: View {
             worksheetTabs
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $showsDestination, onDismiss: {
+            if let pendingCell { revealCell = pendingCell }
+            pendingCell = nil
+        }) {
+            Form {
+                Text("Перейти к ячейке").font(.headline)
+                TextField("Строка (1–\(sheet.rowCount))", text: $destinationRow)
+                Picker("Столбец", selection: $destinationColumn) {
+                    ForEach(sheet.columns) { column in Text(columnTitle(column)).tag(column.id) }
+                }
+                HStack {
+                    Spacer()
+                    Button("Отменить") { showsDestination = false }.keyboardShortcut(.cancelAction)
+                    Button("Перейти") {
+                        guard let row = validDestinationRow else { return }
+                        pendingCell = .init(sheetID: sheet.id, row: row, columnID: destinationColumn)
+                        showsDestination = false
+                    }.keyboardShortcut(.defaultAction).disabled(validDestinationRow == nil)
+                }
+            }.padding(19).frame(width: 360)
+        }
         .sheet(isPresented: $describesSheet) {
             DescriptionForm(title: "Описание · " + sheet.name, description: sheet.sheetDescription) { description in
                 workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
@@ -157,8 +184,25 @@ struct WorksheetEditor: View {
 
     private var validSelection: IndexSet { IndexSet(selectedRows.filter { $0 < sheet.rowCount }) }
 
+    private var validDestinationRow: Int? {
+        guard let number = Int(destinationRow.trimmingCharacters(in: .whitespacesAndNewlines)),
+              number > 0, number <= sheet.rowCount,
+              sheet.columns.contains(where: { $0.id == destinationColumn }) else { return nil }
+        return number - 1
+    }
+
+    private func showDestination() {
+        guard let first = sheet.columns.first, sheet.rowCount > 0 else { return }
+        destinationRow = String((validSelection.first ?? 0) + 1)
+        if !sheet.columns.contains(where: { $0.id == destinationColumn }) { destinationColumn = first.id }
+        showsDestination = true
+    }
+
     private var sheetMenu: some View {
         Menu {
+            Button("Перейти к ячейке…", action: showDestination)
+                .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
+            Divider()
             Button("Добавить строку в конец") {
                 workspace.editSheet(sheet.id, action: "Добавить строку") {
                     try $0.insertRows(count: 1, at: $0.rowCount)
