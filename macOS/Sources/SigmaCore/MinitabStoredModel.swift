@@ -163,6 +163,9 @@ struct MinitabStoredModel: Decodable {
     private let MeanSquareError: Double?
     private let HasWeights: Bool?
     private let Lambda: Double?
+    private let IsMLE: Bool?
+    private let CountsVarId: Int?
+    private let WeightsVarId: Int?
 
     static func restore(_ declarations: [(Entry, Int)], objects: [Entry], sheetURI: String,
                         worksheet: Worksheet, archive: Any? = nil) -> [AnalysisRun] {
@@ -340,23 +343,31 @@ struct MinitabStoredModel: Decodable {
     private func leastSquaresReport(family: Int, worksheet: Worksheet) -> AnalysisRun? {
         let screening = family == 11
         let factorial = family == 1, surface = family == 2 || screening, glm = family == 8
+        let variability = factorial && ModelAnalysisType == 2
+        let expectedAnalysis = screening ? 11 : factorial ? (variability ? 2 : 1) : surface ? 4 : glm ? 6 : 5
         let coded = factorial || surface
         let limit = LikelihoodRegression.maxParameters
         let columns = Dictionary(uniqueKeysWithValues: worksheet.columns.map { ($0.id, $0) })
         let rawTerms = ModelTermList.ModelTerms
         let rawPredictors = ModelTermList.ModelPredictors
         // The stored covariance is (X'X)^-1 before MSE scaling.
-        guard ClassId == 1314, ModelType == family, ModelAnalysisType == (screening ? 11 : factorial ? 1 : surface ? 4 : glm ? 6 : 5), ModelTermList.ClassId == 1315,
+        guard ClassId == 1314, ModelType == family, ModelAnalysisType == expectedAnalysis, ModelTermList.ClassId == 1315,
               AnalysisUnit == (coded ? 0 : 1), LinkFunctionType == 0, IntervalType == 0,
-              glm || BinaryCoding != coded, !IsEventTrial, !IsCategoricalResponse, HasWeights == false,
+              glm || BinaryCoding != coded, !IsEventTrial, !IsCategoricalResponse, HasWeights == variability,
               let errorVariance = MeanSquareError, errorVariance.isFinite, errorVariance > 0,
-              let power = Lambda, power.isFinite, surface || (power == 1 && UncodedCovarianceMatrix.isEmpty),
+              let power = Lambda, power.isFinite, surface || (power == (variability ? 0 : 1) && UncodedCovarianceMatrix.isEmpty),
               let response = columns["C\(ResponseVarId)"], response.kind == .numeric,
               Confidence > 0, Confidence < 1, ErrorDF > 0, RowsToUse.RowCt <= worksheet.rowCount,
               (2...limit).contains(rawTerms.count), (2...limit).contains(rawPredictors.count),
               Set(rawPredictors.map(\.PredictorID)).count == rawPredictors.count,
               let constant = rawPredictors.first, constant.ClassId == 1316, constant.PredictorType == 6,
               constant.PredictorID == -1, constant.ColumnID == 0, rawTerms[0].PredictorIds == [-1] else { return nil }
+        var countsColumn: String?
+        if variability {
+            guard IsMLE == false, WeightsVarId == 0, let id = CountsVarId, let counts = columns["C\(id)"],
+                  counts.kind == .numeric, counts.id != response.id else { return nil }
+            countsColumn = counts.id
+        }
         var predictors: [RegressionPredictor] = []
         var bound: [Int: (Predictor, RegressionPredictor)] = [:]
         var coding: [String: LinearRegressionModel.InputCoding] = [:]
@@ -429,7 +440,7 @@ struct MinitabStoredModel: Decodable {
         var parameters = ["Доверие \(Confidence.formatted(.percent))"]
         if coded { parameters.insert("Коэффициенты в кодированных единицах", at: 0) }
         if power != 1 { parameters.append(power == 0 ? "Отклик преобразован натуральным логарифмом" : "Преобразование Бокса — Кокса, λ = \(power.formatted())") }
-        let title = screening ? "Сохранённая модель отсеивающего плана"
+        let title = variability ? "Сохранённая модель вариации" : screening ? "Сохранённая модель отсеивающего плана"
             : factorial ? "Сохранённая модель факторного плана"
             : surface ? "Модель поверхности отклика" : glm ? "Сохранённая общая линейная модель" : "Модель линейной регрессии"
         var run = AnalysisRun(title: "\(title) · \(response.name)", worksheet: worksheet.name,
@@ -439,6 +450,7 @@ struct MinitabStoredModel: Decodable {
                                         AnalysisMetric("Остаточные степени свободы", Double(ErrorDF)),
                                         AnalysisMetric("S на шкале модели", sqrt(errorVariance))])
         model.responseColumnID = response.id
+        model.variabilityCountsColumnID = countsColumn
         if !averages.isEmpty { model.comparisonCovariateMeans = averages }
         if factorial { run.storedFactorialRegression = model }
         else if surface { run.storedResponseSurface = model }

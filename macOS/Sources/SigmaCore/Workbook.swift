@@ -358,6 +358,7 @@ public struct Workbook: Codable, Equatable, Sendable {
     public var savedCommands: Int
     public var historyEntries: Int
     var minitabProjectID: UUID?
+    var minitabDOEModelRegistry: MinitabDOEModelRegistry?
     static let unsupportedModels = "Сохранённые модели Minitab"
     static let unsupportedReports = "Отчёты Minitab"
     public var projectDescription: Worksheet.Description?
@@ -817,8 +818,18 @@ public enum WorkbookReading {
             }
         }
         if incomplete != 0 { unhandled.append("Сохранённые результаты Minitab без полного импорта: \(incomplete)") }
+        var registry: MinitabDOEModelRegistry?
         if meta.Models?.Items.contains(where: { !$0.Items.isEmpty }) == true {
-            unhandled.append(Workbook.unsupportedModels)
+            if restoreModels, let root = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any],
+               let models = root["Models"], let data = try? JSONSerialization.data(withJSONObject: models, options: [.sortedKeys]),
+               let retained = try? MinitabDOEModelRegistry.read(metadata: data, sheets: worksheetList, runs: runs, read: {
+                   try archive.contents(at: $0)
+               }) {
+                registry = retained
+                used.formUnion(retained.members.keys)
+            } else {
+                unhandled.append(Workbook.unsupportedModels)
+            }
         }
         if meta.Reports?.Items.isEmpty == false { unhandled.append(Workbook.unsupportedReports) }
         unhandled += entries.keys.filter { !used.contains($0) }.sorted()
@@ -828,6 +839,7 @@ public enum WorkbookReading {
         if isProject {
             workbook.nextSheetID = nextArchiveSheet
             workbook.minitabProjectID = meta.Id.flatMap(UUID.init(uuidString:))
+            workbook.minitabDOEModelRegistry = registry
             let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
             if description != .init() { workbook.projectDescription = description }
         }

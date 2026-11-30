@@ -75,7 +75,10 @@ public struct GeneralizedPredictionBatch: Codable, Equatable, Sendable {
     public var hasPredictionIntervals: Bool { predictionIntervals == true }
     public var isResponseTransformed: Bool { responseTransformed == true }
     public var displayStatistics: [Statistic] {
-        if isResponseTransformed { return [.originalFit, .standardError, .originalConfidence, .originalPrediction] }
+        if isResponseTransformed {
+            return hasPredictionIntervals ? [.originalFit, .standardError, .originalConfidence, .originalPrediction]
+                : [.fit, .confidence, .originalFit, .standardError, .originalConfidence]
+        }
         return hasPredictionIntervals ? [.fit, .standardError, .confidence, .prediction] : [.fit, .standardError, .confidence]
     }
     public var intervalKind: PredictionIntervalKind { savedIntervalKind ?? .twoSided }
@@ -127,7 +130,7 @@ public struct GeneralizedPredictionBatch: Codable, Equatable, Sendable {
         if statistics.contains(.originalConfidence) && isResponseTransformed {
             addLimits("BCLIM", lower: { $0.lower }, upper: { $0.upper })
         }
-        if statistics.contains(.originalPrediction) && isResponseTransformed {
+        if statistics.contains(.originalPrediction) && isResponseTransformed && hasPredictionIntervals {
             addLimits("BPLIM", lower: { $0.predictionLower }, upper: { $0.predictionUpper })
         }
         return columns
@@ -241,7 +244,7 @@ public enum PredictionFit: Sendable {
     }
 
     var hasPredictionIntervals: Bool {
-        if case .linear = self { return true }
+        if case .linear(let model, _) = self { return model.variabilityCountsColumnID == nil }
         return false
     }
 
@@ -334,8 +337,9 @@ public enum PredictionFit: Sendable {
         let evaluated: ([Cell], Double) throws -> GeneralizedPredictionBatch.Estimate
         switch self {
         case .linear(let model, let errorDF):
-            label = "Ожидаемый отклик"
-            link = "Линейная модель"
+            let variability = model.variabilityCountsColumnID != nil
+            label = variability ? "Оценка стандартного отклонения" : "Ожидаемый отклик"
+            link = variability ? "Модель вариации · натуральный логарифм" : "Линейная модель"
             evaluated = try model.batchPredictionEvaluator(confidence: level ?? confidence, interval: interval, errorDF: errorDF)
         case .generalized(let fit):
             switch fit {

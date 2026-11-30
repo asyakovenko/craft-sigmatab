@@ -450,8 +450,10 @@ enum MinitabModelWriting {
                   let response = record["ResponseVarId"] as? Int, columnOffsets[response] != nil, records[response] == nil,
                   let termList = record["ModelTermList"] as? [String: Any],
                   let predictors = termList["ModelPredictors"] as? [[String: Any]] else { continue }
-            let dependencies = predictors.filter { $0["PredictorWasFit"] as? Bool == true }
+            var dependencies = predictors.filter { $0["PredictorWasFit"] as? Bool == true }
                 .compactMap { $0["ColumnID"] as? Int }.filter { $0 != 0 }
+            if let counts = run.factorialPredictionModel?.variabilityCountsColumnID, let number = Int(counts.dropFirst()),
+               !dependencies.contains(number) { dependencies.append(number) }
             guard !dependencies.isEmpty, !dependencies.contains(response), Set(dependencies).count == dependencies.count,
                   dependencies.allSatisfy({ columnOffsets[$0] != nil }) else { continue }
             responses.append(response)

@@ -814,9 +814,7 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try graph(in: restored, named: deviationTitle), deviation)
         XCTAssertEqual(try graph(in: restored, named: meanParetoTitle), meanPareto)
         XCTAssertEqual(restored.runs.first { $0.title == designTitle }?.minitabTables, design.minitabTables)
-        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(restored)) { error in
-            XCTAssertTrue(error.localizedDescription.contains(Workbook.unsupportedModels))
-        }
+        try MinitabProjectWriting.validateExport(restored)
         let sourceSheet = try XCTUnwrap(restored.workbook.sheets.first)
         var worksheet = Worksheet(id: sourceSheet.id, name: sourceSheet.name,
                                   rowCount: sourceSheet.rowCount, columns: sourceSheet.columns)
@@ -852,6 +850,69 @@ final class NativeWorkflowTests: XCTestCase {
             let expected = try XCTUnwrap(original.runs.compactMap { $0.minitabGraphCommand?.members[path] }.first)
             XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[path] }.first, expected)
         }
+    }
+
+    func testNativeVariabilityModelMatchesSavedLogFitsAndSurvivesExport() throws {
+        let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
+        let original = try WorkbookReading.openProject(source)
+        let sheet = try XCTUnwrap(original.workbook.sheets.first)
+        let graph = try XCTUnwrap(original.runs.flatMap { $0.minitabGraphs ?? [] }.first { $0.title == "Residual Plots for StdDev" })
+        let expected = try XCTUnwrap(graph.residualScatters?.last?.points)
+        func storedModel(in document: SigmaProject) throws -> AnalysisRun {
+            try XCTUnwrap(document.runs.first { $0.storedFactorialRegression?.response == "StdDev" })
+        }
+        let run = try storedModel(in: original)
+        let fit = try XCTUnwrap(run.predictionFit)
+        let report = try fit.predict(in: sheet, columns: fit.predictors.map(\.id))
+        XCTAssertEqual(report.fittedCount, 16)
+        XCTAssertFalse(report.hasPredictionIntervals)
+        XCTAssertFalse(report.displayStatistics.contains(.originalPrediction))
+        let response = try XCTUnwrap(sheet.columns.first { $0.name == "StdDev" })
+        for (index, row) in report.rows.enumerated() {
+            let estimate = try XCTUnwrap(row.estimate)
+            let logFit = try XCTUnwrap(estimate.modelScale?.value)
+            let measured = try XCTUnwrap(response.numbers[index])
+            XCTAssertEqual(logFit, log(measured) - expected[index].y, accuracy: 1e-12)
+            XCTAssertEqual(estimate.fit, exp(logFit), accuracy: 1e-12)
+            XCTAssertEqual(estimate.standardError, sqrt(6) * 0.03620285930236939, accuracy: 1e-12)
+            let margin = 2.22813885197018 * estimate.standardError
+            XCTAssertEqual(try XCTUnwrap(estimate.lower), exp(logFit - margin), accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(estimate.upper), exp(logFit + margin), accuracy: 1e-10)
+            XCTAssertNil(estimate.predictionLower)
+            XCTAssertNil(estimate.predictionUpper)
+        }
+        XCTAssertNil(sheet.unimportedModelCount)
+        let records = try XCTUnwrap(original.workbook.minitabDOEModelRegistry)
+        XCTAssertEqual(Set(records.members.keys), ["models/22/VariabilityFactorial9/23/.json", "models/25/FractionalFactorial9/26/.json"])
+        let originalZip = try WorkbookReading.Zip(Data(contentsOf: source), malformed: WorkbookReading.archiveError)
+        for (path, expected) in records.members { XCTAssertEqual(try originalZip.contents(at: path), expected) }
+        let native = try SigmaProject.decode(original.encode())
+        let roundTrip = try storedModel(in: native)
+        XCTAssertEqual(roundTrip.storedFactorialRegression, run.storedFactorialRegression)
+        XCTAssertEqual(native.workbook.minitabDOEModelRegistry, records)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let exported = scratch.appendingPathComponent("Portion_M.mpx")
+        try MinitabProjectWriting.encode(native).write(to: exported)
+        let restored = try WorkbookReading.openProject(exported)
+        XCTAssertEqual(try storedModel(in: restored).storedFactorialRegression, run.storedFactorialRegression)
+        XCTAssertEqual(restored.workbook.minitabDOEModelRegistry, records)
+        XCTAssertEqual(restored.workbook.sheets.first?.columns.map(\.values), sheet.columns.map(\.values))
+        let forecast = try SessionCommands.execute("""
+            PREDICT C30;
+              KPREDICTORS 0.75 12 30 3;
+              PFITS C34;
+              BPFITS C35.
+            """, workbook: restored.workbook, sheetID: sheet.id, availableModels: restored.runs)
+        XCTAssertNil(forecast.issue)
+        let columns = forecast.workbook.sheets[0].columns
+        XCTAssertEqual(try XCTUnwrap(columns.first { $0.id == "C34" }?.numbers.first ?? nil), 1.3901041546383228, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(columns.first { $0.id == "C35" }?.numbers.first ?? nil), 4.015268240027074, accuracy: 1e-12)
+        var changed = native
+        try changed.workbook.sheets[0].editCell(row: 0, columnID: "C6", text: "1,25")
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(changed))
     }
 
     func testProjectImportAndNativeRoundTrip() throws {

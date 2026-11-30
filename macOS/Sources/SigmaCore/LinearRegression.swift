@@ -161,6 +161,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     var comparisonErrorDF: Int? = nil
     var comparisonCovariateMeans: [String: Double]? = nil
     var factorialProjection: FactorialAnalysis.PredictionProjection? = nil
+    var variabilityCountsColumnID: String? = nil
     public var hasConstant: Bool { omitsConstant != true }
     public var intervalKind: PredictionIntervalKind { savedIntervalKind ?? .twoSided }
     public var acceptsSurfaceInputs: Bool { surfaceCoding != nil }
@@ -228,6 +229,9 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     }
 
     public func predict(_ values: [Cell]) throws -> RegressionPrediction {
+        guard variabilityCountsColumnID == nil else {
+            throw SigmaError.invalid("Для модели вариации используйте прогноз с доверительным интервалом через PredictionFit.")
+        }
         let fit = try predictionKernel()(values, 1)
         guard responsePower != nil else { return fit }
         return try RegressionPrediction(value: originalResponse(fit.value), standardError: fit.standardError,
@@ -248,13 +252,14 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
             throw SigmaError.invalid("В модели нет степеней свободы для пересчёта интервала.")
         }
         let evaluate = try predictionKernel(critical: quantile)
+        let hasPredictionInterval = variabilityCountsColumnID == nil
         return { values, weight in
             let fit = try evaluate(values, weight)
             return try .init(fit: originalResponse(fit.value), standardError: fit.standardError,
                              lower: interval.includesLower ? try? originalResponse(fit.meanLower) : nil,
                              upper: interval.includesUpper ? try? originalResponse(fit.meanUpper) : nil,
-                             predictionLower: interval.includesLower ? try? originalResponse(fit.predictionLower) : nil,
-                             predictionUpper: interval.includesUpper ? try? originalResponse(fit.predictionUpper) : nil,
+                             predictionLower: hasPredictionInterval && interval.includesLower ? try? originalResponse(fit.predictionLower) : nil,
+                             predictionUpper: hasPredictionInterval && interval.includesUpper ? try? originalResponse(fit.predictionUpper) : nil,
                              modelScale: responsePower == nil ? nil : fit)
         }
     }

@@ -12202,7 +12202,7 @@ public enum SessionCommands {
                 guard arguments.isEmpty else { throw error }
             default:
                 guard let output = statistic[keyword],
-                      output.kind == .fit || output.kind == .standardError || output.kind == .confidence || fit.hasPredictionIntervals,
+                      (output.kind != .prediction && output.kind != .originalPrediction) || fit.hasPredictionIntervals,
                       !keyword.hasPrefix("B") || fit.hasResponseTransform else { throw error }
                 let destinations = arguments.flatMap { token in
                     token.quoted ? [token] : token.value.split(separator: ",").map { Token(value: String($0)) }

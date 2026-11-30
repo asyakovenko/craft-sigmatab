@@ -5,7 +5,7 @@ public enum MinitabProjectWriting {
         _ = try savedCommandMetadata(project)
     }
 
-    private static func savedCommandMetadata(_ project: SigmaProject) throws -> [String: [String: Any]] {
+    private static func savedCommandMetadata(_ project: SigmaProject) throws -> (commands: [String: [String: Any]], models: [String: Any]?) {
         let unsupported = project.workbook.unhandled.filter { $0 == Workbook.unsupportedModels || $0 == Workbook.unsupportedReports }
         let losses = (project.workbook.mpxExportLosses ?? []) + unsupported
         if !losses.isEmpty {
@@ -52,16 +52,21 @@ public enum MinitabProjectWriting {
             }
             guard commands.updateValue(info, forKey: saved.prefix) == nil else { throw WorkbookReading.archiveError }
         }
-        return commands
+        let models = try project.workbook.minitabDOEModelRegistry?.validated(sheets: sheets, runs: project.runs)
+        return (commands, models)
     }
 
     public static func encode(_ project: SigmaProject) throws -> Data {
-        let metadata = try savedCommandMetadata(project)
+        let savedMetadata = try savedCommandMetadata(project)
+        let metadata = savedMetadata.commands
         let sheets = project.workbook.sheets
         try Workbook.checkDimensions(sheets)
 
         var documents: [(String, [String: Any])] = []
-        var members: [(String, Data)] = []
+        let modelMembers = project.workbook.minitabDOEModelRegistry?.members ?? [:]
+        var members: [(String, Data)] = modelMembers.keys.sorted().compactMap { path in
+            modelMembers[path].map { ("/" + path, $0) }
+        }
         var links: [[String: Any]] = []
         var identifiers: [Int: String] = [:]
         var sourceColumnIDs: [Int: [String: String]] = [:]
@@ -360,7 +365,8 @@ public enum MinitabProjectWriting {
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
             "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
-            "ExtraInformation": [:], "Models": ["Items": modelPlaceholders], "Reports": ["Items": []], "Class_Version": [3]
+            "ExtraInformation": [:], "Models": savedMetadata.models ?? ["Items": modelPlaceholders],
+            "Reports": ["Items": []], "Class_Version": [3]
         ]
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
     }
