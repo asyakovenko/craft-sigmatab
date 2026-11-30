@@ -233,7 +233,15 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         var deletedColumns: [String: String]? = nil
         let columnOrder: [String]
         var createdDate: Double? = nil
+        var stockDesign: ImportedFactorialDesign? = nil
         var constantUUIDs: [Int: String]? = nil
+    }
+
+    struct ImportedFactorialDesign: Codable, Equatable, Sendable {
+        let document: Data
+        let columnNames: [String]
+        let rowCount: Int
+        let layout: FactorialAnalysis.Layout
     }
 
     struct StoredConstant: Codable, Equatable, Sendable {
@@ -584,6 +592,13 @@ public enum WorkbookReading {
             }
             worksheet.factorialLayout = sheet.Data.DOE?.layout(for: columns)
             worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
+            if let layout = worksheet.factorialLayout, sheet.Data.DOE?.hasStockAnalysis == true,
+               let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
+               let payload = document["Data"] as? [String: Any], let doe = payload["DOE"] as? [String: Any] {
+                worksheet.minitabIdentity?.stockDesign = .init(
+                    document: try JSONSerialization.data(withJSONObject: doe, options: .sortedKeys),
+                    columnNames: columns.map(\.name), rowCount: rowCount, layout: layout)
+            }
             let sheetURI = String(path.dropLast(".json".count))
             var references = Dictionary(uniqueKeysWithValues: columns.enumerated().map {
                 ("/\(sheetURI)/Data/Columns/\($0.offset)", $0.element.id)
@@ -1015,7 +1030,10 @@ private struct RawFactorialLayout: Decodable {
         let CFactors: [Level]?
     }
 
-    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign }
+    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels }
+    private struct AnalysisOptions: Decodable { let ModelExists: Bool? }
+    private struct FactorialModels: Decodable { let DOEObjects: [IgnoredObject]? }
+    let hasStockAnalysis: Bool
     private let hasCustomDesign: Bool?
     private let base: Base?
     private let created: Created?
@@ -1023,6 +1041,12 @@ private struct RawFactorialLayout: Decodable {
     init(from decoder: any Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
         hasCustomDesign = try? container?.decode(Bool.self, forKey: .HasCustomDesign)
+        let analysis = try? container?.decode(AnalysisOptions.self, forKey: .Analysis)
+        let models = try? container?.decode(FactorialModels.self, forKey: .FFModels)
+        hasStockAnalysis = hasCustomDesign == false
+            && (try? container?.decode(Bool.self, forKey: .HasDesign)) == true
+            && (try? container?.decode(Bool.self, forKey: .HasAnalysis)) == true
+            && analysis?.ModelExists == false && models?.DOEObjects?.isEmpty == true
         base = hasCustomDesign == true
             ? try? container?.decode(Base.self, forKey: .CustomDesign) : nil
         if let custom = try? container?.decode(Created.self, forKey: .CDesign) {

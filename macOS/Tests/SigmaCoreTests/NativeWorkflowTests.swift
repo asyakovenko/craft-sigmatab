@@ -616,13 +616,29 @@ final class NativeWorkflowTests: XCTestCase {
                 for (actual, expected) in zip(effects, [0.75, -2.75, -3.25]) {
                     XCTAssertEqual(actual, expected, accuracy: 1e-10)
                 }
+                func designDocument(_ bytes: Data) throws -> NSDictionary {
+                    let archive = try Archive(data: bytes, accessMode: .read)
+                    let entry = try XCTUnwrap(archive.first { $0.path.hasSuffix("/sheet.json") })
+                    var sheetData = Data()
+                    _ = try archive.extract(entry) { sheetData.append($0) }
+                    let record = try XCTUnwrap(try JSONSerialization.jsonObject(with: sheetData) as? [String: Any])
+                    return try XCTUnwrap((record["Data"] as? [String: Any])?["DOE"] as? NSDictionary)
+                }
+                let originalDesign = try designDocument(original)
+                XCTAssertEqual(originalDesign["HasAnalysis"] as? Bool, true)
                 let project = try SigmaProject.decode(WorkbookReading.openProject(file).encode())
                 for (bytes, projectFile) in [(try MinitabWorksheetWriting.encode(project.workbook.sheets[0]), false),
                                               (try MinitabProjectWriting.encode(project), true)] {
+                    XCTAssertEqual(try designDocument(bytes), originalDesign)
                     let copy = try WorkbookReading.readMinitab(bytes, isProject: projectFile)
                     XCTAssertEqual(copy.sheets[0].factorialLayout, layout)
                     XCTAssertEqual(copy.sheets[0].columns[7].values, sheet.columns[7].values)
                 }
+                var renamed = sheet
+                try renamed.renameColumn(id: "C5", name: "Temperature")
+                let revised = try MinitabWorksheetWriting.encode(renamed)
+                XCTAssertEqual(try designDocument(revised)["HasCustomDesign"] as? Bool, true)
+                XCTAssertEqual(try WorkbookReading.readMinitab(revised, isProject: false).sheets[0].factorialLayout, layout)
             }
             XCTAssertEqual(try Data(contentsOf: file), original)
         }

@@ -29,6 +29,16 @@ enum MinitabFactorialDesignFormat {
     }
 
     static func encode(_ sheet: Worksheet, screeningResponses: [Int] = []) throws -> [String: Any]? {
+        // The stock Analysis and CustomTerms records refer to the original worksheet layout.
+        if let identity = sheet.minitabIdentity, let original = identity.stockDesign,
+           sheet.dataRevision == nil, sheet.rowCount == original.rowCount,
+           sheet.factorialLayout == original.layout, sheet.responseSurfacePlan == nil,
+           sheet.columns.map(\.id) == identity.columnOrder, sheet.columns.map(\.name) == original.columnNames {
+            guard let doe = try JSONSerialization.jsonObject(with: original.document) as? [String: Any] else {
+                throw WorkbookReading.archiveError
+            }
+            return doe
+        }
         let surface = sheet.responseSurfacePlan
         let screening = surface?.kind == .definitiveScreening
         guard let layout = surface?.columns ?? sheet.factorialLayout else { return nil }
