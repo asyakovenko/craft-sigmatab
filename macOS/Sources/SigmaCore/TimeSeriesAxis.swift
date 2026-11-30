@@ -101,13 +101,14 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
         public let units: [Unit]
         public let increment: Int
         private let day: Int
+        private let monthsInYear: [Int]?
         private let second: Int
 
         public init(units: [Unit], start: [Int]? = nil, increment: Int = 1, today: Date = .now) throws {
             try self.init(units: units, overrides: start.map { $0.map(Optional.some) }, increment: increment, today: today)
         }
 
-        init(units: [Unit], overrides: [Int?]?, increment: Int, today: Date = .now) throws {
+        init(units: [Unit], overrides: [Int?]?, increment: Int, monthsInYear: [Int]? = nil, today: Date = .now) throws {
             guard Unit.supports(units), increment > 0, (overrides?.count ?? units.count) == units.count else {
                 throw SigmaError.invalid("Проверьте единицы времени, начальные значения и шаг.")
             }
@@ -132,6 +133,10 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
                   let day = WorksheetDates.dayIndex(year: year, month: month, day: values[.day] ?? 1) else {
                 throw SigmaError.invalid("Начальные значения задают несогласованную дату.")
             }
+            if let monthsInYear, !monthsInYear.contains(month) {
+                throw SigmaError.invalid("Начальный месяц должен входить в заданный диапазон MONTH.")
+            }
+            self.monthsInYear = monthsInYear
             self.units = units
             self.increment = increment
             self.day = day
@@ -147,6 +152,18 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
                 guard offset <= span / seconds else { return nil }
                 let elapsed = second + offset * seconds
                 return (day + elapsed / 86_400, elapsed % 86_400)
+            }
+            if let monthsInYear {
+                let date = WorksheetDates.dateParts(day)
+                guard unit == .month, (1...12).contains(monthsInYear.count),
+                      monthsInYear.allSatisfy({ (1...12).contains($0) }),
+                      zip(monthsInYear, monthsInYear.dropFirst()).allSatisfy(<),
+                      let start = monthsInYear.firstIndex(of: date.month) else { return nil }
+                let (index, overflow) = start.addingReportingOverflow(offset)
+                guard !overflow, index / monthsInYear.count <= 4000 - date.year,
+                      let result = WorksheetDates.dayIndex(year: date.year + index / monthsInYear.count,
+                                                          month: monthsInYear[index % monthsInYear.count], day: 1) else { return nil }
+                return (result, 0)
             }
             if let months = unit.months {
                 let date = WorksheetDates.dateParts(day)

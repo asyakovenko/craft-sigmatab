@@ -8881,7 +8881,7 @@ public enum SessionCommands {
     }
 
     private struct TimeScaleClauses {
-        private var units: [(unit: TimeSeriesAxis.Unit, first: Int?, step: Int?)] = []
+        private var units: [(unit: TimeSeriesAxis.Unit, first: Int?, last: Int?, step: Int?)] = []
         private var start: [Int]?
         private var stamps: [Column]?
         private var increment: Int?
@@ -8897,7 +8897,7 @@ public enum SessionCommands {
                 guard args.count <= 1, units.count < 3, !units.contains(where: { $0.unit == unit }),
                       start == nil, stamps == nil, !index else { throw invalid }
                 let argument = try args.first.map { try timeUnitRange($0, unit: unit, sheet: sheet) }
-                units.append((unit, argument?.first, argument?.step))
+                units.append((unit, argument?.first, argument?.last, argument?.step))
                 return true
             }
             switch line.verb {
@@ -8931,8 +8931,13 @@ public enum SessionCommands {
             }
             let innermost = units.last(where: { $0.unit.seconds != nil }) ?? units.first
             let overrides = start.map { $0.map(Optional.some) } ?? units.map(\.first)
+            var months: [Int]?
+            if let entry = units.first, entry.unit == .month, let first = entry.first, let last = entry.last {
+                months = (first...last).filter { ($0 - first).isMultiple(of: entry.step ?? 1) }
+            }
+            let step = increment ?? (months == nil ? innermost?.step : nil) ?? 1
             let scale = try TimeSeriesAxis.CalendarScale(units: units.map(\.unit), overrides: overrides,
-                                                         increment: increment ?? innermost?.step ?? 1)
+                                                         increment: step, monthsInYear: months)
             return .init(scale: .calendar(scale))
         }
     }
@@ -9801,7 +9806,7 @@ public enum SessionCommands {
     }
 
     private static func timeUnitRange(_ token: Token, unit: TimeSeriesAxis.Unit, sheet: Worksheet)
-        throws -> (first: Int, step: Int?) {
+        throws -> (first: Int, last: Int?, step: Int?) {
         let invalid = SigmaError.invalid("Проверьте диапазон для единицы «\(unit.title)».")
         guard !token.quoted else { throw invalid }
         let range = token.value.split(separator: "/", omittingEmptySubsequences: false)
@@ -9812,7 +9817,7 @@ public enum SessionCommands {
         let last = try seriesInteger(Token(value: String(ends[ends.count - 1])), sheet: sheet)
         let step = try range.dropFirst().first.map { try seriesInteger(Token(value: String($0)), sheet: sheet) }
         guard unit.bounds.contains(first), unit.bounds.contains(last), last >= first, (step ?? 1) > 0 else { throw invalid }
-        return (first, step)
+        return (first, ends.count == 2 ? last : nil, step)
     }
 
     private static func seriesCorrelation(_ command: Command, method: SeriesCorrelations.Method, sheet: inout Worksheet,

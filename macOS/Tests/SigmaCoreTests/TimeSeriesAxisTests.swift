@@ -18,6 +18,19 @@ final class TimeSeriesAxisTests: XCTestCase {
             ["9", "1990"], ["11", "1990"], ["1", "1991"]
         ])
 
+        let seasonal = try SessionCommands.execute("""
+            TSPLOT C1;
+              MONTH 3:8/2;
+              YEAR;
+              START 5 2024.
+            """, workbook: book, sheetID: 1)
+        XCTAssertNil(seasonal.issue)
+        let project = SigmaProject(workbook: seasonal.workbook, runs: seasonal.reports)
+        let restored = try SigmaProject.decode(project.encode())
+        let season = try XCTUnwrap(restored.runs.first?.timeSeriesPlot?.options.timeAxis.scale)
+        XCTAssertEqual((1...5).map { season.labels(for: $0) },
+                       [["5", "2024"], ["7", "2024"], ["3", "2025"], ["5", "2025"], ["7", "2025"]])
+
         let daily = try run("""
             MA C1 2;
               DAY;
