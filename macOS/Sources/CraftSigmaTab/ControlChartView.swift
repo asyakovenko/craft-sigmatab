@@ -19,7 +19,8 @@ struct ControlChartView: View {
     private var selected: ControlChartPoint? { points.first { $0.index == selectedIndex } }
     private var hasSubgroups: Bool { subgroupMeans || series.kind == .mean || series.kind == .range || series.kind == .standardDeviation }
     private var horizontalAxisLabel: String {
-        switch series.kind {
+        if !hasSubgroups, points.contains(where: { $0.label != nil }) { return "Метка наблюдения" }
+        return switch series.kind {
         case .individuals, .movingRange: subgroupMeans ? "Подгруппа" : "Строка"
         case .mean, .range, .standardDeviation: "Подгруппа"
         case .g, .t: "Наблюдение"
@@ -63,7 +64,7 @@ struct ControlChartView: View {
                     .monospacedDigit()
             }
             if points.contains(where: { $0.value != nil }) {
-                plot
+                plot.padding(.top, points.first?.stage == nil ? 0 : 9)
             } else {
                 Text("На этом участке нет значений.")
                     .foregroundStyle(.secondary)
@@ -118,13 +119,38 @@ struct ControlChartView: View {
         Chart {
             limitMarks
             observationMarks
+            ForEach(points.filter { $0.startsStage == true && $0.index > start + 1 }) { point in
+                RuleMark(x: .value("Начало стадии", Double(point.index) - 0.5))
+                    .foregroundStyle(Color.secondary.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            ForEach(segments(where: { $0.stage != nil }), id: \.startIndex) { segment in
+                if let first = segment.first, let last = segment.last, let label = first.stage {
+                    RuleMark(x: .value("Стадия", (Double(first.index) + Double(last.index)) / 2))
+                        .foregroundStyle(.clear)
+                        .annotation(position: .top, spacing: 3) {
+                            Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                }
+            }
             if let selected {
                 RuleMark(x: .value("Выбранная точка", selected.index))
                     .foregroundStyle(Color.secondary.opacity(0.55))
             }
         }
         .chartXAxisLabel(horizontalAxisLabel)
-        .chartXAxis { AxisMarks(values: .automatic(minimumStride: 1, desiredCount: 8), content: controlChartIndexMarks) }
+        .chartXAxis {
+            AxisMarks(values: .automatic(minimumStride: 1, desiredCount: 8)) { value in
+                AxisGridLine()
+                AxisTick()
+                AxisValueLabel {
+                    if let index = value.as(Int.self) {
+                        let label = !hasSubgroups && series.points.indices.contains(index - 1) ? series.points[index - 1].label : nil
+                        Text(label ?? index.formatted(.number.grouping(.never))).lineLimit(1)
+                    }
+                }
+            }
+        }
         .chartYAxis { AxisMarks(position: .leading) }
         .chartXScale(domain: (Double(start + 1) - 0.5)...(Double(max(start + 1, end)) + 0.5))
         .chartYScale(domain: .automatic(includesZero: false))
@@ -240,12 +266,12 @@ struct ControlChartView: View {
         var result: [ArraySlice<ControlChartPoint>] = []
         var start: Int?
         for index in points.indices {
-            if include(points[index]) {
-                if start == nil { start = index }
-            } else if let first = start {
+            let included = include(points[index])
+            if let first = start, !included || points[index].startsStage == true {
                 result.append(points[first..<index])
                 start = nil
             }
+            if included, start == nil { start = index }
         }
         if let start { result.append(points[start..<points.endIndex]) }
         return result
@@ -256,7 +282,8 @@ struct ControlChartView: View {
             if selected != nil || points.contains(where: { $0.limits != nil && $0.limits != point.limits }) {
                 let size = point.exposure.map { "  ·  Размер \(format($0))" } ?? (hasSubgroups ? "  ·  n \(point.size)" : "")
                 let signal = point.isSignal ? "  ·  \(testNames(point))" : ""
-                Text("\(pointName(point))  ·  \(point.value.map(format) ?? "Пропуск")\(size)\(signal)")
+                let phase = point.stage.map { "  ·  Стадия \($0)" } ?? ""
+                Text("\(pointName(point))  ·  \(point.value.map(format) ?? "Пропуск")\(size)\(signal)\(phase)")
             }
             if let score = point.zoneScore {
                 Text("Накопленный балл \(format(score))")

@@ -659,6 +659,8 @@ struct AnalysisInspector: View {
     @State private var lower = ""
     @State private var upper = ""
     @State private var movingSpan = "2"
+    @State private var processStageID: String?
+    @State private var measurementStampID: String?
     @State private var chartSubgroup = "5"
     @State private var useSubgroupColumn = false
     @State private var chartTests: Set<Int> = [1]
@@ -2456,6 +2458,10 @@ struct AnalysisInspector: View {
                 }
             } else {
                 field("Длина скользящего окна", text: $movingSpan, hint: "2")
+                if method == .individuals {
+                    columnPicker("Стадии по столбцу", selection: $processStageID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Одна стадия")
+                    columnPicker("Метки наблюдений", selection: $measurementStampID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Номера строк")
+                }
             }
             DisclosureGroup("Границы и сигналы") {
                 VStack(alignment: .leading, spacing: 9) {
@@ -3884,6 +3890,7 @@ struct AnalysisInspector: View {
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
         if let verb = categoryPlotVerb { runCategoryPlot(verb); return }
+        if method == .individuals { runIndividuals(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
         if method == .pareto {
@@ -4721,6 +4728,27 @@ struct AnalysisInspector: View {
         if inputs.layout == .stacked { lines.append("STACKED") }
         if inputs.pooled { lines.append("POOLED") }
         return lines
+    }
+
+    private func runIndividuals() {
+        do {
+            guard let column = inputColumns.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите столбец измерений.")
+            }
+            var lines = ["IMRCHART \(column.id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
+            if let id = processStageID, id != column.id, sheet.columns.contains(where: { $0.id == id }) {
+                lines.append("HPROCESS " + id)
+            }
+            if let id = measurementStampID, id != column.id, sheet.columns.contains(where: { $0.id == id }) {
+                lines.append("STAMP " + id)
+            }
+            if let mean = try optionalNumber(historicalMean, name: "Историческое среднее") { lines.append("MU \(mean)") }
+            if let sigma = try optionalNumber(historicalSigma, name: "Историческое σ") { lines.append("SIGMA \(sigma)") }
+            let tests = chartTests.isEmpty ? "0" : chartTests.sorted().map(String.init).joined(separator: " ")
+            lines.append("TEST " + tests)
+            lines.append("DEFTEST 1 \(try number(limitWidth, name: "Ширина границ"))")
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
     }
 
     private func runAnalysisCommand(_ lines: [String]) {
@@ -5618,34 +5646,29 @@ struct AnalysisInspector: View {
             metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
-        case .individuals, .range, .deviation:
+        case .individuals:
+            throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
+        case .range, .deviation:
             let options = try ControlChartOptions(tests: chartTests, limitWidth: number(limitWidth, name: "Ширина границ"),
                 historicalMean: optionalNumber(historicalMean, name: "Историческое среднее"),
                 historicalSigma: optionalNumber(historicalSigma, name: "Историческое σ"))
-            let result: ControlChartResult
             parameters = chartParameters(options)
             if let target = options.historicalMean { parameters.append("Историческое среднее \(target.formatted())") }
             if let sigma = options.historicalSigma { parameters.append("Историческое σ \(sigma.formatted())") }
-            if method == .individuals {
-                let span = try integer(movingSpan, name: "Длина скользящего окна")
-                result = try ControlCharts.individuals(first.numbers, span: span, options: options)
-                parameters.append("Длина окна \(span)")
-            } else {
-                let grouping: ControlCharts.Grouping
-                if useSubgroupColumn {
-                    guard let label = labels.first(where: { $0.id == labelID }) else {
-                        throw SigmaError.invalid("Выберите столбец идентификаторов подгрупп.")
-                    }
-                    grouping = .identifiers(label.values)
-                    parameters.append("Подгруппы по \(label.name)")
-                } else {
-                    let size = try integer(chartSubgroup, name: "Строк в подгруппе")
-                    grouping = .size(size)
-                    parameters.append("До \(size) строк в подгруппе")
+            let grouping: ControlCharts.Grouping
+            if useSubgroupColumn {
+                guard let label = labels.first(where: { $0.id == labelID }) else {
+                    throw SigmaError.invalid("Выберите столбец идентификаторов подгрупп.")
                 }
-                result = try ControlCharts.subgroups(first.numbers, grouping: grouping,
-                    dispersion: method == .range ? .range : .standardDeviation, options: options)
+                grouping = .identifiers(label.values)
+                parameters.append("Подгруппы по \(label.name)")
+            } else {
+                let size = try integer(chartSubgroup, name: "Строк в подгруппе")
+                grouping = .size(size)
+                parameters.append("До \(size) строк в подгруппе")
             }
+            let result = try ControlCharts.subgroups(first.numbers, grouping: grouping,
+                dispersion: method == .range ? .range : .standardDeviation, options: options)
             controlCharts = result.series
             metrics = [AnalysisMetric("Наблюдения (N)", Double(result.observations)),
                        AnalysisMetric("Пропуски", Double(result.missing)),

@@ -124,6 +124,7 @@ public enum SessionCommands {
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
         case processRunChart = "RUNCHART"
+        case imrChart = "IMRCHART", individualsChart = "ICHART", movingRangeChart = "MRCHART"
         case cusum = "CUSUM"
         case vMask = "VMASK"
         case ewma = "EWMACHART"
@@ -1522,6 +1523,9 @@ public enum SessionCommands {
             throw SigmaError.invalid("Команда \(command.main.verb) пока недоступна.")
         }
         var arguments = Array(command.main.tokens.dropFirst())
+        if let method = ControlCharts.IndividualMethod(rawValue: verb.rawValue) {
+            return (try individualControlCharts(command, method: method, in: sheet, cancellation: cancellation), nil)
+        }
         if verb == .oneZ {
             return try oneSampleZ(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1641,7 +1645,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -9742,6 +9746,93 @@ public enum SessionCommands {
         var options = Lowess.Options()
         var writes: [(TimeSeriesPlot.SmoothOutput, [Token])] = []
         var used = Set<String>()
+    }
+
+    private static func individualControlCharts(_ command: Command, method: ControlCharts.IndividualMethod,
+                                                in sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let columns = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else {
+            throw SigmaError.invalid("Выберите один или несколько разных столбцов измерений.")
+        }
+        var settings = ControlCharts.IndividualSettings()
+        var seen = Set<String>()
+        let options = ["HPROCESS", "VALUES", "STAMP", "RSPAN", "MU", "SIGMA", "TEST", "DEFTEST", "TITLE"]
+        var title: String?
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let tokens = Array(line.tokens.dropFirst())
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) карты \(method.rawValue).")
+            guard !line.tokens[0].quoted, let key = options.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
+                  seen.insert(key).inserted else { throw invalid }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            switch key {
+            case "HPROCESS", "STAMP":
+                guard tokens.count == 1 else { throw invalid }
+                let selected = try column(tokens[0], in: sheet)
+                if key == "HPROCESS" { settings.stage = selected } else { settings.stamp = selected }
+            case "VALUES":
+                guard let stage = settings.stage, !tokens.isEmpty else { throw invalid }
+                if tokens.count == 1, !tokens[0].quoted, tokens[0].value.uppercased().wholeMatch(of: #/C[0-9]+/#) != nil {
+                    settings.startValues = Set(try column(tokens[0], in: sheet).values.filter { $0 != .missing })
+                } else {
+                    settings.startValues = Set(try tokens.map { token -> Cell in
+                        switch stage.kind {
+                        case .text: return .text(token.value)
+                        case .numeric: return .number(try number(token))
+                        case .dateSerial:
+                            guard let value = WorksheetDates.editedSerial(token.value, display: stage.dateDisplay ?? .dateTime) else { throw invalid }
+                            return .number(value)
+                        }
+                    })
+                }
+                guard settings.startValues?.isEmpty == false else { throw invalid }
+            case "MU", "SIGMA":
+                guard !tokens.isEmpty else { throw invalid }
+                let values: [Double?]
+                if tokens.count == 1, tokens[0].value != "*", try scalarArgument(tokens[0], sheet: sheet) == nil {
+                    let source = try column(tokens[0], in: sheet)
+                    guard source.kind == .numeric else { throw invalid }
+                    values = source.sampleNumbers
+                } else {
+                    values = try tokens.map { !$0.quoted && $0.value == "*" ? nil : try number($0) }
+                }
+                guard !values.isEmpty,
+                      values.compactMap({ $0 }).allSatisfy({ $0.isFinite && (key == "MU" || $0 > 0) }) else { throw invalid }
+                if key == "MU" { settings.means = values } else { settings.sigmas = values }
+            case "RSPAN":
+                guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...25).contains(span) else { throw invalid }
+                settings.span = span
+            case "TEST":
+                guard !tokens.isEmpty else { throw invalid }
+                var rules = Set<Int>()
+                for token in tokens {
+                    let range = token.quoted ? [] : token.value.split(separator: ":", omittingEmptySubsequences: false)
+                    if range.count == 2 {
+                        guard let a = Int(range[0]), let b = Int(range[1]), (1...8).contains(a), (a...8).contains(b) else { throw invalid }
+                        rules.formUnion(a...b)
+                    } else {
+                        guard let rule = Int(exactly: try number(token)), (0...8).contains(rule) else { throw invalid }
+                        rules.insert(rule)
+                    }
+                }
+                guard !rules.contains(0) || rules.count == 1 else { throw invalid }
+                settings.tests = rules.subtracting([0])
+            case "DEFTEST":
+                guard tokens.count == 2, try number(tokens[0]) == 1 else { throw invalid }
+                settings.width = try number(tokens[1])
+            case "TITLE":
+                guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
+                title = tokens[0].value
+            default: throw invalid
+            }
+        }
+        let lines = command.text.components(separatedBy: .newlines)
+        return try columns.map { column in
+            try ControlCharts.individualReport(method, column: column, in: sheet, settings: settings,
+                                               command: lines, title: title, cancellation: cancellation)
+        }
     }
 
     private static func multivariateControlChart(_ command: Command, method: MultivariateControlChart.Method,

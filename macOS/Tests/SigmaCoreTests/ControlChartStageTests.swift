@@ -1,0 +1,39 @@
+import XCTest
+@testable import SigmaCore
+
+final class ControlChartStageTests: XCTestCase {
+    func testStageLimitsAndBoundarySurviveMPX() throws {
+        let book = try DelimitedWorkbook.read(Data("Value,Process,Week\n1,old,32\n2,old,33\n4,old,34\n10,new,35\n14,new,36\n15,new,37".utf8), name: "Process")
+        let result = try SessionCommands.execute("IMRCHART C1;\nHPROCESS C2;\nSTAMP C3.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let charts = try XCTUnwrap(run.controlCharts)
+        XCTAssertEqual(charts[0].points[0].limits?.center ?? 0, 7.0 / 3, accuracy: 1e-12)
+        XCTAssertEqual(charts[0].points[3].limits?.center, 13)
+        XCTAssertEqual(charts[1].points.map(\.value), [nil, 1, 2, nil, 4, 1])
+        XCTAssertEqual(charts[0].points.map(\.label), ["32", "33", "34", "35", "36", "37"])
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let project = SigmaProject(workbook: book, runs: [run])
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs[0].controlCharts, charts)
+        try MinitabProjectWriting.encode(project).write(to: file)
+        XCTAssertEqual(try WorkbookReading.openProject(file).runs.first?.controlCharts, charts)
+    }
+
+    func testSpecialCauseRunsRestartAtEachStageChange() throws {
+        let rows = (0..<12).map { i in "0.5," + (i < 4 || i >= 8 ? "A" : "B") }.joined(separator: "\n")
+        let book = try DelimitedWorkbook.read(Data(("Value,Process\n" + rows).utf8), name: "Process")
+        let chart = try SessionCommands.execute("ICHART C1;\nHPROCESS C2;\nMU 0;\nSIGMA 1;\nTEST 2.", workbook: book, sheetID: 0)
+        XCTAssertNil(chart.issue)
+        let series = try XCTUnwrap(chart.reports.first?.controlCharts?.first)
+        XCTAssertTrue(series.signals.isEmpty)
+        XCTAssertEqual(series.points.filter { $0.startsStage == true }.map(\.index), [1, 5, 9])
+
+        let triggered = try SessionCommands.execute("ICHART C1;\nHPROCESS C2;\nVALUES 'B';\nMU 0 *;\nSIGMA 1.", workbook: book, sheetID: 0)
+        XCTAssertNil(triggered.issue)
+        let selected = try XCTUnwrap(triggered.reports.first?.controlCharts?.first)
+        XCTAssertEqual(selected.points.filter { $0.startsStage == true }.map(\.index), [1, 5])
+        XCTAssertEqual(selected.points.last?.limits?.center, 0.5)
+    }
+}

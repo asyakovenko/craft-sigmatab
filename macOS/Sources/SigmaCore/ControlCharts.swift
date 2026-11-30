@@ -29,6 +29,8 @@ public struct ControlChartPoint: Codable, Equatable, Identifiable, Sendable {
     public let tests: [Int]
     public let benneyan: Bool?
     public internal(set) var zoneScore: Double? = nil
+    public internal(set) var stage: String? = nil
+    public internal(set) var startsStage: Bool? = nil
     public var id: Int { index }
     public var isSignal: Bool { !tests.isEmpty || benneyan == true }
 }
