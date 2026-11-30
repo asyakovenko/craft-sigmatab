@@ -1,8 +1,29 @@
 import Foundation
 
 enum MinitabTimeSeriesWriting {
+    static func usesSnapshot(_ plot: TimeSeriesPlot.Result) -> Bool {
+        !plot.grouping.isEmpty || plot.facets.count > 1 || plot.facets.first?.title.isEmpty == false
+    }
+
+    static func strataTable(_ plot: TimeSeriesPlot.Result) -> MinitabProjectTable {
+        var rows: [[Cell]] = []
+        for facet in plot.facets {
+            if let ids = plot.groupIDs {
+                let counts = facet.rows.reduce(into: [Int: Int]()) { $0[ids[$1], default: 0] += 1 }
+                rows += counts.keys.sorted().map { group in
+                    [.text(facet.title), .text(plot.groupNames[group]), .number(Double(counts[group]!))]
+                }
+            } else {
+                rows.append([.text(facet.title), .text(""), .number(Double(facet.rows.count))])
+            }
+        }
+        return MinitabProjectTable(section: nil, title: "Страты временного ряда",
+                                   headers: ["Панель", "Группа", "Строки"], rows: rows)
+    }
+
     static func validate(_ plot: TimeSeriesPlot.Result) throws {
         try plot.validate()
+        if usesSnapshot(plot) { return }
         var supported = TimeSeriesPlot.Options()
         supported.xTitle = plot.options.xTitle
         supported.yTitle = plot.options.yTitle

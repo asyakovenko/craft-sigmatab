@@ -10,8 +10,13 @@ struct TimeSeriesPlotView: View {
     @State private var seriesPage = 0
     @State private var exportIssue: String?
     private let pageSize = 6
+    private let facetsPerPage = 9
 
     private var facet: TimeSeriesPlot.Facet { result.facets[facetIndex] }
+    private var comparesFacets: Bool { result.series.count == 1 && result.facets.count > 1 }
+    private var visibleFacets: ArraySlice<TimeSeriesPlot.Facet> {
+        result.facets.dropFirst(facetIndex).prefix(facetsPerPage)
+    }
 
     private var charts: [[Int]] {
         if result.options.layout == .overlay { return [Array(result.series.indices)] }
@@ -21,7 +26,13 @@ struct TimeSeriesPlotView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                if result.facets.count > 1 {
+                if comparesFacets, result.facets.count > facetsPerPage {
+                    Button("Назад") { facetIndex -= facetsPerPage }.disabled(facetIndex == 0)
+                    Text("Панели \(facetIndex + 1)…\(facetIndex + visibleFacets.count) из \(result.facets.count)")
+                        .font(.callout).monospacedDigit()
+                    Button("Далее") { facetIndex += facetsPerPage }
+                        .disabled(facetIndex + facetsPerPage >= result.facets.count)
+                } else if !comparesFacets, result.facets.count > 1 {
                     Picker("Группа панелей", selection: $facetIndex) {
                         ForEach(result.facets) { facet in Text(facet.title).tag(facet.id) }
                     }.fixedSize()
@@ -47,8 +58,12 @@ struct TimeSeriesPlotView: View {
                 Button("Сохранить PNG", action: save)
             }
             if let exportIssue { Text(exportIssue).foregroundStyle(.red).font(.callout) }
-            TimeSeriesFigure(result: result, facet: facet, charts: charts)
-                .id(facetIndex * result.series.count + seriesPage)
+            if comparesFacets {
+                TimeSeriesFacetGrid(result: result, facets: visibleFacets)
+            } else {
+                TimeSeriesFigure(result: result, facet: facet, charts: charts)
+                    .id(facetIndex * result.series.count + seriesPage)
+            }
         }
     }
 
@@ -65,8 +80,10 @@ struct TimeSeriesPlotView: View {
     }
 
     @MainActor private func save() {
-        let figure = TimeSeriesFigure(result: result, facet: facet, charts: charts)
-        guard let data = figure.pngData() else {
+        let data = comparesFacets
+            ? TimeSeriesFacetGrid(result: result, facets: visibleFacets).pngData()
+            : TimeSeriesFigure(result: result, facet: facet, charts: charts).pngData()
+        guard let data else {
             exportIssue = "Не удалось сформировать изображение."
             return
         }
@@ -109,6 +126,31 @@ struct TimeSeriesPlotView: View {
     }
 }
 
+struct TimeSeriesFacetGrid: View {
+    let result: TimeSeriesPlot.Result
+    let facets: ArraySlice<TimeSeriesPlot.Facet>
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let subtitle = result.options.subtitle { Text(subtitle).foregroundStyle(.secondary) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12, alignment: .topLeading)], spacing: 12) {
+                ForEach(facets) { facet in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(facet.title).font(.headline)
+                        TimeSeriesPanel(result: result, facet: facet, indices: [0], showTime: true)
+                            .frame(height: 172)
+                    }
+                }
+            }
+            if let footnote = result.options.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    @MainActor func pngData() -> Data? {
+        TimeSeriesFigure.pngData(title: result.options.title, content: self)
+    }
+}
+
 struct TimeSeriesFigure: View {
     let result: TimeSeriesPlot.Result
     let facet: TimeSeriesPlot.Facet
@@ -118,8 +160,7 @@ struct TimeSeriesFigure: View {
 
     private var stageIDs: [Int] {
         guard let ids = result.groupIDs else { return [] }
-        var seen = Set<Int>()
-        return facet.rows.compactMap { row in seen.insert(ids[row]).inserted ? ids[row] : nil }
+        return Set(facet.rows.map { ids[$0] }).sorted()
     }
 
     var body: some View {
@@ -154,7 +195,7 @@ struct TimeSeriesFigure: View {
                 }
             }
             if result.options.showLegend, !stageIDs.isEmpty {
-                legend(stageIDs, names: result.groupNames, band: true)
+                legend(stageIDs, names: result.groupNames, band: charts.contains { $0.count > 1 })
             }
             if let footnote = result.options.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
         }
@@ -189,16 +230,20 @@ struct TimeSeriesFigure: View {
     @MainActor func pngData() -> Data? {
         let height = 135 + (charts.count == 1 ? 365 : charts.count * 292)
         guard height <= 12_000 else { return nil }
+        return Self.pngData(title: result.options.title, content: self, scale: height > 4_000 ? 1 : 2)
+    }
+
+    @MainActor static func pngData(title: String, content: some View, scale: CGFloat = 2) -> Data? {
         let document = VStack(alignment: .leading, spacing: 10) {
-            Text(result.options.title).font(.title2.weight(.semibold))
-            self
+            Text(title).font(.title2.weight(.semibold))
+            content
         }
         .padding(20)
         .frame(width: 980, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
         .background(.white).environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: document)
-        renderer.scale = height > 4_000 ? 1 : 2
+        renderer.scale = scale
         return renderer.cgImage.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 }
@@ -210,7 +255,7 @@ private struct TimeSeriesPanel: View {
     let showTime: Bool
     @State private var selected: Int?
 
-    private var length: Int { result.options.preserveGaps ? result.rowCount : facet.rows.count }
+    private var length: Int { result.usesOriginalIndex ? result.rowCount : facet.rows.count }
 
     var body: some View {
         GeometryReader { geometry in
@@ -230,9 +275,9 @@ private struct TimeSeriesPanel: View {
 
     private var inspection: String {
         guard let selected else { return "\(facet.rows.count) периодов" }
-        let row = result.options.preserveGaps ? selected : facet.rows[selected]
-        guard !result.options.preserveGaps || facet.rows.binaryContains(row) else {
-            return "Строка \(row + 1) исключена"
+        let row = result.usesOriginalIndex ? selected : facet.rows[selected]
+        guard !result.usesOriginalIndex || facet.rows.binaryContains(row) else {
+            return "Строка \(row + 1) вне выборки"
         }
         let labels = result.options.timeAxis.scale?.labels(for: row + 1).compactMap { $0 }.joined(separator: " · ")
         let values = indices.map { index in
@@ -276,7 +321,7 @@ private struct TimeSeriesPanel: View {
         func x(_ position: Int) -> CGFloat {
             frame.minX + frame.width * CGFloat(position - 1) / CGFloat(max(1, length - 1))
         }
-        func position(_ offset: Int, _ row: Int) -> Int { options.preserveGaps ? row + 1 : offset + 1 }
+        func position(_ offset: Int, _ row: Int) -> Int { result.usesOriginalIndex ? row + 1 : offset + 1 }
         func vertical(_ coordinate: CGFloat) -> Path {
             Path { path in
                 path.move(to: CGPoint(x: coordinate, y: frame.minY))
@@ -289,7 +334,7 @@ private struct TimeSeriesPanel: View {
                 path.addLine(to: CGPoint(x: frame.maxX, y: coordinate))
             }
         }
-        if let ids = result.groupIDs {
+        if let ids = result.groupIDs, indices.count > 1 {
             var begin = 0
             for index in 1...facet.rows.count {
                 let last = facet.rows[index - 1]
@@ -341,7 +386,7 @@ private struct TimeSeriesPanel: View {
             }
             if showTime {
                 let axis = TimeAxisDrawing(settings: options.timeAxis, length: length,
-                                          sourcePeriod: { options.preserveGaps ? $0 : facet.rows[$0 - 1] + 1 })
+                                          sourcePeriod: { result.usesOriginalIndex ? $0 : facet.rows[$0 - 1] + 1 })
                 axis.draw(context, frame: frame, availableWidth: size.width, x: x)
                 if let label = options.xTitle {
                     context.draw(Text(label).font(.caption).foregroundStyle(.secondary),
@@ -380,51 +425,56 @@ private struct TimeSeriesPanel: View {
             }
         }
 
+        let groupedRows = Dictionary(grouping: facet.rows.enumerated()) { result.groupIDs?[$0.element] ?? 0 }
+        let visibleGroups = groupedRows.keys.sorted()
         for index in indices {
             guard let yScale = result.usesSecondaryScale(index) ? right : left else { continue }
             let data = result.series[index].values
             let color = TimeSeriesFigure.color(index)
             let hasSmoothers = !(result.smoothers?.isEmpty ?? true)
             if options.connect || options.symbols || options.project {
-                var line = Path(), dots = Path(), projections = Path()
-                var priorRow: Int?
-                var onePoint: CGPoint?
-                func finishIsolatedPoint() {
-                    if options.connect, !options.symbols, let onePoint {
-                        dots.addEllipse(in: CGRect(x: onePoint.x - 2, y: onePoint.y - 2, width: 4, height: 4))
+                for group in visibleGroups {
+                    let coloredByGroup = result.groupIDs != nil && indices.count == 1
+                    let color = coloredByGroup ? TimeSeriesFigure.color(group) : color
+                    let dash: [CGFloat] = (coloredByGroup ? group : index).isMultiple(of: 2) ? [] : [5, 3]
+                    var line = Path(), dots = Path(), projections = Path()
+                    var priorRow: Int?
+                    var onePoint: CGPoint?
+                    func finishIsolatedPoint() {
+                        if options.connect, !options.symbols, let onePoint {
+                            dots.addEllipse(in: CGRect(x: onePoint.x - 2, y: onePoint.y - 2, width: 4, height: 4))
+                        }
                     }
+                    for (offset, row) in groupedRows[group, default: []] {
+                        guard row < data.count, let value = data[row].number else {
+                            finishIsolatedPoint()
+                            priorRow = nil
+                            onePoint = nil
+                            continue
+                        }
+                        let point = CGPoint(x: x(position(offset, row)), y: yScale.y(value, in: frame))
+                        let connected = priorRow.map { !options.preserveGaps || row == $0 + 1 } ?? false
+                        if connected { line.addLine(to: point) }
+                        else {
+                            finishIsolatedPoint()
+                            line.move(to: point)
+                        }
+                        onePoint = connected ? nil : point
+                        priorRow = row
+                        if options.symbols { dots.addEllipse(in: CGRect(x: point.x - 2.4, y: point.y - 2.4, width: 4.8, height: 4.8)) }
+                        if options.project {
+                            projections.move(to: CGPoint(x: point.x, y: frame.maxY))
+                            projections.addLine(to: point)
+                        }
+                    }
+                    finishIsolatedPoint()
+                    if options.project { context.stroke(projections, with: .color(color.opacity(0.48))) }
+                    if options.connect {
+                        context.stroke(line, with: .color(color.opacity(hasSmoothers ? 0.42 : 1)),
+                                       style: StrokeStyle(lineWidth: 1.6, dash: dash))
+                    }
+                    context.fill(dots, with: .color(color.opacity(hasSmoothers ? 0.6 : 1)))
                 }
-                for (offset, row) in facet.rows.enumerated() {
-                    guard row < data.count, let value = data[row].number else {
-                        finishIsolatedPoint()
-                        priorRow = nil
-                        onePoint = nil
-                        continue
-                    }
-                    let point = CGPoint(x: x(position(offset, row)), y: yScale.y(value, in: frame))
-                    let connected = priorRow.map {
-                        result.groupIDs?[$0] == result.groupIDs?[row] && (!options.preserveGaps || row == $0 + 1)
-                    } ?? false
-                    if connected { line.addLine(to: point) }
-                    else {
-                        finishIsolatedPoint()
-                        line.move(to: point)
-                    }
-                    onePoint = connected ? nil : point
-                    priorRow = row
-                    if options.symbols { dots.addEllipse(in: CGRect(x: point.x - 2.4, y: point.y - 2.4, width: 4.8, height: 4.8)) }
-                    if options.project {
-                        projections.move(to: CGPoint(x: point.x, y: frame.maxY))
-                        projections.addLine(to: point)
-                    }
-                }
-                finishIsolatedPoint()
-                if options.project { context.stroke(projections, with: .color(color.opacity(0.48))) }
-                if options.connect {
-                    context.stroke(line, with: .color(color.opacity(hasSmoothers ? 0.42 : 1)),
-                                   style: StrokeStyle(lineWidth: 1.6, dash: index % 2 == 0 ? [] : [5, 3]))
-                }
-                context.fill(dots, with: .color(color.opacity(hasSmoothers ? 0.6 : 1)))
             }
             for (layer, smoother) in (result.smoothers ?? []).enumerated() {
                 var fitted = Path(), isolated = Path()

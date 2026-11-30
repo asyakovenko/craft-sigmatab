@@ -121,6 +121,10 @@ public enum TimeSeriesPlot {
         public let facets: [Facet]
         public let smoothers: [Smoother]?
 
+        public var usesOriginalIndex: Bool {
+            options.preserveGaps || facets.count > 1 || facets.first?.title.isEmpty == false
+        }
+
         public func usesSecondaryScale(_ index: Int) -> Bool {
             options.secondaryY?.columnIDs.contains(series[index].id) ?? false
         }
@@ -261,50 +265,56 @@ public enum TimeSeriesPlot {
         }
 
         var identities: [[Cell]: Int] = [:]
-        var groupNames: [String] = []
         var groupIDs: [Int]? = grouping.isEmpty ? nil : []
-        var facetIDs: [[Cell]: Int] = [:]
-        var headings: [String] = []
-        var rows: [[Int]] = []
+        var panelRows: [[Cell]: [Int]] = [:]
         for row in 0..<count {
             if row.isMultiple(of: 1024) { try cancellation() }
             let category = grouping.map { $0.values[row] }
             if groupIDs != nil {
-                let id: Int
-                if let known = identities[category] {
-                    id = known
-                } else {
-                    id = groupNames.count
-                    identities[category] = id
-                    groupNames.append(label(category, in: grouping))
-                }
+                let id = identities[category] ?? identities.count
+                identities[category] = id
                 groupIDs?.append(id)
             }
             if let subset, subset.rows.contains(row + 1) != subset.include { continue }
             let key = panels.map { $0.values[row] }
             if options.omitMissingGroups, category.contains(.missing) || key.contains(.missing) { continue }
-            let panel: Int
-            if let id = facetIDs[key] {
-                panel = id
-            } else {
-                panel = rows.count
-                facetIDs[key] = panel
-                headings.append(label(key, in: panels))
-                rows.append([])
-            }
-            rows[panel].append(row)
+            panelRows[key, default: []].append(row)
         }
-        guard !rows.isEmpty else { throw SigmaError.invalid("После отбора не осталось строк для графика.") }
-        let facets = rows.enumerated().map { Facet(id: $0, title: headings[$0], rows: $1) }
+        guard !panelRows.isEmpty else { throw SigmaError.invalid("После отбора не осталось строк для графика.") }
+        let orderedGroups = orderedKeys(identities.keys, by: grouping)
+        if let assignments = groupIDs {
+            var ranks = Array(repeating: 0, count: orderedGroups.count)
+            for (rank, key) in orderedGroups.enumerated() { ranks[identities[key]!] = rank }
+            groupIDs = assignments.map { ranks[$0] }
+        }
+        let groups = orderedGroups.map { label($0, in: grouping) }
+        let facets = orderedKeys(panelRows.keys, by: panels).enumerated().map { index, key in
+            Facet(id: index, title: label(key, in: panels), rows: panelRows[key]!)
+        }
         let smoothers = try smoothing.map {
-            try smooth($0, series: series, facets: facets, rowCount: count, options: options, cancellation: cancellation)
+            try smooth($0, series: series, facets: facets, rowCount: count, options: options,
+                       originalIndex: options.preserveGaps || !panels.isEmpty, cancellation: cancellation)
         }
         return Result(options: options, rowCount: count, series: series, grouping: grouping.map(\.name),
-                      groupNames: groupNames, groupIDs: groupIDs, facets: facets,
+                      groupNames: groups, groupIDs: groupIDs, facets: facets,
                       smoothers: smoothers.isEmpty ? nil : smoothers)
     }
 
+    private static func orderedKeys(_ keys: some Collection<[Cell]>, by columns: [Column]) -> [[Cell]] {
+        let ranks = columns.map {
+            Dictionary(($0.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        }
+        return keys.sorted { left, right in
+            guard let index = left.indices.first(where: { left[$0] != right[$0] }) else { return false }
+            let a = left[index], b = right[index]
+            if a == .missing || b == .missing { return a != .missing }
+            let first = ranks[index][a] ?? Int.max, second = ranks[index][b] ?? Int.max
+            return first == second ? Cell.levelPrecedes(a, b) : first < second
+        }
+    }
+
     private static func smooth(_ spec: Smoothing, series: [Column], facets: [Facet], rowCount: Int, options: Options,
+                               originalIndex: Bool,
                                cancellation: () throws -> Void) throws -> Smoother {
         var groups: [Int]?
         if !spec.grouping.isEmpty {
@@ -329,7 +339,7 @@ public enum TimeSeriesPlot {
                     if position.isMultiple(of: 1024) { try cancellation() }
                     guard let value = column.values[row].number else { continue }
                     if options.omitMissingGroups, spec.grouping.contains(where: { $0.values[row] == .missing }) { continue }
-                    buckets[groups?[row] ?? 0, default: []].append((row, options.preserveGaps ? row : position, value))
+                    buckets[groups?[row] ?? 0, default: []].append((row, originalIndex ? row : position, value))
                 }
                 for points in buckets.values {
                     try cancellation()

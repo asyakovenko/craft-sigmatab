@@ -169,6 +169,43 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertEqual(restored.runs.first?.timeSeriesPlot, graph)
     }
 
+    func testWeekdayStrataUseColumnOrderAndSurviveMPX() throws {
+        var sheet = fixture()
+        let weekdays = ["Mon", "Tue", "Fri", "Mon", "Tue", "Fri", "Mon"]
+        sheet.columns.append(Column(id: "C7", name: "Day of Week", kind: .text, values: weekdays.map(Cell.text)))
+        let book = Workbook(name: "Baseline", sheets: [sheet])
+        let execution = try SessionCommands.execute("""
+            TSPLOT C2;
+              PANEL C7;
+              SAME 2.
+            VORDER C7;
+              VALUES 'Mon' 'Tue' 'Fri'.
+            TSPLOT C2;
+              PANEL C7;
+              SAME 2.
+            TSPLOT C2;
+              GROUP C7.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(execution.issue)
+        let plots = execution.reports.compactMap(\.timeSeriesPlot)
+        XCTAssertEqual(plots.map { $0.facets.map(\.title) }, [["Fri", "Mon", "Tue"], ["Mon", "Tue", "Fri"], [""]])
+        XCTAssertEqual(plots[0].facets.map(\.rows), [[2, 5], [0, 3, 6], [1, 4]])
+        XCTAssertEqual(plots[1].facets.map(\.rows), [[0, 3, 6], [1, 4], [2, 5]])
+        XCTAssertEqual(plots.map(\.usesOriginalIndex), [true, true, false])
+        XCTAssertEqual(plots[2].groupNames, ["Mon", "Tue", "Fri"])
+        XCTAssertEqual(plots[2].groupIDs, [0, 1, 2, 0, 1, 2, 0])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: execution.workbook, runs: execution.reports)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.compactMap(\.timeSeriesPlot), plots)
+        XCTAssertEqual(reopened.workbook.sheets.first?.columns.last?.levelOrder, [.text("Mon"), .text("Tue"), .text("Fri")])
+        XCTAssertTrue(reopened.isOutdated(reopened.runs[0]))
+        XCTAssertFalse(reopened.isOutdated(reopened.runs[1]))
+        XCTAssertNoThrow(try MinitabProjectWriting.encode(reopened))
+    }
+
     func testDateValuesWhereAndDisplaySelection() throws {
         let sheet = fixture()
         let book = Workbook(name: "Процесс", sheets: [sheet])

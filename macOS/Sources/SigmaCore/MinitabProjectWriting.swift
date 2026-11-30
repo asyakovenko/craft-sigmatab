@@ -114,6 +114,11 @@ public enum MinitabProjectWriting {
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
+            let stratifiedSeries = run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
+            if let stratifiedSeries, run.minitabTables == nil {
+                try stratifiedSeries.validate()
+                tables.append(MinitabTimeSeriesWriting.strataTable(stratifiedSeries))
+            }
             if let plots = run.tTestPlots {
                 try plots.validate()
                 tables.removeAll(where: TTestPlots.isPlotTable)
@@ -163,7 +168,7 @@ public enum MinitabProjectWriting {
             let title = outdated ? run.title + " · прежняя версия листа" : run.title
             var record = run
             var graphDocuments: [MinitabGraphWriting.Documents] = []
-            if let plot = run.timeSeriesPlot {
+            if let plot = run.timeSeriesPlot, stratifiedSeries == nil {
                 for series in plot.series {
                     graphDocuments.append(try MinitabTimeSeriesWriting.document(plot, series: series,
                         title: plot.series.count > 1 ? plot.options.title + " · " + series.name : plot.options.title,
@@ -288,6 +293,10 @@ public enum MinitabProjectWriting {
                 try study.validate()
                 snapshots[MinitabProjectOutput.ExtraKey.gageLinearity.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: study, historical: outdated).encodedText()
+            }
+            if let stratifiedSeries {
+                snapshots[MinitabProjectOutput.ExtraKey.stratifiedTimeSeries.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: stratifiedSeries, historical: outdated).encodedText()
             }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,
