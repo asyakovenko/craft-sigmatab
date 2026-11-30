@@ -10475,16 +10475,34 @@ public enum SessionCommands {
         }
         var groups: [Column] = []
         var binning: HistogramAnalysis.Binning = .automatic
+        var fitGroups: [Column]?, barGroups: [Column]?
+        var mean: Double?, deviation: Double?
         var omitMissingGroups = false
         var seen = Set<String>()
         for line in command.subcommands where !line.tokens.isEmpty {
             let args = Array(line.tokens.dropFirst())
-            let words = ["SEPARATE", "CUTPOINT", "IGRAPH", "NODTITLE", "BAR", "YFREQUENCY", "NOMISS"]
+            let words = ["SEPARATE", "CUTPOINT", "IGRAPH", "NODTITLE", "BAR", "YFREQUENCY", "NOMISS",
+                         "DENSITY", "DISTRIBUTION", "NORMAL", "HPARAMETERS"]
             let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для HISTOGRAM.")
             guard !line.tokens[0].quoted,
                   let word = words.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
                   seen.insert(word).inserted else { throw invalid }
             switch word {
+            case "DISTRIBUTION", "BAR":
+                let selected = try expandColumns(args).map { try column($0, in: sheet) }
+                guard selected.count <= 3, Set(selected.map(\.id)).count == selected.count else { throw invalid }
+                if word == "DISTRIBUTION" { fitGroups = selected } else { barGroups = selected }
+            case "NORMAL":
+                guard fitGroups != nil, args.isEmpty else { throw invalid }
+            case "HPARAMETERS":
+                guard fitGroups != nil, args.count == 2 else { throw invalid }
+                func parameter(_ token: Token) throws -> Double? {
+                    if token.value == "*" { return nil }
+                    guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                    return value
+                }
+                mean = try parameter(args[0])
+                deviation = try parameter(args[1])
             case "SEPARATE":
                 groups = try expandColumns(args).map { try column($0, in: sheet) }
                 guard (1...3).contains(groups.count), Set(groups.map(\.id)).count == groups.count else { throw invalid }
@@ -10504,8 +10522,19 @@ public enum SessionCommands {
                 if word == "NOMISS" { omitMissingGroups = true }
             }
         }
+        var fit: HistogramAnalysis.NormalFit?
+        if let fitGroups {
+            guard groups.isEmpty, !seen.contains("YFREQUENCY"),
+                  barGroups == nil || barGroups?.map(\.id) == fitGroups.map(\.id) else {
+                throw SigmaError.invalid("Для нормальной плотности укажите одинаковые группы в BAR и DISTRIBUTION и шкалу DENSITY.")
+            }
+            groups = fitGroups
+            fit = .init(mean: mean, deviation: deviation, showsBars: barGroups != nil)
+        } else if seen.contains("DENSITY") || barGroups?.isEmpty == false {
+            throw SigmaError.invalid("Для плотности с группами укажите DISTRIBUTION.")
+        }
         return try HistogramAnalysis.reports(in: sheet, columns: columns, groups: groups, binning: binning,
-                                             omitMissingGroups: omitMissingGroups, cancellation: cancellation)
+                                             omitMissingGroups: omitMissingGroups, normalFit: fit, cancellation: cancellation)
     }
 
     private static func heatmap(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {

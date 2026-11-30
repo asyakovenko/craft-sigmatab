@@ -3,6 +3,42 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testFittedHistogramOverlaysGroupDensitiesAndReopensMPX() throws {
+        let sheet = Worksheet(id: 1, name: "Samples", rowCount: 6, columns: [
+            Column(id: "C1", name: "Value", kind: .numeric, values: [2, 1, 4, 2, 6, 3].map(Cell.number)),
+            Column(id: "C2", name: "Group", kind: .text, values: ["B", "A", "B", "A", "B", "A"].map(Cell.text))
+        ])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let command = """
+            HIST C1;
+              CUTPOINT 0 2 4 7;
+              DENSITY;
+              BAR C2;
+              DISTRIBUTION C2;
+              NORMAL.
+            """
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 1)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        XCTAssertEqual(table.rows.map { $0[4].number }, [1, 2, 0, 0, 1, 2])
+        XCTAssertEqual(table.rows.map { $0[5].number }, [2, 2, 2, 4, 4, 4])
+        let fit = try XCTUnwrap(FittedHistogram(table: table))
+        XCTAssertEqual(fit.groups.map(\.label), ["A", "B"])
+        XCTAssertEqual(fit.groups.map(\.count), [3, 3])
+        XCTAssertEqual(try XCTUnwrap(fit.groups[0].deviation), 1, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(fit.groups[1].deviation), 2, accuracy: 1e-12)
+        for group in fit.groups {
+            let area = group.bins.reduce(0.0) { $0 + group.density(in: $1) * ($1.upper - $1.lower) }
+            XCTAssertEqual(area, 1, accuracy: 1e-12)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: result.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.first?.minitabTables, result.reports.first?.minitabTables)
+    }
+
     func testAutomaticHistogramUsesMeasurementPrecisionAndSampleSize() throws {
         // Observed with the automatic midpoint routine in Minitab 22.6.
         let nearEdge = [0.163, 0.173.nextUp, 0.166, 0.168, 0.173.nextUp, 0.166,

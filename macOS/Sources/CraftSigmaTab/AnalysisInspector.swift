@@ -534,6 +534,7 @@ struct AnalysisInspector: View {
     @State private var histogramMultiple = false
     @State private var histogramColumns = Set<String>()
     @State private var histogramGroups: [String?] = [nil, nil, nil]
+    @State private var histogramNormalFit = false
     @State private var histogramOmitMissingGroups = false
     @State private var histogramIntervals: HistogramIntervals = .automatic
     @State private var histogramBoundaryText = ""
@@ -3689,6 +3690,7 @@ struct AnalysisInspector: View {
                 columnPicker("Столбец данных", selection: $firstID, columns: numeric)
             }
 
+            Toggle("Нормальные кривые на общей шкале плотности", isOn: $histogramNormalFit)
             Picker("Интервалы", selection: $histogramIntervals) {
                 ForEach(HistogramIntervals.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -3721,6 +3723,7 @@ struct AnalysisInspector: View {
         let columns = numeric.filter { histogramMultiple ? histogramColumns.contains($0.id) : $0.id == firstID }
         let groups = histogramGroups.compactMap { id in source.columns.first { $0.id == id } }
         let omitMissing = histogramOmitMissingGroups && !groups.isEmpty
+        let fit: HistogramAnalysis.NormalFit? = histogramNormalFit ? .init() : nil
         do {
             let binning: HistogramAnalysis.Binning
             switch histogramIntervals {
@@ -3737,7 +3740,7 @@ struct AnalysisInspector: View {
             }
             startAnalyses {
                 try HistogramAnalysis.reports(in: source, columns: columns, groups: groups, binning: binning,
-                                              omitMissingGroups: omitMissing, includeSummary: true,
+                                              omitMissingGroups: omitMissing, normalFit: fit, includeSummary: true,
                                               cancellation: Task.checkCancellation)
             }
         } catch { self.error = error.localizedDescription }
