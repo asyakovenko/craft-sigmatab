@@ -521,7 +521,7 @@ final class SessionCommandsTests: XCTestCase {
         let run = try execute("LET K1=15*K999\nFORMULA C2=C1*K1000\nFORMULA C3=IF(C1<3,K998,C1)", workbook: book)
         XCTAssertNil(run.issue)
         XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 40.77422742688567, accuracy: 1e-14)
-        XCTAssertEqual(try XCTUnwrap(run.worksheet.columns.last?.numbers.first ?? nil), 47.12388980384689, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.columns[1].numbers[0]), 47.12388980384689, accuracy: 1e-14)
         XCTAssertNil(run.worksheet.constants?[1000])
         let native = try SigmaProject.decode(SigmaProject(workbook: run.workbook).encode())
         for isProject in [false, true] {
