@@ -136,7 +136,17 @@ public enum MinitabWorksheetWriting {
         let isDate = column.kind == .dateSerial
         let display = column.dateDisplay ?? .dateTime
         // An inline command literal carries its own UTF-16 width.
-        let textWidth = isText && type == 1 ? values.first?.text.utf16.count ?? 0 : 80
+        let textWidth: Int
+        if isText && type == 1 {
+            textWidth = values.first?.text.utf16.count ?? 0
+        } else if isText, let imported = column.importedTextWidth, (0..<80).contains(imported) {
+            textWidth = values.reduce(imported) { width, cell in
+                guard case .text(let value) = cell else { return width }
+                return max(width, min(80, value.utf16.count))
+            }
+        } else {
+            textWidth = 80
+        }
         let missingLabel = isText ? "" : "*"
         var format: [String: Any] = ["AutoFormat": !isDate, "MissingValueLabel": missingLabel,
                                      "PrevMissingValueLabel": missingLabel, "StrToStr": [], "DataToStr": []]

@@ -91,7 +91,12 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
     public var kind: Kind {
-        didSet { if kind != oldValue { importedDateFormat = nil } }
+        didSet {
+            if kind != oldValue {
+                importedDateFormat = nil
+                importedTextWidth = nil
+            }
+        }
     }
     public var values: [Cell]
     var minitabConditionalFormat: Data?
@@ -153,6 +158,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, numericNotation, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat, importedDateFormat
+        case importedTextWidth
         case customLevelOrder = "levelOrder"
     }
     struct DateFormatWords: Codable, Equatable, Sendable {
@@ -161,6 +167,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         let legacy17: [UInt32]?
     }
     var importedDateFormat: DateFormatWords?
+    var importedTextWidth: Int?
     public internal(set) var dateDisplay: DateDisplay? {
         didSet { if dateDisplay != oldValue { importedDateFormat = nil } }
     }
@@ -829,6 +836,9 @@ public enum WorkbookReading {
         if let display, let words = raw.Format.dateFormat, words != MinitabWorksheetWriting.dateFormat(display) {
             column.importedDateFormat = words
         }
+        if kind == .text, let width = storage.CharCt, (0..<80).contains(width) {
+            column.importedTextWidth = width
+        }
         column.columnDescription = raw.Desc.flatMap { $0.isEmpty ? nil : $0 }
         column.numericNotation = kind == .numeric ? raw.Format.notation : nil
         column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
@@ -1185,6 +1195,7 @@ private struct RawColumn: Decodable {
             let ColCt: Int
             let HasNumericData: Bool
             let HasTextData: Bool
+            let CharCt: Int?
             let NumericData: NumericPayload?
             let TextData: [String]?
         }

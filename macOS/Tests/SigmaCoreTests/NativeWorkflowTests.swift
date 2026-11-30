@@ -541,6 +541,30 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try Statistics.oneSample([3, 3], null: 0))
     }
 
+    func testDeliveryTimePreservesTextStorageWidthAfterEditing() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
+            throw XCTSkip("MINITAB_EXERCISES is not set")
+        }
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("Delivery Time.mwx")
+        var sheet = try WorkbookReading.read(url).sheets[0]
+        let index = try XCTUnwrap(sheet.columns.firstIndex { $0.name == "Product" })
+        func checkWidth(_ expected: Int) throws {
+            let column = sheet.columns[index]
+            XCTAssertEqual(column.importedTextWidth, 13)
+            let encoded = try MinitabWorksheetWriting.encode(sheet)
+            let copy = try WorkbookReading.readMinitab(encoded, isProject: false).sheets[0].columns[index]
+            XCTAssertEqual(copy.importedTextWidth, expected)
+            XCTAssertEqual(copy.values, column.values)
+        }
+        try checkWidth(13)
+        let id = sheet.columns[index].id
+        let longer = String(repeating: "😀", count: 8)
+        try sheet.editCell(row: 0, columnID: id, text: longer)
+        try checkWidth(longer.utf16.count)
+        sheet.columns[index].values[0] = .text(String(repeating: "Я", count: 81))
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))
+    }
+
     func testNativeImporterReadsLocalExerciseCorpus() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
             throw XCTSkip("MINITAB_EXERCISES is not set")
