@@ -7,11 +7,15 @@ struct GroupedProbabilityPlotView: View {
 
     var body: some View {
         let ticks = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
-        let labels = Dictionary(uniqueKeysWithValues: ticks.map { (plot.distribution.score($0), $0) })
-        let lower = min(labels.keys.min()!, plot.groups.compactMap { $0.fit.points.first?.score }.min()!,
-                        plot.percentileLines.map(\.score).min() ?? 0)
-        let upper = max(labels.keys.max()!, plot.groups.compactMap { $0.fit.points.last?.score }.max()!,
-                        plot.percentileLines.map(\.score).max() ?? 0)
+        let shape = plot.groups.first?.fit.firstParameter ?? 1
+        let labels = ticks.reduce(into: [Double: Double]()) { labels, probability in
+            let score = plot.distribution.score(probability, shape: shape)
+            if score.isFinite { labels[score] = probability }
+        }
+        let firstScore = plot.groups.compactMap { $0.fit.points.first?.score }.min()!
+        let lastScore = plot.groups.compactMap { $0.fit.points.last?.score }.max()!
+        let lower = min(labels.keys.min() ?? firstScore, firstScore, plot.percentileLines.map(\.score).min() ?? firstScore)
+        let upper = max(labels.keys.max() ?? lastScore, lastScore, plot.percentileLines.map(\.score).max() ?? lastScore)
         let curves = plot.groups.map { plot.curve(for: $0, scores: lower...upper) }
         let measurementLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .measurement }
         let probabilityLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .probability }
@@ -91,7 +95,7 @@ struct GroupedProbabilityPlotView: View {
                     + (measurementLines.isEmpty ? [] : [plot.axis])
                 let rows = plot.percentileLines.compactMap { line -> [String]? in
                     guard line.labels != .hidden else { return nil }
-                    let probability = line.labels == .measurement ? "" : percentileLabel(line.score)
+                    let probability = line.labels == .measurement ? "" : percentileLabel(line)
                     let measurement = line.labels == .probability ? "" : display(line.measurement)
                     return [plot.groups[line.group].label] + (probabilityLines.isEmpty ? [] : [probability])
                         + (measurementLines.isEmpty ? [] : [measurement])
@@ -133,7 +137,7 @@ struct GroupedProbabilityPlotView: View {
                     .foregroundStyle(by: .value("Группа", group)).lineStyle(style)
                     .annotation(position: .topLeading) {
                         if plot.groups.count == 1, line.labels == .both || line.labels == .probability {
-                            Text(percentileLabel(line.score)).font(.caption2).foregroundStyle(.secondary)
+                            Text(percentileLabel(line)).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                 RuleMark(x: .value(plot.axis, x), yStart: .value(plot.scale.label, lower),
@@ -143,12 +147,13 @@ struct GroupedProbabilityPlotView: View {
         }
     }
 
-    private func percentileLabel(_ score: Double) -> String {
-        let probability = plot.distribution.probability(score)
+    private func percentileLabel(_ line: GroupedProbabilityPlot.PercentileLine) -> String {
+        let shape = plot.groups[line.group].fit.firstParameter ?? 1
+        let probability = plot.distribution.probability(line.score, shape: shape)
         return switch plot.scale {
         case .percent: probability.formatted(.percent.precision(.fractionLength(0...2)))
         case .probability: display(probability)
-        case .scores: display(score)
+        case .scores: display(line.score)
         }
     }
 

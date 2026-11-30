@@ -7,6 +7,7 @@ public struct GroupedProbabilityPlot {
         case logistic = "LOGISTIC", loglogistic = "LLOGISTIC"
         case shiftedExponential = "TEXPONENTIAL", shiftedWeibull = "TWEIBULL"
         case shiftedLognormal = "TLNORMAL", shiftedLoglogistic = "TLLOGISTIC"
+        case gamma = "GAMMA", shiftedGamma = "TGAMMA"
 
         public var title: String {
             capabilityDistribution?.title ?? (self == .normal ? "Нормальное" : "Логнормальное")
@@ -15,20 +16,22 @@ public struct GroupedProbabilityPlot {
         public var logarithmic: Bool {
             switch self {
             case .lognormal, .weibull, .exponential, .loglogistic,
-                 .shiftedExponential, .shiftedWeibull, .shiftedLognormal, .shiftedLoglogistic: true
+                 .shiftedExponential, .shiftedWeibull, .shiftedLognormal, .shiftedLoglogistic,
+                 .gamma, .shiftedGamma: true
             default: false
             }
         }
 
         public var parameterTitle: String? {
             switch self {
-            case .weibull, .shiftedWeibull: "Форма"
+            case .weibull, .shiftedWeibull, .gamma, .shiftedGamma: "Форма"
             case .exponential, .shiftedExponential: nil
             default: "Расположение"
             }
         }
 
         public var hasThreshold: Bool { capabilityDistribution?.shifted == true }
+        fileprivate var usesGammaScale: Bool { self == .gamma || self == .shiftedGamma }
 
         public var parameterHeaders: [String] {
             [parameterTitle, "Масштаб", hasThreshold ? "Порог" : nil].compactMap { $0 }
@@ -47,27 +50,31 @@ public struct GroupedProbabilityPlot {
             case .shiftedWeibull: .shiftedWeibull
             case .shiftedLognormal: .shiftedLognormal
             case .shiftedLoglogistic: .shiftedLoglogistic
+            case .gamma: .gamma
+            case .shiftedGamma: .shiftedGamma
             }
         }
 
         public var hasNonnormalFit: Bool { capabilityDistribution != nil }
 
-        public func score(_ probability: Double) -> Double {
+        public func score(_ probability: Double, shape: Double = 1) -> Double {
             switch self {
             case .weibull, .exponential, .shiftedWeibull, .shiftedExponential, .smallestExtreme:
                 NonnormalProbabilityPlot.smallestExtremeScore(probability)
             case .largestExtreme: NonnormalProbabilityPlot.largestExtremeScore(probability)
             case .logistic, .loglogistic, .shiftedLoglogistic: NonnormalProbabilityPlot.logisticScore(probability)
             case .normal, .lognormal, .shiftedLognormal: Statistics.normalQuantile(probability)
+            case .gamma, .shiftedGamma: (try? NonnormalProbabilityPlot.gammaLogScore(probability, shape: shape)) ?? .nan
             }
         }
 
-        public func probability(_ score: Double) -> Double {
+        public func probability(_ score: Double, shape: Double = 1) -> Double {
             switch self {
             case .weibull, .exponential, .shiftedWeibull, .shiftedExponential, .smallestExtreme: -expm1(-exp(score))
             case .largestExtreme: exp(-exp(-score))
             case .logistic, .loglogistic, .shiftedLoglogistic: 1 / (1 + exp(-score))
             case .normal, .lognormal, .shiftedLognormal: erfc(-score / sqrt(2)) / 2
+            case .gamma, .shiftedGamma: (try? ChiSquare.gammaTails(exp(score), shape: shape).lower) ?? .nan
             }
         }
 
@@ -75,6 +82,7 @@ public struct GroupedProbabilityPlot {
             switch self {
             case .weibull, .exponential, .shiftedWeibull, .shiftedExponential:
                 (log(fit.scale), 1 / (fit.firstParameter ?? 1))
+            case .gamma, .shiftedGamma: (log(fit.scale), 1)
             default: (fit.firstParameter ?? 0, fit.scale)
             }
         }
@@ -189,6 +197,7 @@ public struct GroupedProbabilityPlot {
                         if distribution == .shiftedLognormal { intervalOptions.threshold = model[.threshold] }
                         let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: intervalOptions,
                             confidence: options.confidence ?? 0.95, plotIntervals: options.confidence != nil,
+                            gammaLogScale: distribution.usesGammaScale,
                             cancellation: cancellation)
                         guard !logarithmic || plot.logOrigin != nil else {
                             throw SigmaError.invalid("Для ряда «\(label)» измерения должны превышать порог распределения.")
@@ -261,7 +270,7 @@ public struct GroupedProbabilityPlot {
                             }
                             score = ((logarithmic ? log(value - threshold) : value) - line.intercept) / line.slope
                         } else {
-                            score = distribution.score(value / 100)
+                            score = distribution.score(value / 100, shape: group.fit.firstParameter ?? 1)
                             let estimate = line.intercept + score * line.slope
                             measurement = logarithmic ? threshold + exp(estimate) : estimate
                         }
@@ -411,7 +420,7 @@ public struct GroupedProbabilityPlot {
                   points[i].count == min(600, count) else { return nil }
             let firstParameter = distribution.parameterTitle == nil ? nil : row[2].number
             let threshold = distribution.hasThreshold ? row[scaleIndex + 1].number : nil
-            let usesShape = distribution == .weibull || distribution == .shiftedWeibull
+            let usesShape = distribution.capabilityDistribution?.parameters.first == .shape
             guard firstParameter.map({ $0.isFinite && (!usesShape || ($0 > 0 && (1 / $0).isFinite)) })
                     ?? (distribution.parameterTitle == nil) else { return nil }
             guard threshold?.isFinite ?? !distribution.hasThreshold else { return nil }

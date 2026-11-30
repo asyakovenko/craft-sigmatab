@@ -2,6 +2,65 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testGammaProbabilityPlotTransformsEachShapeAndRestoresMPX() throws {
+        let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"
+        let sample = URL(fileURLWithPath: folder).appendingPathComponent("CalciumContent.MWX")
+        guard FileManager.default.fileExists(atPath: sample.path) else { throw XCTSkip("Provide CalciumContent.MWX.") }
+        let data = try WorkbookReading.read(sample).sheets[0].columns[0].sampleNumbers.compactMap { $0 }
+        let sheet = Worksheet(id: 1, name: "Calcium", rowCount: data.count, columns: [
+            Column(id: "C1", name: "Original", kind: .numeric, values: data.map(Cell.number)),
+            Column(id: "C2", name: "Offset -40", kind: .numeric, values: data.map { .number($0 - 40) }),
+            Column(id: "C3", name: "Offset -100", kind: .numeric, values: data.map { .number($0 - 100) })
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1 C2;
+              GAMMA;
+              OVERLAY;
+              PTILES 50.
+            PPLOT C3;
+              TGAMMA;
+              PTILES -50;
+              DVALUE.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 2)
+        let gamma = try XCTUnwrap(outcome.reports.first?.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        let shifted = try XCTUnwrap(outcome.reports.last?.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        let first = try XCTUnwrap(gamma.groups.first?.fit)
+        let second = try XCTUnwrap(gamma.groups.last?.fit)
+        XCTAssertEqual(try XCTUnwrap(first.firstParameter), 351.04420611, accuracy: 1e-6)
+        XCTAssertEqual(first.scale, 0.144659843736, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(first.statistic), 0.70195140015, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(first.pValue), 0.071, accuracy: 0.0005)
+        XCTAssertEqual(try XCTUnwrap(first.points.first?.value), log(46.8), accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(first.points.first?.score), 5.74012808018, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(second.points.first?.score), 2.16343001887, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(gamma.percentileLines.first?.measurement), 50.7337882005, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(gamma.percentileLines.last?.measurement), 10.5619428419, accuracy: 1e-8)
+        let fit = try XCTUnwrap(shifted.groups.first?.fit)
+        let threshold = try XCTUnwrap(fit.threshold)
+        XCTAssertEqual(threshold, -53.492162, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(fit.points.first?.value), log(-53.2 - threshold), accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(fit.points.first?.score), -1.6903543, accuracy: 1e-5)
+        let line = try XCTUnwrap(shifted.percentileLines.first)
+        XCTAssertEqual(line.measurement, -50)
+        XCTAssertEqual(line.score, log((-50 - threshold) / fit.scale), accuracy: 1e-10)
+        for report in outcome.reports {
+            let curve = try XCTUnwrap(report.minitabTables?.first { $0.section == "PPLOT · Подгонка" })
+            XCTAssertTrue(curve.rows.allSatisfy { $0[3].number != nil && $0[4].number != nil })
+        }
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        XCTAssertEqual(restored.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
+        XCTAssertTrue(restored.runs.allSatisfy { $0.minitabTables.flatMap(GroupedProbabilityPlot.init) != nil })
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testShiftedProbabilityPlotsMatchPublishedCalciumFitsAndRestoreMPX() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"

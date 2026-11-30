@@ -67,8 +67,13 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
         log(probability) - log1p(-probability)
     }
 
+    static func gammaLogScore(_ probability: Double, shape: Double) throws -> Double {
+        log(try CapabilityDistribution.Fit(.gamma, [shape, 1]).quantile(probability))
+    }
+
     static func fit(_ values: [Double], model: CapabilityDistribution.Fit, options: NonnormalCapability.Options,
                     confidence: Double = 0.95, plotIntervals: Bool = true, requestedPercentiles: [Double] = [],
+                    gammaLogScale: Bool = false,
                     cancellation: () throws -> Void) throws -> Self {
         guard values.count >= 2 else { throw SigmaError.invalid("Для вероятностного графика нужны два наблюдения.") }
         try cancellation()
@@ -76,16 +81,22 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
         let logarithmic: [CapabilityDistribution] = [.weibull, .shiftedWeibull, .exponential, .shiftedExponential,
             .lognormal, .shiftedLognormal, .loglogistic, .shiftedLoglogistic, .shiftedGamma]
         let origin = model[.threshold] ?? 0
-        let logOrigin = logarithmic.contains(model.distribution) && sorted[0] > origin ? origin : nil
+        let logOrigin = (gammaLogScale || logarithmic.contains(model.distribution)) && sorted[0] > origin ? origin : nil
         func axisValue(_ x: Double) -> Double {
             if let logOrigin { return log(x - logOrigin) }
             return x
         }
         func medianRank(_ i: Int) -> Double { (Double(i) + 0.7) / (n + 0.4) }
+        func plotScore(_ probability: Double) throws -> Double {
+            if gammaLogScale, let shape = model[.shape] {
+                return try gammaLogScore(probability, shape: shape)
+            }
+            return try score(probability, model: model)
+        }
         let plotted = min(600, count)
         let points = try (0..<plotted).map { i in
             let row = i * (count - 1) / (plotted - 1)
-            return Point(id: row, value: axisValue(sorted[row]), score: try score(medianRank(row), model: model))
+            return Point(id: row, value: axisValue(sorted[row]), score: try plotScore(medianRank(row)))
         }
         let multiplier = Statistics.normalQuantile((1 + confidence) / 2)
         var information: LikelihoodCovariance?
@@ -116,7 +127,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             let fraction = Double(i) / 40
             let logit = log(low / (1 - low)) * (1 - fraction) + log(high / (1 - high)) * fraction
             let p = 1 / (1 + exp(-logit))
-            let y = try score(p, model: model)
+            let y = try plotScore(p)
             let x = try axisValue(model.quantile(p))
             if plotIntervals, let error = standardError(at: p) {
                 let margin = error * multiplier, lower = x - margin, upper = x + margin
