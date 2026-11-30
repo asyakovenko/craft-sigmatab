@@ -2,6 +2,25 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testMatrixPlotKeepsSeparateAxisRolesAndMissingCoordinates() throws {
+        let source = Data("A,B,C\n2,9,7\n*,6,8\n4,3,9\n5,*,10".utf8)
+        let book = try DelimitedWorkbook.read(source, name: "Scatter")
+        let script = "MATRIXPLOT (C2-C3) * (C1 C3).\nMATRIXPLOT C1-C3;\nLL;\nBOUNDARY."
+        let result = try SessionCommands.execute(script, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let rectangular = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(CorrelationMatrixPlot.init))
+        XCTAssertEqual(rectangular.rowVariables, 2)
+        XCTAssertEqual(rectangular.names, ["B", "C", "A", "C"])
+        XCTAssertEqual(rectangular.columns[2], [2, nil, 4, 5])
+        let triangle = try XCTUnwrap(result.reports.last?.minitabTables.flatMap(CorrelationMatrixPlot.init))
+        XCTAssertEqual(triangle.layout, .LL)
+        XCTAssertTrue(triangle.boundaryLabels)
+        let invalid = try SessionCommands.execute("MATRIXPLOT (C2) * (C1);\nLL.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertTrue(invalid.reports.isEmpty)
+    }
+
     func testCorrelationScatterMatrixRestoresOriginalCoordinatesAfterExport() throws {
         let input = Data("A,B,C\n2,9,7\n*,6,8\n4,3,9\n5,*,10\n6,2,11".utf8)
         let book = try DelimitedWorkbook.read(input, name: "Scatter")

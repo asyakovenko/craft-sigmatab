@@ -128,49 +128,59 @@ struct ScatterPlotMatrix: View {
     @State private var yPage = 0
     private let perPage = 3
 
-    private var pageCount: Int { (names.count + perPage - 1) / perPage }
+    private var xIndices: Range<Int> {
+        if let split = correlation?.rowVariables { return split..<names.count }
+        if correlation?.boundaryLabels == true {
+            if correlation?.layout == .LL { return 0..<(names.count - 1) }
+            if correlation?.layout == .UR { return 1..<names.count }
+        }
+        return names.indices
+    }
 
-    private func page(_ index: Int) -> Range<Int> {
-        index * perPage..<min((index + 1) * perPage, names.count)
+    private var yIndices: Range<Int> {
+        if let split = correlation?.rowVariables { return 0..<split }
+        if correlation?.boundaryLabels == true {
+            if correlation?.layout == .LL { return 1..<names.count }
+            if correlation?.layout == .UR { return 0..<(names.count - 1) }
+        }
+        return names.indices
+    }
+
+    private var usesBoundary: Bool { correlation?.boundaryLabels ?? true }
+
+    private func pageCount(_ indices: Range<Int>) -> Int { (indices.count + perPage - 1) / perPage }
+
+    private func page(_ index: Int, in indices: Range<Int>) -> Range<Int> {
+        let start = min(indices.lowerBound + index * perPage, indices.upperBound)
+        return start..<min(start + perPage, indices.upperBound)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(correlation == nil ? "Матрица диаграмм с LOWESS" : "Матрица диаграмм рассеяния").font(.headline)
-            if pageCount > 1 {
-                HStack {
-                    Picker("Столбцы", selection: $xPage) {
-                        ForEach(0..<pageCount, id: \.self) { Text(label($0)).tag($0) }
-                    }
-                    Picker("Строки", selection: $yPage) {
-                        ForEach(0..<pageCount, id: \.self) { Text(label($0)).tag($0) }
-                    }
-                }.fixedSize()
+            if correlation?.isStandalone != true {
+                Text(correlation == nil ? "Матрица диаграмм с LOWESS" : "Матрица диаграмм рассеяния").font(.headline)
             }
+            HStack {
+                if pageCount(xIndices) > 1 {
+                    pagePicker("Столбцы", selection: $xPage, indices: xIndices)
+                }
+                if pageCount(yIndices) > 1 {
+                    pagePicker("Строки", selection: $yPage, indices: yIndices)
+                }
+            }.fixedSize()
             ScrollView(.horizontal) {
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                    GridRow {
-                        Text("Y / X").foregroundStyle(.secondary)
-                        ForEach(page(xPage), id: \.self) { Text(names[$0]).fontWeight(.semibold) }
-                    }
-                    ForEach(page(yPage), id: \.self) { row in
+                    if usesBoundary {
                         GridRow {
-                            Text(names[row]).fontWeight(.semibold).gridColumnAlignment(.trailing)
-                            ForEach(page(xPage), id: \.self) { column in
-                                if row == column || (correlation?.layout == .LL && row < column)
-                                    || (correlation?.layout == .UR && row > column) {
-                                    RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(width: 188, height: 132)
-                                        .accessibilityHidden(true)
-                                } else {
-                                    let points = zip(columns[column], columns[row]).compactMap { x, y -> (Double, Double)? in
-                                        guard let x, let y else { return nil }
-                                        return (x, y)
-                                    }
-                                    ItemScatter(x: points.map { $0.0 }, y: points.map { $0.1 },
-                                                xName: names[column], yName: names[row], showsSmoother: correlation == nil,
-                                                summary: correlation?.summary(row: row, column: column))
-                                        .id(row * names.count + column)
-                                }
+                            Text("Y / X").foregroundStyle(.secondary)
+                            ForEach(page(xPage, in: xIndices), id: \.self) { Text(names[$0]).fontWeight(.semibold) }
+                        }
+                    }
+                    ForEach(page(yPage, in: yIndices), id: \.self) { row in
+                        GridRow {
+                            if usesBoundary { Text(names[row]).fontWeight(.semibold).gridColumnAlignment(.trailing) }
+                            ForEach(page(xPage, in: xIndices), id: \.self) { column in
+                                cell(row: row, column: column)
                             }
                         }
                     }
@@ -180,9 +190,32 @@ struct ScatterPlotMatrix: View {
         }
     }
 
-    private func label(_ index: Int) -> String {
-        let range = page(index)
-        return "\(range.lowerBound + 1)–\(range.upperBound)"
+    private func pagePicker(_ title: String, selection: Binding<Int>, indices: Range<Int>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(0..<pageCount(indices), id: \.self) { index in
+                let range = page(index, in: indices)
+                Text("\(range.lowerBound - indices.lowerBound + 1)–\(range.upperBound - indices.lowerBound)").tag(index)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cell(row: Int, column: Int) -> some View {
+        if row == column, !usesBoundary {
+            Text(names[row]).fontWeight(.semibold).frame(width: 188, height: 132)
+                .background(.quaternary.opacity(0.23), in: RoundedRectangle(cornerRadius: 5))
+        } else if row == column || (correlation?.layout == .LL && row < column) || (correlation?.layout == .UR && row > column) {
+            Color.clear.frame(width: 188, height: 132).accessibilityHidden(true)
+        } else {
+            let points = zip(columns[column], columns[row]).compactMap { x, y -> (Double, Double)? in
+                guard let x, let y else { return nil }
+                return (x, y)
+            }
+            ItemScatter(x: points.map { $0.0 }, y: points.map { $0.1 },
+                        xName: names[column], yName: names[row], showsSmoother: correlation == nil,
+                        summary: correlation?.summary(row: row, column: column))
+                .id(row * names.count + column)
+        }
     }
 }
 

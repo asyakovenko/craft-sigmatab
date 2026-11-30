@@ -8,42 +8,72 @@ public struct CorrelationMatrixPlot {
     public let annotation: Annotation
     public let names: [String]
     public let columns: [[Double?]]
+    public let boundaryLabels: Bool
+    public let rowVariables: Int?
+    public var isStandalone: Bool { statistics.isEmpty }
     /// Entries are ordered by row of the lower triangle, with the diagonal excluded.
     private let statistics: [[Cell]]
 
     private static let section = "Матрица диаграмм рассеяния"
     private static let header = ["Корреляция", "Нижняя граница", "Верхняя граница", "p-value"]
 
-    static func tables(columns: [Column], layout: Layout, annotation: Annotation, statistics: [[Cell]]) -> [MinitabProjectTable] {
+    static func tables(columns: [Column], layout: Layout, annotation: Annotation, statistics: [[Cell]] = [],
+                       rowVariables: Int? = nil, boundaryLabels: Bool = true) -> [MinitabProjectTable] {
         let lengths = columns.map(\.dataRowCount)
         let rows = max(1, lengths.max() ?? 0)
         let points = (0..<rows).map { row in columns.indices.map { row < lengths[$0] ? columns[$0].values[row] : .missing } }
-        return [
-            .init(section: section, title: layout.rawValue + " " + annotation.rawValue, headers: columns.map(\.name), rows: points),
-            .init(section: section, title: "Статистики", headers: header, rows: statistics)
-        ]
+        var title = layout.rawValue + " " + annotation.rawValue
+        if let rowVariables { title += " Y" + String(rowVariables) }
+        if !boundaryLabels { title += " DIAGONAL" }
+        let source = MinitabProjectTable(section: section, title: title, headers: columns.map(\.name), rows: points)
+        if statistics.isEmpty { return [source] }
+        return [source, .init(section: section, title: "Статистики", headers: header, rows: statistics)]
     }
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool { table.section == section }
 
     public init?(tables: [MinitabProjectTable]) {
         let matching = tables.filter(Self.isPlotTable)
-        guard matching.count == 2,
-              let settings = matching.first?.title?.split(separator: " "), settings.count == 2,
-              let layout = Layout(rawValue: String(settings[0])), let annotation = Annotation(rawValue: String(settings[1])) else { return nil }
-        let source = matching[0], stats = matching[1]
+        guard (1...2).contains(matching.count), let source = matching.first,
+              let settings = source.title?.split(separator: " "), (2...3).contains(settings.count),
+              let layout = Layout(rawValue: String(settings[0])),
+              let annotation = Annotation(rawValue: String(settings[1])) else { return nil }
         let count = source.headers.count
-        guard (2...20).contains(count), source.rows.count <= WorkbookReading.maxCells / count,
-              source.rows.allSatisfy({ $0.count == count }),
-              stats.title == "Статистики", stats.headers == Self.header,
-              stats.rows.count == count * (count - 1) / 2,
-              stats.rows.allSatisfy({ $0.count == Self.header.count }),
-              (source.rows + stats.rows).allSatisfy({ $0.allSatisfy { $0 == .missing || $0.number?.isFinite == true } }) else { return nil }
+        var split: Int?
+        var boundary = true
+        if settings.count == 3 {
+            guard annotation == .NOSTATS, matching.count == 1 else { return nil }
+            let option = settings[2]
+            if option == "DIAGONAL" {
+                boundary = false
+            } else {
+                guard option.first == "Y", let y = Int(option.dropFirst()), (1...20).contains(y),
+                      (1...20).contains(count - y), layout == .FULL else { return nil }
+                split = y
+            }
+        }
+        guard (2...(split == nil ? 20 : 40)).contains(count), source.rows.count <= WorkbookReading.maxCells / count,
+              source.rows.allSatisfy({ $0.count == count && Self.isNumeric($0) }) else { return nil }
+        if matching.count == 2 {
+            let stats = matching[1]
+            guard stats.title == "Статистики", stats.headers == Self.header,
+                  stats.rows.count == count * (count - 1) / 2,
+                  stats.rows.allSatisfy({ $0.count == Self.header.count && Self.isNumeric($0) }) else { return nil }
+            statistics = stats.rows
+        } else {
+            guard annotation == .NOSTATS else { return nil }
+            statistics = []
+        }
         self.layout = layout
         self.annotation = annotation
         names = source.headers
         columns = names.indices.map { column in source.rows.map { $0[column].number } }
-        statistics = stats.rows
+        rowVariables = split
+        boundaryLabels = boundary
+    }
+
+    private static func isNumeric(_ row: [Cell]) -> Bool {
+        row.allSatisfy { $0 == .missing || $0.number?.isFinite == true }
     }
 
     public func summary(row: Int, column: Int) -> String? {

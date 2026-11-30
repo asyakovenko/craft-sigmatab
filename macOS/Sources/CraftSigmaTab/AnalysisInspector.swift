@@ -35,6 +35,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case tally = "Таблица частот"
     case stem = "Стебель и листья"
     case histogram = "Гистограмма"
+    case matrixPlot = "Матрица диаграмм рассеяния"
     case intervalPlot = "Интервальный график"
     case boxplot = "Диаграмма размаха"
     case individualPlot = "График отдельных значений"
@@ -464,6 +465,11 @@ struct AnalysisInspector: View {
     @State private var transposeInputs = Set<String>()
     @State private var transposeNames: String?
     @State private var transposeAppend = false
+    @State private var matrixRows = Set<String>()
+    @State private var matrixColumns = Set<String>()
+    @State private var separateMatrixAxes = false
+    @State private var matrixLayout = "FULL"
+    @State private var matrixBoundaryLabels = false
     @State private var correlationInputs = Set<String>()
     @State private var useSpearman = false
     @State private var correlationConfidence = "95"
@@ -877,7 +883,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -886,6 +892,9 @@ struct AnalysisInspector: View {
                         && $0 != .variableAcceptanceSampling && $0 != .acceptanceDecision
                         && $0 != .distributionIdentification && $0 != .automatedCapability && $0 != .capability && $0 != .betweenWithinCapability && $0 != .betweenWithinSixpack && $0 != .normalSixpack && $0 != .nonparametricCapability && $0 != .nonnormalCapability && $0 != .nonnormalSixpack && $0 != .principalComponents && $0 != .factorAnalysis && $0.clusterMode == nil && $0 != .kMeans && $0 != .discriminant && $0 != .itemAnalysis && $0 != .correspondence && $0 != .multipleCorrespondence && $0.seriesMethod == nil && !$0.isSeriesPreparation
                 })
+            }
+            Section("Графики") {
+                methodItems([.matrixPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1028,6 +1037,22 @@ struct AnalysisInspector: View {
             Picker("Назначение", selection: $transposeAppend) {
                 Text("Новый лист").tag(false)
                 Text("После последнего столбца").tag(true)
+            }
+        } else if method == .matrixPlot {
+            Picker("Оси", selection: $separateMatrixAxes) {
+                Text("Один список").tag(false)
+                Text("Отдельные X и Y").tag(true)
+            }
+            selectVariables(separateMatrixAxes ? "Переменные Y" : "Переменные", in: $matrixRows, candidates: numeric)
+            if separateMatrixAxes {
+                selectVariables("Переменные X", in: $matrixColumns, candidates: numeric)
+            } else {
+                Picker("Вид матрицы", selection: $matrixLayout) {
+                    Text("Полная").tag("FULL")
+                    Text("Нижняя").tag("LL")
+                    Text("Верхняя").tag("UR")
+                }
+                Toggle("Подписи по краям", isOn: $matrixBoundaryLabels)
             }
         } else if method == .correlation {
             selectVariables("Переменные", in: $correlationInputs, candidates: numeric)
@@ -3608,6 +3633,22 @@ struct AnalysisInspector: View {
             onWorksheetCommand(lines.joined(separator: ";\n") + ".", method.rawValue)
             return
         }
+        if method == .matrixPlot {
+            let ys = numeric.filter { matrixRows.contains($0.id) }.map(\.id)
+            let xs = numeric.filter { matrixColumns.contains($0.id) }.map(\.id)
+            let yList = ys.joined(separator: " ")
+            if separateMatrixAxes {
+                guard (1...20).contains(ys.count), (1...20).contains(xs.count) else {
+                    error = "Выберите от одной до 20 переменных для каждой оси."
+                    return
+                }
+                runAnalysisCommand(["MATRIXPLOT (" + yList + ") * (" + xs.joined(separator: " ") + ")"])
+            } else {
+                guard (2...20).contains(ys.count) else { error = "Выберите от двух до 20 переменных."; return }
+                runAnalysisCommand(["MATRIXPLOT " + yList, matrixLayout, matrixBoundaryLabels ? "BOUNDARY" : "DIAGONAL"])
+            }
+            return
+        }
         if method == .correlation {
             do {
                 let ids = numeric.filter { correlationInputs.contains($0.id) }.map(\.id)
@@ -5384,7 +5425,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

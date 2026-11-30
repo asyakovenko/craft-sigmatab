@@ -250,7 +250,7 @@ MANOVA	command	245	18	unverified
 MARGPLOT	command	1030	18	unverified
 MARKER	subcommand	1123	18	unverified
 MARS	command	877	18	unverified
-MATRIXPLOT	command	1025	18	unverified
+MATRIXPLOT	command	1025	18	session_command_subset
 MCA	command	929	18	session_command_subset
 MCAPA	command	679	18	session_command_subset
 MCOLUMN	command	1192	18	unverified

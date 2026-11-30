@@ -117,7 +117,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
-        case histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
+        case matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
@@ -1534,6 +1534,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .matrixPlot {
+            return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
+        }
         if verb == .correlation {
             return (try correlation(command, variables: expandColumns(arguments), sheet: &sheet, cancellation: cancellation), nil)
         }
@@ -1619,7 +1622,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2322,6 +2325,59 @@ public enum SessionCommands {
         }
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id) + (by.map { [$0.id] } ?? [])
+        return run
+    }
+
+    private static func matrixPlot(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
+        let invalid = SigmaError.invalid("Укажите 2–20 числовых столбцов или два списка вида (Y1 Y2) * (X1 X2).")
+        let separators = arguments.indices.filter { !arguments[$0].quoted && arguments[$0].value == "*" }
+        let splitAt: Int?
+        let names: [Token]
+        if let separator = separators.first {
+            guard separators.count == 1 else { throw invalid }
+            let y = arguments[..<separator], x = arguments.dropFirst(separator + 1)
+            guard [y, x].allSatisfy({ $0.first?.value == "(" && $0.last?.value == ")" }),
+                  y.first?.quoted == false, y.last?.quoted == false,
+                  x.first?.quoted == false, x.last?.quoted == false else { throw invalid }
+            let rowBlocks = try columnBlocks(y), xBlocks = try columnBlocks(x)
+            guard rowBlocks.count == 1, xBlocks.count == 1,
+                  let rows = rowBlocks.first, let columns = xBlocks.first,
+                  (1...20).contains(rows.count), (1...20).contains(columns.count) else { throw invalid }
+            splitAt = rows.count
+            names = rows + columns
+        } else {
+            names = try expandColumns(arguments)
+            guard (2...20).contains(names.count) else { throw invalid }
+            splitAt = nil
+        }
+        let inputs = try names.map { try column($0, in: sheet) }
+        guard inputs.allSatisfy({ $0.kind == .numeric }) else { throw invalid }
+        let yCount = splitAt ?? inputs.count
+        guard Set(inputs.prefix(yCount).map(\.id)).count == yCount,
+              Set(inputs.dropFirst(yCount).map(\.id)).count == inputs.count - yCount else { throw invalid }
+        guard (inputs.map(\.dataRowCount).max() ?? 0) <= WorkbookReading.maxCells / inputs.count else { throw Statistics.rangeError }
+
+        var layout: CorrelationMatrixPlot.Layout?
+        var boundary: Bool?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let invalidOption = AtLine(number: clause.number, detail: "Проверьте подкоманду MATRIXPLOT.")
+            guard splitAt == nil, clause.tokens.count == 1 else { throw invalidOption }
+            if let choice = CorrelationMatrixPlot.Layout(rawValue: clause.verb), layout == nil {
+                layout = choice
+            } else if ["BOUNDARY", "DIAGONAL"].contains(clause.verb), boundary == nil {
+                boundary = clause.verb == "BOUNDARY"
+            } else {
+                throw invalidOption
+            }
+        }
+        var run = AnalysisRun(title: "Матрица диаграмм рассеяния", worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), metrics: [])
+        run.minitabTables = CorrelationMatrixPlot.tables(columns: inputs, layout: layout ?? .FULL, annotation: .NOSTATS,
+                                                         rowVariables: splitAt, boundaryLabels: boundary ?? (splitAt != nil))
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabSourceColumns = inputs.reduce(into: []) { ids, column in
+            if !ids.contains(column.id) { ids.append(column.id) }
+        }
         return run
     }
 
