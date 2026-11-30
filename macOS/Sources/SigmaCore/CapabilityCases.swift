@@ -29,7 +29,16 @@ public struct CapabilityCase: Sendable {
             if !levels.contains(.missing) { groups[levels, default: []].append(row) }
         }
         guard !groups.isEmpty else { throw SigmaError.invalid("В столбцах BY нет совпадающих строк с метками.") }
-        return try groups.sorted { $0.key.lexicographicallyPrecedes($1.key, by: Cell.levelPrecedes) }.map { levels, rows in
+        let ranks = keys.map { column in
+            Dictionary((column.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+        }
+        return try groups.sorted { first, second in
+            let a = first.key, b = second.key
+            guard let index = a.indices.first(where: { a[$0] != b[$0] }) else { return false }
+            let left = ranks[index][a[index]] ?? Int.max
+            let right = ranks[index][b[index]] ?? Int.max
+            return left == right ? Cell.levelPrecedes(a[index], b[index]) : left < right
+        }.map { levels, rows in
             try cancellation()
             let name = levels.map(\.text).joined(separator: " · ")
             let label = zip(keys, levels).map { column, level in "\(column.name) = \(level.text)" }

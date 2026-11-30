@@ -120,4 +120,30 @@ final class MultipleCapabilityTests: XCTestCase {
         XCTAssertEqual(result.worksheet.columns.last?.values.prefix(2).map(\.text), ["A · 1", "B · 2"])
         XCTAssertTrue(result.reports.first?.title.contains("Shift = A · Machine = 1") == true)
     }
+
+    func testWorksheetStageOrderControlsReportsAndPositionalSpecifications() throws {
+        let stages = ["Before", "Pilot", "Improved"]
+        let sheet = Worksheet(id: 1, name: "Load Time", rowCount: 12, columns: [
+            Column(id: "C1", name: "Seconds", kind: .numeric,
+                   values: [9, 4, 3, 10, 5, 4, 11, 4, 3, 12, 6, 6].map(Cell.number)),
+            Column(id: "C2", name: "Stage", kind: .text,
+                   values: (0..<12).map { .text(stages[$0 % stages.count]) })
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            VORDER C2;
+              WORKSHEET.
+            MCAPA C1;
+              BY C2;
+              SIZE 1 2 1;
+              USPEC 9 5 6;
+              NAME C3.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let fits = result.reports.compactMap(\.normalCapability)
+        XCTAssertEqual(fits.flatMap(\.inputs), stages)
+        XCTAssertEqual(fits.map(\.subgroups), [4, 2, 4])
+        XCTAssertEqual(fits.map(\.options.upper), [9, 5, 6])
+        XCTAssertEqual(result.worksheet.columns.last?.values.prefix(3).map(\.text), stages)
+    }
 }
