@@ -672,6 +672,7 @@ public enum WorkbookReading {
                 let id = definitions.firstIndex { $0.Id != nil && $0.Id == command.InputWorksheet }
                 let source = id.map { worksheetList[$0] }
                 let dependencies = command.DependentColumns ?? []
+                let lines = command.CommandLines?.compactMap(\.Original) ?? []
                 let sourceColumns = dependencies.compactMap { identifier -> String? in
                     guard let id, let matches = columnReferences[id][identifier.lowercased()],
                           matches.count == 1 else { return nil }
@@ -707,15 +708,21 @@ public enum WorkbookReading {
                         let mood = content.moodMedian?.result
                         let factorial = content.factorialAnalysis?.result
                         let anova = content.oneWayANOVA?.result
+                        let plotResult = TTestPlots.restore(tables: selection.tables)
+                        let tTest = group.Title.flatMap {
+                            TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
+                                                source: source, sourceColumns: sourceColumns, plots: plotResult)
+                        }
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
+                            || tTest?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
-                        let title = archivedTitle ?? factorial?.title ?? group.Title ?? "Результаты Minitab"
+                        let title = archivedTitle ?? factorial?.title ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
                         let hasFactorialPlots = selection.tables.contains(where: FactorialEffectsPlot.isPlotTable)
                         let hasTableInputs = mood != nil || anova != nil || title == CrossTabulation.title || hasFactorialPlots
@@ -724,12 +731,13 @@ public enum WorkbookReading {
                         } : []
                         let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
                             ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
+                        let parameters = line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters ?? tTest?.parameters
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
-                                              inputs: snapshotInputs ?? proportions?.inputs ?? tableInputs,
-                                              parameters: line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters
-                                                ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
-                                              metrics: line?.reportMetrics ?? anova?.reportMetrics ?? [], oneWayANOVA: anova, moodMedian: mood,
+                                              inputs: snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? tableInputs,
+                                              parameters: parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
+                                              metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? [],
+                                              oneWayANOVA: anova, moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
                                               gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial)
                         run.fittedLine = line
@@ -739,20 +747,18 @@ public enum WorkbookReading {
                         if !sourceColumns.isEmpty, sourceColumns.count == dependencies.count {
                             run.minitabSourceColumns = sourceColumns
                         }
-                        if !selection.tables.isEmpty {
-                            run.minitabTables = selection.tables.filter { $0 != proportions?.settings }
-                        }
+                        let views = selection.tables.filter { $0 != proportions?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable }
+                        if !selection.tables.isEmpty, !views.isEmpty || tTest == nil { run.minitabTables = views }
                         let actions = content.assistantActions
                         if actions.contains(.printForm) { run.offersCollectionForm = true }
                         if actions.contains(.checklist) { run.offersExperimentChecklist = true }
                         if actions.contains(.fitScreening) { run.offersScreeningModel = true }
                         if !selection.text.isEmpty { run.minitabOutputText = selection.text }
                         if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
-                        let lines = command.CommandLines?.compactMap(\.Original) ?? []
                         if !lines.isEmpty { run.minitabCommandLines = lines }
                         run.pareto = ParetoAnalysis.restore(tables: selection.tables, lines: lines)
                         run.processRunChart = ProcessRunChart.restore(tables: selection.tables, lines: lines)
-                        run.tTestPlots = TTestPlots.restore(tables: selection.tables)
+                        run.tTestPlots = plotResult
                         run.controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
                         output.append(run)
                     }

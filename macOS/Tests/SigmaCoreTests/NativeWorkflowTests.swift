@@ -414,6 +414,41 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertNil(summary.reports.first?.tTestPlots)
     }
 
+    func testTTestReportRecoversInputsParametersAndMetricsFromMPX() throws {
+        let columns = [
+            Column(id: "C1", name: "Expenses", kind: .numeric, values: [1.0, 4, 6, 2, 8, 9].map(Cell.number)),
+            Column(id: "C2", name: "Office", kind: .text,
+                   values: ["London", "Frankfurt", "London", "Frankfurt", "London", "Frankfurt"].map(Cell.text))
+        ]
+        let sheet = Worksheet(id: 1, name: "Travel", rowCount: 6, columns: columns)
+        let workbook = Workbook(name: "Travel", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            TWOT 90 C1 C2;
+              TEST 2;
+              ALTERNATIVE -1;
+              POOLED;
+              GBOXPLOT.
+            ONET C1.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let executed = try XCTUnwrap(result.reports.first)
+        let form = AnalysisRun(title: "Двухвыборочный t-тест", worksheet: sheet.name, worksheetID: sheet.id,
+                               worksheetRevision: UUID(), inputs: ["Expenses", "Office: London − Frankfurt"],
+                               parameters: ["H₀ Δ = 2.0", "H₁ Δ < 2.0", "Доверие 90%", "Равные дисперсии"],
+                               metrics: executed.metrics)
+        let reports = result.reports + [form]
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: reports)).write(to: output)
+        let reopened = try WorkbookReading.openProject(output)
+        let restored = reopened.runs
+        XCTAssertEqual(restored.map(\.inputs), reports.map(\.inputs))
+        XCTAssertEqual(restored.map(\.parameters), reports.map(\.parameters))
+        XCTAssertEqual(restored.map(\.metrics), reports.map(\.metrics))
+        XCTAssertEqual(restored.map(\.tTestPlots), reports.map(\.tTestPlots))
+        XCTAssertTrue(reopened.isOutdated(try XCTUnwrap(restored.last)))
+    }
+
     func testTTestBoxplotPreservesOutliersAcrossRowSelectionBlocks() throws {
         var values = Array(repeating: 10.0, count: 70)
         values[63] = 100

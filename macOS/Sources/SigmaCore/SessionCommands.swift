@@ -3617,15 +3617,25 @@ public enum SessionCommands {
         return (reports, last)
     }
 
-    private static func tTest(_ command: Command, verb: Verb, arguments: [Token], sheet: inout Worksheet,
-                              cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
-        let source = sheet
+    private struct TTestCommandOptions {
+        let arguments: [Token]
+        let confidence: Double
+        let hypothesis: Double?
+        let alternative: Alternative
+        let pooled: Bool
+        let graphKinds: Set<TTestPlots.Kind>
+        let storage: [(name: String, token: Token, value: (TTestResult) -> Double?)]
+        let hasTest: Bool
+        let parameters: [String]
+    }
+
+    private static func tTestOptions(_ command: Command, verb: Verb, arguments: [Token],
+                                     scalar: (Token) throws -> Double?) throws -> TTestCommandOptions {
         let independent = verb == .twoT || verb == .separateT
-        let paired = verb == .pairT
         var arguments = arguments
         var level: Double?
         if independent, arguments.count == 3 || (verb == .twoT && arguments.count == 7),
-           let first = arguments.first, let number = try scalarArgument(first, sheet: source) {
+           let first = arguments.first, let number = try scalar(first) {
             level = number
             arguments.removeFirst()
         }
@@ -3642,13 +3652,13 @@ public enum SessionCommands {
             guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
             switch clause.verb {
             case "CONF", "CONFIDENCE":
-                guard level == nil, args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                guard level == nil, args.count == 1, let value = try scalar(args[0]) else { throw error }
                 level = value
             case "TEST":
-                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                guard args.count == 1, let value = try scalar(args[0]) else { throw error }
                 hypothesis = value
             case "ALTE", "ALTERNATIVE":
-                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source), [-1, 0, 1].contains(value) else { throw error }
+                guard args.count == 1, let value = try scalar(args[0]), [-1, 0, 1].contains(value) else { throw error }
                 alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
             case "POOL", "POOLED":
                 guard independent, args.isEmpty else { throw error }
@@ -3673,17 +3683,86 @@ public enum SessionCommands {
         }
         let percent = level ?? 95
         guard percent > 0, percent < 100 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
-        let confidence = percent / 100
         let hasTest = hypothesis != nil || verb != .oneT
         if !hasTest, seen.contains("SPVA") {
             throw SigmaError.invalid("Для сохранения p-value укажите проверяемое среднее в TEST.")
         }
         let null = hypothesis ?? 0
-        let title = paired ? "Парный t-тест" : (independent ? "Двухвыборочный t-тест" : "Одновыборочный t-тест")
         let parameter = verb == .oneT ? "μ" : "Δ"
         var parameters = hasTest ? ["H₀ \(parameter) = \(null)", "H₁ \(parameter) \(alternative.symbol) \(null)"] : []
         parameters.append("Доверие \(percent.formatted())%")
         if independent { parameters.append(pooled ? "Равные дисперсии" : "Метод Уэлча") }
+        return TTestCommandOptions(arguments: arguments, confidence: percent / 100, hypothesis: hypothesis,
+                                   alternative: alternative, pooled: pooled, graphKinds: graphKinds, storage: storage,
+                                   hasTest: hasTest, parameters: parameters)
+    }
+
+    static func archivedTTestReport(_ lines: [String], kind: TTestReport, columns: [Column],
+                                    plots: TTestPlots?, historical: Bool) -> (inputs: [String], parameters: [String])? {
+        let commands = lines.joined(separator: "\n").split(whereSeparator: \.isNewline)
+        guard (1...16).contains(commands.count),
+              let parsed = try? commands.enumerated().map({ try SessionSyntax.read($0.element, number: $0.offset + 1) }),
+              let main = parsed.first, main.tokens.first?.quoted == false else { return nil }
+        let verb: Verb
+        switch (kind, main.verb) {
+        case (.one, "ONET"): verb = .oneT
+        case (.paired, "PAIR"): verb = .pairT
+        case (.independent, "TWOT"): verb = .twoT
+        case (.independent, "TWOSAMPLE"), (.independent, "TWOS"): verb = .separateT
+        default: return nil
+        }
+        let command = Command(main: main, subcommands: Array(parsed.dropFirst()))
+        // The archived text identifies literal settings. Worksheet constants may have changed since execution.
+        guard let options = try? tTestOptions(command, verb: verb, arguments: Array(main.tokens.dropFirst()), scalar: { token in
+            if !token.quoted, token.value.range(of: #"^[Kk]\d+$"#, options: .regularExpression) != nil {
+                throw WorkbookReading.archiveError
+            }
+            return token.number.flatMap { $0.isFinite ? $0 : nil }
+        }) else { return nil }
+        let inputs: [String]
+        if [.paired, .one].contains(kind), columns.isEmpty, options.arguments.count == 3,
+           let number = options.arguments.first?.number, let count = Int(exactly: number) {
+            inputs = ["Сводные данные (N = \(count))"]
+        } else if verb == .twoT, columns.isEmpty, options.arguments.count == 6,
+                  let a = options.arguments[0].number.flatMap(Int.init(exactly:)),
+                  let b = options.arguments[3].number.flatMap(Int.init(exactly:)) {
+            inputs = ["Сводные данные (N₁ = \(a), N₂ = \(b))"]
+        } else if verb == .twoT, columns.count == 2 {
+            let group = columns[1]
+            let names = plots?.samples.map(\.label) ?? (historical ? [] : tTestGroupLevels(Set(group.values), column: group).map(\.text))
+            let label = "\(columns[0].name) · \(group.name)"
+            inputs = names.count == 2 ? ["\(label): \(names[0]) − \(names[1])"] : [label]
+        } else if verb == .twoT {
+            inputs = plots?.samples.map(\.label) ?? []
+        } else if kind == .one {
+            inputs = plots?.samples.map(\.label) ?? columns.map(\.name)
+        } else if let plots, kind == .paired {
+            inputs = plots.samples.map(\.label)
+        } else {
+            let names = plots?.samples.map(\.label) ?? columns.map(\.name)
+            inputs = names.count == 2 ? [names.joined(separator: " − ")] : []
+        }
+        return (inputs, options.parameters)
+    }
+
+    private static func tTestGroupLevels(_ observed: Set<Cell>, column: Column) -> [Cell] {
+        let levels = observed.subtracting([.missing, .text("")]).sorted(by: Cell.levelPrecedes)
+        guard levels.count == 2, let first = column.levelOrder?.first(where: levels.contains), first == levels[1] else {
+            return levels
+        }
+        return Array(levels.reversed())
+    }
+
+    private static func tTest(_ command: Command, verb: Verb, arguments: [Token], sheet: inout Worksheet,
+                              cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        let independent = verb == .twoT || verb == .separateT
+        let paired = verb == .pairT
+        let options = try tTestOptions(command, verb: verb, arguments: arguments) { try scalarArgument($0, sheet: source) }
+        let arguments = options.arguments
+        let confidence = options.confidence, null = options.hypothesis ?? 0
+        let alternative = options.alternative, pooled = options.pooled, graphKinds = options.graphKinds, storage = options.storage
+        let title: TTestReport = paired ? .paired : (independent ? .independent : .one)
         var results: [(result: TTestResult, inputs: [String], sourceIDs: [String], plots: TTestPlots?)] = []
 
         func summary(_ tokens: ArraySlice<Token>) throws -> (count: Int, mean: Double, stdev: Double) {
@@ -3726,7 +3805,7 @@ public enum SessionCommands {
                                                           confidence: confidence, alternative: alternative)
                     let plots = try TTestPlots.make(kinds: graphKinds, samples: [(column.name, values)],
                                                     confidence: confidence, alternative: alternative, result: result,
-                                                    reference: hypothesis)
+                                                    reference: options.hypothesis)
                     results.append((result, [column.name], [column.id], plots))
                 }
             } else {
@@ -3739,9 +3818,8 @@ public enum SessionCommands {
                         $0.0 != .missing && $0.0 != .text("")
                     }, by: { $0.0 })
                     guard groups.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать две группы.") }
-                    let levels = groups.keys.sorted(by: Cell.levelPrecedes)
-                    let a = second.levelOrder?.first { groups[$0] != nil } ?? levels[0]
-                    let b = a == levels[0] ? levels[1] : levels[0]
+                    let levels = tTestGroupLevels(Set(groups.keys), column: second)
+                    let a = levels[0], b = levels[1]
                     let valuesA = groups[a, default: []].map { $0.1 }
                     let valuesB = groups[b, default: []].map { $0.1 }
                     result = try Statistics.twoSample(valuesA, valuesB, null: null, equalVariance: pooled,
@@ -3772,9 +3850,9 @@ public enum SessionCommands {
         }
         let last = try columns.isEmpty ? nil : store(columns, in: &sheet, at: storage.map(\.token)[...]).last
         let reports = results.map { item in
-            var report = AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
-                                     worksheetRevision: source.dataRevision, inputs: item.inputs, parameters: parameters,
-                                     metrics: item.result.metrics(paired: paired, hypothesisTest: hasTest))
+            var report = AnalysisRun(title: title.rawValue, worksheet: source.name, worksheetID: source.id,
+                                     worksheetRevision: source.dataRevision, inputs: item.inputs, parameters: options.parameters,
+                                     metrics: item.result.metrics(paired: paired, hypothesisTest: options.hasTest))
             report.minitabCommandLines = command.text.components(separatedBy: .newlines)
             report.minitabSourceColumns = item.sourceIDs
             report.tTestPlots = item.plots
