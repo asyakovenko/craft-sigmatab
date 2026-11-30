@@ -362,7 +362,7 @@ ONERATE	subcommand	991	21	unverified
 ONET	command	149	21	session_command_subset
 ONEV	command	158	21	session_command_subset
 ONEVARIANCE	command	993	21	unverified
-ONEWAY	command	220		ui_subset_no_session_command
+ONEWAY	command	220		session_command_subset
 ONEWAY	command	994	21	unverified
 ONEZ	command	148	21	session_command_subset
 OPTDES	command	363	21	unverified

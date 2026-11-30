@@ -30,7 +30,7 @@ public enum MinitabProjectWriting {
             // A detached or stale table remains a historical result with its original output formatting.
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
                 || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
-                || run.factorialAnalysis != nil { continue }
+                || run.factorialAnalysis != nil || run.oneWayANOVA != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -115,8 +115,10 @@ public enum MinitabProjectWriting {
             try run.normalCapability?.validate()
             try run.moodMedian?.validate()
             try run.factorialAnalysis?.validate()
-            var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
+            try run.oneWayANOVA?.validate()
+            let analysisTables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
+            var tables = analysisTables ?? run.oneWayANOVA?.exportTables
                 ?? (run.metrics.isEmpty ? [] : [
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
@@ -323,6 +325,10 @@ public enum MinitabProjectWriting {
             if let factorial = run.factorialAnalysis {
                 snapshots[MinitabProjectOutput.ExtraKey.factorialAnalysis.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: factorial, historical: outdated).encodedText()
+            }
+            if let anova = run.oneWayANOVA {
+                snapshots[MinitabProjectOutput.ExtraKey.oneWayANOVA.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: anova, historical: outdated).encodedText()
             }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,

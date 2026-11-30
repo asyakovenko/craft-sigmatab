@@ -111,6 +111,7 @@ public enum SessionCommands {
         case regression = "REGRESS", generalLinearModel = "GLM", bestSubsets = "BREG"
         case mixedEffects = "REML"
         case meanComparisons = "COMPARE"
+        case oneWayANOVA = "ONEWAY"
         case fittedLine = "FITLINE"
         case regressionConstant = "CONSTANT", noRegressionConstant = "NOCONSTANT"
         case clusterObservations = "CLUOBS", clusterVariables = "CLUVARS", kMeans = "KMEANS"
@@ -1617,6 +1618,7 @@ public enum SessionCommands {
         }
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
+        if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
@@ -1665,7 +1667,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots,
+        case .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -11819,6 +11821,64 @@ public enum SessionCommands {
         let inputIDs = [response.id, trials?.id, frequency?.id, weights?.id].compactMap { $0 } + columns.map(\.id)
         let source = inputIDs.contains(where: ids.contains) ? original : sheet
         return ([makeReport(source)], ids.last)
+    }
+
+    private static func oneWayANOVA(_ command: Command, sheet: Worksheet,
+                                    cancellation: () throws -> Void) throws -> AnalysisRun {
+        let syntax = SigmaError.invalid("Для ONEWAY укажите один отклик и CATEGORICAL либо несколько столбцов откликов.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let output: [String: OneWayANOVA.Output] = [
+            "GINTPLOT": .meanIntervals, "TGROUPING": .grouping, "TMTEST": .pairTable, "GMCI": .pairIntervals
+        ]
+        let comparisons: [String: OneWayANOVA.Comparison] = ["TUKEY": .tukey, "FISHER": .fisher, "GAMES": .gamesHowell]
+        let keys = ["RESPONSE", "CATEGORICAL", "CONFIDENCE", "WELCH"] + output.keys + comparisons.keys
+        var seen = Set<String>(), outputs = Set<OneWayANOVA.Output>()
+        var responses: [Column] = [], factor: Column?
+        var confidence = 0.95, comparisonErrorRate = 0.05
+        var comparison = OneWayANOVA.Comparison.none
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ONEWAY.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == clause.verb || (clause.verb.count == 4 && $0.hasPrefix(clause.verb)) }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "RESPONSE":
+                guard !args.isEmpty else { throw error }
+                responses = try expandColumns(Array(args)).map { try column($0, in: sheet) }
+            case "CATEGORICAL":
+                guard args.count == 1, let token = args.first else { throw error }
+                factor = try column(token, in: sheet)
+            case "CONFIDENCE":
+                guard args.count == 1, let token = args.first, let value = try scalarArgument(token, sheet: sheet),
+                      value > 0, value < 100 else { throw error }
+                confidence = value / 100
+            default:
+                if let method = comparisons[key] {
+                    guard comparison == .none, args.count <= 1 else { throw error }
+                    if let token = args.first {
+                        guard let value = try scalarArgument(token, sheet: sheet), value > 0, value < 1 else { throw error }
+                        comparisonErrorRate = value
+                    }
+                    comparison = method
+                } else {
+                    guard args.isEmpty else { throw error }
+                    if let flag = output[key] { outputs.insert(flag) }
+                }
+            }
+        }
+        let input: OneWayANOVA.Input
+        if let factor, responses.count == 1 { input = .stacked(response: responses[0], factor: factor) }
+        else if factor == nil, responses.count >= 2 { input = .separate(responses) }
+        else { throw syntax }
+        let method: OneWayANOVA.Method = seen.contains("WELCH") ? .welch : .pooled
+        if outputs.isDisjoint(with: [.grouping, .pairTable, .pairIntervals]) { comparison = .none }
+        var result = try OneWayANOVA.fit(input, method: method, comparison: comparison, confidence: confidence,
+                                        comparisonErrorRate: comparison == .none ? nil : comparisonErrorRate, cancellation: cancellation)
+        result.outputs = outputs
+        var report = result.report(in: sheet, sourceColumns: responses + [factor].compactMap { $0 })
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return report
     }
 
     private static func compareMeans(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

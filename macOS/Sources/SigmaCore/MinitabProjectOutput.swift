@@ -384,6 +384,7 @@ struct MinitabProjectOutput: Decodable {
         case normalCapability = "CraftSigmaTab.NormalCapability.v1"
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
         case factorialAnalysis = "CraftSigmaTab.FactorialAnalysis.v1"
+        case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
     }
 
     struct Snapshot<Value: Codable>: Codable {
@@ -776,9 +777,10 @@ struct MinitabProjectOutput: Decodable {
     let normalCapability: Snapshot<NormalCapability.Result>?
     let moodMedian: Snapshot<MoodMedianTest.Result>?
     let factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
+    let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
     var hasSnapshot: Bool {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
-            || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil
+            || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
     }
     private let damagedSnapshot: Bool
 
@@ -802,6 +804,7 @@ struct MinitabProjectOutput: Decodable {
         normalCapability = decode(.normalCapability) { try $0.validate() }
         moodMedian = decode(.moodMedian) { try $0.validate() }
         factorialAnalysis = decode(.factorialAnalysis) { try $0.validate() }
+        oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
@@ -809,6 +812,7 @@ struct MinitabProjectOutput: Decodable {
             || extra?.contains(.normalCapability) == true && normalCapability == nil
             || extra?.contains(.moodMedian) == true && moodMedian == nil
             || extra?.contains(.factorialAnalysis) == true && factorialAnalysis == nil
+            || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
     }
 
     var assistantActions: Set<AssistantAction> {

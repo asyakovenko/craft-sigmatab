@@ -16,12 +16,15 @@ struct OneWayANOVAView: View {
     @State private var groupPage = 0
     @State private var pairPage = 0
     private let pageSize = 10
+    private var showsPairs: Bool {
+        !result.pairs.isEmpty && (result.shows(.pairTable) || result.shows(.pairIntervals))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             summary
             Picker("Раздел ANOVA", selection: $section) {
-                ForEach(Section.allCases.filter { $0 != .pairs || !result.pairs.isEmpty }) { value in
+                ForEach(Section.allCases.filter { $0 != .pairs || showsPairs }) { value in
                     Text(value.rawValue).tag(value)
                 }
             }
@@ -62,11 +65,15 @@ struct OneWayANOVAView: View {
         let page = Array(result.groups.dropFirst(groupPage * pageSize).prefix(pageSize))
         let chart = page.map { IntervalRow(id: $0.id, label: $0.name, value: $0.mean, lower: $0.lower, upper: $0.upper, highlighted: false) }
         return VStack(alignment: .leading, spacing: 10) {
-            intervalPlot("Средние и доверительные интервалы групп", rows: chart, showZero: false)
-            table(["Группа", "N", "Среднее", "Ст. откл.", "ДИ среднего", "Буквы"], page.map {
-                [$0.name, String($0.count), show($0.mean), show($0.sd), bounds($0.lower, $0.upper), $0.letters.joined(separator: " ")]
+            if result.shows(.meanIntervals) {
+                intervalPlot("Средние и доверительные интервалы групп", rows: chart, showZero: false)
+            }
+            let grouping = result.shows(.grouping) && result.groups.contains { !$0.letters.isEmpty }
+            table(["Группа", "N", "Среднее", "Ст. откл.", "ДИ среднего"] + (grouping ? ["Буквы"] : []), page.map {
+                [$0.name, String($0.count), show($0.mean), show($0.sd), bounds($0.lower, $0.upper)]
+                    + (grouping ? [$0.letters.joined(separator: " ")] : [])
             })
-            if result.groups.contains(where: { !$0.letters.isEmpty }) {
+            if grouping {
                 Text("Группы без общей буквы различаются по выбранному методу сравнений.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -106,11 +113,16 @@ struct OneWayANOVAView: View {
         case .gamesHowell: "Геймс–Хауэлл"
         }
         let label = result.comparison == .fisher ? "Индивидуальные интервалы" : "Одновременные интервалы"
+        let confidence = (result.comparisonConfidence ?? result.confidence).formatted(.percent)
         return VStack(alignment: .leading, spacing: 10) {
-            intervalPlot("\(label) · \(method)", rows: data, showZero: true)
-            table(["Пара", "Разность", "SE", "DF", "ДИ разности", "p"], zip(data, page).map { row, pair in
-                [row.label, show(pair.difference), show(pair.standardError), show(pair.df), bounds(pair.lower, pair.upper), show(pair.p)]
-            })
+            if result.shows(.pairIntervals) {
+                intervalPlot("\(label) \(confidence) · \(method)", rows: data, showZero: true)
+            }
+            if result.shows(.pairTable) {
+                table(["Пара", "Разность", "SE", "DF", "ДИ разности \(confidence)", "p"], zip(data, page).map { row, pair in
+                    [row.label, show(pair.difference), show(pair.standardError), show(pair.df), bounds(pair.lower, pair.upper), show(pair.p)]
+                })
+            }
             pageControls(count: result.pairs.count, page: $pairPage)
         }
     }

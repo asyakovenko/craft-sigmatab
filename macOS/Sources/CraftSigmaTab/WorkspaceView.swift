@@ -896,6 +896,7 @@ private struct ResultView: View {
                 && (run.normalCapability == nil || !NormalCapability.isExportTable($0))
                 && (run.moodMedian == nil || !MoodMedianTest.isExportTable($0))
                 && (run.factorialAnalysis == nil || !FactorialAnalysis.isExportTable($0))
+                && (run.oneWayANOVA == nil || !OneWayANOVA.isExportTable($0))
         }),
            !tables.isEmpty {
             let ecdf = EmpiricalCDF(tables: tables)

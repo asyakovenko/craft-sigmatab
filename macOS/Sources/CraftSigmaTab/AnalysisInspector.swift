@@ -5584,19 +5584,19 @@ struct AnalysisInspector: View {
     private func runOneWay() {
         do {
             let input: OneWayANOVA.Input
-            let inputs: [String]
+            let sourceColumns: [Column]
             if oneWaySeparate {
                 let selected = numeric.filter { oneWayColumns.contains($0.id) }
                 guard selected.count >= 2 else { throw SigmaError.invalid("Выберите минимум два столбца групп.") }
                 input = .separate(selected)
-                inputs = selected.map(\.name)
+                sourceColumns = selected
             } else {
                 guard let response = numeric.first(where: { $0.id == firstID }),
                       let factor = sheet.columns.first(where: { $0.id == oneWayGroupID && $0.id != response.id }) else {
                     throw SigmaError.invalid("Укажите отклик и столбец групп.")
                 }
                 input = .stacked(response: response, factor: factor)
-                inputs = ["\(response.name) ~ \(factor.name)"]
+                sourceColumns = [response, factor]
             }
             let source = sheet
             let confidence = try number(oneWayConfidence, name: "Доверие для ANOVA") / 100
@@ -5605,13 +5605,7 @@ struct AnalysisInspector: View {
             startAnalysis {
                 let result = try OneWayANOVA.fit(input, method: varianceMethod, comparison: comparison,
                                                confidence: confidence, cancellation: { try Task.checkCancellation() })
-                let parameters = [varianceMethod == .pooled ? "Равные дисперсии" : "Метод Уэлча",
-                                  "Доверие \(confidence.formatted(.percent))"]
-                let metrics = [AnalysisMetric("Использовано наблюдений", Double(result.observations)),
-                               AnalysisMetric("Пропущено наблюдений", Double(result.missing))]
-                return AnalysisRun(title: Method.oneWay.rawValue, worksheet: source.name, worksheetID: source.id,
-                                   worksheetRevision: source.dataRevision, inputs: inputs, parameters: parameters, metrics: metrics,
-                                   oneWayANOVA: result)
+                return result.report(in: source, sourceColumns: sourceColumns)
             }
         } catch { self.error = error.localizedDescription }
     }

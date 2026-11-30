@@ -2,6 +2,52 @@ import XCTest
 @testable import SigmaCore
 
 final class OneWayANOVATests: XCTestCase {
+    func testMailingsSessionAnalysisKeepsSeparateConfidenceLevelsAndReopensMPX() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
+            throw XCTSkip("MINITAB_EXERCISES is not set")
+        }
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("Mailings.mwx")
+        let workbook = try WorkbookReading.read(url)
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let execution = try SessionCommands.execute("""
+            ONEWAY;
+              RESPONSE C3;
+              CATEGORICAL C1;
+              CONFIDENCE 90;
+              TUKEY;
+              TGROUPING;
+              TMTEST;
+              GINTPLOT;
+              GMCI.
+            ONEWAY;
+              RESPONSE C3;
+              CATEGORICAL C2.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue)
+        let region = try XCTUnwrap(execution.reports.first?.oneWayANOVA)
+        let campaign = try XCTUnwrap(execution.reports.last?.oneWayANOVA)
+        XCTAssertEqual(region.f, 30.44028228113673, accuracy: 1e-10)
+        XCTAssertEqual(campaign.p, 0.9797153728810345, accuracy: 1e-10)
+        let defaultTukey = try OneWayANOVA.fit(.stacked(response: sheet.columns[2], factor: sheet.columns[0]),
+                                              method: .pooled, comparison: .tukey)
+        XCTAssertEqual(region.pairs.count, defaultTukey.pairs.count)
+        for (actual, expected) in zip(region.pairs, defaultTukey.pairs) {
+            XCTAssertEqual(actual.lower, expected.lower, accuracy: 1e-10)
+            XCTAssertEqual(actual.upper, expected.upper, accuracy: 1e-10)
+        }
+        XCTAssertGreaterThan(region.groups[0].lower, defaultTukey.groups[0].lower)
+        XCTAssertEqual(region.pairs.filter(\.significant).count, 3)
+        XCTAssertTrue(campaign.pairs.isEmpty)
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: execution.reports)).write(to: archive)
+        let restored = try WorkbookReading.openProject(archive)
+        XCTAssertEqual(restored.runs.compactMap(\.oneWayANOVA), [region, campaign])
+        XCTAssertEqual(restored.runs.map(\.minitabCommandLines), execution.reports.map(\.minitabCommandLines))
+        XCTAssertTrue(restored.runs[0].minitabTables?.contains { $0.title == "Попарные сравнения" } ?? false)
+        XCTAssertEqual(restored.runs[0].minitabSourceColumns, ["C3", "C1"])
+    }
+
     func testPublishedPaintHardnessWithTukey() throws {
         let sheet = try fixture("PaintHardness")
         let response = try find("Hardness", in: sheet)

@@ -1,6 +1,12 @@
 import Foundation
 
 public enum OneWayANOVA {
+    public static let title = "Однофакторная ANOVA"
+    public static func isExportTable(_ table: MinitabProjectTable) -> Bool { table.section == title }
+
+    public enum Output: String, Codable, Hashable, Sendable {
+        case meanIntervals, grouping, pairTable, pairIntervals
+    }
     public enum Input: Sendable {
         case stacked(response: Column, factor: Column)
         case separate([Column])
@@ -62,7 +68,28 @@ public enum OneWayANOVA {
         public let f: Double
         public let p: Double
         public let sumsOfSquares: SumsOfSquares?
+        public internal(set) var comparisonConfidence: Double? = nil
+        public internal(set) var outputs: Set<Output>? = nil
         public var observations: Int { groups.reduce(0) { $0 + $1.count } }
+
+        public func shows(_ output: Output) -> Bool { outputs?.contains(output) ?? true }
+
+        var reportParameters: [String] {
+            [method == .pooled ? "Равные дисперсии" : "Метод Уэлча", "Доверие \(confidence.formatted(.percent))"]
+        }
+
+        var reportMetrics: [AnalysisMetric] {
+            [AnalysisMetric("Использовано наблюдений", Double(observations)),
+             AnalysisMetric("Пропущено наблюдений", Double(missing))]
+        }
+
+        public func report(in sheet: Worksheet, sourceColumns: [Column]) -> AnalysisRun {
+            var run = AnalysisRun(title: OneWayANOVA.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: sourceColumns.map(\.name),
+                                  parameters: reportParameters, metrics: reportMetrics, oneWayANOVA: self)
+            run.minitabSourceColumns = sourceColumns.map(\.id)
+            return run
+        }
     }
 
     private struct GroupSummary {
@@ -81,12 +108,16 @@ public enum OneWayANOVA {
     }
 
     public static func fit(_ input: Input, method: Method, comparison: Comparison = .none,
-                           confidence: Double = 0.95, cancellation: () throws -> Void = {}) throws -> Result {
+                           confidence: Double = 0.95, comparisonErrorRate: Double? = nil,
+                           cancellation: () throws -> Void = {}) throws -> Result {
         guard confidence.isFinite, confidence > 0, confidence < 1 else {
             throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.")
         }
         guard comparison == .none || (method == .welch ? comparison == .gamesHowell : comparison != .gamesHowell) else {
             throw SigmaError.invalid("Выберите метод сравнений для указанной модели дисперсий.")
+        }
+        if let comparisonErrorRate, !(comparisonErrorRate > 0 && comparisonErrorRate < 1) {
+            throw SigmaError.invalid("Вероятность ошибки для сравнений должна быть между 0 и 1.")
         }
         let (samples, missing) = try collect(input)
         guard samples.count >= 2, let anchor = samples.first?.values.first else {
@@ -112,15 +143,18 @@ public enum OneWayANOVA {
             guard lower.isFinite, upper.isFinite else { throw Statistics.rangeError }
             return Group(id: id, name: item.name, count: item.count, mean: mean, sd: item.variance.map(sqrt), lower: lower, upper: upper)
         }
+        let comparisonTail = comparisonErrorRate ?? tail
+        let comparisonT = try comparison == .fisher
+            ? StudentT.inverseSurvival(comparisonTail / 2, df: analysis.df) : nil
         let comparisons = try pairs(summaries, analysis: analysis, comparison: comparison,
-                                    sharedT: sharedT, tail: tail, cancellation: cancellation)
+                                    sharedT: comparisonT, tail: comparisonTail, cancellation: cancellation)
         if !comparisons.isEmpty {
             let labels = try letters(groups, pairs: comparisons, cancellation: cancellation)
             for index in groups.indices { groups[index].letters = labels[groups[index].id] ?? [] }
         }
         return Result(method: method, comparison: comparison, confidence: confidence, groups: groups, pairs: comparisons,
                       missing: missing, dfBetween: dfBetween, dfWithin: analysis.df, f: analysis.f, p: p,
-                      sumsOfSquares: analysis.sums)
+                      sumsOfSquares: analysis.sums, comparisonConfidence: comparisonErrorRate.map { 1 - $0 })
     }
 
     static func collect(_ input: Input) throws -> ([(name: String, values: [Double])], Int) {
@@ -279,5 +313,61 @@ public enum OneWayANOVA {
             for rank in column { result[ranked[rank], default: []].append(prefix + suffix) }
         }
         return result
+    }
+}
+
+extension OneWayANOVA.Result {
+    func validate() throws {
+        let error = SigmaError.invalid("Повреждён сохранённый отчёт однофакторной ANOVA.")
+        guard groups.count >= 2, dfBetween == groups.count - 1, dfWithin.isFinite, dfWithin > 0,
+              f.isFinite, f >= 0, (0...1).contains(p), confidence > 0, confidence < 1, missing >= 0,
+              comparisonConfidence.map({ $0 > 0 && $0 < 1 }) ?? true, (method == .pooled) == (sumsOfSquares != nil) else { throw error }
+        guard groups.enumerated().allSatisfy({ index, group in
+            group.id == index && (1...WorkbookReading.maxCells).contains(group.count) && group.mean.isFinite
+                && group.lower.isFinite && group.upper.isFinite && group.lower <= group.upper
+                && (group.sd.map { $0.isFinite && $0 >= 0 } ?? true)
+        }), observations <= WorkbookReading.maxCells else { throw error }
+        guard pairs.count <= WorkbookReading.maxCells / 12, Set(pairs.map(\.id)).count == pairs.count,
+              pairs.allSatisfy({ pair in
+                  groups.indices.contains(pair.first) && groups.indices.contains(pair.second)
+                      && pair.first > pair.second && pair.difference.isFinite && pair.standardError.isFinite
+                      && pair.standardError > 0 && pair.df.isFinite && pair.df > 0
+                      && pair.lower.isFinite && pair.upper.isFinite && pair.lower <= pair.upper && (0...1).contains(pair.p)
+              }) else { throw error }
+        if let sumsOfSquares, !sumsOfSquares.total.isFinite { throw error }
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        let section = OneWayANOVA.title
+        var tables: [MinitabProjectTable] = []
+        if let sums = sumsOfSquares {
+            tables.append(.init(section: section, title: "ANOVA", headers: ["Источник", "DF", "SS", "MS", "F", "p"], rows: [
+                [.text("Группы"), .number(Double(dfBetween)), .number(sums.factor), .number(sums.factor / Double(dfBetween)), .number(f), .number(p)],
+                [.text("Ошибка"), .number(dfWithin), .number(sums.error), .number(sums.error / dfWithin), .missing, .missing],
+                [.text("Всего"), .number(Double(observations - 1)), .number(sums.total), .missing, .missing, .missing]
+            ]))
+            tables.append(.init(section: section, title: "Сводка модели", headers: ["S", "R², %", "Скорр. R², %", "Прогнозный R², %"],
+                                rows: [[.number(sums.pooledSD), .number(100 * sums.rSquared), .number(100 * sums.adjustedRSquared),
+                                        sums.predictedRSquared.map { .number(100 * $0) } ?? .missing]]))
+        } else {
+            tables.append(.init(section: section, title: "ANOVA Уэлча", headers: ["DF числителя", "DF знаменателя", "F", "p"],
+                                rows: [[.number(Double(dfBetween)), .number(dfWithin), .number(f), .number(p)]]))
+        }
+        tables.append(.init(section: section, title: "Средние", headers: ["Группа", "N", "Среднее", "SD", "Нижняя граница", "Верхняя граница"],
+                            rows: groups.map { [.text($0.name), .number(Double($0.count)), .number($0.mean),
+                                                 $0.sd.map(Cell.number) ?? .missing, .number($0.lower), .number($0.upper)] }))
+        if shows(.grouping), !pairs.isEmpty {
+            let ordered = groups.sorted { $0.mean == $1.mean ? $0.id < $1.id : $0.mean > $1.mean }
+            tables.append(.init(section: section, title: "Группировка", headers: ["Группа", "N", "Среднее", "Буквы"],
+                                rows: ordered.map { [.text($0.name), .number(Double($0.count)), .number($0.mean),
+                                                     .text($0.letters.joined(separator: " "))] }))
+        }
+        if shows(.pairTable), !pairs.isEmpty {
+            tables.append(.init(section: section, title: "Попарные сравнения",
+                                headers: ["Группа", "С какой группой", "Разность", "SE", "DF", "Нижняя граница", "Верхняя граница", "p"],
+                                rows: pairs.map { [.text(groups[$0.first].name), .text(groups[$0.second].name), .number($0.difference),
+                                                   .number($0.standardError), .number($0.df), .number($0.lower), .number($0.upper), .number($0.p)] }))
+        }
+        return tables
     }
 }
