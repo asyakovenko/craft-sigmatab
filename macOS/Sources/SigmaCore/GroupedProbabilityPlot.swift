@@ -2,35 +2,53 @@ import Foundation
 
 public struct GroupedProbabilityPlot {
     public enum Distribution: String, CaseIterable, Sendable {
-        case normal = "NORMAL", lognormal = "LNORMAL", weibull = "WEIBULL"
+        case normal = "NORMAL", lognormal = "LNORMAL", weibull = "WEIBULL", exponential = "EXPONENTIAL"
 
         public var title: String {
             switch self {
             case .normal: "Нормальное"
             case .lognormal: "Логнормальное"
             case .weibull: CapabilityDistribution.weibull.title
+            case .exponential: CapabilityDistribution.exponential.title
             }
         }
 
         public var logarithmic: Bool { self != .normal }
-        public var parameterTitle: String { self == .weibull ? "Форма" : "Расположение" }
+        public var parameterTitle: String? {
+            switch self {
+            case .normal, .lognormal: "Расположение"
+            case .weibull: "Форма"
+            case .exponential: nil
+            }
+        }
+
+        fileprivate var capabilityDistribution: CapabilityDistribution? {
+            switch self {
+            case .normal, .lognormal: nil
+            case .weibull: .weibull
+            case .exponential: .exponential
+            }
+        }
+
+        public var usesSmallestExtremeScale: Bool { capabilityDistribution != nil }
 
         public func score(_ probability: Double) -> Double {
-            self == .weibull ? NonnormalProbabilityPlot.smallestExtremeScore(probability)
+            usesSmallestExtremeScale ? NonnormalProbabilityPlot.smallestExtremeScore(probability)
                 : Statistics.normalQuantile(probability)
         }
 
         public func probability(_ score: Double) -> Double {
-            self == .weibull ? -expm1(-exp(score)) : erfc(-score / sqrt(2)) / 2
+            usesSmallestExtremeScale ? -expm1(-exp(score)) : erfc(-score / sqrt(2)) / 2
         }
 
         fileprivate func line(_ fit: Fit) -> (intercept: Double, slope: Double) {
-            self == .weibull ? (log(fit.scale), 1 / fit.firstParameter) : (fit.firstParameter, fit.scale)
+            usesSmallestExtremeScale ? (log(fit.scale), 1 / (fit.firstParameter ?? 1))
+                : (fit.firstParameter ?? 0, fit.scale)
         }
     }
 
     public struct Fit: Equatable {
-        public let firstParameter: Double
+        public let firstParameter: Double?
         public let scale: Double
         public let statistic: Double?
         public let pValue: Double?
@@ -126,14 +144,14 @@ public struct GroupedProbabilityPlot {
                         throw SigmaError.invalid("Для ряда «\(label)» нужны два измерения. Логарифмическая шкала требует положительных значений.")
                     }
                     let fit: Fit
-                    if distribution == .weibull {
-                        let model = try CapabilityDistribution.weibull.fit(values, fixed: nil, threshold: nil,
-                                                                          historical: nil, cancellation: cancellation)
-                        guard let shape = model[.shape], let scale = model[.scale] else { throw Statistics.rangeError }
+                    if let family = distribution.capabilityDistribution {
+                        let model = try family.fit(values, fixed: nil, threshold: nil, historical: nil,
+                                                   cancellation: cancellation)
+                        guard let scale = model[.scale] else { throw Statistics.rangeError }
                         let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: .init(),
                             confidence: options.confidence ?? 0.95, plotIntervals: options.confidence != nil,
                             cancellation: cancellation)
-                        fit = Fit(firstParameter: shape, scale: scale, statistic: plot.statistic, pValue: plot.pValue,
+                        fit = Fit(firstParameter: model[.shape], scale: scale, statistic: plot.statistic, pValue: plot.pValue,
                                   pBound: plot.pBound, points: plot.points, quantiles: plot.quantiles)
                     } else {
                         let input = logarithmic ? values.map(log) : values
@@ -155,8 +173,9 @@ public struct GroupedProbabilityPlot {
             let rows = groups.map { group -> [Cell] in
                 let fit = group.fit
                 let p = fit.pValue.map { value in fit.pBound.map { Cell.text($0.rawValue + String(value)) } ?? .number(value) }
-                return [.text(group.label), .number(Double(group.count)), .number(fit.firstParameter), .number(fit.scale),
-                        fit.statistic.map(Cell.number) ?? .missing, p ?? .missing] + settings
+                let parameters = [fit.firstParameter, fit.scale].compactMap { $0 }.map(Cell.number)
+                return [.text(group.label), .number(Double(group.count))] + parameters
+                    + [fit.statistic.map(Cell.number) ?? .missing, p ?? .missing] + settings
             }
             let points = groups.enumerated().flatMap { index, group in
                 group.fit.points.map { point -> [Cell] in
@@ -165,10 +184,11 @@ public struct GroupedProbabilityPlot {
             }
             var seenFrequencies = Set<String>()
             let frequencyColumns = batch.compactMap(\.frequency).filter { seenFrequencies.insert($0.id).inserted }
+            let parameterHeaders = [distribution.parameterTitle, "Масштаб"].compactMap { $0 }
             var tables = [
                 MinitabProjectTable(section: summary, title: title,
-                    headers: ["Группа", "N", distribution.parameterTitle, "Масштаб", "AD", "p",
-                              "Распределение", "Шкала", "Доверие"], rows: rows),
+                    headers: ["Группа", "N"] + parameterHeaders + ["AD", "p", "Распределение", "Шкала", "Доверие"],
+                    rows: rows),
                 MinitabProjectTable(section: labels, title: nil, headers: labelHeaders,
                     rows: columns.map { [.text("Измерение"), .text($0.name)] }
                         + keys.map { [.text("Группировка"), .text($0.name)] }
@@ -176,7 +196,7 @@ public struct GroupedProbabilityPlot {
                 MinitabProjectTable(section: coordinates, title: nil,
                     headers: ["Номер группы", "Ранг", axis, "Квантиль"], rows: points)
             ]
-            if distribution == .weibull {
+            if distribution.capabilityDistribution != nil {
                 let curve = groups.enumerated().flatMap { index, group in
                     group.fit.quantiles.map { value in
                         [Cell.number(Double(index)), .number(value.score), .number(value.value),
@@ -244,7 +264,7 @@ public struct GroupedProbabilityPlot {
     public func curve(for group: Group, scores: ClosedRange<Double>) -> [NonnormalProbabilityPlot.Quantile] {
         let fit = group.fit
         let line = distribution.line(fit)
-        if distribution == .weibull {
+        if !fit.quantiles.isEmpty {
             var points = fit.quantiles
             if let first = points.first, scores.lowerBound < first.score {
                 let score = scores.lowerBound
@@ -299,13 +319,17 @@ public struct GroupedProbabilityPlot {
     }
 
     public init?(tables: [MinitabProjectTable]) {
-        guard let summary = tables.first(where: { $0.section == Self.summary }), summary.headers.count == 9,
+        guard let summary = tables.first(where: { $0.section == Self.summary }),
               let coordinates = tables.first(where: { $0.section == Self.coordinates }), coordinates.headers.count == 4,
               (1...512).contains(summary.rows.count), coordinates.rows.count <= summary.rows.count * 600,
-              let first = summary.rows.first, first.count == 9,
-              let distribution = Distribution(rawValue: first[6].text),
-              let scale = NormalityTest.Scale(rawValue: first[7].text),
-              first[8] == .missing || first[8].number.map({ $0 > 0 && $0 < 1 }) == true else { return nil }
+              let first = summary.rows.first, (8...9).contains(first.count), summary.headers.count == first.count,
+              let distribution = Distribution(rawValue: first[first.count - 3].text),
+              first.count == (distribution.parameterTitle == nil ? 8 : 9),
+              let scale = NormalityTest.Scale(rawValue: first[first.count - 2].text),
+              let confidenceCell = first.last,
+              confidenceCell == .missing || confidenceCell.number.map({ $0 > 0 && $0 < 1 }) == true else { return nil }
+        let scaleIndex = first.count - 6
+        let hasNonnormalFit = distribution.capabilityDistribution != nil
         var points = Array(repeating: [NonnormalProbabilityPlot.Point](), count: summary.rows.count)
         for row in coordinates.rows {
             guard row.count == 4, let group = row[0].number.flatMap(Int.init(exactly:)), points.indices.contains(group),
@@ -315,7 +339,7 @@ public struct GroupedProbabilityPlot {
             points[group].append(.init(id: rank, value: x, score: y))
         }
         var curves = Array(repeating: [NonnormalProbabilityPlot.Quantile](), count: summary.rows.count)
-        if distribution == .weibull {
+        if hasNonnormalFit {
             guard let table = tables.first(where: { $0.section == Self.fittedLine }), table.headers == Self.lineHeaders,
                   table.rows.count == curves.count * 41 else { return nil }
             for row in table.rows {
@@ -332,19 +356,21 @@ public struct GroupedProbabilityPlot {
         }
         var groups: [Group] = []
         for (i, row) in summary.rows.enumerated() {
-            guard row.count == 9, row[6...] == first[6...], case .text(let name) = row[0], !name.isEmpty,
+            guard row.count == first.count, row.suffix(3) == first.suffix(3), case .text(let name) = row[0], !name.isEmpty,
                   let count = row[1].number.flatMap(Int.init(exactly:)), (2...WorkbookReading.maxCells).contains(count),
-                  let firstParameter = row[2].number, firstParameter.isFinite,
-                  distribution != .weibull || (firstParameter > 0 && (1 / firstParameter).isFinite),
-                  let scaleParameter = row[3].number, scaleParameter.isFinite, scaleParameter > 0,
+                  let scaleParameter = row[scaleIndex].number, scaleParameter.isFinite, scaleParameter > 0,
                   points[i].first?.id == 0, points[i].last?.id == count - 1,
                   points[i].count == min(600, count) else { return nil }
-            let statistic = row[4].number
-            let bound = row[5].text.first.flatMap { NonnormalProbabilityPlot.Bound(rawValue: String($0)) }
-            let p = row[5].number ?? (bound == nil ? nil : Double(row[5].text.dropFirst()))
-            guard statistic.map({ $0.isFinite && $0 >= 0 }) ?? (distribution == .weibull && row[4] == .missing),
+            let firstParameter = distribution.parameterTitle == nil ? nil : row[2].number
+            guard firstParameter.map({ $0.isFinite && (distribution != .weibull || ($0 > 0 && (1 / $0).isFinite)) })
+                    ?? (distribution.parameterTitle == nil) else { return nil }
+            let statisticCell = row[scaleIndex + 1], pCell = row[scaleIndex + 2]
+            let statistic = statisticCell.number
+            let bound = pCell.text.first.flatMap { NonnormalProbabilityPlot.Bound(rawValue: String($0)) }
+            let p = pCell.number ?? (bound == nil ? nil : Double(pCell.text.dropFirst()))
+            guard statistic.map({ $0.isFinite && $0 >= 0 }) ?? (hasNonnormalFit && statisticCell == .missing),
                   p.map({ (0...1).contains($0) && statistic != nil })
-                    ?? (distribution == .weibull && row[5] == .missing) else { return nil }
+                    ?? (hasNonnormalFit && pCell == .missing) else { return nil }
             let fit = Fit(firstParameter: firstParameter, scale: scaleParameter, statistic: statistic,
                           pValue: p, pBound: bound, points: points[i], quantiles: curves[i])
             groups.append(Group(label: name, count: count, fit: fit))
@@ -366,7 +392,7 @@ public struct GroupedProbabilityPlot {
         axis = coordinates.headers[2]
         self.distribution = distribution
         self.scale = scale
-        confidence = first[8].number
+        confidence = confidenceCell.number
         self.groups = groups
         percentileLines = references
     }

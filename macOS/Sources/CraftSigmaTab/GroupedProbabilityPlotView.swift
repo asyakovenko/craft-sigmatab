@@ -15,6 +15,7 @@ struct GroupedProbabilityPlotView: View {
         let curves = plot.groups.map { plot.curve(for: $0, scores: lower...upper) }
         let measurementLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .measurement }
         let probabilityLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .probability }
+        let parameterHeaders = [plot.distribution.parameterTitle, "Масштаб"].compactMap { $0 }
         VStack(alignment: .leading, spacing: 10) {
             Text(plot.title).font(.headline)
             let level = plot.confidence.map { " · " + $0.formatted(.percent) + " ДИ" } ?? ""
@@ -74,16 +75,17 @@ struct GroupedProbabilityPlotView: View {
             }
             .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
             .frame(height: 275)
-            AnalysisResultsTable(header: ["Группа", "N", plot.distribution.parameterTitle, "Масштаб", "AD", "p"],
+            AnalysisResultsTable(header: ["Группа", "N"] + parameterHeaders + ["AD", "p"],
                                  rows: plot.groups.map { group in
                 let fit = group.fit
                 let pValue = fit.pValue.map { value in
                     if let bound = fit.pBound { return bound.rawValue + " " + display(value) }
-                    if plot.distribution != .weibull, value < 0.005 { return "< " + display(0.005) }
+                    if !plot.distribution.usesSmallestExtremeScale, value < 0.005 { return "< " + display(0.005) }
                     return display(value)
                 }
-                return [group.label, String(group.count), display(fit.firstParameter), display(fit.scale),
-                        fit.statistic.map { display($0) } ?? "—", pValue ?? "—"]
+                let parameters = [fit.firstParameter, fit.scale].compactMap { $0 }.map { display($0) }
+                return [group.label, String(group.count)] + parameters
+                    + [fit.statistic.map { display($0) } ?? "—", pValue ?? "—"]
             })
             if plot.groups.count > 1, !measurementLines.isEmpty || !probabilityLines.isEmpty {
                 let headers = ["Группа"] + (probabilityLines.isEmpty ? [] : [plot.scale.label])

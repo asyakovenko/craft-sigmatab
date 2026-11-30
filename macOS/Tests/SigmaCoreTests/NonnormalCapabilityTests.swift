@@ -2,6 +2,62 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testExponentialProbabilityPlotUsesOneParameterAndRestoresIntervals() throws {
+        let sheet = Worksheet(id: 1, name: "Intervals", rowCount: 4, columns: [
+            Column(id: "C1", name: "Time", kind: .numeric, values: [0.5, 1.5, 2.5, 3.5].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let execution = try SessionCommands.execute("""
+            PPLOT C1;
+              EXPONENTIAL;
+              SCORES;
+              CONFIDENCE 95;
+              PTILES 10 50 90.
+            PPLOT C1;
+              EXPONENTIAL;
+              NOCI;
+              PTILES 2;
+              DVALUE.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue)
+        XCTAssertEqual(execution.reports.count, 2)
+        let tables = try XCTUnwrap(execution.reports.first?.minitabTables)
+        let summary = try XCTUnwrap(tables.first)
+        XCTAssertEqual(summary.headers.prefix(3), ["Группа", "N", "Масштаб"])
+        XCTAssertEqual(try XCTUnwrap(summary.rows.first?[2].number), 2, accuracy: 1e-12)
+        let plot = try XCTUnwrap(GroupedProbabilityPlot(tables: tables))
+        let rank = try XCTUnwrap(plot.groups.first?.fit.points.first)
+        XCTAssertEqual(rank.value, log(0.5), accuracy: 1e-12)
+        XCTAssertEqual(rank.score, log(-log1p(-0.7 / 4.4)), accuracy: 1e-12)
+        XCTAssertEqual(plot.scale, .scores)
+        XCTAssertEqual(plot.percentileLines.map(\.group), [0, 0, 0])
+        XCTAssertEqual(plot.percentileLines[1].measurement, 2 * log(2), accuracy: 1e-12)
+
+        let fitted = try XCTUnwrap(tables.first { $0.section == "PPLOT · Подгонка" })
+        XCTAssertEqual(fitted.rows.count, 41)
+        let margin = 1.959963984540054 / sqrt(4.0)
+        for row in fitted.rows {
+            let score = try XCTUnwrap(row[1].number)
+            let x = try XCTUnwrap(row[2].number)
+            XCTAssertEqual(x, log(2) + score, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(row[3].number), x - margin, accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(row[4].number), x + margin, accuracy: 1e-6)
+        }
+        let inverseTables = try XCTUnwrap(execution.reports.last?.minitabTables)
+        let inverse = try XCTUnwrap(GroupedProbabilityPlot(tables: inverseTables))
+        XCTAssertNil(inverse.confidence)
+        XCTAssertEqual(try XCTUnwrap(inverse.percentileLines.first?.score), 0, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(inverse.percentileLines.first?.measurement), 2, accuracy: 1e-12)
+
+        let project = SigmaProject(workbook: workbook, runs: execution.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let saved = try WorkbookReading.openProject(url)
+        XCTAssertEqual(saved.runs.map(\.minitabTables), execution.reports.map(\.minitabTables))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testTileWarpingWeibullProbabilityPlotAndProjectRoundTrip() throws {
         let directory = ProcessInfo.processInfo.environment["MINITAB_NONNORMAL_CAPABILITY_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/nonnormal-capability"
