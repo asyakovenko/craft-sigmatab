@@ -209,7 +209,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     public var sampleNumbers: [Double?] { values.prefix(dataRowCount).map(\.number) }
     public internal(set) var storedRowCount: Int?
 
-    var dataRowCount: Int {
+    public var dataRowCount: Int {
         let occupied = values.lastIndex(where: { $0 != .missing }).map { $0 + 1 } ?? 0
         return max(storedRowCount ?? 0, occupied)
     }

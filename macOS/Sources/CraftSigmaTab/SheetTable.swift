@@ -95,7 +95,7 @@ struct SheetTable: NSViewRepresentable {
         coordinator.input = self
         guard let table = scroll.documentView as? NSTableView else { return }
         if previous.sheet != sheet {
-            coordinator.refreshHighlights()
+            coordinator.refreshColumnDisplay()
             let oldColumns = previous.sheet.columns
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
                 .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.isHidden != next.isHidden || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
@@ -207,17 +207,20 @@ struct SheetTable: NSViewRepresentable {
 
         var isReloading = false
 
+        private var storedEnds: [String: Int] = [:]
         private var highlightThresholds: [String: Double] = [:]
 
         init(_ input: SheetTable) {
             self.input = input
             super.init()
-            refreshHighlights()
+            refreshColumnDisplay()
         }
 
-        func refreshHighlights() {
+        func refreshColumnDisplay() {
+            storedEnds.removeAll(keepingCapacity: true)
             highlightThresholds.removeAll(keepingCapacity: true)
             for column in input.sheet.columns {
+                if column.kind != .text { storedEnds[column.id] = column.dataRowCount }
                 highlightThresholds[column.id] = column.lightGreenHighlightThreshold
             }
         }
@@ -315,7 +318,8 @@ struct SheetTable: NSViewRepresentable {
             }
             guard let column = input.sheet.columns.first(where: { $0.id == id }) else { return nil }
             let value = column.values[row]
-            let field = CellField(displayValue: column.displayText(for: value), editValue: column.editingText(for: value),
+            let display = value == .missing ? (row < (storedEnds[id] ?? 0) ? "*" : "") : column.displayText(for: value)
+            let field = CellField(displayValue: display, editValue: column.editingText(for: value),
                                   row: row, columnID: id)
             field.delegate = self
             field.isEditable = input.sheet.formulas?[id] == nil
