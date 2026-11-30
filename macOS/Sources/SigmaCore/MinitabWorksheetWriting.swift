@@ -106,7 +106,7 @@ public enum MinitabWorksheetWriting {
             "MaxConstants_DEP": constants.count, "MaxMatrices_DEP": matrices.count, "CreationDate": 0, "LastSavedDate": 0,
             "Version": version, "SaveAsVersion": version, "Creator": sheet.documentDescription?.creator ?? "",
             "Date": sheet.documentDescription?.date ?? "", "Comment": sheet.documentDescription?.comments ?? "",
-            "OSVersion_DEP": 0, "CodePage_DEP": 0, "CreatedDate": now, "SavedDate": now, "Class_Version": [2]
+            "OSVersion_DEP": 0, "CodePage_DEP": 0, "CreatedDate": sheet.minitabIdentity?.createdDate ?? now, "SavedDate": now, "Class_Version": [2]
         ]
     }
 

@@ -232,6 +232,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         var columns: [String: String]
         var deletedColumns: [String: String]? = nil
         let columnOrder: [String]
+        var createdDate: Double? = nil
         var constantUUIDs: [Int: String]? = nil
     }
 
@@ -548,7 +549,7 @@ public enum WorkbookReading {
             worksheet.minitabIdentity = .init(uri: isProject ? "/" + String(path.dropLast(".json".count)) : nil,
                                               id: link.Id ?? sheet.Data.WorksheetId_DEP,
                                               columns: Dictionary(uniqueKeysWithValues: nativeColumnIDs),
-                                              columnOrder: columns.map(\.id))
+                                              columnOrder: columns.map(\.id), createdDate: sheet.CreatedDate)
             for entry in sheet.Data.Matrices ?? [] {
                 guard let record = entry.variable else {
                     worksheet.unimportedMatrixCount = (worksheet.unimportedMatrixCount ?? 0) + 1
@@ -956,6 +957,7 @@ private struct Sheet: Decodable {
     let Creator: String?
     let Date: String?
     let Comment: String?
+    let CreatedDate: Double?
     let MaxRows_DEP: Int
     let Data: Payload
 }

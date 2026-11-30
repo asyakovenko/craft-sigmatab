@@ -541,6 +541,19 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try Statistics.oneSample([3, 3], null: 0))
     }
 
+    func testDeliveryTimeCreationDateSurvivesNativeWorksheetAndProjectExports() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
+            throw XCTSkip("MINITAB_EXERCISES is not set")
+        }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("Delivery Time.mwx")
+        let project = try SigmaProject.decode(WorkbookReading.openProject(file).encode())
+        let sheet = project.workbook.sheets[0]
+        for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false), (try MinitabProjectWriting.encode(project), true)] {
+            let copy = try WorkbookReading.readMinitab(data, isProject: isProject)
+            XCTAssertEqual(copy.sheets[0].minitabIdentity?.createdDate, 43744.638815046295)
+        }
+    }
+
     func testDeliveryTimePreservesTextStorageWidthAfterEditing() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
             throw XCTSkip("MINITAB_EXERCISES is not set")
