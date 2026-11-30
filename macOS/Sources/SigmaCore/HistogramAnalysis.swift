@@ -90,7 +90,7 @@ public enum HistogramAnalysis {
         return reports
     }
 
-    private static func automaticHistogram(_ data: [Double?]) throws -> [HistogramBin] {
+    static func automaticHistogram(_ data: [Double?]) throws -> [HistogramBin] {
         let values = try Statistics.observations(data)
         if let cutpoints = HistogramAutomaticIntervals.cutpoints(for: values) {
             return try Statistics.histogram(data, cutpoints: cutpoints)

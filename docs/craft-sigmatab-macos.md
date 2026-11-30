@@ -988,6 +988,19 @@ DPLOT;
 
 Команда строит нормальную кривую и выделяет область от 11,5 до 12,5 с вероятностью 0,9544997361. Это округляется до 0,9545, как в примере Minitab. Команда принимает повторные блоки `DISTRIBUTION`, `OVERLAY` и `SEPARATE`. В MPX координаты, заливка и вероятности сохраняются таблицами, из которых Craft восстанавливает график. Формат графического объекта Minitab, настройки оформления и режим `PANEL` ещё предстоит реализовать. Для очень широких дискретных распределений используется диапазон центральных квантилей или требуется сузить параметры. [Опубликованный пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/probability-distribution-plot/before-you-start/example-with-a-shaded-region/) · [Правила заливки Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/probability-distribution-plot/create-the-graph/plot-with-shaded-areas/) · [Сверка файлов](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/dplot/comparison.log)
 
+### Рассеяние с распределениями
+
+В панели «Анализ» в группе «Графики» выберите «Рассеяние с распределениями». Задайте X и Y, тип распределений и оси. Гистограмма, диаграмма размаха или точечная диаграмма используют ту же шкалу, что и соответствующая ось рассеяния. При пропуске X или Y строка исключается целиком. Столбец частот задаёт, сколько наблюдений представляет каждая пара. Если точки распределения агрегированы, отчёт указывает, сколько наблюдений может представлять одна точка.
+
+```text
+MARGPLOT 'Flash Recovery' * 'Volts After';
+  OPTION 1.
+```
+
+`OPTION 1–3` выбирает гистограммы, диаграммы размаха или точечные диаграммы. `MARGIN 1` оставляет распределение по X, `MARGIN 2` — по Y. Команда также принимает `FREQUENCY`, фильтры `INCLUDE` и `EXCLUDE` с `ROWS` или `WHERE`, подписи, сетку и опорные линии.
+
+На опубликованном листе FlashRecoveryTime обе гистограммы и диаграмма рассеяния используют 40 пар. Независимый расчёт дал r = −0,47819. Медианы напряжения и времени равны 1,1585 и 5,305. В .sigmatab и MPX сохраняются пары, настройки осей и данные боковых диаграмм. Формат нативного графического объекта Minitab и команды оформления графических областей ещё предстоит реализовать. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/marginal-plot/before-you-start/example/) · [Настройки Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/marginal-plot/) · [Сверка исходных данных](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/marginal-plot/reference.json)
+
 ### Корреляция
 
 В панели «Анализ» выберите «Корреляция», отметьте числовые столбцы, укажите коэффициент Пирсона или Спирмена и уровень доверия. В отчёте есть матрица и таблица пар с числом наблюдений, границами доверительного интервала и двусторонним p-value. Для каждой пары учитываются только строки с двумя значениями. Коэффициент Спирмена рассчитывается по рангам. Совпадающим значениям присваивается средний ранг. [Формулы Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/correlation/methods-and-formulas/methods-and-formulas/)

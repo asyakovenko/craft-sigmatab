@@ -1,0 +1,64 @@
+import XCTest
+@testable import SigmaCore
+
+final class MarginalPlotTests: XCTestCase {
+    func testDateAxisPreservesLabelsAndReferenceLines() throws {
+        let dates = Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(46_000), .number(46_001)], dateDisplay: .date)
+        let response = Column(id: "C2", name: "Value", kind: .numeric, values: [.number(3), .number(4)])
+        let book = Workbook(name: "Marginal", sheets: [Worksheet(id: 0, name: "Dates", rowCount: 2, columns: [dates, response])])
+        let output = try SessionCommands.execute("MARGPLOT C2 * C1;\nAXLABEL 1 \"Sampling date\";\nREFERENCE 1 45999;\nMGRID 2;\nNOGRID 2.",
+                                                 workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init))
+        XCTAssertEqual(plot.x.name, "Sampling date")
+        XCTAssertEqual(plot.x.dateDisplay, .date)
+        XCTAssertEqual(plot.x.references, [45_999])
+        XCTAssertTrue(plot.x.domain.contains(45_999))
+        XCTAssertFalse(plot.y.grid)
+        XCTAssertTrue(plot.y.minorGrid)
+        let invalid = try SessionCommands.execute("MARGPLOT C2 * C1;\nOPTION 4.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+    }
+
+    func testWeightedCompletePairsAndAxisChoicesRoundTrip() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Time,Recovery,Count\n1,5,2\n2,4,3\n3,*,1\n4,2,0\n5,1,1".utf8), name: "Marginal")
+        let command = """
+        MARGPLOT C2 * C1;
+          FREQUENCY C3;
+          OPTION 1.
+        MARGPLOT C2 * C1;
+          OPTION 2;
+          MARGIN 1;
+          EXCLUDE;
+          ROWS 1.
+        MARGPLOT C2 * C1;
+          OPTION 3;
+          MARGIN 2.
+        """
+        let result = try SessionCommands.execute(command, workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, workbook)
+        XCTAssertEqual(result.reports.count, 3)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        try MinitabProjectWriting.encode(SigmaProject.decode(project.encode())).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        let plots = restored.runs.compactMap { $0.minitabTables.flatMap(MarginalPlot.init) }
+        XCTAssertEqual(plots.count, 3)
+        let histogram = try XCTUnwrap(plots.first)
+        XCTAssertEqual(histogram.x.name, "Time")
+        XCTAssertEqual(histogram.y.name, "Recovery")
+        XCTAssertEqual(histogram.points.map(\.x), [1, 2, 5])
+        XCTAssertEqual(histogram.points.map(\.y), [5, 4, 1])
+        XCTAssertEqual(histogram.points.map(\.count), [2, 3, 1])
+        XCTAssertEqual(histogram.x.bins.reduce(0) { $0 + $1.count }, 6)
+        XCTAssertEqual(histogram.y.bins.reduce(0) { $0 + $1.count }, 6)
+        let box = try XCTUnwrap(plots.dropFirst().first)
+        XCTAssertEqual(box.x.box?.median, 4)
+        XCTAssertNil(box.y.box)
+        let dots = try XCTUnwrap(plots.last)
+        XCTAssertTrue(dots.x.bins.isEmpty)
+        XCTAssertEqual(dots.y.bins.reduce(0) { $0 + $1.count }, 4)
+    }
+}

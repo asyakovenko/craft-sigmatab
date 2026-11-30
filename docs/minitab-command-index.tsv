@@ -247,7 +247,7 @@ MACRO	command	1192	18	unverified
 MAIN	command	254	18	unverified
 MANN-WHITNEY	command	980	18	session_command_subset
 MANOVA	command	245	18	unverified
-MARGPLOT	command	1030	18	unverified
+MARGPLOT	command	1030	18	session_command_subset
 MARKER	subcommand	1123	18	unverified
 MARS	command	877	18	unverified
 MATRIXPLOT	command	1025	18	session_command_subset

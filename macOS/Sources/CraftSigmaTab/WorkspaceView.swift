@@ -893,13 +893,15 @@ private struct ResultView: View {
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let distribution = ProbabilityDistributionPlot(tables: tables)
             if let distribution { ProbabilityDistributionPlotView(plot: distribution).id(run.id) }
+            let marginal = MarginalPlot(tables: tables)
+            if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
             let plot = CorrelationMatrixPlot(tables: tables)
             if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
             let displayed = verb == "PRINT" || verb == "PRIN"
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, plot?.isStandalone != true, ecdf == nil, distribution == nil, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, plot?.isStandalone != true, ecdf == nil, distribution == nil, marginal == nil, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -907,6 +909,7 @@ private struct ResultView: View {
             let visible = tables.indices.filter { index in
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
+                if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
                 if plot != nil, CorrelationMatrixPlot.isPlotTable(tables[index]) { return false }
                 if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
                 if varianceSummary != nil && TwoVarianceSummary.isPlotTable(tables[index]) { return false }

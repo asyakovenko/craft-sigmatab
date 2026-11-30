@@ -118,6 +118,7 @@ public enum SessionCommands {
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
         case empiricalCDF = "ECDF", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
+        case marginalPlot = "MARGPLOT"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
@@ -1540,6 +1541,9 @@ public enum SessionCommands {
         if verb == .distributionPlot {
             return (try distributionPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .marginalPlot {
+            return ([try marginalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
         }
@@ -1628,7 +1632,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .empiricalCDF, .distributionPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2546,6 +2550,100 @@ public enum SessionCommands {
             run.minitabSourceColumns = columns.map(\.id)
             return run
         }
+    }
+
+    private static func marginalPlot(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                     cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard arguments.count == 3, arguments[1].value == "*", !arguments[1].quoted else {
+            throw SigmaError.invalid("Запишите MARGPLOT Столбец_Y * Столбец_X.")
+        }
+        let y = try column(arguments[0], in: sheet)
+        let x = try column(arguments[2], in: sheet)
+        var options = MarginalPlot.Options()
+        var title: String?
+        var frequency: Column?
+        var selection: (exclude: Bool, rows: Set<Int>)?
+        var pendingExclusion: Bool?
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MARGPLOT.")
+            guard !clause.tokens[0].quoted else { throw invalid }
+            let repeatable = ["AXLABEL", "REFERENCE", "MGRID", "NOMGRID", "NOGRID"].contains(clause.verb)
+            guard repeatable || used.insert(clause.verb).inserted else { throw invalid }
+            guard pendingExclusion == nil || ["ROWS", "WHERE"].contains(clause.verb) else { throw invalid }
+            switch clause.verb {
+            case "OPTION":
+                guard args.count == 1, let style = MarginalPlot.Style(rawValue: try seriesInteger(args[0], sheet: sheet)) else { throw invalid }
+                options.style = style
+            case "MARGIN":
+                guard args.count == 1, let side = MarginalPlot.Margins(rawValue: try seriesInteger(args[0], sheet: sheet)),
+                      side != .both else { throw invalid }
+                options.margins = side
+            case "FREQUENCY":
+                guard args.count == 1 else { throw invalid }
+                frequency = try column(args[0], in: sheet)
+            case "TITLE":
+                guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
+                title = args[0].value
+            case "AXLABEL":
+                guard args.count == 2 else { throw invalid }
+                let axis = try seriesInteger(args[0], sheet: sheet)
+                let label = args[1].quoted ? args[1].value : try column(args[1], in: sheet).name
+                if axis == 1 { options.xLabel = label }
+                else if axis == 2 { options.yLabel = label }
+                else { throw invalid }
+            case "REFERENCE":
+                guard args.count >= 2 else { throw invalid }
+                let axis = try seriesInteger(args[0], sheet: sheet)
+                guard axis == 1 || axis == 2 else { throw invalid }
+                var positions = axis == 1 ? options.xReferences : options.yReferences
+                for token in args.dropFirst() {
+                    if let number = try scalarArgument(token, sheet: sheet) { positions.append(number) }
+                    else { positions += try column(token, in: sheet).sampleNumbers.compactMap { $0 } }
+                    guard positions.count <= 2_048 else { throw invalid }
+                }
+                guard positions.allSatisfy(\.isFinite) else { throw invalid }
+                if axis == 1 { options.xReferences = positions }
+                else { options.yReferences = positions }
+            case "MGRID", "NOMGRID", "NOGRID":
+                let axes = try args.map { try seriesInteger($0, sheet: sheet) }
+                guard axes.allSatisfy({ (1...2).contains($0) }) else { throw invalid }
+                if clause.verb == "NOGRID" {
+                    if axes.isEmpty || axes.contains(1) { options.xGrid = false }
+                    if axes.isEmpty || axes.contains(2) { options.yGrid = false }
+                } else {
+                    if axes.isEmpty || axes.contains(1) { options.xMinorGrid = clause.verb == "MGRID" }
+                    if axes.isEmpty || axes.contains(2) { options.yMinorGrid = clause.verb == "MGRID" }
+                }
+            case "INCLUDE", "EXCLUDE":
+                guard args.isEmpty, selection == nil else { throw invalid }
+                pendingExclusion = clause.verb == "EXCLUDE"
+            case "ROWS", "WHERE":
+                guard let exclude = pendingExclusion, !args.isEmpty else { throw invalid }
+                let rows: Set<Int>
+                if clause.verb == "WHERE" {
+                    guard args.count == 1, args[0].quoted else { throw invalid }
+                    let condition = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    guard condition.kind == .numeric else { throw invalid }
+                    rows = Set((0..<x.dataRowCount).compactMap { (condition.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
+                } else {
+                    rows = try plotRows(args, length: x.dataRowCount, in: sheet, invalid: invalid)
+                }
+                selection = (exclude, rows)
+                pendingExclusion = nil
+            default:
+                throw invalid
+            }
+        }
+        guard pendingExclusion == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
+        var run = AnalysisRun(title: title ?? MarginalPlot.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: [y.name, x.name], metrics: [])
+        run.minitabTables = try MarginalPlot.tables(x: x, y: y, frequency: frequency, selectedRows: selection?.rows,
+                                                    exclude: selection?.exclude ?? false, options: options, cancellation: cancellation)
+        run.minitabSourceColumns = [y.id, x.id] + (frequency.map { [$0.id] } ?? [])
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return run
     }
 
     private static func matrixPlot(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {

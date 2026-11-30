@@ -37,6 +37,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case histogram = "Гистограмма"
     case empiricalCDF = "Эмпирическая функция распределения"
     case distributionPlot = "График распределения вероятностей"
+    case marginalPlot = "Рассеяние с распределениями"
     case matrixPlot = "Матрица диаграмм рассеяния"
     case intervalPlot = "Интервальный график"
     case boxplot = "Диаграмма размаха"
@@ -472,6 +473,11 @@ struct AnalysisInspector: View {
     @State private var comparisonDistribution = DistributionPlotSettings(first: "2")
     @State private var comparesDistributions = false
     @State private var separatesDistributions = false
+    @State private var marginalX: String?
+    @State private var marginalY: String?
+    @State private var marginalFrequency: String?
+    @State private var marginalStyle = MarginalPlot.Style.histogram
+    @State private var marginalAxes = MarginalPlot.Margins.both
     @State private var ecdfGroups = Set<String>()
     @State private var ecdfFrequency: String?
     @State private var ecdfPercent = true
@@ -832,7 +838,7 @@ struct AnalysisInspector: View {
     }
     private var inputColumns: [Column] {
         if method == .seriesLag || method == .transpose || method == .tally { return sheet.columns }
-        if method == .timeSeriesPlot || method == .stem { return sheet.columns.filter { $0.kind != .text } }
+        if method == .timeSeriesPlot || method == .stem || method == .marginalPlot { return sheet.columns.filter { $0.kind != .text } }
         if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
         if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
         return numeric
@@ -897,7 +903,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .distributionPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .distributionPlot && $0 != .marginalPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -908,7 +914,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.matrixPlot, .empiricalCDF, .distributionPlot])
+                methodItems([.matrixPlot, .marginalPlot, .empiricalCDF, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1073,6 +1079,20 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var marginalPlotFields: some View {
+        Group {
+            columnPicker("Ось Y", selection: $marginalY, columns: inputColumns, emptyLabel: "Выберите столбец")
+            columnPicker("Ось X", selection: $marginalX, columns: inputColumns, emptyLabel: "Выберите столбец")
+            Picker("Вид распределений", selection: $marginalStyle) {
+                ForEach(MarginalPlot.Style.allCases, id: \.self) { style in Text(style.title).tag(style) }
+            }
+            Picker("Распределения по", selection: $marginalAxes) {
+                ForEach(MarginalPlot.Margins.allCases, id: \.self) { axes in Text(axes.title).tag(axes) }
+            }
+            columnPicker("Столбец частот", selection: $marginalFrequency, columns: numeric, emptyLabel: "Без частот")
+        }
+    }
+
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
         if method == .oneZ {
@@ -1098,6 +1118,8 @@ struct AnalysisInspector: View {
             ecdfFields
         } else if method == .distributionPlot {
             distributionPlotFields
+        } else if method == .marginalPlot {
+            marginalPlotFields
         } else if method == .matrixPlot {
             Picker("Оси", selection: $separateMatrixAxes) {
                 Text("Один список").tag(false)
@@ -3728,6 +3750,18 @@ struct AnalysisInspector: View {
             } catch { self.error = error.localizedDescription }
             return
         }
+        if method == .marginalPlot {
+            guard let y = marginalY, let x = marginalX,
+                  inputColumns.contains(where: { $0.id == y }), inputColumns.contains(where: { $0.id == x }) else {
+                error = "Выберите столбцы для осей X и Y."
+                return
+            }
+            var lines = ["MARGPLOT \(y) * \(x)", "OPTION \(marginalStyle.rawValue)"]
+            if marginalAxes != .both { lines.append("MARGIN \(marginalAxes.rawValue)") }
+            if let frequency = marginalFrequency { lines.append("FREQUENCY \(frequency)") }
+            runAnalysisCommand(lines)
+            return
+        }
         if method == .matrixPlot {
             let ys = numeric.filter { matrixRows.contains($0.id) }.map(\.id)
             let xs = numeric.filter { matrixColumns.contains($0.id) }.map(\.id)
@@ -5520,7 +5554,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .empiricalCDF, .distributionPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .empiricalCDF, .distributionPlot, .marginalPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics
