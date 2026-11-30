@@ -37,6 +37,49 @@ final class FactorialAnalysisTests: XCTestCase {
         XCTAssertEqual(result.worksheet.storedMatrixIDs, [1])
         XCTAssertEqual(try result.worksheet.matrixColumns(1).count, 4)
         XCTAssertFalse(project.isOutdated(try XCTUnwrap(project.runs.first)))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        let archived = try XCTUnwrap(restored.runs.first { $0.factorialAnalysis != nil })
+        XCTAssertEqual(archived.factorialAnalysis, result.reports.first?.factorialAnalysis)
+        XCTAssertEqual(archived.minitabCommandLines, result.reports.first?.minitabCommandLines)
+        XCTAssertNotNil(archived.minitabTables?.first { $0.title == "Коэффициенты и эффекты" })
+    }
+
+    func testFactorialPlotsUseCurrentModelAndRecoverFromMPX() throws {
+        let a: [Double] = [-1, 1, -1, 1, -1, 1, -1, 1]
+        let b: [Double] = [-1, -1, 1, 1, -1, -1, 1, 1]
+        let y = a.indices.map { 10 + 3 * a[$0] - 2 * b[$0] + 4 * a[$0] * b[$0] + ($0 < 4 ? -1 : 1) }
+        let input = [a, b, y].enumerated().map { index, values in
+            Column(id: "C\(index + 1)", name: ["A", "B", "Y"][index], kind: .numeric, values: values.map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Design", rowCount: 8, columns: input)
+        let result = try SessionCommands.execute("""
+            FFACTORIAL;
+              RESPONSE C3;
+              FACTOR C1 C2;
+              TERMS C1 C2 C1*C2.
+            FACPLOT C3;
+              FACTORS C1 C2;
+              GMAIN;
+              GINT;
+              LOWER;
+              GMODEL.
+            """, workbook: Workbook(name: "DOE", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let tables = try XCTUnwrap(result.reports.last?.minitabTables)
+        XCTAssertEqual(tables.count, 3)
+        for (actual, expected) in zip(tables.last?.rows.compactMap { $0.last?.number } ?? [], [13.0, 11, 1, 15]) {
+            XCTAssertEqual(actual, expected, accuracy: 1e-10)
+        }
+        XCTAssertEqual(tables.last?.rows.count, 4)
+        let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: result.reports)).write(to: archive)
+        let restored = try WorkbookReading.openProject(archive)
+        XCTAssertEqual(restored.runs.last?.minitabTables, tables)
     }
 
     func testOriginalLegacyFactorialWorksheetsAndProjectRestoreDesignRoles() throws {

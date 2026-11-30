@@ -895,12 +895,15 @@ private struct ResultView: View {
                 && (run.gageLinearity == nil || !GageLinearity.isExportTable($0))
                 && (run.normalCapability == nil || !NormalCapability.isExportTable($0))
                 && (run.moodMedian == nil || !MoodMedianTest.isExportTable($0))
+                && (run.factorialAnalysis == nil || !FactorialAnalysis.isExportTable($0))
         }),
            !tables.isEmpty {
             let ecdf = EmpiricalCDF(tables: tables)
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
             if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot).id(run.id) }
+            let factorialPlots = tables.filter(FactorialEffectsPlot.isPlotTable)
+            if !factorialPlots.isEmpty { FactorialEffectsPlotView(tables: factorialPlots).id(run.id) }
             let distribution = ProbabilityDistributionPlot(tables: tables)
             if let distribution { ProbabilityDistributionPlotView(plot: distribution).id(run.id) }
             let marginal = MarginalPlot(tables: tables)
@@ -924,7 +927,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, distribution == nil, marginal == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -933,6 +936,7 @@ private struct ResultView: View {
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
+                if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }

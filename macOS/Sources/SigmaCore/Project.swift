@@ -437,6 +437,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try run.generalFactorialDesign?.validate()
             try run.factorialAnalysis?.validate()
             try run.regression?.screeningEffects?.validate()
+            try run.factorialAnalysis?.validate()
             try run.binaryFactorialAnalysis?.validate()
             try run.automatedCapability?.validate()
             try run.gageRR?.validate()

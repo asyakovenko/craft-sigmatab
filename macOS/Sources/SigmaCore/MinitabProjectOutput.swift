@@ -383,6 +383,7 @@ struct MinitabProjectOutput: Decodable {
         case stratifiedTimeSeries = "CraftSigmaTab.StratifiedTimeSeries.v1"
         case normalCapability = "CraftSigmaTab.NormalCapability.v1"
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
+        case factorialAnalysis = "CraftSigmaTab.FactorialAnalysis.v1"
     }
 
     struct Snapshot<Value: Codable>: Codable {
@@ -774,9 +775,10 @@ struct MinitabProjectOutput: Decodable {
     let stratifiedTimeSeries: Snapshot<TimeSeriesPlot.Result>?
     let normalCapability: Snapshot<NormalCapability.Result>?
     let moodMedian: Snapshot<MoodMedianTest.Result>?
+    let factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
     var hasSnapshot: Bool {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
-            || normalCapability != nil || moodMedian != nil
+            || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil
     }
     private let damagedSnapshot: Bool
 
@@ -799,12 +801,14 @@ struct MinitabProjectOutput: Decodable {
         stratifiedTimeSeries = decode(.stratifiedTimeSeries) { try $0.validate() }
         normalCapability = decode(.normalCapability) { try $0.validate() }
         moodMedian = decode(.moodMedian) { try $0.validate() }
+        factorialAnalysis = decode(.factorialAnalysis) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
             || extra?.contains(.stratifiedTimeSeries) == true && stratifiedTimeSeries == nil
             || extra?.contains(.normalCapability) == true && normalCapability == nil
             || extra?.contains(.moodMedian) == true && moodMedian == nil
+            || extra?.contains(.factorialAnalysis) == true && factorialAnalysis == nil
     }
 
     var assistantActions: Set<AssistantAction> {

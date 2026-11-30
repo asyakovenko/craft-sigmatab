@@ -144,7 +144,7 @@ EXCLUDE	subcommand	1109	15	unverified
 EXCLUDE	subcommand	1109	17	unverified
 EXECUTE	command	1213	15	unverified
 EXIT	command	1203	15	unverified
-FACPLOT	command	277	15	unverified
+FACPLOT	command	277	15	session_command_subset
 FACTOR	command	912	15	session_command_subset
 FDATE/TIME	command	137	15	unverified
 FDESIGN	command	279	15	session_command_subset

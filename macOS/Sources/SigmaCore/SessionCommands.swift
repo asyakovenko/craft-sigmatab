@@ -184,6 +184,7 @@ public enum SessionCommands {
         case definitiveScreeningDesign = "DSDESIGN"
         case centralCompositeDesign = "CCDESIGN"
         case factorialAnalysis = "FFACTORIAL"
+        case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
         case binaryDefinitiveScreening = "BSCREEN"
@@ -1229,7 +1230,8 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let models = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons ? availableModels + reports : []
+            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots
+            let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
             if draft != sheet {
@@ -1615,6 +1617,7 @@ public enum SessionCommands {
         }
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
+        if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
         }
@@ -1662,7 +1665,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis,
+        case .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -6902,7 +6905,10 @@ public enum SessionCommands {
                 let outcome = try FactorialAnalysis.fit(response: response, factors: factors, covariates: covariates,
                                                         block: block, center: center, weight: weight, order: order, options: options,
                                                         cancellation: cancellation)
-                reports.append(outcome.result.report(in: sheet))
+                var report = outcome.result.report(in: sheet)
+                report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                report.minitabSourceColumns = ([response] + factors + covariates + [block, center, weight, order].compactMap { $0 }).map(\.id)
+                reports.append(report)
                 matrix = outcome.matrix
                 requested += output.map { ($0.0, $0.1[index], outcome.result.values(for: FactorialAnalysis.Output(rawValue: $0.0)!)) }
             }
@@ -6927,6 +6933,56 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func factorialPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
+                                       cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец отклика для FACPLOT.") }
+        let response = try column(command.main.tokens[1], in: sheet)
+        let source = models.reversed().first { run in
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision else { return false }
+            guard let model = run.factorialPredictionModel ?? run.factorialAnalysis?.fit.model else { return false }
+            return model.responseColumnID.map { $0 == response.id }
+                ?? (model.response.caseInsensitiveCompare(response.name) == .orderedSame)
+        }
+        guard let source, let model = source.factorialPredictionModel else {
+            throw SigmaError.invalid("Подгоните факторную модель для выбранного отклика на текущем листе.")
+        }
+        let keys = ["FACTORS", "GMAIN", "GINT", "LOWER", "GMODEL"]
+        var seen = Set<String>(), factors: [Column] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для FACPLOT.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == clause.verb || (clause.verb.count == 4 && $0.hasPrefix(clause.verb)) }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "FACTORS":
+                guard !args.isEmpty else { throw error }
+                factors = try expandColumns(Array(args)).map { try column($0, in: sheet) }
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        if factors.isEmpty {
+            let ids = sheet.factorialLayout?.factors ?? model.predictors
+                .filter { $0.isCategorical || model.surfaceCoding?[$0.id] != nil }.map(\.id)
+            factors = ids.compactMap { id in sheet.columns.first { $0.id == id } }
+        }
+        guard !seen.contains("GINT") || factors.count >= 2 else {
+            throw SigmaError.invalid("Для графика взаимодействия нужны минимум два фактора.")
+        }
+        let defaults = seen.isDisjoint(with: ["GMAIN", "GINT"])
+        let tables = try FactorialEffectsPlot.tables(response: response, factors: factors, sheet: sheet, model: model,
+                                                     fit: source.factorialAnalysis?.fit, main: defaults || seen.contains("GMAIN"),
+                                                     interactions: (defaults && factors.count >= 2) || seen.contains("GINT"),
+                                                     cancellation: cancellation)
+        var report = AnalysisRun(title: FactorialEffectsPlot.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])
+        report.minitabTables = tables
+        report.minitabSourceColumns = ([response] + factors).map(\.id)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return report
     }
 
     private static func generalFactorialDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

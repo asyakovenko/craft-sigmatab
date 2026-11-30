@@ -4,6 +4,10 @@ public enum FactorialAnalysis {
     public static let title = "Анализ факторного плана"
     public static let generalTitle = "Анализ общего полного факторного плана"
 
+    public static func isExportTable(_ table: MinitabProjectTable) -> Bool {
+        table.section == title || table.section == generalTitle
+    }
+
     public struct Layout: Codable, Equatable, Sendable {
         public let factors: [String]
         public var block: String?
@@ -136,6 +140,7 @@ public enum FactorialAnalysis {
         public internal(set) var predictionModel: LinearRegressionModel? = nil
 
         public var title: String { generalFactors == nil ? FactorialAnalysis.title : FactorialAnalysis.generalTitle }
+        var inputs: [String] { [fit.model.response] + (generalFactors?.map(\.name) ?? factors.map(\.name)) }
 
         public func residual(_ row: RegressionObservation, as type: Residual) -> Double? {
             switch type {
@@ -185,14 +190,50 @@ public enum FactorialAnalysis {
         }
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
-            AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
-                        worksheetRevision: sheet.dataRevision, inputs: [fit.model.response] + (generalFactors?.map(\.name) ?? factors.map(\.name)),
-                        metrics: [], factorialAnalysis: self)
+            var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: inputs, metrics: [], factorialAnalysis: self)
+            if let layout = sheet.factorialLayout {
+                let dependencies = [fit.model.responseColumnID, layout.block, layout.center, layout.runOrder].compactMap { $0 }
+                report.minitabSourceColumns = dependencies + layout.factors + (predictionModel?.predictors.map(\.id) ?? [])
+            }
+            return report
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            let effect = Dictionary(effects.map { ($0.term, $0.value) }, uniquingKeysWith: { first, _ in first })
+            var tables = [
+                MinitabProjectTable(section: title, title: "Сводка модели",
+                                    headers: ["S", "R², %", "Скорр. R², %", "ПСО Лента", "Граница Парето"],
+                                    rows: [[number(fit.errorDF > 0 ? fit.s : nil), .number(100 * fit.rSquared),
+                                            number(fit.errorDF > 0 ? 100 * fit.adjustedRSquared : nil),
+                                            number(pseudoSE), number(margin)]]),
+                MinitabProjectTable(section: title, title: "Коэффициенты и эффекты",
+                                    headers: ["Член", "Эффект", "Коэффициент", "SE", "t", "p"],
+                                    rows: fit.coefficients.map { item in
+                                        [.text(item.term), number(effect[item.term]), .number(item.estimate),
+                                         number(fit.errorDF > 0 ? item.standardError : nil), number(item.t), number(item.p)]
+                                    }),
+                MinitabProjectTable(section: title, title: "ANOVA",
+                                    headers: ["Источник", "DF", "Сумма квадратов", "Средний квадрат", "F", "p"],
+                                    rows: anova.map { row in
+                                        [.text(row.source), .number(Double(row.df)), .number(row.sumSquares),
+                                         number(row.meanSquare), number(row.f), number(row.p)]
+                                    })
+            ]
+            if let means, !means.isEmpty {
+                tables.append(.init(section: title, title: "Подогнанные средние",
+                                    headers: ["Член", "Уровни", "Среднее", "SE"], rows: means.map {
+                    [.text($0.term), .text($0.levels.map(\.text).joined(separator: " × ")), .number($0.value), number($0.standardError)]
+                }))
+            }
+            return tables
         }
 
         func validate() throws {
-            let validObservations = fit.observations.allSatisfy { (1...max(1, sourceRowCount)).contains($0.row) }
-            guard sourceRowCount > 0, sourceRowCount <= WorkbookReading.maxCells, validObservations,
+            guard sourceRowCount > 0, sourceRowCount <= WorkbookReading.maxCells,
+                  !fit.observations.isEmpty, (0...fit.observations.count).contains(fit.errorDF),
+                  fit.observations.allSatisfy({ (1...sourceRowCount).contains($0.row) }),
                   Set(fit.observations.map(\.row)).count == fit.observations.count,
                   (-1...1).contains(intervalType), order.map({ $0.count == sourceRowCount }) ?? true,
                   effects.allSatisfy({ $0.value.isFinite && ($0.statistic?.isFinite ?? true) }),

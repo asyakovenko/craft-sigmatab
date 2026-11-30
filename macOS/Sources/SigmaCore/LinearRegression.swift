@@ -331,8 +331,50 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         return modelTerms.filter { Set($0.predictorIDs).isSubset(of: factors) }
     }
 
-    private var modelTerms: [RegressionTerm] {
+    var modelTerms: [RegressionTerm] {
         explicitTerms ?? (predictors.map { RegressionTerm([$0.id]) } + (additionalTerms ?? []))
+    }
+
+    func factorialMeanEvaluator(in sheet: Worksheet, fitted: LinearRegressionResult?,
+                                levels: [String: [Cell]]) throws -> ([String: Cell]) throws -> Double {
+        let error = SigmaError.invalid("Для факторных графиков нужна сохранённая модель без вложенных факторов и степеней.")
+        let width = coefficients.count
+        let limit = factorialProjection?.width ?? width
+        guard (1...2_000).contains(limit), centers.count == width, scales.count == width,
+              scales.allSatisfy({ $0.isFinite && $0 > 0 }),
+              predictors.allSatisfy({ $0.nested == nil }), Set(predictors.map(\.id)).count == predictors.count,
+              modelTerms.allSatisfy({ Set($0.predictorIDs).count == $0.predictorIDs.count }) else { throw error }
+        let design = try RegressionDesign(predictors: predictors, terms: additionalTerms ?? [], limit: limit,
+                                          limitError: error, explicitTerms: explicitTerms, includeConstant: hasConstant)
+        guard factorialProjection?.validate(layoutWidth: design.names.count, fittedWidth: width)
+                ?? (design.names.count == width) else { throw error }
+        let covariates = predictors.filter { !$0.isCategorical && levels[$0.id] == nil }
+        let averages: [String: Double] = covariates.isEmpty ? [:]
+            : try comparisonMeans(in: sheet, fitted: fitted, errorDF: fitted?.errorDF ?? comparisonErrorDF ?? 0)
+        func encode(_ value: Cell, for predictor: RegressionPredictor) throws -> [Double] {
+            try predictor.encode(surfaceCoding?[predictor.id]?.encode(value) ?? value)
+        }
+        let marginal = try predictors.map { predictor in
+            let values = levels[predictor.id] ?? predictor.levels
+            if values.isEmpty {
+                guard let mean = averages[predictor.id] else { throw error }
+                return try encode(.number(mean), for: predictor)
+            }
+            // With distinct factors in every term, the balanced mean of a product is the product of the means.
+            let rows = try values.map { try encode($0, for: predictor) }
+            return try (0..<predictor.width).map { column in
+                try Statistics.center(rows.map { $0[column] })
+            }
+        }
+        return { settings in
+            let inputs = try predictors.enumerated().map { index, predictor in
+                try settings[predictor.id].map { try encode($0, for: predictor) } ?? marginal[index]
+            }
+            let raw = design.row(inputs)
+            let row = factorialProjection?.project(raw) ?? raw
+            let scaled = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
+            return try originalResponse(yCenter + LinearRegression.dot(scaled, coefficients))
+        }
     }
 
     func comparisonFactors(for term: RegressionTerm) -> [MixedEffectsModel.PredictionVariable] {

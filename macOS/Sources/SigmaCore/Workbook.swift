@@ -705,27 +705,31 @@ public enum WorkbookReading {
                         let timeSeries = content.stratifiedTimeSeries?.result
                         let capability = content.normalCapability?.result
                         let mood = content.moodMedian?.result
+                        let factorial = content.factorialAnalysis?.result
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
+                            || content.factorialAnalysis?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
-                        let title = archivedTitle ?? group.Title ?? "Результаты Minitab"
+                        let title = archivedTitle ?? factorial?.title ?? group.Title ?? "Результаты Minitab"
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
-                        let tableInputs = mood == nil && title != CrossTabulation.title ? [] : sourceColumns.compactMap { id in
+                        let hasFactorialPlots = selection.tables.contains(where: FactorialEffectsPlot.isPlotTable)
+                        let tableInputs = mood == nil && title != CrossTabulation.title && !hasFactorialPlots ? [] : sourceColumns.compactMap { id in
                             source?.columns.first { $0.id == id }?.name
                         }
+                        let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
+                            ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
-                                              inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
-                                                ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? proportions?.inputs ?? tableInputs,
+                                              inputs: snapshotInputs ?? proportions?.inputs ?? tableInputs,
                                               parameters: line?.reportParameters ?? proportions?.parameters
                                                 ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
                                               metrics: line?.reportMetrics ?? [], moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
-                                              gageLinearity: gage, attributeAgreement: agreement)
+                                              gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial)
                         run.fittedLine = line
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }

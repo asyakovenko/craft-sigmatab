@@ -29,7 +29,8 @@ public enum MinitabProjectWriting {
                 + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
             // A detached or stale table remains a historical result with its original output formatting.
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
-                || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil { continue }
+                || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
+                || run.factorialAnalysis != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -113,8 +114,10 @@ public enum MinitabProjectWriting {
             }
             try run.normalCapability?.validate()
             try run.moodMedian?.validate()
+            try run.factorialAnalysis?.validate()
             var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
-                ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? (run.metrics.isEmpty ? [] : [
+                ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
+                ?? (run.metrics.isEmpty ? [] : [
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
@@ -317,6 +320,10 @@ public enum MinitabProjectWriting {
                 snapshots[MinitabProjectOutput.ExtraKey.moodMedian.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: mood, historical: outdated).encodedText()
             }
+            if let factorial = run.factorialAnalysis {
+                snapshots[MinitabProjectOutput.ExtraKey.factorialAnalysis.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: factorial, historical: outdated).encodedText()
+            }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,
                let path = saved.tableGroupPath, let bytes = saved.members[path] {
@@ -374,7 +381,7 @@ public enum MinitabProjectWriting {
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let hasVariables = storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
-                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE",
+                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
             let matches = hasVariables ? original.matches(of: #/"[^"]*"|'[^']*'|\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in

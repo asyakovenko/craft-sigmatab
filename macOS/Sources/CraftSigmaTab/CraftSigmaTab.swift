@@ -392,9 +392,15 @@ final class Workspace {
                         try ExcelWorkbook(data: WorkbookReading.fileData(url), name: url.deletingPathExtension().lastPathComponent)
                     }.value
                 } else {
-                    let opened = try await Task.detached(priority: .userInitiated) {
-                        try WorkbookReading.openProject(url)
-                    }.value
+                    let opened: SigmaProject = try await withCheckedThrowingContinuation { continuation in
+                        let worker = Thread {
+                            continuation.resume(with: Result { try WorkbookReading.openProject(url) })
+                        }
+                        // Restoring Minitab models needs a larger stack than a cooperative Swift worker.
+                        worker.stackSize = 4 * 1024 * 1024
+                        worker.qualityOfService = .userInitiated
+                        worker.start()
+                    }
                     load(opened, url: extensionName == "sigmatab" ? url : nil)
                 }
             } catch {
