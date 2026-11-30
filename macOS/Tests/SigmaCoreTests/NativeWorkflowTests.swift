@@ -747,6 +747,8 @@ final class NativeWorkflowTests: XCTestCase {
         let deviationMember = "commands/3/graphs/6/graph.json"
         let meanParetoTitle = "Effects Pareto for Mean"
         let deviationParetoTitle = "Effects Pareto for StdDev"
+        let designTitle = "Fractional Factorial Design"
+        let designMember = "commands/1/groups/2/group.json"
         func graph(in project: SigmaProject, named name: String) throws -> MinitabProjectGraph {
             try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first { $0.title == name })
         }
@@ -789,6 +791,20 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(deviationEffects.threshold, 2.22813885197018, accuracy: 1e-12)
         XCTAssertEqual(meanPareto.tables?.first?.rows.first, [.text("A"), .text("KnifePosition")])
         XCTAssertEqual(meanEffects.subtitle, "(response is Mean, α = 0.05)")
+        let design = try XCTUnwrap(original.runs.first { $0.title == designTitle })
+        let expectedSummary: [[Cell]] = [
+            [.text("Factors:"), .number(5), .text("Base Design:"), .text("5, 16"), .text("Resolution:"), .text("V")],
+            [.text("Runs:"), .number(16), .text("Replicates:"), .number(1), .text("Fraction:"), .text("1/2")],
+            [.text("Blocks:"), .number(1), .text("Center pts (total):"), .number(0), .missing, .missing]
+        ]
+        XCTAssertEqual(design.minitabTables?.map(\.title), ["Design Summary", "Alias Structure"])
+        XCTAssertEqual(design.minitabTables?.first?.rows, expectedSummary)
+        XCTAssertEqual(design.minitabTables?.last?.rows.count, 16)
+        XCTAssertEqual(design.minitabTables?.last?.rows.first, [.text("I + ABCDE")])
+        XCTAssertEqual(design.minitabTables?.last?.rows.last, [.text("DE + ABC")])
+        XCTAssertEqual(design.minitabOutputText, ["Design Generators: E = ABCD"])
+        XCTAssertNil(original.workbook.mpxExportLosses)
+        let designDocument = try XCTUnwrap(design.minitabGraphCommand?.members[designMember])
         var olderProject = original
         let index = try XCTUnwrap(olderProject.runs.firstIndex { $0.minitabGraphCommand?.members[member] != nil })
         olderProject.runs[index].minitabGraphs = [MinitabProjectGraph(title: title)]
@@ -797,6 +813,7 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try graph(in: restored, named: title), report)
         XCTAssertEqual(try graph(in: restored, named: deviationTitle), deviation)
         XCTAssertEqual(try graph(in: restored, named: meanParetoTitle), meanPareto)
+        XCTAssertEqual(restored.runs.first { $0.title == designTitle }?.minitabTables, design.minitabTables)
         XCTAssertThrowsError(try MinitabProjectWriting.validateExport(restored)) { error in
             XCTAssertTrue(error.localizedDescription.contains(Workbook.unsupportedModels))
         }
@@ -804,8 +821,11 @@ final class NativeWorkflowTests: XCTestCase {
         var worksheet = Worksheet(id: sourceSheet.id, name: sourceSheet.name,
                                   rowCount: sourceSheet.rowCount, columns: sourceSheet.columns)
         worksheet.minitabIdentity = sourceSheet.minitabIdentity
+        worksheet.dataRevision = sourceSheet.dataRevision
+        worksheet.factorialLayout = try XCTUnwrap(sourceSheet.factorialLayout)
         let runs = restored.runs.filter { run in
             run.minitabGraphCommand?.members[member] != nil || run.minitabGraphCommand?.members[deviationMember] != nil
+                || run.minitabGraphCommand?.members[designMember] != nil
         }
         let chartProject = SigmaProject(workbook: Workbook(name: "Portion_M", sheets: [worksheet]),
                                         runs: runs)
@@ -820,7 +840,12 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try graph(in: reopened, named: deviationTitle), deviation)
         XCTAssertEqual(try graph(in: reopened, named: meanParetoTitle), meanPareto)
         XCTAssertEqual(try graph(in: reopened, named: deviationParetoTitle), deviationPareto)
+        let savedDesign = try XCTUnwrap(reopened.runs.first { $0.title == designTitle })
+        XCTAssertEqual(savedDesign.minitabTables, design.minitabTables)
+        XCTAssertEqual(savedDesign.minitabOutputText, design.minitabOutputText)
+        XCTAssertEqual(savedDesign.minitabGraphCommand?.members[designMember], designDocument)
         XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), worksheet.columns.map(\.values))
+        XCTAssertEqual(reopened.workbook.sheets.first?.factorialLayout, worksheet.factorialLayout)
         XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[member] }.first, raw)
         XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[deviationMember] }.first, rawDeviation)
         for path in ["commands/7/graphs/9/graph.json", "commands/3/graphs/5/graph.json"] {

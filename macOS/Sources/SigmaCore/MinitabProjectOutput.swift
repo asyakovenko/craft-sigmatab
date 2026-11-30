@@ -579,8 +579,28 @@ struct MinitabProjectOutput: Decodable {
         private struct SummaryCell: Decodable {
             let ClassId: Int
             let text: Keyed<TextValue>?
-            private enum CodingKeys: String, CodingKey { case ClassId, text = "String" }
+            let Value: Double?
+            let FormattedLines: [String]?
+            private enum CodingKeys: String, CodingKey { case ClassId, Value, FormattedLines, text = "String" }
+
+            var cell: Cell? {
+                switch ClassId {
+                case 407:
+                    guard let Value, Value.isFinite else { return nil }
+                    return abs(Value) == WorkbookReading.minitabMissingNumber ? .missing : .number(Value)
+                case 408:
+                    guard let base = text?.Value.Base else { return nil }
+                    return base.isEmpty ? .missing : .text(base)
+                case 409:
+                    guard let FormattedLines, !FormattedLines.isEmpty else { return nil }
+                    let rendered = FormattedLines.joined(separator: "\n")
+                    return rendered.isEmpty ? .missing : .text(rendered)
+                default:
+                    return nil
+                }
+            }
         }
+        let ClassId: Int?
         let UnformattedLabels: [Header]?
         let Values: [Double]?
         let StringValues: [Keyed<TextValue>]?
@@ -601,6 +621,10 @@ struct MinitabProjectOutput: Decodable {
             if let StringValues, Values == nil, StringValues.allSatisfy({ $0.Value.Base != nil }) {
                 return StringValues.map { $0.Value.Base!.isEmpty ? .missing : .text($0.Value.Base!) }
             }
+            if ClassId == 411, let Cells, Values == nil, StringValues == nil {
+                let decoded = Cells.compactMap(\.Value.cell)
+                return decoded.count == Cells.count ? decoded : nil
+            }
             if allowSummaryCells, let Cells, Values == nil, StringValues == nil,
                Cells.allSatisfy({ $0.Value.ClassId == 408 && $0.Value.text?.Value.Base != nil }) {
                 return Cells.map { $0.Value.text!.Value.Base!.isEmpty ? .missing : .text($0.Value.text!.Value.Base!) }
@@ -610,6 +634,11 @@ struct MinitabProjectOutput: Decodable {
     }
 
     private struct Payload: Decodable {
+        struct SentencePart: Decodable {
+            struct Content: Decodable { let Value: String }
+            let Key: Int
+            let Value: Content
+        }
         let ClassId: Int
         let Title: TextValue?
         let Titles: [Keyed<TextValue>]?
@@ -618,6 +647,19 @@ struct MinitabProjectOutput: Decodable {
         let Destination: String?
         let Tables: [Payload]?
         let Strings: [Keyed<TextValue>]?
+        let Base: String?
+        let UseListDelimiter: Bool?
+        let LabelOnSeparateLine: Bool?
+        let SentenceValues: [SentencePart]?
+
+        func literalSentence(listSeparator: String) -> String? {
+            guard ClassId == 398, let SentenceValues, !SentenceValues.isEmpty,
+                  SentenceValues.allSatisfy({ $0.Key == 2 && !$0.Value.Value.isEmpty }) else { return nil }
+            let values = SentenceValues.map(\.Value.Value).joined(separator: UseListDelimiter == true ? listSeparator + " " : " ")
+            guard let Base, !Base.isEmpty else { return values }
+            if LabelOnSeparateLine == true { return Base + "\n" + values }
+            return Base + (Base.last?.isWhitespace == true ? "" : " ") + values
+        }
 
         var reportCard: MinitabProjectGraph.ReportCard? {
             guard ClassId == 406, let cols = TableCol?.map(\.Value), cols.count == 3,
@@ -791,7 +833,7 @@ struct MinitabProjectOutput: Decodable {
             for child in Outputs { child.collectActions(into: &actions) }
         }
 
-        func collect(section: String?, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
+        func collect(section: String?, listSeparator: String, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
                      text: inout [String], complete: inout Bool, recode: inout Bool, budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
             guard Visible != false else { return }
             let heading = Data?.ClassId == 1365 ? Data?.Title?.Base ?? section : section
@@ -803,6 +845,8 @@ struct MinitabProjectOutput: Decodable {
             } else if Data?.ClassId == 403, let strings = Data?.Strings, !strings.isEmpty,
                       strings.allSatisfy({ $0.Value.Base != nil }) {
                 text += strings.compactMap { $0.Value.Base }
+            } else if let sentence = Data?.literalSentence(listSeparator: listSeparator) {
+                text.append(sentence)
             } else if let path = GraphDoc, !path.isEmpty, let graph = linkedGraph(path) {
                 graphs.append(graph)
             } else if let inlineGraph {
@@ -813,7 +857,7 @@ struct MinitabProjectOutput: Decodable {
                 complete = false
             }
             for child in Outputs {
-                child.collect(section: heading, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
+                child.collect(section: heading, listSeparator: listSeparator, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
                               recode: &recode, budget: &budget, linkedGraph: linkedGraph)
             }
         }
@@ -833,12 +877,15 @@ struct MinitabProjectOutput: Decodable {
             || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
     }
     private let damagedSnapshot: Bool
+    private let listSeparator: String
 
-    private enum CodingKeys: CodingKey { case Outputs, ExtraInformation }
+    private enum CodingKeys: CodingKey { case Outputs, ExtraInformation, ListSeparator }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         Outputs = try fields.decode([Node].self, forKey: .Outputs)
+        let separator = (try? fields.decode(String.self, forKey: .ListSeparator)) ?? ","
+        listSeparator = separator.unicodeScalars.count == 1 ? separator : ","
         let extra = try? fields.nestedContainer(keyedBy: ExtraKey.self, forKey: .ExtraInformation)
         func decode<Value: Codable>(_ key: ExtraKey, validate: (Value) throws -> Void) -> Snapshot<Value>? {
             guard let text = try? extra?.decode(String.self, forKey: key),
@@ -946,7 +993,7 @@ struct MinitabProjectOutput: Decodable {
         var complete = (!Outputs.isEmpty || hasSnapshot) && !damagedSnapshot
         var recode = false
         for node in Outputs {
-            node.collect(section: nil, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
+            node.collect(section: nil, listSeparator: listSeparator, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
                          recode: &recode, budget: &budget, linkedGraph: linkedGraph)
         }
         return (tables, graphs, text, complete, recode)
