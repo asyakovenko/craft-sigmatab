@@ -686,7 +686,7 @@ final class Workspace {
     }
 
     func editSheet(_ id: Int, action: String, _ edit: (inout Worksheet) throws -> Void) {
-        changeWorkbook(action) { workbook in
+        changeWorkbook(action, keepSourceResult: true) { workbook in
             guard var sheet = workbook.sheets.first(where: { $0.id == id }) else { return nil }
             try edit(&sheet)
             try workbook.replaceSheet(sheet)
@@ -694,21 +694,21 @@ final class Workspace {
         }
     }
 
-    func changeWorkbook(_ action: String, _ edit: (inout Workbook) throws -> Int?) {
+    func changeWorkbook(_ action: String, keepSourceResult: Bool = false, _ edit: (inout Workbook) throws -> Int?) {
         guard !loading, let previous = project?.workbook else { return }
         do {
             var next = previous
             let focus = try edit(&next)
             guard next != previous else { return }
-            applyWorkbook(next, focus: focus, action: action)
+            applyWorkbook(next, focus: focus, action: action, keepSourceResult: keepSourceResult)
         } catch { self.error = error.localizedDescription }
     }
 
-    private func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String) {
+    private func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String, keepSourceResult: Bool = false) {
         guard let previous = project?.workbook else { return }
         let previousFocus = activeSheetID
         workbookUndo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.applyWorkbook(previous, focus: previousFocus, action: action) }
+            MainActor.assumeIsolated { target.applyWorkbook(previous, focus: previousFocus, action: action, keepSourceResult: keepSourceResult) }
         }
         workbookUndo.setActionName(action)
         var next = snapshot
@@ -716,8 +716,10 @@ final class Workspace {
         project?.workbook = next
         columnToReveal = nil
         activeSheetID = focus.flatMap { id in next.sheets.first(where: { $0.id == id })?.id } ?? next.sheets.first?.id
-        selection = activeSheetID.map(Destination.sheet)
         dirty = true
+        if keepSourceResult, let activeSheetID, case .result(let id) = selection,
+           project?.runs.first(where: { $0.id == id })?.worksheetID == activeSheetID { return }
+        selection = activeSheetID.map(Destination.sheet)
     }
 
     private func load(_ project: SigmaProject, url: URL?) {
