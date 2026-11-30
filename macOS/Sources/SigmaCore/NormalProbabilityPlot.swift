@@ -31,12 +31,18 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
     }
 
     static func fit(sorted: [Double], test: Test? = nil, adjustedScale: Bool = false, medianRank: Bool = false,
+                    historical: (mean: Double?, sigma: Double)? = nil,
                     cancellation: () throws -> Void = {}) throws -> Self {
         try cancellation()
-        let mean = try Statistics.center(sorted)
-        let variance = try Statistics.sampleVariance(sorted, center: mean)
-        let sigma = sqrt(adjustedScale ? variance : variance * (1 - 1 / Double(sorted.count)))
-        let test = try test ?? evaluate(sorted: sorted, cancellation: cancellation)
+        let mean = try historical?.mean ?? Statistics.center(sorted)
+        let sigma: Double
+        if let historical { sigma = historical.sigma }
+        else {
+            let variance = try Statistics.sampleVariance(sorted, center: mean)
+            sigma = sqrt(adjustedScale ? variance : variance * (1 - 1 / Double(sorted.count)))
+        }
+        let test = try test ?? (historical == nil ? evaluate(sorted: sorted, cancellation: cancellation)
+            : evaluate(sorted: sorted, mean: mean, sigma: sigma, cancellation: cancellation))
         let n = min(600, sorted.count), span = sorted.count - 1
         let points = (0..<n).map { index in
             let row = index * span / (n - 1)
@@ -51,9 +57,15 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
     }
 
     static func evaluate(sorted: [Double], cancellation: () throws -> Void) throws -> Test {
-        let n = Double(sorted.count), mean = try Statistics.center(sorted)
+        let mean = try Statistics.center(sorted)
         let sigma = sqrt(try Statistics.sampleVariance(sorted, center: mean))
+        return try evaluate(sorted: sorted, mean: mean, sigma: sigma, cancellation: cancellation)
+    }
+
+    private static func evaluate(sorted: [Double], mean: Double, sigma: Double,
+                                 cancellation: () throws -> Void) throws -> Test {
         guard sigma > 0 else { throw Statistics.rangeError }
+        let n = Double(sorted.count)
         var sum = 0.0
         for i in sorted.indices {
             if i.isMultiple(of: 8192) { try cancellation() }

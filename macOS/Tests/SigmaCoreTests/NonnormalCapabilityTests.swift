@@ -2,6 +2,76 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testProbabilityPlotHistoricalParametersAndConditionalFitsRestoreMPX() throws {
+        let sample: [Double] = [1, 2, 3, 4, 8, 13]
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: sample.count, columns: [
+            Column(id: "C1", name: "Time", kind: .numeric, values: sample.map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              NORMAL;
+              HPARAMETERS 6 3;
+              PTILES 50.
+            PPLOT C1;
+              NORMAL;
+              HPARAMETERS '*' 7;
+              PTILES 50.
+            PPLOT C1;
+              TWEIBULL;
+              HPARAMETERS 2 * 0.5;
+              UATHRESHOLD;
+              PTILES 50.
+            PPLOT C1;
+              TEXPONENTIAL;
+              HPARAMETERS 4 0.5;
+              PTILES 50.
+            PPLOT C1;
+              LOGISTIC;
+              HPARAMETERS * 2.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 5)
+        let plots = try outcome.reports.map { try XCTUnwrap($0.minitabTables.flatMap(GroupedProbabilityPlot.init)) }
+        guard plots.count == 5 else { return }
+        let fixed = plots[0].groups[0].fit, normal = plots[1].groups[0].fit
+        XCTAssertEqual(fixed.parameters, [6, 3])
+        XCTAssertEqual(try XCTUnwrap(fixed.statistic), 1.43478394728, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(fixed.pValue), 0.25 + (1.43478394728 - 1.248) / (1.610 - 1.248) * (0.15 - 0.25), accuracy: 1e-9)
+        XCTAssertNil(plots[0].confidence)
+        XCTAssertEqual(plots[0].percentileLines.first?.measurement, 6)
+        XCTAssertEqual(try XCTUnwrap(normal.firstParameter), 31 / 6, accuracy: 1e-10)
+        XCTAssertEqual(normal.scale, 7)
+        XCTAssertEqual(try XCTUnwrap(normal.statistic), 0.53272555522, accuracy: 1e-9)
+        XCTAssertEqual(normal.pValue, 0.25)
+        XCTAssertEqual(normal.pBound, .lower)
+        let bound = try XCTUnwrap(plots[1].curve(for: plots[1].groups[0], scores: -2...2).first { $0.lower != nil })
+        XCTAssertEqual(bound.value - (try XCTUnwrap(bound.lower)), 1.95996398454 * 7 / sqrt(6), accuracy: 1e-8)
+        let weibull = plots[2].groups[0].fit
+        XCTAssertTrue(plots[2].unadjustedX)
+        XCTAssertEqual(weibull.firstParameter, 2)
+        XCTAssertEqual(weibull.threshold, 0.5)
+        XCTAssertEqual(weibull.scale, 6.23832242407, accuracy: 1e-9)
+        XCTAssertEqual(plots[3].groups[0].fit.parameters, [4, 0.5])
+        XCTAssertEqual(try XCTUnwrap(plots[3].percentileLines.first?.measurement), 0.5 + 4 * log(2), accuracy: 1e-9)
+        let logistic = plots[4].groups[0].fit
+        XCTAssertEqual(try XCTUnwrap(logistic.firstParameter), 4.42782767360, accuracy: 1e-8)
+        XCTAssertEqual(logistic.scale, 2)
+        XCTAssertEqual(try XCTUnwrap(logistic.statistic), 0.51418702440, accuracy: 1e-8)
+        XCTAssertEqual(logistic.pValue, 0.25)
+        XCTAssertEqual(logistic.pBound, .lower)
+        let invalid = try SessionCommands.execute("PPLOT C1;\nNORMAL;\nHPARAMETERS 4 -1.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertTrue(invalid.reports.isEmpty)
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let saved = try WorkbookReading.openProject(url)
+        XCTAssertEqual(saved.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testUnadjustedProbabilityPlotKeepsFitAndSelectsScaleFromAllRows() throws {
         let data: [Double] = [1, 2, 3, 4, 8, 25]
         let sheet = Worksheet(id: 1, name: "Measurements", rowCount: data.count, columns: [

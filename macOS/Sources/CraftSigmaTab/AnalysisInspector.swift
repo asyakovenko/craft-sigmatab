@@ -495,6 +495,7 @@ struct AnalysisInspector: View {
     @State private var probabilityPlotOverlay = false
     @State private var probabilityPlotIntervals = true
     @State private var probabilityPlotAdjustsThreshold = true
+    @State private var probabilityPlotHistorical: [String: String] = [:]
     @State private var distributionPlot = DistributionPlotSettings()
     @State private var comparisonDistribution = DistributionPlotSettings(first: "2")
     @State private var comparesDistributions = false
@@ -1205,6 +1206,13 @@ struct AnalysisInspector: View {
             }
             Picker("Распределение", selection: $probabilityPlotDistribution) {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            DisclosureGroup("Исторические параметры") {
+                ForEach(probabilityPlotDistribution.parameterHeaders, id: \.self) { parameter in
+                    let key = probabilityPlotDistribution.rawValue + " " + parameter
+                    field(parameter, text: Binding(get: { probabilityPlotHistorical[key, default: ""] },
+                        set: { probabilityPlotHistorical[key] = $0 }), hint: "Оценить по данным")
+                }
             }
             Picker("Шкала Y", selection: $probabilityPlotScale) {
                 ForEach(NormalityTest.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -3894,6 +3902,19 @@ struct AnalysisInspector: View {
             if !probabilityPlotIntervals { lines.append("NOCI") }
             if probabilityPlotDistribution.hasThreshold && !probabilityPlotAdjustsThreshold {
                 lines.append("UATHRESHOLD")
+            }
+            do {
+                let supplied = try probabilityPlotDistribution.parameterHeaders.map { parameter in
+                    let key = probabilityPlotDistribution.rawValue + " " + parameter
+                    return try optionalNumber(probabilityPlotHistorical[key, default: ""], name: parameter)
+                }
+                if supplied.contains(where: { $0 != nil }) {
+                    let arguments = supplied.map { $0.map { String($0) } ?? "*" }
+                    lines.append("HPARAMETERS " + arguments.joined(separator: " "))
+                }
+            } catch {
+                self.error = error.localizedDescription
+                return
             }
             runAnalysisCommand(lines)
             return

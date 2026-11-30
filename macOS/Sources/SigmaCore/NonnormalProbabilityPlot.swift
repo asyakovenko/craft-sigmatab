@@ -227,16 +227,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             probabilities = [0.25, 0.10, 0.05, 0.025, 0.01, 0.005]
             adjusted = statistic * (1 + 0.25 / n)
         case .exponential:
-            let a = statistic * (1 + 0.6 / n)
-            let p: Double
-            switch a {
-            case ...0.260: p = -expm1(-12.2204 + 67.459 * a - 110.3 * a * a)
-            case ...0.510: p = -expm1(-6.1327 + 20.218 * a - 18.663 * a * a)
-            case ...0.950: p = exp(0.9209 - 3.353 * a + 0.3 * a * a)
-            case ...10.03: p = exp(0.731 - 3.009 * a + 0.15 * a * a)
-            default: p = 0
-            }
-            return p < 0.0025 ? (0.0025, .upper) : (min(1, p), nil)
+            return exponentialSignificance(statistic, count: n)
         case .shiftedExponential:
             guard options.threshold == nil else { return nil }
             table = [0.736, 0.916, 1.062, 1.321, 1.591, 1.959]
@@ -246,6 +237,51 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             // shortcut: AD is available for every family, add significance where the family-specific calibration is verified.
             return nil
         }
+        return significance(adjusted, criticalValues: table, probabilities: probabilities)
+    }
+
+    static func historicalSignificance(_ statistic: Double, allKnown: Bool) -> (value: Double, bound: Bound?) {
+        if allKnown {
+            return significance(statistic, criticalValues: [1.248, 1.610, 1.933, 2.492, 3.070, 3.880, 4.500, 6.000],
+                                probabilities: [0.25, 0.15, 0.10, 0.05, 0.025, 0.01, 0.005, 0.001])
+        }
+        return significance(statistic, criticalValues: [0.644, 0.782, 0.894, 1.087, 1.285, 1.551, 1.756, 1.964],
+                            probabilities: [0.25, 0.15, 0.10, 0.05, 0.025, 0.01, 0.005, 0.0025])
+    }
+
+    static func conditionalSignificance(_ statistic: Double, distribution: CapabilityDistribution,
+                                        count: Double, options: NonnormalCapability.Options) -> (value: Double, bound: Bound?)? {
+        switch distribution {
+        case .logistic, .loglogistic:
+            guard options.fixed != nil else { return nil }
+            return significance(statistic + 0.15 / count, criticalValues: [0.615, 0.857, 1.046, 1.241, 1.505, 1.710],
+                                probabilities: [0.25, 0.10, 0.05, 0.025, 0.01, 0.005])
+        case .weibull, .largestExtreme, .smallestExtreme:
+            guard options.fixed != nil else { return nil }
+            return exponentialSignificance(statistic, count: count)
+        case .shiftedExponential, .shiftedWeibull:
+            guard options.threshold != nil, distribution == .shiftedExponential || options.fixed != nil else { return nil }
+            return exponentialSignificance(statistic, count: count)
+        default:
+            return nil
+        }
+    }
+
+    private static func exponentialSignificance(_ statistic: Double, count: Double) -> (value: Double, bound: Bound?) {
+        let a = statistic * (1 + 0.6 / count)
+        let p: Double
+        switch a {
+        case ...0.260: p = -expm1(-12.2204 + 67.459 * a - 110.3 * a * a)
+        case ...0.510: p = -expm1(-6.1327 + 20.218 * a - 18.663 * a * a)
+        case ...0.950: p = exp(0.9209 - 3.353 * a + 0.3 * a * a)
+        case ...10.03: p = exp(0.731 - 3.009 * a + 0.15 * a * a)
+        default: p = 0
+        }
+        return p < 0.0025 ? (0.0025, .upper) : (min(1, p), nil)
+    }
+
+    private static func significance(_ adjusted: Double, criticalValues table: [Double],
+                                     probabilities: [Double]) -> (value: Double, bound: Bound?) {
         guard let upper = table.firstIndex(where: { adjusted <= $0 }) else { return (probabilities[table.count - 1], .upper) }
         if adjusted == table[upper] { return (probabilities[upper], nil) }
         guard upper > 0 else { return (probabilities[0], .lower) }

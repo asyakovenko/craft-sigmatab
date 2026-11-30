@@ -3198,7 +3198,7 @@ public enum SessionCommands {
         let distributions = GroupedProbabilityPlot.Distribution.allCases.map(\.rawValue)
         let scales = NormalityTest.Scale.allCases.map(\.rawValue)
         let keys = distributions + scales + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE",
-                                               "PTILES", "DVALUE", "PSHOW", "FREQUENCY", "UATHRESHOLD"]
+                                               "PTILES", "DVALUE", "PSHOW", "FREQUENCY", "UATHRESHOLD", "HPARAMETERS"]
         var used = Set<String>()
         var groups: [Column] = []
         var frequencies: [Column] = []
@@ -3232,6 +3232,13 @@ public enum SessionCommands {
                 case "UATHRESHOLD":
                     guard args.isEmpty else { throw error }
                     options.unadjustedX = true
+                case "HPARAMETERS":
+                    guard (1...3).contains(args.count) else { throw error }
+                    options.historical = try args.map { token in
+                        if token.value == "*" { return nil }
+                        guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return value
+                    }
                 case "PTILES":
                     guard (1...GroupedProbabilityPlot.maxPercentiles).contains(args.count) else { throw error }
                     options.percentileValues = try args.map { token in
