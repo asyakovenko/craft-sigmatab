@@ -494,6 +494,7 @@ struct AnalysisInspector: View {
     @State private var probabilityPlotScale = NormalityTest.Scale.percent
     @State private var probabilityPlotOverlay = false
     @State private var probabilityPlotIntervals = true
+    @State private var probabilityPlotAdjustsThreshold = true
     @State private var distributionPlot = DistributionPlotSettings()
     @State private var comparisonDistribution = DistributionPlotSettings(first: "2")
     @State private var comparesDistributions = false
@@ -1207,6 +1208,9 @@ struct AnalysisInspector: View {
             }
             Picker("Шкала Y", selection: $probabilityPlotScale) {
                 ForEach(NormalityTest.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            if probabilityPlotDistribution.hasThreshold {
+                Toggle("Вычитать порог на шкале X", isOn: $probabilityPlotAdjustsThreshold)
             }
             if probabilityPlotInputs.count > 1 { Toggle("Совместить измерения", isOn: $probabilityPlotOverlay) }
             Toggle("Доверительные границы 95%", isOn: $probabilityPlotIntervals)
@@ -3888,6 +3892,9 @@ struct AnalysisInspector: View {
             }
             if probabilityPlotOverlay && inputs.count > 1 { lines.append("OVERLAY") }
             if !probabilityPlotIntervals { lines.append("NOCI") }
+            if probabilityPlotDistribution.hasThreshold && !probabilityPlotAdjustsThreshold {
+                lines.append("UATHRESHOLD")
+            }
             runAnalysisCommand(lines)
             return
         }

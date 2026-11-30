@@ -28,11 +28,13 @@ struct GroupedProbabilityPlotView: View {
                 ForEach(plot.groups.indices, id: \.self) { index in
                     let group = plot.groups[index]
                     ForEach(curves[index]) { point in
-                        if let lower = point.lower, let upper = point.upper {
+                        if let lower = point.lower {
                             LineMark(x: .value(plot.axis, lower), y: .value(plot.scale.label, point.score),
                                      series: .value("Кривая", index * 3 + 1))
                                 .foregroundStyle(by: .value("Группа", group.label))
                                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        }
+                        if let upper = point.upper {
                             LineMark(x: .value(plot.axis, upper), y: .value(plot.scale.label, point.score),
                                      series: .value("Кривая", index * 3 + 2))
                                 .foregroundStyle(by: .value("Группа", group.label))
@@ -50,7 +52,7 @@ struct GroupedProbabilityPlotView: View {
             }
             .chartXScale(domain: .automatic(includesZero: false))
             .chartYScale(domain: lower...upper)
-            .chartXAxisLabel(plot.distribution.hasThreshold ? plot.axis + " − порог" : plot.axis)
+            .chartXAxisLabel(plot.distribution.hasThreshold && !plot.unadjustedX ? plot.axis + " − порог" : plot.axis)
             .chartYAxisLabel(plot.scale.label)
             .chartXAxis {
                 if plot.groups.count == 1, !measurementLines.isEmpty {
@@ -111,22 +113,22 @@ struct GroupedProbabilityPlotView: View {
         AxisTick()
         AxisValueLabel {
             if let x = value.as(Double.self) {
-                Text(display(plot.distribution.logarithmic ? exp(x) : x))
+                Text(display(plot.logarithmicX ? exp(x) : x))
             }
         }
     }
 
     private func axisPosition(_ line: GroupedProbabilityPlot.PercentileLine) -> Double {
-        let threshold = plot.groups[line.group].fit.threshold ?? 0
-        return plot.distribution.logarithmic ? log(line.measurement - threshold) : line.measurement
+        let threshold = plot.unadjustedX ? 0 : (plot.groups[line.group].fit.threshold ?? 0)
+        return plot.logarithmicX ? log(line.measurement - threshold) : line.measurement
     }
 
     @ChartContentBuilder
     private func percentileMarks(lower: Double, curves: [[NonnormalProbabilityPlot.Quantile]]) -> some ChartContent {
         if !plot.percentileLines.isEmpty {
             let positions = plot.percentileLines.map(axisPosition)
-            let left = min(positions.min()!, plot.groups.compactMap { $0.fit.points.first?.value }.min()!,
-                           curves.joined().map { $0.lower ?? $0.value }.min()!)
+            let firstPoint = plot.groups.compactMap { $0.fit.points.first?.value }.min()!
+            let left = min(positions.min()!, firstPoint, curves.joined().map { $0.lower ?? $0.value }.min() ?? firstPoint)
             ForEach(plot.percentileLines.indices, id: \.self) { index in
                 let line = plot.percentileLines[index]
                 let x = positions[index]

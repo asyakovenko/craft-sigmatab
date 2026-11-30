@@ -73,7 +73,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
 
     static func fit(_ values: [Double], model: CapabilityDistribution.Fit, options: NonnormalCapability.Options,
                     confidence: Double = 0.95, plotIntervals: Bool = true, requestedPercentiles: [Double] = [],
-                    gammaLogScale: Bool = false,
+                    gammaLogScale: Bool = false, unadjustedPoints: Bool = false,
                     cancellation: () throws -> Void) throws -> Self {
         guard values.count >= 2 else { throw SigmaError.invalid("Для вероятностного графика нужны два наблюдения.") }
         try cancellation()
@@ -96,7 +96,8 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
         let plotted = min(600, count)
         let points = try (0..<plotted).map { i in
             let row = i * (count - 1) / (plotted - 1)
-            return Point(id: row, value: axisValue(sorted[row]), score: try plotScore(medianRank(row)))
+            let value = unadjustedPoints ? sorted[row] : axisValue(sorted[row])
+            return Point(id: row, value: value, score: try plotScore(medianRank(row)))
         }
         let multiplier = Statistics.normalQuantile((1 + confidence) / 2)
         var information: LikelihoodCovariance?

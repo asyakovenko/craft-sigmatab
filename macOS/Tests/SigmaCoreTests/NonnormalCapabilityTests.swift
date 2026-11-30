@@ -2,6 +2,67 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testUnadjustedProbabilityPlotKeepsFitAndSelectsScaleFromAllRows() throws {
+        let data: [Double] = [1, 2, 3, 4, 8, 25]
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: data.count, columns: [
+            Column(id: "C1", name: "Positive", kind: .numeric, values: data.map(Cell.number)),
+            Column(id: "C2", name: "Signed", kind: .numeric, values: data.map { .number($0 - 2) })
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              TEXPONENTIAL;
+              PTILES 50.
+            PPLOT C1;
+              TEXPONENTIAL;
+              UATHRESHOLD;
+              PTILES 50.
+            PPLOT C1 C2;
+              TEXPONENTIAL;
+              UATHRESHOLD;
+              OVERLAY;
+              PTILES 50.
+            PPLOT C1;
+              TEXPONENTIAL;
+              UATHRESHOLD;
+              PTILES 4;
+              DVALUE.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 4)
+        let plots = try outcome.reports.map { try XCTUnwrap($0.minitabTables.flatMap(GroupedProbabilityPlot.init)) }
+        guard plots.count == 4 else { return }
+        let (adjusted, positive, mixed, inverse) = (plots[0], plots[1], plots[2], plots[3])
+        XCTAssertEqual(plots.map(\.unadjustedX), [false, true, true, true])
+        XCTAssertEqual(plots.map(\.logarithmicX), [true, true, false, true])
+        let adjustedFit = try XCTUnwrap(adjusted.groups.first?.fit)
+        let positiveFit = try XCTUnwrap(positive.groups.first?.fit)
+        let threshold = try XCTUnwrap(adjustedFit.threshold)
+        XCTAssertEqual(positiveFit.parameters, adjustedFit.parameters)
+        XCTAssertEqual(positiveFit.statistic, adjustedFit.statistic)
+        XCTAssertEqual(positive.percentileLines.first?.measurement, adjusted.percentileLines.first?.measurement)
+        XCTAssertEqual(try XCTUnwrap(adjustedFit.points.first?.value), log(1 - threshold), accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(positiveFit.points.first?.value), 0, accuracy: 1e-10)
+        XCTAssertEqual(mixed.groups.map { $0.fit.points.first?.value }, [1, -1])
+        let adjustedCurve = adjusted.curve(for: adjusted.groups[0], scores: -4...1)
+        let positiveCurve = positive.curve(for: positive.groups[0], scores: -4...1)
+        let comparable = try XCTUnwrap(positiveCurve.first { $0.score > -0.5 })
+        let old = try XCTUnwrap(adjustedCurve.first { $0.score == comparable.score })
+        XCTAssertEqual(comparable.value, log(threshold + exp(old.value)), accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(comparable.upper), log(threshold + exp(try XCTUnwrap(old.upper))), accuracy: 1e-10)
+        XCTAssertLessThan(positiveCurve.count, adjustedCurve.count)
+        let inverseLine = try XCTUnwrap(inverse.percentileLines.first)
+        XCTAssertEqual(inverseLine.measurement, 4)
+        XCTAssertEqual(inverseLine.score, log((4 - threshold) / adjustedFit.scale), accuracy: 1e-10)
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let saved = try WorkbookReading.openProject(url)
+        XCTAssertEqual(saved.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testGammaProbabilityPlotTransformsEachShapeAndRestoresMPX() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"
