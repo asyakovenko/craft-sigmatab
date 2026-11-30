@@ -34,8 +34,16 @@ public enum MinitabWorksheetWriting {
         return link
     }
 
-    static func document(_ sheet: Worksheet, identifier: String = UUID().uuidString.lowercased(),
+    static func document(_ source: Worksheet, identifier: String = UUID().uuidString.lowercased(),
                          uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:], manualFormulas: Bool = false) throws -> [String: Any] {
+        var sheet = source
+        // Archived formula references point to concrete entries in the worksheet variable list.
+        for id in 998...1000 where sheet.constants?[id] == nil &&
+            sheet.formulas?.values.contains(where: { $0.dependencies.contains("K\(id)") }) == true {
+            var constants = sheet.constants ?? [:]
+            constants[id] = sheet.resolvedConstant(id)
+            sheet.constants = constants
+        }
         try validateExport(sheet)
         var conditionalFormats: [[String: Any]] = []
         let columns = try sheet.columns.map { column in

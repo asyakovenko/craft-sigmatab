@@ -1714,7 +1714,7 @@ public enum SessionCommands {
                 } else {
                     let named = token.quoted ? sheet.constants?.filter { $0.value.name?.caseInsensitiveCompare(token.value) == .orderedSame } : nil
                     if let id = try SessionCalculator.constantID(token) ?? named?.first?.key {
-                        guard let constant = sheet.constants?[id] else { throw SigmaError.invalid("На листе нет константы K\(id).") }
+                        guard let constant = sheet.resolvedConstant(id) else { throw SigmaError.invalid("На листе нет константы K\(id).") }
                         if named?.isEmpty == false, try named?.count != 1 || find(token, in: sheet) != nil {
                             throw SigmaError.invalid("Укажите номер константы вместо неоднозначного имени.")
                         }
@@ -3699,7 +3699,7 @@ public enum SessionCommands {
             } else {
                 labels = try names.map { token in
                     if token.quoted { return .text(token.value) }
-                    if let id = try SessionCalculator.constantID(token), let cell = sheet.constants?[id]?.cell { return cell }
+                    if let id = try SessionCalculator.constantID(token), let cell = sheet.resolvedConstant(id)?.cell { return cell }
                     if let number = token.number, number.isFinite { return .number(number) }
                     throw SigmaError.invalid("Для NAMES укажите столбец имён, константы или текст в кавычках.")
                 }
@@ -3751,7 +3751,7 @@ public enum SessionCommands {
                 }
             case "ATTRIBUTE":
                 guard let token = args.first, args.count == 1 else { throw error }
-                if let id = try SessionCalculator.constantID(token), let value = sheet.constants?[id]?.cell {
+                if let id = try SessionCalculator.constantID(token), let value = sheet.resolvedConstant(id)?.cell {
                     options.attribute = value
                 } else if let number = token.number {
                     options.attribute = .number(number)
@@ -6210,7 +6210,7 @@ public enum SessionCommands {
         var prior: String?
         func cell(_ token: Token, in sheet: Worksheet) throws -> Cell? {
             if token.quoted { return .text(token.value) }
-            if let key = try SessionCalculator.constantID(token), let value = sheet.constants?[key] { return value.cell }
+            if let key = try SessionCalculator.constantID(token), let value = sheet.resolvedConstant(key) { return value.cell }
             return (try scalarArgument(token, sheet: sheet)).map(Cell.number)
         }
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -10549,7 +10549,7 @@ public enum SessionCommands {
                 guard arguments.count == 1 else { throw error }
                 let value = arguments[0]
                 if let id = try SessionCalculator.constantID(value) {
-                    guard let constant = sheet.constants?[id], constant.cell != .missing else { throw error }
+                    guard let constant = sheet.resolvedConstant(id), constant.cell != .missing else { throw error }
                     event = constant.cell
                 } else if let number = value.number, number.isFinite {
                     event = .number(number)
@@ -10666,7 +10666,7 @@ public enum SessionCommands {
                     let factor = try column(args[index], in: sheet)
                     let token = args[index + 1]
                     let value: Cell
-                    if let constant = try SessionCalculator.constantID(token), let saved = sheet.constants?[constant]?.cell {
+                    if let constant = try SessionCalculator.constantID(token), let saved = sheet.resolvedConstant(constant)?.cell {
                         value = saved
                     } else if factor.kind == .text, token.quoted { value = .text(token.value) }
                     else if factor.kind == .dateSerial, token.quoted,
@@ -10796,7 +10796,7 @@ public enum SessionCommands {
                 guard arguments.count == fit.predictors.count || arguments.count == factorCount else { throw error }
                 let values: [Cell] = try arguments.map { token in
                     if let index = try SessionCalculator.constantID(token) {
-                        guard let constant = sheet.constants?[index], constant.cell != .missing else { throw error }
+                        guard let constant = sheet.resolvedConstant(index), constant.cell != .missing else { throw error }
                         return constant.cell
                     }
                     if let number = token.number, number.isFinite { return .number(number) }
@@ -10897,7 +10897,7 @@ public enum SessionCommands {
             case "KPREDICTORS":
                 guard args.count == factors.count else { throw error }
                 settings.append(try zip(args, factors).map { token, factor in
-                    if let index = try SessionCalculator.constantID(token), let value = sheet.constants?[index]?.cell { return value }
+                    if let index = try SessionCalculator.constantID(token), let value = sheet.resolvedConstant(index)?.cell { return value }
                     if let value = token.number, value.isFinite { return .number(value) }
                     if token.quoted { return .text(token.value) }
                     if token.value == "*", factor.kind == .random { return .missing }
@@ -11498,7 +11498,7 @@ public enum SessionCommands {
                 if let col = try find(token, in: source) { return col }
                 let cell: Cell
                 if let n = token.number, n.isFinite { cell = .number(n) }
-                else if let k = try SessionCalculator.constantID(token), let saved = source.constants?[k] { cell = saved.cell }
+                else if let k = try SessionCalculator.constantID(token), let saved = source.resolvedConstant(k) { cell = saved.cell }
                 else { throw invalid }
                 let kind: Column.Kind = if case .text = cell { .text } else { .numeric }
                 return Column(id: "", name: token.value, kind: kind, values: [cell])
@@ -12283,7 +12283,7 @@ public enum SessionCommands {
                     guard values.count < WorkbookReading.maxCells else { throw SigmaError.invalid("Слишком длинный список DSET.") }
                     let text: String
                     if token.quoted { text = token.value }
-                    else if let k = try SessionCalculator.constantID(token), let constant = sheet.constants?[k] {
+                    else if let k = try SessionCalculator.constantID(token), let constant = sheet.resolvedConstant(k) {
                         if let number = constant.value, WorksheetDates.contains(number) {
                             store(number)
                             hasDate = true
@@ -12334,7 +12334,7 @@ public enum SessionCommands {
 
     private static func scalarArgument(_ token: Token, sheet: Worksheet) throws -> Double? {
         if let id = try SessionCalculator.constantID(token) {
-            guard let number = sheet.constants?[id]?.value else {
+            guard let number = sheet.resolvedConstant(id)?.value else {
                 throw SigmaError.invalid("У константы K\(id) отсутствует числовое значение.")
             }
             return number
@@ -12374,7 +12374,7 @@ public enum SessionCommands {
                 return (.matrix, matrix)
             }
             if let id = try constant(token) {
-                guard let k = sheet.constants?[id], k.kind == .numeric else { throw SigmaError.invalid("Нужна числовая константа K\(id).") }
+                guard let k = sheet.resolvedConstant(id), k.kind == .numeric else { throw SigmaError.invalid("Нужна числовая константа K\(id).") }
                 return (.scalar, [[k.value]])
             }
             if let n = token.number, n.isFinite { return (.scalar, [[n]]) }

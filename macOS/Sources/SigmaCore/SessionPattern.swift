@@ -15,7 +15,7 @@ enum SessionPattern {
             func factor(_ token: Substring) throws -> Int {
                 let value: Int?
                 if let id = try SessionCalculator.constantID(.init(value: String(token))) {
-                    value = sheet.constants?[id]?.value.flatMap(Int.init(exactly:))
+                    value = sheet.resolvedConstant(id)?.value.flatMap(Int.init(exactly:))
                 } else { value = Int(token) }
                 guard let value, (1...WorkbookReading.maxCells).contains(value) else { throw invalid }
                 return value
@@ -34,7 +34,7 @@ enum SessionPattern {
                 }
                 let token = word()
                 guard let id = try SessionCalculator.constantID(.init(value: String(token))),
-                      let constant = sheet.constants?[id], constant.text != nil else { throw invalid }
+                      let constant = sheet.resolvedConstant(id), constant.text != nil else { throw invalid }
                 input = input.dropFirst(token.count)
                 return constant.cell
             }
@@ -47,7 +47,7 @@ enum SessionPattern {
                 if item == "*" { cells.append(.missing); return }
                 func number(_ token: Substring) throws -> Double {
                     if let id = try SessionCalculator.constantID(.init(value: String(token))) {
-                        guard let value = sheet.constants?[id]?.value else { throw invalid }
+                        guard let value = sheet.resolvedConstant(id)?.value else { throw invalid }
                         return value
                     }
                     let normalized = decimalComma ? token.replacingOccurrences(of: ",", with: ".") : String(token)
@@ -58,7 +58,7 @@ enum SessionPattern {
                    let first = try SessionCalculator.constantID(.init(value: String(span.1))),
                    let last = try SessionCalculator.constantID(.init(value: String(span.2))) {
                     for id in stride(from: first, through: last, by: first <= last ? 1 : -1) {
-                        guard cells.count < WorkbookReading.maxCells, let value = sheet.constants?[id], value.text == nil else { throw invalid }
+                        guard cells.count < WorkbookReading.maxCells, let value = sheet.resolvedConstant(id), value.text == nil else { throw invalid }
                         cells.append(value.cell)
                     }
                     return

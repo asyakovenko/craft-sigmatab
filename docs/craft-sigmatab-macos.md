@@ -1059,6 +1059,8 @@ PTWO 80 72 100 79;
 
 В категории «Константы» доступны E(), MISS() и PI(). Выражение IF(C1<1,MISS(),C1) помечает значения меньше единицы как пропущенные. Среднее по такому столбцу учитывает только оставшиеся наблюдения. [Пример в справке Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/constants-calculator-functions/missing-data-code-function/).
 
+Через «Вставить переменную» можно использовать K998 (пропуск), K999 (число e) и K1000 (π). Если на листе этой константе присвоено значение, в расчётах используется сохранённое значение. Например, формула C1*K1000 вычисляет длину окружности по диаметру. При экспорте в MWX или MPX ссылка формулы сохраняется.
+
 ```text
 LET K1 = MEAN(C1)
 LET C3 = C1 - K1

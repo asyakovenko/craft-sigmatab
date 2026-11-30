@@ -247,6 +247,16 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    func resolvedConstant(_ id: Int) -> StoredConstant? {
+        if let stored = constants?[id] { return stored }
+        switch id {
+        case 998: return StoredConstant(value: nil)
+        case 999: return StoredConstant(value: exp(1.0))
+        case 1000: return StoredConstant(value: .pi)
+        default: return nil
+        }
+    }
+
     public struct Formula: Codable, Equatable, Sendable {
         public let expression: String
         let dependencies: [String]

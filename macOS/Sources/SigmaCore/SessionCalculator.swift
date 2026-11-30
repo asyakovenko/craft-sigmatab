@@ -127,7 +127,7 @@ enum SessionCalculator {
                      destination: String? = nil) throws -> Worksheet.Formula {
         func identifier(for token: Token) throws -> String {
             if let key = try constantID(token) {
-                guard sheet.constants?[key] != nil else {
+                guard sheet.resolvedConstant(key) != nil else {
                     throw SigmaError.invalid("На листе отсутствует константа K\(key).")
                 }
                 return "K\(key)"
@@ -416,7 +416,7 @@ enum SessionCalculator {
             let row = try subscriptRow(cancellation)
             if token.quoted, token.value == "*", row == nil { return .scalar(nil) }
             if let id = try constantID(token) {
-                guard row == nil, let constant = sheet.constants?[id] else {
+                guard row == nil, let constant = sheet.resolvedConstant(id) else {
                     throw SigmaError.invalid("Константа K\(id) отсутствует или указан её индекс.")
                 }
                 return Value(cells: [constant.cell], kind: constant.kind, isScalar: true)

@@ -78,8 +78,10 @@ struct CalculatorDialog: View {
                             ForEach(sheet.displayVariables.filter { !$0.id.hasPrefix("M") }, id: \.id) { item in
                                 Button(item.name == item.id ? item.id : item.id + " · " + item.name) { insert(item.id) }
                             }
+                            ForEach(["K998", "K999", "K1000"].filter { id in !sheet.displayVariables.contains { $0.id == id } }, id: \.self) { id in
+                                Button(id) { insert(id) }
+                            }
                         }
-                        .disabled(sheet.columns.isEmpty && sheet.displayVariables.allSatisfy { !$0.id.hasPrefix("K") })
                     }
                 }
             }

@@ -516,6 +516,26 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertNotNil(try execute("LET C5=PARS(C2)", workbook: book).issue)
     }
 
+    func testPredefinedConstantsAndOverridesSurviveFormulaExport() throws {
+        let book = try DelimitedWorkbook.read(Data("Diameter\n15\n2\n".utf8), name: "Circles")
+        let run = try execute("LET K1=15*K999\nFORMULA C2=C1*K1000\nFORMULA C3=IF(C1<3,K998,C1)", workbook: book)
+        XCTAssertNil(run.issue)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.constants?[1]?.value), 40.77422742688567, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(run.worksheet.columns.last?.numbers.first ?? nil), 47.12388980384689, accuracy: 1e-14)
+        XCTAssertNil(run.worksheet.constants?[1000])
+        let native = try SigmaProject.decode(SigmaProject(workbook: run.workbook).encode())
+        for isProject in [false, true] {
+            let data = try isProject ? MinitabProjectWriting.encode(native) : MinitabWorksheetWriting.encode(run.worksheet)
+            let reopened = try WorkbookReading.readMinitab(data, isProject: isProject)
+            let edited = try execute("LET K1000=3\nLET K999=MISS()\nLET K1=K999", workbook: reopened)
+            XCTAssertNil(edited.issue)
+            XCTAssertEqual(edited.worksheet.columns[1].numbers, [45, 6])
+            XCTAssertEqual(edited.worksheet.columns[2].numbers, [15, nil])
+            XCTAssertEqual(edited.worksheet.constants?[1]?.cell, .missing)
+        }
+        XCTAssertNotNil(try execute("LET K1=K997", workbook: book).issue)
+    }
+
     func testCalculatorMissingAndEulerConstantsInWorksheetFormula() throws {
         let workbook = try DelimitedWorkbook.read(Data("Value\n-2\n3\n9\n".utf8), name: "Values")
         let result = try execute("""
