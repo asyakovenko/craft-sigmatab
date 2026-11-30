@@ -899,6 +899,7 @@ final class NativeWorkflowTests: XCTestCase {
         let restored = try WorkbookReading.openProject(exported)
         XCTAssertEqual(try storedModel(in: restored).storedFactorialRegression, run.storedFactorialRegression)
         XCTAssertEqual(restored.workbook.minitabDOEModelRegistry, records)
+        XCTAssertEqual(restored.runs.map(\.title).sorted(), original.runs.map(\.title).sorted())
         XCTAssertEqual(restored.workbook.sheets.first?.columns.map(\.values), sheet.columns.map(\.values))
         let forecast = try SessionCommands.execute("""
             PREDICT C30;

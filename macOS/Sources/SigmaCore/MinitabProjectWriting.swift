@@ -5,7 +5,8 @@ public enum MinitabProjectWriting {
         _ = try savedCommandMetadata(project)
     }
 
-    private static func savedCommandMetadata(_ project: SigmaProject) throws -> (commands: [String: [String: Any]], models: [String: Any]?) {
+    private static func savedCommandMetadata(_ project: SigmaProject) throws
+        -> (commands: [String: [String: Any]], registry: (listing: [String: Any], nativeRuns: Set<UUID>)?) {
         let unsupported = project.workbook.unhandled.filter { $0 == Workbook.unsupportedModels || $0 == Workbook.unsupportedReports }
         let losses = (project.workbook.mpxExportLosses ?? []) + unsupported
         if !losses.isEmpty {
@@ -112,6 +113,8 @@ public enum MinitabProjectWriting {
         var index = 1
         let sheetsByName = Dictionary(grouping: sheets, by: \.name)
         for run in project.runs {
+            // Registered models reappear as results when their worksheet models are read.
+            if savedMetadata.registry?.nativeRuns.contains(run.id) == true { continue }
             if let saved = run.minitabGraphCommand, let info = metadata[saved.prefix] {
                 commands.append(info)
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
@@ -365,7 +368,7 @@ public enum MinitabProjectWriting {
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
             "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
-            "ExtraInformation": [:], "Models": savedMetadata.models ?? ["Items": modelPlaceholders],
+            "ExtraInformation": [:], "Models": savedMetadata.registry?.listing ?? ["Items": modelPlaceholders],
             "Reports": ["Items": []], "Class_Version": [3]
         ]
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)

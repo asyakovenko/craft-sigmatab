@@ -100,9 +100,10 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
         return registry
     }
 
-    func validated(sheets: [Worksheet], runs: [AnalysisRun]) throws -> [String: Any] {
+    func validated(sheets: [Worksheet], runs: [AnalysisRun]) throws -> (listing: [String: Any], nativeRuns: Set<UUID>) {
         let records = try Self.records(from: metadata)
         guard members.count == records.count else { throw WorkbookReading.archiveError }
+        var nativeRuns = Set<UUID>()
         for (path, variability) in records {
             guard let data = members[path], data.count <= WorkbookReading.maxFile else { throw WorkbookReading.archiveError }
             let document = try JSONDecoder().decode(Document.self, from: data).Model
@@ -112,15 +113,19 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
                   let sheet = sheets.first(where: { $0.minitabIdentity?.id.flatMap(UUID.init(uuidString:)) == document.metadata.worksheet_id }),
                   let output = runs.first(where: { $0.id == document.metadata.command_id && $0.worksheetID == sheet.id }),
                   output.worksheetRevision == sheet.dataRevision, output.minitabGraphCommand != nil,
-                  let run = runs.first(where: { $0.worksheetID == sheet.id && $0.worksheetRevision == sheet.dataRevision
-                      && $0.storedFactorialRegression?.responseColumnID == document.variables.target.columnID }),
-                  let fit = run.storedFactorialRegression,
+                  let run = runs.last(where: { run in
+                      guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                            let response = run.predictionFit?.responseIdentity else { return false }
+                      return response.id.map { $0 == document.variables.target.columnID } ?? (response.name == document.variables.target.name)
+                  }),
+                  let fit = run.storedFactorialRegression, run.minitabGraphCommand == nil,
                   let native = MinitabStoredModel.retainedRecord(run, sheet: sheet),
-                  Self.matches(document, variability: variability, native: native, fit: fit, sheet: sheet)
+                  Self.matches(document, variability: variability, native: native, fit: fit, sheet: sheet),
+                  nativeRuns.insert(run.id).inserted
             else { throw SigmaError.invalid("Сохраните результаты модели DOE вместе с исходным листом и отчётом Minitab.") }
         }
         guard let object = try JSONSerialization.jsonObject(with: metadata) as? [String: Any] else { throw WorkbookReading.archiveError }
-        return object
+        return (object, nativeRuns)
     }
 
     private static func matches(_ document: Document.Content, variability: Bool, native: [String: Any],
