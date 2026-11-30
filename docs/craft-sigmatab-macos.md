@@ -971,6 +971,10 @@ VARTEST 'Correction Time' 'Experience' 'RoadType';
 
 Команда `CORRELATION C3-C8; TPCORRELATION.` добавляет таблицу пар к матрице. Подкоманды `SPEARMAN`, `CONFIDENCE 90`, `SCORRELATION M1`, `SPVALUES M2` и `SCIS M3 M4` задают метод, уровень доверия и матрицы назначения. Для выборки из 30 заявителей в LoanApplicant пример даёт корреляцию стажа и времени проживания 0,952 с 95%-м интервалом от 0,901 до 0,977. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/correlation/before-you-start/example/)
 
+Для 2–20 переменных отчёт включает матрицу диаграмм рассеяния. В панели «Анализ» можно выбрать нижнюю, верхнюю или полную матрицу и задать подписи. Для каждой пары отображаются только строки, где присутствуют обе координаты. В команде `CORRELATION` подкоманда `GMPLOT` включает график. Форму задают `LL`, `UR` и `FULL`, подписи — `R`, `RCIS`, `RPVALUES` и `NOSTATS`. [Настройки Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/correlation/perform-the-analysis/select-the-graphs-to-display/)
+
+В `.sigmatab` и MPX исходные координаты, подписи и настройки идут вместе с отчётом. Craft строит из них график после повторного открытия проекта. В MPX эти данные записываются таблицами. [Сверка LoanApplicant](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/correlation/scatter-comparison.log>)
+
 ### Ковариация
 
 В панели «Анализ» выберите метод «Ковариация» и отметьте два или больше числовых столбцов. Для каждого элемента расчёт использует строки, где присутствуют оба значения, с делителем n − 1. Если таких строк меньше двух, в результате отображается пропуск. Для двух столбцов отчёт содержит одно число, для трёх и более — нижний треугольник матрицы. Параметр «Сохранить матрицу на лист» записывает полную симметричную матрицу под первым свободным именем COVA1, COVA2 и далее.

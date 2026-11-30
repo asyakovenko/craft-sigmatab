@@ -889,6 +889,8 @@ private struct ResultView: View {
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
         if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
         if let tables = run.minitabTables {
+            let plot = CorrelationMatrixPlot(tables: tables)
+            if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
             let displayed = verb == "PRINT" || verb == "PRIN"
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
@@ -899,6 +901,7 @@ private struct ResultView: View {
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
+                if plot != nil, CorrelationMatrixPlot.isPlotTable(tables[index]) { return false }
                 if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }
                 if varianceSummary != nil && TwoVarianceSummary.isPlotTable(tables[index]) { return false }
                 let title = tables[index].title ?? ""

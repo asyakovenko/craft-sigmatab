@@ -26,7 +26,7 @@ struct ItemAnalysisView: View {
                 }
             }
             if let values = result.observations {
-                ItemScatterMatrix(names: result.variables, columns: values)
+                ScatterPlotMatrix(names: result.variables, columns: values)
             }
         }
     }
@@ -108,9 +108,22 @@ private struct ItemValueMatrix: View {
     }
 }
 
-struct ItemScatterMatrix: View {
-    let names: [String]
-    let columns: [[Double]]
+struct ScatterPlotMatrix: View {
+    private let names: [String]
+    private let columns: [[Double?]]
+    private let correlation: CorrelationMatrixPlot?
+
+    init(names: [String], columns: [[Double]]) {
+        self.names = names
+        self.columns = columns.map { $0.map(Optional.some) }
+        correlation = nil
+    }
+
+    init(correlation: CorrelationMatrixPlot) {
+        names = correlation.names
+        columns = correlation.columns
+        self.correlation = correlation
+    }
     @State private var xPage = 0
     @State private var yPage = 0
     private let perPage = 3
@@ -123,7 +136,7 @@ struct ItemScatterMatrix: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Матрица диаграмм с LOWESS").font(.headline)
+            Text(correlation == nil ? "Матрица диаграмм с LOWESS" : "Матрица диаграмм рассеяния").font(.headline)
             if pageCount > 1 {
                 HStack {
                     Picker("Столбцы", selection: $xPage) {
@@ -144,11 +157,18 @@ struct ItemScatterMatrix: View {
                         GridRow {
                             Text(names[row]).fontWeight(.semibold).gridColumnAlignment(.trailing)
                             ForEach(page(xPage), id: \.self) { column in
-                                if row == column {
+                                if row == column || (correlation?.layout == .LL && row < column)
+                                    || (correlation?.layout == .UR && row > column) {
                                     RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(width: 188, height: 132)
                                         .accessibilityHidden(true)
                                 } else {
-                                    ItemScatter(x: columns[column], y: columns[row], xName: names[column], yName: names[row])
+                                    let points = zip(columns[column], columns[row]).compactMap { x, y -> (Double, Double)? in
+                                        guard let x, let y else { return nil }
+                                        return (x, y)
+                                    }
+                                    ItemScatter(x: points.map { $0.0 }, y: points.map { $0.1 },
+                                                xName: names[column], yName: names[row], showsSmoother: correlation == nil,
+                                                summary: correlation?.summary(row: row, column: column))
                                         .id(row * names.count + column)
                                 }
                             }
@@ -171,6 +191,8 @@ private struct ItemScatter: View {
     let y: [Double]
     let xName: String
     let yName: String
+    let showsSmoother: Bool
+    let summary: String?
     @State private var curve: [Lowess.Point] = []
 
     private struct Axis {
@@ -201,6 +223,9 @@ private struct ItemScatter: View {
         let horizontal = Axis(x)
         let vertical = Axis(y, curve: curve.map(\.y))
         VStack(alignment: .leading, spacing: 3) {
+            if let summary {
+                Text(summary).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            }
             HStack(spacing: 4) {
                 VStack {
                     Text(vertical.labels.1)
@@ -242,8 +267,10 @@ private struct ItemScatter: View {
         .frame(width: 188, height: 132)
         .background(.quaternary.opacity(0.23), in: RoundedRectangle(cornerRadius: 5))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Диаграмма \(yName) по \(xName). \(x.count) наблюдений. Линия LOWESS.")
+        .accessibilityLabel(["Диаграмма \(yName) по \(xName). \(x.count) наблюдений.",
+                             showsSmoother ? "Линия LOWESS." : summary].compactMap { $0 }.joined(separator: " "))
         .task {
+            guard showsSmoother else { return }
             let work = Task.detached(priority: .userInitiated) { [x, y] in
                 try Lowess.fit(x: x, y: y) { try Task.checkCancellation() }
             }

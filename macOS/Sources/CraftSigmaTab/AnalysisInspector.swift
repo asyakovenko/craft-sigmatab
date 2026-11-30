@@ -467,6 +467,8 @@ struct AnalysisInspector: View {
     @State private var correlationInputs = Set<String>()
     @State private var useSpearman = false
     @State private var correlationConfidence = "95"
+    @State private var correlationPlotLayout = "LL"
+    @State private var correlationPlotAnnotation = "RCIS"
     @State private var covarianceInputs = Set<String>()
     @State private var storeCovariance = false
     @State private var tallyInputs = Set<String>()
@@ -1034,6 +1036,22 @@ struct AnalysisInspector: View {
                 Text("Спирмена").tag(true)
             }
             field("Уровень доверия, %", text: $correlationConfidence, hint: "95")
+            if numeric.lazy.filter({ correlationInputs.contains($0.id) }).prefix(21).count <= 20 {
+                Picker("Матрица диаграмм", selection: $correlationPlotLayout) {
+                    Text("Нижняя").tag("LL")
+                    Text("Верхняя").tag("UR")
+                    Text("Полная").tag("FULL")
+                    Text("Скрыть").tag("")
+                }
+                if !correlationPlotLayout.isEmpty {
+                    Picker("Подписи диаграмм", selection: $correlationPlotAnnotation) {
+                        Text("Корреляция и интервал").tag("RCIS")
+                        Text("Корреляция и p-value").tag("RPVALUES")
+                        Text("Корреляция").tag("R")
+                        Text("Скрыть").tag("NOSTATS")
+                    }
+                }
+            }
         } else if method == .covariance {
             selectVariables("Переменные", in: $covarianceInputs, candidates: numeric)
             Toggle("Сохранить матрицу на лист", isOn: $storeCovariance)
@@ -3596,8 +3614,14 @@ struct AnalysisInspector: View {
                 guard ids.count >= 2 else { throw SigmaError.invalid("Выберите не менее двух числовых столбцов.") }
                 let level = try number(correlationConfidence, name: "Уровень доверия")
                 guard level > 0, level < 100 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
-                runAnalysisCommand(["CORRELATION " + ids.joined(separator: " "), useSpearman ? "SPEARMAN" : "PEARSON",
-                                    "CONFIDENCE " + String(level), "TPCORRELATION"])
+                var lines = ["CORRELATION " + ids.joined(separator: " "), useSpearman ? "SPEARMAN" : "PEARSON",
+                             "CONFIDENCE " + String(level), "TPCORRELATION"]
+                if correlationPlotLayout.isEmpty {
+                    lines += ["NODEFAULT", "TMETHOD", "TCORRELATION"]
+                } else if ids.count <= 20 {
+                    lines += ["GMPLOT", correlationPlotLayout, correlationPlotAnnotation]
+                }
+                runAnalysisCommand(lines)
             } catch { self.error = error.localizedDescription }
             return
         }

@@ -2,6 +2,30 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testCorrelationScatterMatrixRestoresOriginalCoordinatesAfterExport() throws {
+        let input = Data("A,B,C\n2,9,7\n*,6,8\n4,3,9\n5,*,10\n6,2,11".utf8)
+        let book = try DelimitedWorkbook.read(input, name: "Scatter")
+        let command = "CORRELATION C1-C3;\nNODEFAULT;\nGMPLOT;\nUR;\nRPVALUES."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        let project = SigmaProject(workbook: result.workbook, runs: [report])
+        let projectFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: projectFile) }
+        let native = try SigmaProject.decode(project.encode())
+        try MinitabProjectWriting.encode(native).write(to: projectFile)
+        let exported = try WorkbookReading.openProject(projectFile)
+        for copy in [native, exported] {
+            let tables = try XCTUnwrap(copy.runs.first?.minitabTables)
+            let matrix = try XCTUnwrap(CorrelationMatrixPlot(tables: tables))
+            XCTAssertEqual(matrix.layout, .UR)
+            XCTAssertEqual(matrix.annotation, .RPVALUES)
+            XCTAssertEqual(matrix.names, ["A", "B", "C"])
+            XCTAssertEqual(matrix.columns, [[2, nil, 4, 5, 6], [9, 6, 3, nil, 2], [7, 8, 9, 10, 11]])
+            XCTAssertTrue(matrix.summary(row: 0, column: 1)?.contains("p =") == true)
+        }
+    }
+
     func testCorrelationRanksCompletePairsAndStoresInference() throws {
         let source = """
             A,B,Constant

@@ -2338,13 +2338,21 @@ public enum SessionCommands {
         let invalid = SigmaError.invalid("Проверьте параметры и матрицы назначения CORRELATION.")
         var options = Set<String>()
         var level = 0.95
+        var layout: CorrelationMatrixPlot.Layout?
+        var annotation: CorrelationMatrixPlot.Annotation?
         var storage: [(Int, KeyPath<CorrelationAnalysis.Pair, Double?>)] = []
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let key = clause.verb
             let arguments = clause.tokens.dropFirst()
             guard options.insert(key).inserted else { throw invalid }
             switch key {
-            case "PEARSON", "SPEARMAN", "NODEFAULT", "TMETHOD", "TCORRELATION", "TPCORRELATION":
+            case "LL", "UR", "FULL":
+                guard arguments.isEmpty, layout == nil else { throw invalid }
+                layout = CorrelationMatrixPlot.Layout(rawValue: key)
+            case "R", "RPVALUES", "RCIS", "NOSTATS":
+                guard arguments.isEmpty, annotation == nil else { throw invalid }
+                annotation = CorrelationMatrixPlot.Annotation(rawValue: key)
+            case "PEARSON", "SPEARMAN", "NODEFAULT", "TMETHOD", "TCORRELATION", "TPCORRELATION", "GMPLOT":
                 guard arguments.isEmpty else { throw invalid }
             case "CONFIDENCE":
                 guard arguments.count == 1, let argument = arguments.first,
@@ -2368,12 +2376,18 @@ public enum SessionCommands {
         let showDefaults = !options.contains("NODEFAULT")
         let showMatrix = showDefaults || options.contains("TCORRELATION")
         let showPairs = options.contains("TPCORRELATION")
+        if options.contains("GMPLOT"), count > 20 {
+            throw SigmaError.invalid("Для матрицы диаграмм выберите до 20 переменных.")
+        }
+        let showPlot = count <= 20 && (showDefaults || options.contains("GMPLOT"))
+        guard showPlot || (layout == nil && annotation == nil) else { throw invalid }
         if showPairs, count * (count - 1) / 2 > WorkbookReading.maxCells / 7 { throw Statistics.rangeError }
 
         let spearman = options.contains("SPEARMAN")
         let quantile = -Statistics.normalQuantile((1 - level) / 2)
         var matrixRows: [[Cell]] = []
         var pairRows: [[Cell]] = []
+        var plotStatistics: [[Cell]] = []
         var saved = storage.map { _ in Array(repeating: Array<Double?>(repeating: nil, count: count), count: count) }
         let names = inputs.map(\.name)
         for row in inputs.indices {
@@ -2383,10 +2397,13 @@ public enum SessionCommands {
                                                              quantile: quantile, cancellation: cancellation)
                 let coefficient = pair.coefficient.map(Cell.number) ?? .missing
                 if showMatrix { matrixRow.append(coefficient) }
-                if showPairs {
-                    pairRows.append([.text(names[row]), .text(names[column]), .number(Double(pair.count)), coefficient,
-                                     pair.lower.map(Cell.number) ?? .missing, pair.upper.map(Cell.number) ?? .missing,
-                                     pair.probability.map(Cell.number) ?? .missing])
+                if showPairs || showPlot {
+                    let statistics = [coefficient, pair.lower.map(Cell.number) ?? .missing,
+                                      pair.upper.map(Cell.number) ?? .missing, pair.probability.map(Cell.number) ?? .missing]
+                    if showPairs {
+                        pairRows.append([.text(names[row]), .text(names[column]), .number(Double(pair.count))] + statistics)
+                    }
+                    if showPlot { plotStatistics.append(statistics) }
                 }
                 for (index, entry) in storage.enumerated() {
                     let value = pair[keyPath: entry.1]
@@ -2426,6 +2443,10 @@ public enum SessionCommands {
             tables.append(.init(section: "Попарные корреляции", title: nil,
                                 headers: ["Переменная 1", "Переменная 2", "N", "Корреляция", "Нижняя граница", "Верхняя граница", "p-value"],
                                 rows: pairRows))
+        }
+        if showPlot {
+            tables += CorrelationMatrixPlot.tables(columns: inputs, layout: layout ?? .LL,
+                                                    annotation: annotation ?? .RCIS, statistics: plotStatistics)
         }
         guard !tables.isEmpty else { return [] }
         var run = AnalysisRun(title: "Корреляция", worksheet: sheet.name, worksheetID: sheet.id,
