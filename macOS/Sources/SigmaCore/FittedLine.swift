@@ -3,27 +3,6 @@ import Foundation
 public enum FittedLine {
     public static let title = "Линия регрессии"
 
-    struct Archive: Codable {
-        enum Key: String, CodingKey { case snapshot = "CraftSigmaTab.FittedLine.v1" }
-
-        let result: Result
-        let historical: Bool
-
-        func encodedText() throws -> String {
-            try result.validate()
-            let data = try JSONEncoder().encode(self)
-            guard data.count <= WorkbookReading.maxFile else { throw Statistics.rangeError }
-            return String(decoding: data, as: UTF8.self)
-        }
-
-        static func decode(_ text: String) throws -> Self {
-            guard text.utf8.count <= WorkbookReading.maxFile else { throw WorkbookReading.archiveError }
-            let archive = try JSONDecoder().decode(Self.self, from: Data(text.utf8))
-            try archive.result.validate()
-            return archive
-        }
-    }
-
     public enum Degree: Int, CaseIterable, Codable, Sendable {
         case linear = 1, quadratic, cubic
 

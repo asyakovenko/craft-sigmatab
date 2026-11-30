@@ -8,7 +8,7 @@ final class AttributeAgreementTests: XCTestCase {
         let url = URL(fileURLWithPath: samples).appendingPathComponent("TextilePrintQuality.MWX")
         guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Provide TextilePrintQuality.MWX.") }
         let workbook = try WorkbookReading.read(url)
-        let result = try SessionCommands.execute("""
+        let command = """
             ATGAGE;
               SAMPLES C3;
               APPRAISERS C1;
@@ -19,7 +19,8 @@ final class AttributeAgreementTests: XCTestCase {
               GATTRIBUTE;
               ONEDOC;
               BRIEF 2.
-            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+            """
+        let result = try SessionCommands.execute(command, workbook: workbook, sheetID: workbook.sheets[0].id)
         XCTAssertNil(result.issue)
         XCTAssertEqual(result.reports.count, 1)
         let report = try XCTUnwrap(result.reports.first?.attributeAgreement)
@@ -44,6 +45,26 @@ final class AttributeAgreementTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(against.rank?.statistic), 27.9817, accuracy: 0.0001)
         let project = SigmaProject(workbook: result.workbook, runs: result.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try MinitabProjectWriting.encode(project).write(to: path)
+        let reopened = try WorkbookReading.openProject(path)
+        let savedReport = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(savedReport.attributeAgreement, report)
+        XCTAssertEqual(savedReport.minitabTables?.first?.rows.first?[1], .number(50))
+        XCTAssertEqual(savedReport.minitabGraphs?.count, 2)
+        let intervals = try XCTUnwrap(savedReport.minitabGraphs?.first?.individualValuePlots?.first?.panels.first?.groups)
+        XCTAssertEqual(intervals.map(\.label), report.appraisers.map { $0.id.text })
+        XCTAssertEqual(try XCTUnwrap(intervals.first?.confidenceInterval?.lower), 94.18449208830277, accuracy: 1e-10)
+
+        let graphOnly = try SessionCommands.execute(command.replacingOccurrences(of: "BRIEF 2.", with: "BRIEF 0."),
+                                                     workbook: workbook, sheetID: workbook.sheets[0].id)
+        let graphOnlyProject = SigmaProject(workbook: graphOnly.workbook, runs: graphOnly.reports)
+        try MinitabProjectWriting.encode(graphOnlyProject).write(to: path)
+        let graphOnlyReopened = try WorkbookReading.openProject(path)
+        XCTAssertEqual(graphOnlyReopened.runs.first?.attributeAgreement, graphOnly.reports.first?.attributeAgreement)
+        XCTAssertNil(graphOnlyReopened.runs.first?.minitabTables)
+        XCTAssertEqual(graphOnlyReopened.runs.first?.minitabGraphs?.count, 2)
     }
 
     func testWideOneTrialAndDisagreements() throws {

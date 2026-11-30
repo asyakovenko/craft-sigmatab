@@ -785,7 +785,9 @@ public enum SessionCommands {
             if verb == .attributeAgreement {
                 let result = try agreementStudy(command, sheet: sheet, cancellation: cancellation)
                 if result.options.brief > 0 || result.options.withinGraph || result.options.standardGraph {
-                    reports.append(result.report(in: sheet))
+                    var report = result.report(in: sheet)
+                    report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                    reports.append(report)
                 }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return

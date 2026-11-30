@@ -698,14 +698,18 @@ public enum WorkbookReading {
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
-                    if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty {
+                    if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty || content.hasSnapshot {
                         let line = content.fittedLine?.result
-                        let historicalLine = content.fittedLine?.historical == true
-                        let title = line.map { $0.options.windowTitle ?? FittedLine.title } ?? group.Title ?? "Результаты Minitab"
+                        let agreement = content.attributeAgreement?.result
+                        let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
+                        let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
+                            ?? agreement.map { _ in AttributeAgreement.title }
+                        let title = archivedTitle ?? group.Title ?? "Результаты Minitab"
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
-                                              worksheetRevision: historicalLine ? UUID() : source?.dataRevision,
-                                              inputs: line.map { [$0.response, $0.predictor] } ?? [],
-                                              parameters: line?.reportParameters ?? [], metrics: line?.reportMetrics ?? [])
+                                              worksheetRevision: historical ? UUID() : source?.dataRevision,
+                                              inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? [],
+                                              parameters: line?.reportParameters ?? [], metrics: line?.reportMetrics ?? [],
+                                              attributeAgreement: agreement)
                         run.fittedLine = line
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
@@ -729,8 +733,9 @@ public enum WorkbookReading {
                         output.append(run)
                     }
                     if selection.recode && selection.complete { recode = true }
-                    if !selection.complete || selection.tables.isEmpty && selection.text.isEmpty { complete = false }
-                    if !selection.complete || selection.tables.isEmpty && selection.graphs.isEmpty && selection.text.isEmpty {
+                    if !selection.complete || selection.tables.isEmpty && selection.text.isEmpty && !content.hasSnapshot { complete = false }
+                    if !selection.complete || selection.tables.isEmpty && selection.graphs.isEmpty
+                        && selection.text.isEmpty && !content.hasSnapshot {
                         unpreservedGroups.append(group.Title ?? uri)
                     }
                 }

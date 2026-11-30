@@ -265,8 +265,8 @@ private struct AttributeAgreementReport: View {
             : [GridItem(.flexible())]
         if result.options.withinGraph && !within.isEmpty || result.options.standardGraph && !against.isEmpty {
             LazyVGrid(columns: panels, spacing: 16) {
-                if result.options.withinGraph && !within.isEmpty { chart("Повторяемость оценок", comparisons: within) }
-                if result.options.standardGraph && !against.isEmpty { chart("Согласие с эталоном", comparisons: against) }
+                if result.options.withinGraph && !within.isEmpty { chart(AttributeAgreement.withinChartTitle, comparisons: within) }
+                if result.options.standardGraph && !against.isEmpty { chart(AttributeAgreement.standardChartTitle, comparisons: against) }
             }
         }
     }

@@ -28,7 +28,7 @@ public enum MinitabProjectWriting {
             let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
                 + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
             // A detached or stale table remains a historical result with its original output formatting.
-            if saved.tableGroupPath != nil, project.isOutdated(run) { continue }
+            if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -110,7 +110,7 @@ public enum MinitabProjectWriting {
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
                 continue
             }
-            var tables = run.minitabTables ?? (run.metrics.isEmpty ? [] : [
+            var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? (run.metrics.isEmpty ? [] : [
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
@@ -143,7 +143,8 @@ public enum MinitabProjectWriting {
             let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
                                   CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
                 ? run.minitabGraphs ?? [] : []
-            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty || run.timeSeriesPlot != nil else { continue }
+            guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty
+                    || run.timeSeriesPlot != nil || run.attributeAgreement != nil else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -216,6 +217,14 @@ public enum MinitabProjectWriting {
                     base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
                 ))
             }
+            if let agreement = run.attributeAgreement {
+                for (title, plot) in agreement.exportPlots {
+                    graphDocuments.append(try MinitabCategoryPlotWriting.intervalDocument(
+                        plot, title: title, base: base, index: index + graphDocuments.count,
+                        worksheetID: source, worksheetName: run.worksheet
+                    ))
+                }
+            }
             for graph in authoredGraphs {
                 for histogram in graph.histograms ?? [] {
                     for panel in histogram.panels {
@@ -258,12 +267,20 @@ public enum MinitabProjectWriting {
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
             documents.append((command + ".json", ["Cmnds": graphDocuments.flatMap(\.commandLinks)]))
             var output = try outputGroup(tables, graphNodes: graphNodes)
+            // Keep the statistical snapshots alongside the standard Minitab output.
+            var snapshots: [String: String] = [:]
             if let line = run.fittedLine {
-                // Keep the statistical snapshot alongside the standard Minitab output tables.
-                let snapshot = FittedLine.Archive(result: line, historical: outdated)
-                output["ExtraInformation"] = [FittedLine.Archive.Key.snapshot.rawValue: try snapshot.encodedText()]
+                try line.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.fittedLine.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: line, historical: outdated).encodedText()
             }
-            if run.fittedLine == nil, let saved = run.minitabGraphCommand,
+            if let agreement = run.attributeAgreement {
+                try agreement.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.attributeAgreement.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: agreement, historical: outdated).encodedText()
+            }
+            if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
+            if snapshots.isEmpty, let saved = run.minitabGraphCommand,
                let path = saved.tableGroupPath, let bytes = saved.members[path] {
                 members.append((group + ".json", bytes))
             } else if graphNodes.isEmpty {

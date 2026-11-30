@@ -854,6 +854,7 @@ private struct ResultView: View {
             let sample = run.tTestPlots?.samples.first
             let visibleGraphs = graphs.indices.filter { index in
                 let graph = graphs[index]
+                if run.attributeAgreement != nil, AttributeAgreement.isExportGraph(graph) { return false }
                 if varianceSummary != nil,
                    graph.boxplots == nil, graph.histograms == nil, graph.heatmap == nil, graph.bars == nil,
                    let plots = graph.individualValuePlots, !plots.isEmpty,
@@ -888,7 +889,8 @@ private struct ResultView: View {
         if let pareto = run.pareto { ParetoChartView(result: pareto) }
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
         if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
-        if let tables = run.minitabTables {
+        if let tables = run.minitabTables?.filter({ run.attributeAgreement == nil || !AttributeAgreement.isExportTable($0) }),
+           !tables.isEmpty {
             let ecdf = EmpiricalCDF(tables: tables)
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let distribution = ProbabilityDistributionPlot(tables: tables)

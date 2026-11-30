@@ -376,6 +376,22 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
 }
 
 struct MinitabProjectOutput: Decodable {
+    enum ExtraKey: String, CodingKey {
+        case fittedLine = "CraftSigmaTab.FittedLine.v1"
+        case attributeAgreement = "CraftSigmaTab.AttributeAgreement.v1"
+    }
+
+    struct Snapshot<Value: Codable>: Codable {
+        let result: Value
+        let historical: Bool
+
+        func encodedText() throws -> String {
+            let data = try JSONEncoder().encode(self)
+            guard data.count <= WorkbookReading.maxFile else { throw Statistics.rangeError }
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
     enum AssistantAction: String {
         case fitScreening = "FITSCREENINGMODEL"
         case checklist = "PRE_EXPERIMENT_CHECKLIST.HTML"
@@ -748,18 +764,28 @@ struct MinitabProjectOutput: Decodable {
     }
 
     private let Outputs: [Node]
-    let fittedLine: FittedLine.Archive?
-    private let damagedFittedLine: Bool
+    let fittedLine: Snapshot<FittedLine.Result>?
+    let attributeAgreement: Snapshot<AttributeAgreement.Result>?
+    var hasSnapshot: Bool { fittedLine != nil || attributeAgreement != nil }
+    private let damagedSnapshot: Bool
 
     private enum CodingKeys: CodingKey { case Outputs, ExtraInformation }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         Outputs = try fields.decode([Node].self, forKey: .Outputs)
-        let extra = try? fields.nestedContainer(keyedBy: FittedLine.Archive.Key.self, forKey: .ExtraInformation)
-        let snapshot = try? extra?.decode(String.self, forKey: .snapshot)
-        fittedLine = snapshot.flatMap { try? FittedLine.Archive.decode($0) }
-        damagedFittedLine = extra?.contains(.snapshot) == true && fittedLine == nil
+        let extra = try? fields.nestedContainer(keyedBy: ExtraKey.self, forKey: .ExtraInformation)
+        func decode<Value: Codable>(_ key: ExtraKey, validate: (Value) throws -> Void) -> Snapshot<Value>? {
+            guard let text = try? extra?.decode(String.self, forKey: key),
+                  text.utf8.count <= WorkbookReading.maxFile,
+                  let snapshot = try? JSONDecoder().decode(Snapshot<Value>.self, from: Data(text.utf8)),
+                  (try? validate(snapshot.result)) != nil else { return nil }
+            return snapshot
+        }
+        fittedLine = decode(.fittedLine) { try $0.validate() }
+        attributeAgreement = decode(.attributeAgreement) { try $0.validate() }
+        damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
+            || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
     }
 
     var assistantActions: Set<AssistantAction> {
@@ -826,7 +852,7 @@ struct MinitabProjectOutput: Decodable {
         var tables: [MinitabProjectTable] = []
         var graphs: [MinitabProjectGraph] = []
         var text: [String] = []
-        var complete = !Outputs.isEmpty && !damagedFittedLine
+        var complete = (!Outputs.isEmpty || hasSnapshot) && !damagedSnapshot
         var recode = false
         for node in Outputs {
             node.collect(section: nil, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
