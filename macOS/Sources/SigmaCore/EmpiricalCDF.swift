@@ -13,10 +13,24 @@ public struct EmpiricalCDF {
         }
     }
 
+    public enum ReferenceLabels: Int { case hidden, both, value, probability }
+
+    public struct Reference {
+        public let point: Point
+        public let labels: ReferenceLabels
+    }
+
+    struct ReferenceRequest {
+        let values: [Double]
+        var dataValues = false
+        var labels = ReferenceLabels.both
+    }
+
     public struct Series {
         public let name: String
         public let points: [Point]
         public let fit: [Point]
+        public let references: [Reference]
     }
 
     enum Fit {
@@ -28,9 +42,11 @@ public struct EmpiricalCDF {
     private static let pointColumns = ["Значение", "Накопленная вероятность"]
     private static let prefix = "Эмпирическая функция распределения"
     private static let fitSection = "Теоретическая функция распределения"
+    private static let referenceSection = "Процентильные линии ECDF"
+    private static let referenceHeaders = pointColumns + ["Подписи"]
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
-        table.section == fitSection || Scale.allSections.contains(table.section ?? "")
+        table.section == fitSection || table.section == referenceSection || Scale.allSections.contains(table.section ?? "")
     }
 
     public init?(tables: [MinitabProjectTable]) {
@@ -39,13 +55,26 @@ public struct EmpiricalCDF {
               let scale = Scale(rawValue: String(section.split(separator: " ").last ?? "")),
               empirical.allSatisfy({ $0.section == section }), empirical.count <= 64 else { return nil }
         let fitted = tables.filter { $0.section == Self.fitSection }
+        let referenceTables = tables.filter { $0.section == Self.referenceSection }
         var result: [Series] = []
         for (index, table) in empirical.enumerated() {
             guard let name = table.title, let points = Self.points(table), points.last?.probability == 1,
                   zip(points, points.dropFirst()).allSatisfy({ $0.x < $1.x && $0.probability < $1.probability }) else { return nil }
             let fitTable = fitted.first { $0.title == String(index) }
             guard fitTable == nil || fitTable.flatMap(Self.points) != nil else { return nil }
-            result.append(.init(name: name, points: points, fit: fitTable.flatMap(Self.points) ?? []))
+            var references: [Reference] = []
+            if let table = referenceTables.first(where: { $0.title == String(index) }) {
+                guard fitTable != nil, table.headers == Self.referenceHeaders, table.rows.count <= 50 else { return nil }
+                references = table.rows.compactMap { row in
+                    guard row.count == 3, let x = row[0].number, x.isFinite,
+                          let probability = row[1].number, (0...1).contains(probability),
+                          let raw = row[2].number, let mode = Int(exactly: raw),
+                          let labels = ReferenceLabels(rawValue: mode) else { return nil }
+                    return .init(point: .init(x: x, probability: probability), labels: labels)
+                }
+                guard references.count == table.rows.count else { return nil }
+            }
+            result.append(.init(name: name, points: points, fit: fitTable.flatMap(Self.points) ?? [], references: references))
         }
         self.scale = scale
         series = result
@@ -64,7 +93,8 @@ public struct EmpiricalCDF {
     static func section(for scale: Scale) -> String { prefix + " " + scale.rawValue }
 
     static func tables(columns: [Column], groups: [Column], frequency: Column?, scale: Scale, fit: Fit?,
-                       parameters: [Double]?, omitMissing: Bool, cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+                       parameters: [Double]?, omitMissing: Bool, referenceRequests: [ReferenceRequest] = [],
+                       cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
         var samples: [(String, [Double: Int])] = []
         for column in columns {
             var grouped: [[Cell]: [Double: Int]] = [:]
@@ -120,8 +150,15 @@ public struct EmpiricalCDF {
             let total = Double(cumulative)
             let rows = zip(xs, counts).map { [Cell.number($0), .number(Double($1) / total)] }
             let empirical = MinitabProjectTable(section: section(for: scale), title: sample.0, headers: pointColumns, rows: rows)
-            guard let fit, let first = xs.first, let last = xs.last, first != last else { return [empirical] }
+            guard let fit, let first = xs.first, let last = xs.last else { return [empirical] }
+            if first == last, parameters == nil {
+                guard referenceRequests.isEmpty else {
+                    throw SigmaError.invalid("Для процентильных линий нужна подгонка. В ряду «\(sample.0)» все значения равны.")
+                }
+                return [empirical]
+            }
             let model: (Double) throws -> Double
+            let quantile: (Double) throws -> Double
             switch fit {
             case .normal:
                 let center = parameters?[0] ?? (first + xs.reduce(0) { $0 + ($1 - first) * (Double(sample.1[$1, default: 0]) / total) })
@@ -130,18 +167,37 @@ public struct EmpiricalCDF {
                 })
                 guard center.isFinite, s.isFinite, s > 0 else { throw Statistics.rangeError }
                 model = { erfc(-ContinuousDistribution.standardize($0, location: center, scale: s) / sqrt(2)) / 2 }
+                quantile = { center.addingProduct(s, Statistics.normalQuantile($0)) }
             case .other(let family):
                 guard parameters != nil || cumulative <= WorkbookReading.maxCells else { throw Statistics.rangeError }
                 let values = parameters == nil ? xs.flatMap { Array(repeating: $0, count: sample.1[$0, default: 0]) } : xs
                 let estimated = try family.fit(values, fixed: nil, threshold: nil, historical: parameters, cancellation: cancellation)
                 model = { try estimated.tails($0).lower }
+                quantile = { try estimated.quantile($0) }
             }
-            let fitted = try (0...120).map { offset -> [Cell] in
+            let references = try referenceRequests.flatMap { request in
+                try request.values.map { value -> Reference in
+                    let x = request.dataValues ? value : try quantile(value / 100)
+                    let probability = request.dataValues ? try model(value) : value / 100
+                    guard x.isFinite, (0...1).contains(probability) else { throw Statistics.rangeError }
+                    return .init(point: .init(x: x, probability: probability), labels: request.labels)
+                }
+            }
+            let minimum = min(first, references.map(\.point.x).min() ?? first)
+            let maximum = max(last, references.map(\.point.x).max() ?? last)
+            let grid = (0...120).map { offset -> Double in
                 let part = Double(offset) / 120
-                let x = first * (1 - part) + last * part
-                return [.number(x), .number(try model(x))]
+                return minimum * (1 - part) + maximum * part
             }
-            return [empirical, .init(section: fitSection, title: String(index), headers: pointColumns, rows: fitted)]
+            let fitted = try Set(grid + references.map(\.point.x)).sorted().map { x in
+                [Cell.number(x), .number(try model(x))]
+            }
+            var tables = [empirical, .init(section: fitSection, title: String(index), headers: pointColumns, rows: fitted)]
+            if !references.isEmpty {
+                let positions = references.map { [Cell.number($0.point.x), .number($0.point.probability), .number(Double($0.labels.rawValue))] }
+                tables.append(.init(section: referenceSection, title: String(index), headers: referenceHeaders, rows: positions))
+            }
+            return tables
         }
         guard series.reduce(0, { $0 + $1.rows.count * $1.headers.count }) <= WorkbookReading.maxCells else {
             throw Statistics.rangeError

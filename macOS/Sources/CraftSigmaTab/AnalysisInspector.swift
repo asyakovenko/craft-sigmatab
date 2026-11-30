@@ -472,6 +472,8 @@ struct AnalysisInspector: View {
     @State private var ecdfPercent = true
     @State private var ecdfOverlay = false
     @State private var ecdfFit = "NORMAL"
+    @State private var ecdfPercentiles = ""
+    @State private var ecdfReferenceValues = ""
     @State private var matrixRows = Set<String>()
     @State private var matrixColumns = Set<String>()
     @State private var separateMatrixAxes = false
@@ -1031,6 +1033,12 @@ struct AnalysisInspector: View {
                 Text("Нормальное").tag("NORMAL")
                 ForEach(CapabilityDistribution.allCases.filter { $0 != .foldedNormal }, id: \.self) { family in
                     Text(family.title).tag(family.rawValue)
+                }
+            }
+            if !ecdfFit.isEmpty {
+                DisclosureGroup("Процентильные линии") {
+                    field("Процентили, %", text: $ecdfPercentiles, hint: "50 90")
+                    field("Значения X", text: $ecdfReferenceValues, hint: "1000")
                 }
             }
             if ecdfInputs.count > 1 { Toggle("Совместить переменные", isOn: $ecdfOverlay) }
@@ -3673,8 +3681,20 @@ struct AnalysisInspector: View {
             var lines = ["ECDF " + ids.joined(separator: " "), ecdfPercent ? "PERCENT" : "PROBABILITY"]
             if !groups.isEmpty { lines.append("CONNECT " + groups.joined(separator: " ")) }
             if let ecdfFrequency { lines.append("FREQUENCY " + ecdfFrequency) }
-            if !ecdfFit.isEmpty { lines += ["DISTRIBUTION", ecdfFit] }
             if ecdfOverlay { lines.append("OVERLAY") }
+            if !ecdfFit.isEmpty {
+                lines += ["DISTRIBUTION", ecdfFit]
+                do {
+                    let percentages = try ecdfPercentiles.split(whereSeparator: \.isWhitespace).map {
+                        try number(String($0), name: "Процентили")
+                    }
+                    let values = try ecdfReferenceValues.split(whereSeparator: \.isWhitespace).map {
+                        try number(String($0), name: "Значения X")
+                    }
+                    if !percentages.isEmpty { lines.append("PTILES " + percentages.map { String($0) }.joined(separator: " ")) }
+                    if !values.isEmpty { lines += ["PTILES " + values.map { String($0) }.joined(separator: " "), "DVALUE"] }
+                } catch { self.error = error.localizedDescription; return }
+            }
             runAnalysisCommand(lines)
             return
         }

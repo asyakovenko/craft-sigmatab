@@ -2344,12 +2344,31 @@ public enum SessionCommands {
         var parameters: [Double]?
         var hasFit = false, overlay = false, omitMissing = false
         var customTitle: String?
+        var referenceRequests: [EmpiricalCDF.ReferenceRequest] = []
+        var referenceIndex: Int?
         var seen = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ECDF.")
             let tokens = Array(clause.tokens.dropFirst())
-            guard !clause.tokens[0].quoted, seen.insert(clause.verb).inserted else { throw invalid }
+            guard !clause.tokens[0].quoted else { throw invalid }
+            if !["PTILES", "DVALUE", "PSHOW"].contains(clause.verb) {
+                guard seen.insert(clause.verb).inserted else { throw invalid }
+                referenceIndex = nil
+            }
             switch clause.verb {
+            case "PTILES":
+                let values = try tokens.compactMap { try scalarArgument($0, sheet: sheet) }
+                guard !values.isEmpty, values.count == tokens.count else { throw invalid }
+                referenceIndex = referenceRequests.count
+                referenceRequests.append(.init(values: values))
+            case "DVALUE":
+                guard tokens.isEmpty, let index = referenceIndex, !referenceRequests[index].dataValues else { throw invalid }
+                referenceRequests[index].dataValues = true
+            case "PSHOW":
+                guard tokens.count == 1, let index = referenceIndex,
+                      let option = try scalarArgument(tokens[0], sheet: sheet), let raw = Int(exactly: option),
+                      let labels = EmpiricalCDF.ReferenceLabels(rawValue: raw) else { throw invalid }
+                referenceRequests[index].labels = labels
             case "PERCENT", "PROBABILITY":
                 guard tokens.isEmpty, scale == nil else { throw invalid }
                 scale = EmpiricalCDF.Scale(rawValue: clause.verb)
@@ -2384,6 +2403,11 @@ public enum SessionCommands {
         guard hasFit || (family == nil && parameters == nil) else {
             throw SigmaError.invalid("Укажите DISTRIBUTION перед настройками распределения ECDF.")
         }
+        guard referenceRequests.isEmpty || (hasFit
+              && referenceRequests.reduce(0, { $0 + $1.values.count }) <= 50
+              && referenceRequests.allSatisfy({ $0.dataValues || $0.values.allSatisfy { $0 > 0 && $0 < 100 } })) else {
+            throw SigmaError.invalid("Для PTILES укажите подгонку и до 50 отметок. Процентили задаются между 0 и 100.")
+        }
         if let parameters {
             switch family ?? .normal {
             case .normal:
@@ -2399,7 +2423,8 @@ public enum SessionCommands {
                                   worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), metrics: [])
             run.minitabTables = try EmpiricalCDF.tables(columns: columns, groups: groups, frequency: frequency,
                                                         scale: scale ?? .percent, fit: hasFit ? family ?? .normal : nil,
-                                                        parameters: parameters, omitMissing: omitMissing, cancellation: cancellation)
+                                                        parameters: parameters, omitMissing: omitMissing,
+                                                        referenceRequests: referenceRequests, cancellation: cancellation)
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
             run.minitabSourceColumns = (columns + groups + (frequency.map { [$0] } ?? [])).map(\.id)
             return run
