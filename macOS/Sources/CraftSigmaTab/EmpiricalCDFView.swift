@@ -32,11 +32,14 @@ struct EmpiricalCDFView: View {
     }
 
     var body: some View {
+        let displayed = curves
+        let minimum = displayed.first?.step.first?.x ?? 0
+        let maximum = displayed.first?.step.last?.x ?? 1
         let factor = plot.scale == .percent ? 100.0 : 1.0
         let title = plot.scale == .percent ? "Накопленный процент" : "Накопленная вероятность"
         VStack(alignment: .leading, spacing: 10) {
             Chart {
-                ForEach(curves) { curve in
+                ForEach(displayed) { curve in
                     ForEach(curve.step.indices, id: \.self) { index in
                         LineMark(x: .value("Значение", curve.step[index].x),
                                  y: .value(title, curve.step[index].probability * factor),
@@ -52,6 +55,7 @@ struct EmpiricalCDFView: View {
                     }
                 }
             }
+            .chartXScale(domain: minimum...maximum)
             .chartYScale(domain: 0...factor)
             .chartXAxisLabel("Значение")
             .chartYAxisLabel(title)
