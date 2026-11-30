@@ -10,10 +10,14 @@ public enum ControlChartTables {
                 .number(point.isSignal ? 1 : 0)
             ]
             if chart.kind == .zone { return row + [point.zoneScore.map(Cell.number) ?? .missing] }
+            let rules: Cell = point.tests.isEmpty ? .missing : .text(point.tests.map(String.init).joined(separator: " "))
             if individualKinds.contains(chart.kind) {
                 return row + [point.stage.map(Cell.text) ?? .missing,
                               point.startsStage.map { .number($0 ? 1 : 0) } ?? .missing,
-                              point.tests.isEmpty ? .missing : .text(point.tests.map(String.init).joined(separator: " "))]
+                              rules]
+            }
+            if subgroupKinds.contains(chart.kind) {
+                return row + [rules, chart.axisLabel.map(Cell.text) ?? .missing]
             }
             return row
         }
@@ -21,11 +25,13 @@ public enum ControlChartTables {
     }
 
     private static let individualKinds: Set<ControlChartKind> = [.individuals, .movingRange]
+    private static let subgroupKinds: Set<ControlChartKind> = [.mean, .range, .standardDeviation]
     private static let headers = ["Индекс", "Метка", "Размер", "Значение", "НКГ", "Центр", "ВКГ", "Сигнал"]
 
     private static func pointHeaders(_ kind: ControlChartKind) -> [String] {
         if kind == .zone { return headers + ["Накопленный балл"] }
         if individualKinds.contains(kind) { return headers + ["Стадия", "Начало стадии", "Правила"] }
+        if subgroupKinds.contains(kind) { return headers + ["Правила", "Подписи оси"] }
         return headers
     }
 
@@ -33,6 +39,9 @@ public enum ControlChartTables {
         switch kind {
         case .individuals: "I · точки карты"
         case .movingRange: "MR · точки карты"
+        case .mean: "X̄ · точки карты"
+        case .range: "R · точки карты"
+        case .standardDeviation: "S · точки карты"
         case .cusumUpper: "CUSUM · верхняя сумма"
         case .cusumLower: "CUSUM · нижняя сумма"
         case .vMask: "CUSUM с V-маской · точки карты"
@@ -45,27 +54,29 @@ public enum ControlChartTables {
         }
     }
 
-    public static func isIndividualPointTable(_ table: MinitabProjectTable) -> Bool {
-        individualKinds.contains { table.title == tableTitle($0) && table.headers == pointHeaders($0) }
+    public static func isMeasurementPointTable(_ table: MinitabProjectTable) -> Bool {
+        individualKinds.union(subgroupKinds).contains { table.title == tableTitle($0) && table.headers == pointHeaders($0) }
     }
 
     static func restore(tables: [MinitabProjectTable], lines: [String]) -> [ControlChartSeries]? {
         guard let verb = lines.first?.split(whereSeparator: \.isWhitespace).first else { return nil }
         let command = verb.uppercased().trimmingCharacters(in: CharacterSet(charactersIn: ";."))
-        let individual = ControlCharts.IndividualMethod.allCases.first {
+        let measurement = ControlCharts.MeasurementMethod.allCases.first {
             command == $0.rawValue || command.count >= 4 && $0.rawValue.hasPrefix(command)
         }
-        let kinds = individual?.kinds
+        let kinds = measurement?.kinds
             ?? MultivariateControlChart.Method(rawValue: command)?.kinds ?? TimeWeightedCharts.Method(rawValue: command)?.kinds
         guard let kinds else { return nil }
         var charts: [ControlChartSeries] = []
         for kind in kinds {
             let individual = individualKinds.contains(kind)
-            let hasMissingObservations = individual || kind == .generalizedVariance || kind == .hotelling || kind == .mewma
+            let subgroup = subgroupKinds.contains(kind)
+            let hasMissingObservations = individual || subgroup || kind == .generalizedVariance || kind == .hotelling || kind == .mewma
             let headers = pointHeaders(kind)
             guard let table = tables.first(where: { $0.title == tableTitle(kind) && $0.headers == headers }),
                   !table.rows.isEmpty, table.rows.count <= WorkbookReading.maxCells / headers.count else { return nil }
             var points: [ControlChartPoint] = []
+            var axisLabel: String?
             for (offset, row) in table.rows.enumerated() {
                 guard row.count == headers.count, row[0].number == Double(offset + 1),
                       let rawSize = row[2].number, let size = Int(exactly: rawSize),
@@ -96,17 +107,24 @@ public enum ControlChartTables {
                         startsStage = boundary == 1
                         guard boundary == 1 || points.last?.stage == label else { return nil }
                     } else if row[8] != .missing || row[9] != .missing || points.last?.stage != nil { return nil }
-                    let tokens = row[10] == .missing ? [] : row[10].text.split(separator: " ")
+                } else if subgroup {
+                    if offset == 0, case .text(let name) = row[9], !name.isEmpty { axisLabel = name }
+                    guard row[9] == (axisLabel.map(Cell.text) ?? .missing) else { return nil }
+                }
+                if individual || subgroup {
+                    let field = row[individual ? 10 : 8]
+                    let tokens = field == .missing ? [] : field.text.split(separator: " ")
                     rules = tokens.compactMap { Int($0) }
+                    let maximum = kind == .individuals || kind == .mean ? 8 : 4
                     guard rules.count == tokens.count, rules == Set(rules).sorted(),
-                          rules.allSatisfy({ (1...(kind == .movingRange ? 4 : 8)).contains($0) }),
+                          rules.allSatisfy({ (1...maximum).contains($0) }),
                           rules.isEmpty == (signal == 0) else { return nil }
                 }
                 points.append(.init(index: offset + 1, label: row[1] == .missing ? nil : row[1].text, size: size,
                                     exposure: nil, value: value, limits: limits, tests: rules, benneyan: nil,
                                     zoneScore: score, stage: stage, startsStage: startsStage))
             }
-            charts.append(.init(kind: kind, points: points, unit: nil))
+            charts.append(.init(kind: kind, points: points, unit: nil, axisLabel: axisLabel))
         }
         return charts
     }

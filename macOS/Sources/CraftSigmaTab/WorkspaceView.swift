@@ -915,7 +915,7 @@ private struct ResultView: View {
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
-                if run.controlCharts != nil, ControlChartTables.isIndividualPointTable(tables[index]) { return false }
+                if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }

@@ -39,6 +39,7 @@ public struct ControlChartSeries: Codable, Equatable, Identifiable, Sendable {
     public let kind: ControlChartKind
     public let points: [ControlChartPoint]
     public let unit: RareEventUnit?
+    public internal(set) var axisLabel: String? = nil
     public var id: ControlChartKind { kind }
     public var signals: [ControlChartPoint] { points.filter(\.isSignal) }
 }
@@ -117,10 +118,15 @@ public enum ControlCharts {
 
     public static func subgroups(_ data: [Double?], grouping: Grouping, dispersion: Dispersion,
                                  options: ControlChartOptions = .init()) throws -> ControlChartResult {
+        try subgroups(groups(data, by: grouping), cells: data.count, dispersion: dispersion, options: options)
+    }
+
+    static func subgroups(_ groups: [Group], cells: Int, dispersion: Dispersion, options: ControlChartOptions,
+                          pooled: Bool = false) throws -> ControlChartResult {
         try options.validate()
-        let values = try Statistics.observations(data)
+        let values = groups.flatMap(\.values)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
-        let groups = try groups(data, by: grouping)
+        guard values.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
         let center = try options.historicalMean ?? Statistics.center(values)
         let summary = try groups.map { group -> GroupSummary in
             let size = group.values.count
@@ -145,7 +151,23 @@ public enum ControlCharts {
             }
         }
         let spreads = summary.filter { $0.spread != nil }
-        let sigma = try options.historicalSigma ?? estimateSigma(spreads)
+        let sigma: Double
+        if let historical = options.historicalSigma {
+            sigma = historical
+        } else if pooled {
+            let df = spreads.reduce(0) { $0 + $1.size - 1 }
+            guard df > 0 else {
+                throw SigmaError.invalid("Для оценки σ нужна подгруппа хотя бы с двумя наблюдениями.")
+            }
+            let pooledVariance = try groups.filter { $0.values.count > 1 }.reduce(0.0) { sum, group in
+                let mean = try Statistics.center(group.values)
+                let variance = try Statistics.sampleVariance(group.values, center: mean)
+                return sum + variance * (Double(group.values.count - 1) / Double(df))
+            }
+            sigma = sqrt(pooledVariance) / Statistics.c4(degreesOfFreedom: Double(df))
+        } else {
+            sigma = try estimateSigma(spreads)
+        }
         let means = try summary.map { group -> Sample in
             guard group.size > 0 else { return Sample(label: group.label, size: 0) }
             let sd = sigma / sqrt(Double(group.size))
@@ -162,12 +184,13 @@ public enum ControlCharts {
         let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
         return ControlChartResult(series: [series(.mean, means, tests: options.tests),
                                            series(kind, dispersionPoints, tests: options.tests)],
-                                  observations: values.count, missing: data.count - values.count, sigma: sigma)
+                                  observations: values.count, missing: cells - values.count, sigma: sigma)
     }
 
     struct Group {
         var label: String?
         var values: [Double] = []
+        var firstRow = 0
     }
 
     private struct GroupSummary {
@@ -195,7 +218,7 @@ public enum ControlCharts {
                 throw SigmaError.invalid("Укажите размер подгруппы от 2 до числа строк.")
             }
             return stride(from: 0, to: data.count, by: size).map { start in
-                Group(values: data[start..<min(start + size, data.count)].compactMap { $0 })
+                Group(values: data[start..<min(start + size, data.count)].compactMap { $0 }, firstRow: start)
             }
         case .identifiers(let identifiers):
             guard identifiers.count == data.count else {
@@ -203,14 +226,15 @@ public enum ControlCharts {
             }
             var result: [Group] = []
             var previous: Cell?
-            for (value, identifier) in zip(data, identifiers) {
+            for (row, pair) in zip(data, identifiers).enumerated() {
+                let (value, identifier) = pair
                 if identifier == .missing {
                     guard value == nil else { throw SigmaError.invalid("Для каждого наблюдения укажите подгруппу.") }
                     previous = nil
                     continue
                 }
                 if identifier != previous {
-                    result.append(Group(label: identifier.text))
+                    result.append(Group(label: identifier.text, firstRow: row))
                     previous = identifier
                 }
                 if let value { result[result.count - 1].values.append(value) }

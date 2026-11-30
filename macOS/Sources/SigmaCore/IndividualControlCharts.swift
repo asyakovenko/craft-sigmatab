@@ -1,14 +1,25 @@
 import Foundation
 
 extension ControlCharts {
-    enum IndividualMethod: String, CaseIterable {
+    enum MeasurementMethod: String, CaseIterable {
         case combined = "IMRCHART", individuals = "ICHART", movingRange = "MRCHART"
+        case xbarRange = "XRCHART", xbarDeviation = "XSCHART"
+
+        var dispersion: Dispersion? {
+            switch self {
+            case .xbarRange: .range
+            case .xbarDeviation: .standardDeviation
+            default: nil
+            }
+        }
 
         var kinds: [ControlChartKind] {
             switch self {
             case .combined: [.individuals, .movingRange]
             case .individuals: [.individuals]
             case .movingRange: [.movingRange]
+            case .xbarRange: [.mean, .range]
+            case .xbarDeviation: [.mean, .standardDeviation]
             }
         }
 
@@ -17,14 +28,16 @@ extension ControlCharts {
             case .combined: "Контрольная карта I–MR"
             case .individuals: "Контрольная карта I"
             case .movingRange: "Контрольная карта MR"
+            case .xbarRange: "Контрольная карта X̄–R"
+            case .xbarDeviation: "Контрольная карта X̄–S"
             }
         }
     }
 
-    struct IndividualSettings {
+    struct MeasurementSettings {
         var stage: Column?
         var startValues: Set<Cell>?
-        var stamp: Column?
+        var stamps: [Column] = []
         var span = 2
         var means: [Double?] = []
         var sigmas: [Double?] = []
@@ -32,8 +45,17 @@ extension ControlCharts {
         var width = 3.0
     }
 
-    static func individualReport(_ method: IndividualMethod, column: Column, in sheet: Worksheet,
-                                 settings: IndividualSettings, command: [String], title: String?,
+    static func stampLabel(_ columns: [Column], row: Int) -> String? {
+        let parts = columns.compactMap { column -> String? in
+            guard column.values.indices.contains(row), column.values[row] != .missing else { return nil }
+            let label = column.displayText(for: column.values[row])
+            return label.isEmpty ? nil : label
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func individualReport(_ method: MeasurementMethod, column: Column, in sheet: Worksheet,
+                                 settings: MeasurementSettings, command: [String], title: String?,
                                  cancellation: () throws -> Void) throws -> AnalysisRun {
         guard column.kind == .numeric else { throw SigmaError.invalid("Для контрольной карты выберите числовой столбец.") }
         let data = column.sampleNumbers
@@ -65,10 +87,7 @@ extension ControlCharts {
             for (kindIndex, series) in result.series.enumerated() {
                 for point in series.points {
                     let row = stage.range.lowerBound + point.index
-                    let label: String?
-                    if let stamp = settings.stamp, stamp.values.indices.contains(row - 1), stamp.values[row - 1] != .missing {
-                        label = stamp.displayText(for: stamp.values[row - 1])
-                    } else { label = nil }
+                    let label = stampLabel(settings.stamps, row: row - 1)
                     all[kindIndex].append(.init(index: row, label: label, size: point.size, exposure: point.exposure,
                         value: point.value, limits: point.limits, tests: point.tests, benneyan: point.benneyan,
                         stage: stage.label, startsStage: stage.label == nil ? nil : point.index == 1))
@@ -91,14 +110,14 @@ extension ControlCharts {
         var stats = [AnalysisMetric("Наблюдения (N)", Double(observed)), AnalysisMetric("Пропуски", Double(missing))]
         if ranges.count == 1 { stats.append(.init("Стандартное отклонение процесса (σ)", sigma)) }
         let stages = settings.stage.map { ["Стадии по \($0.name)"] } ?? []
-        let stamp = settings.stamp.map { ["Метки по \($0.name)"] } ?? []
+        let stamp = settings.stamps.isEmpty ? [] : ["Метки по " + settings.stamps.map(\.name).joined(separator: ", ")]
         var run = AnalysisRun(title: title ?? method.title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
                               inputs: [column.name], parameters: ["Длина окна \(settings.span)", "Границы \(settings.width.formatted())σ"] + stages + stamp,
                               metrics: stats, controlCharts: charts)
         run.minitabCommandLines = command
         var sources = Set<String>()
-        run.minitabSourceColumns = [column.id, settings.stage?.id, settings.stamp?.id]
-            .compactMap { $0 }.filter { sources.insert($0).inserted }
+        run.minitabSourceColumns = ([column.id] + [settings.stage?.id].compactMap { $0 } + settings.stamps.map(\.id))
+            .filter { sources.insert($0).inserted }
         run.minitabTables = charts.map(ControlChartTables.table)
         if !summary.isEmpty {
             let labels = method.kinds.flatMap { kind in

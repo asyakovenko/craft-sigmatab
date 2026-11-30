@@ -18,7 +18,14 @@ struct ControlChartView: View {
     private var points: ArraySlice<ControlChartPoint> { series.points[start..<end] }
     private var selected: ControlChartPoint? { points.first { $0.index == selectedIndex } }
     private var hasSubgroups: Bool { subgroupMeans || series.kind == .mean || series.kind == .range || series.kind == .standardDeviation }
+    private var stampedTicks: [Int] {
+        let count = min(points.count, 8)
+        guard count > 1 else { return points.map(\.index) }
+        let intervals = count - 1
+        return (0..<count).map { start + 1 + ($0 * (points.count - 1) + intervals / 2) / intervals }
+    }
     private var horizontalAxisLabel: String {
+        if let name = series.axisLabel { return name }
         if !hasSubgroups, points.contains(where: { $0.label != nil }) { return "Метка наблюдения" }
         return switch series.kind {
         case .individuals, .movingRange: subgroupMeans ? "Подгруппа" : "Строка"
@@ -140,13 +147,26 @@ struct ControlChartView: View {
         }
         .chartXAxisLabel(horizontalAxisLabel)
         .chartXAxis {
-            AxisMarks(values: .automatic(minimumStride: 1, desiredCount: 8)) { value in
-                AxisGridLine()
-                AxisTick()
-                AxisValueLabel {
-                    if let index = value.as(Int.self) {
-                        let label = !hasSubgroups && series.points.indices.contains(index - 1) ? series.points[index - 1].label : nil
-                        Text(label ?? index.formatted(.number.grouping(.never))).lineLimit(1)
+            if series.axisLabel != nil {
+                AxisMarks(values: stampedTicks) { value in
+                    AxisGridLine()
+                    AxisTick()
+                    if let index = value.as(Int.self), series.points.indices.contains(index - 1) {
+                        let anchor: UnitPoint = index == start + 1 ? .topLeading : index == end ? .topTrailing : .top
+                        AxisValueLabel(anchor: anchor) {
+                            Text(series.points[index - 1].label ?? index.formatted(.number.grouping(.never))).lineLimit(1)
+                        }
+                    }
+                }
+            } else {
+                AxisMarks(values: .automatic(minimumStride: 1, desiredCount: 8)) { value in
+                    AxisGridLine()
+                    AxisTick()
+                    AxisValueLabel {
+                        if let index = value.as(Int.self) {
+                            let label = !hasSubgroups && series.points.indices.contains(index - 1) ? series.points[index - 1].label : nil
+                            Text(label ?? index.formatted(.number.grouping(.never))).lineLimit(1)
+                        }
                     }
                 }
             }

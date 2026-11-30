@@ -125,6 +125,7 @@ public enum SessionCommands {
         case pareto = "PARETO"
         case processRunChart = "RUNCHART"
         case imrChart = "IMRCHART", individualsChart = "ICHART", movingRangeChart = "MRCHART"
+        case xbarRangeChart = "XRCHART", xbarDeviationChart = "XSCHART"
         case cusum = "CUSUM"
         case vMask = "VMASK"
         case ewma = "EWMACHART"
@@ -1523,8 +1524,8 @@ public enum SessionCommands {
             throw SigmaError.invalid("Команда \(command.main.verb) пока недоступна.")
         }
         var arguments = Array(command.main.tokens.dropFirst())
-        if let method = ControlCharts.IndividualMethod(rawValue: verb.rawValue) {
-            return (try individualControlCharts(command, method: method, in: sheet, cancellation: cancellation), nil)
+        if let method = ControlCharts.MeasurementMethod(rawValue: verb.rawValue) {
+            return (try measurementControlCharts(command, method: method, in: sheet, cancellation: cancellation), nil)
         }
         if verb == .oneZ {
             return try oneSampleZ(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
@@ -1645,7 +1646,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -9748,15 +9749,16 @@ public enum SessionCommands {
         var used = Set<String>()
     }
 
-    private static func individualControlCharts(_ command: Command, method: ControlCharts.IndividualMethod,
+    private static func measurementControlCharts(_ command: Command, method: ControlCharts.MeasurementMethod,
                                                 in sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {
-        let columns = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
-        guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else {
-            throw SigmaError.invalid("Выберите один или несколько разных столбцов измерений.")
-        }
-        var settings = ControlCharts.IndividualSettings()
+        let args = Array(command.main.tokens.dropFirst())
+        let dispersion = method.dispersion
+        var rowColumns: [Token]?
+        var pooled = false
+        var settings = ControlCharts.MeasurementSettings()
         var seen = Set<String>()
-        let options = ["HPROCESS", "VALUES", "STAMP", "RSPAN", "MU", "SIGMA", "TEST", "DEFTEST", "TITLE"]
+        let options = ["STAMP", "MU", "SIGMA", "TEST", "DEFTEST", "TITLE"]
+            + (dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED"])
         var title: String?
         for line in command.subcommands where !line.tokens.isEmpty {
             let tokens = Array(line.tokens.dropFirst())
@@ -9768,10 +9770,19 @@ public enum SessionCommands {
                 return value
             }
             switch key {
-            case "HPROCESS", "STAMP":
+            case "HPROCESS":
                 guard tokens.count == 1 else { throw invalid }
-                let selected = try column(tokens[0], in: sheet)
-                if key == "HPROCESS" { settings.stage = selected } else { settings.stamp = selected }
+                settings.stage = try column(tokens[0], in: sheet)
+            case "STAMP":
+                let selected = try expandColumns(tokens)
+                guard (1...3).contains(selected.count) else { throw invalid }
+                settings.stamps = try selected.map { try column($0, in: sheet) }
+            case "RSUB":
+                guard args.isEmpty, !tokens.isEmpty else { throw invalid }
+                rowColumns = tokens
+            case "POOLED":
+                guard tokens.isEmpty else { throw invalid }
+                pooled = true
             case "VALUES":
                 guard let stage = settings.stage, !tokens.isEmpty else { throw invalid }
                 if tokens.count == 1, !tokens[0].quoted, tokens[0].value.uppercased().wholeMatch(of: #/C[0-9]+/#) != nil {
@@ -9829,6 +9840,44 @@ public enum SessionCommands {
             }
         }
         let lines = command.text.components(separatedBy: .newlines)
+        let inputs: [Token]
+        let layout: ControlCharts.SubgroupLayout?
+        if let rowColumns {
+            inputs = rowColumns
+            layout = .rows
+        } else if dispersion != nil {
+            guard args.count >= 2, let group = args.last else {
+                throw SigmaError.invalid("Укажите измерения и подгруппы или используйте RSUB.")
+            }
+            inputs = Array(args.dropLast())
+            if let size = try scalarArgument(group, sheet: sheet) {
+                guard let integer = Int(exactly: size) else {
+                    throw SigmaError.invalid("Укажите целый размер подгруппы.")
+                }
+                layout = .size(integer)
+            } else {
+                layout = .identifiers(try column(group, in: sheet))
+            }
+        } else {
+            inputs = args
+            layout = nil
+        }
+        let columns = try expandColumns(inputs).map { try column($0, in: sheet) }
+        guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else {
+            throw SigmaError.invalid("Выберите один или несколько разных столбцов измерений.")
+        }
+        if let dispersion, let layout {
+            if case .rows = layout {
+                return [try ControlCharts.subgroupReport(method, dispersion: dispersion, columns: columns,
+                    layout: layout, in: sheet, settings: settings, pooled: pooled, command: lines, title: title,
+                    cancellation: cancellation)]
+            }
+            return try columns.map { column in
+                try ControlCharts.subgroupReport(method, dispersion: dispersion, columns: [column],
+                    layout: layout, in: sheet, settings: settings, pooled: pooled, command: lines, title: title,
+                    cancellation: cancellation)
+            }
+        }
         return try columns.map { column in
             try ControlCharts.individualReport(method, column: column, in: sheet, settings: settings,
                                                command: lines, title: title, cancellation: cancellation)

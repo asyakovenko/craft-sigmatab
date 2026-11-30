@@ -662,7 +662,12 @@ struct AnalysisInspector: View {
     @State private var processStageID: String?
     @State private var measurementStampID: String?
     @State private var chartSubgroup = "5"
-    @State private var useSubgroupColumn = false
+    private enum MeasurementLayout: String, CaseIterable {
+        case size = "Фиксированный размер", identifier = "Столбец подгрупп", rows = "Подгруппы по строкам"
+    }
+    @State private var measurementLayout = MeasurementLayout.size
+    @State private var subgroupResponseIDs = Set<String>()
+    @State private var pooledChartSigma = false
     @State private var chartTests: Set<Int> = [1]
     @State private var limitWidth = "3"
     @State private var historicalMean = ""
@@ -2450,24 +2455,33 @@ struct AnalysisInspector: View {
     private var chartFields: some View {
         Group {
             if method.isSubgroupChart {
-                Toggle("Подгруппы из столбца", isOn: $useSubgroupColumn)
-                if useSubgroupColumn {
+                switch measurementLayout {
+                case .identifier:
                     columnPicker("Идентификатор подгруппы", selection: $labelID, columns: labels)
-                } else {
+                case .size:
                     field("Строк в подгруппе", text: $chartSubgroup, hint: "5")
+                case .rows:
+                    EmptyView()
                 }
             } else {
                 field("Длина скользящего окна", text: $movingSpan, hint: "2")
                 if method == .individuals {
                     columnPicker("Стадии по столбцу", selection: $processStageID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Одна стадия")
-                    columnPicker("Метки наблюдений", selection: $measurementStampID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Номера строк")
                 }
             }
+            let isRowLayout = method.isSubgroupChart && measurementLayout == .rows
+            columnPicker(method.isSubgroupChart ? "Метки подгрупп" : "Метки наблюдений", selection: $measurementStampID,
+                         columns: sheet.columns.filter { isRowLayout ? !subgroupResponseIDs.contains($0.id) : $0.id != firstID },
+                         emptyLabel: method.isSubgroupChart ? "Номера подгрупп" : "Номера строк")
             DisclosureGroup("Границы и сигналы") {
                 VStack(alignment: .leading, spacing: 9) {
                     field("Ширина границ, σ", text: $limitWidth, hint: "3")
                     field("Историческое среднее", text: $historicalMean, hint: "По данным")
                     field("Историческое σ", text: $historicalSigma, hint: "По данным")
+                    if method.isSubgroupChart {
+                        Toggle("Объединённая оценка σ", isOn: $pooledChartSigma)
+                            .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
                     ruleToggles(1...8, selection: $chartTests)
                     Text("Правила 5–8 применяются к I и X̄.")
                         .font(.caption)
@@ -3547,6 +3561,16 @@ struct AnalysisInspector: View {
     @ViewBuilder private var defaultInputFields: some View {
         if method == .histogram { histogramFields }
         else if categoryPlotVerb != nil { categoryPlotFields }
+        else if method.isSubgroupChart {
+            Picker("Расположение данных", selection: $measurementLayout) {
+                ForEach(MeasurementLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if measurementLayout == .rows {
+                selectVariables("Столбцы измерений", in: $subgroupResponseIDs, candidates: inputColumns)
+            } else {
+                columnPicker(inputLabel, selection: $firstID, columns: inputColumns)
+            }
+        }
         else { columnPicker(inputLabel, selection: $firstID, columns: inputColumns) }
     }
 
@@ -3890,7 +3914,7 @@ struct AnalysisInspector: View {
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
         if let verb = categoryPlotVerb { runCategoryPlot(verb); return }
-        if method == .individuals { runIndividuals(); return }
+        if method.isMeasurementChart { runMeasurementChart(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
         if method == .pareto {
@@ -4730,20 +4754,39 @@ struct AnalysisInspector: View {
         return lines
     }
 
-    private func runIndividuals() {
+    private func runMeasurementChart() {
         do {
-            guard let column = inputColumns.first(where: { $0.id == firstID }) else {
-                throw SigmaError.invalid("Выберите столбец измерений.")
+            let isRows = method.isSubgroupChart && measurementLayout == .rows
+            let responses = inputColumns.filter { isRows ? subgroupResponseIDs.contains($0.id) : $0.id == firstID }
+            guard responses.count >= (isRows ? 2 : 1) else {
+                throw SigmaError.invalid(isRows ? "Выберите минимум два столбца измерений." : "Выберите столбец измерений.")
             }
-            var lines = ["IMRCHART \(column.id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
-            if let id = processStageID, id != column.id, sheet.columns.contains(where: { $0.id == id }) {
-                lines.append("HPROCESS " + id)
+            var lines: [String]
+            if method.isSubgroupChart {
+                let verb = method == .range ? "XRCHART" : "XSCHART"
+                switch measurementLayout {
+                case .rows:
+                    lines = [verb, "RSUB " + responses.map(\.id).joined(separator: " ")]
+                case .size:
+                    lines = ["\(verb) \(responses[0].id) \(try integer(chartSubgroup, name: "Строк в подгруппе"))"]
+                case .identifier:
+                    guard let id = labels.first(where: { $0.id == labelID })?.id else {
+                        throw SigmaError.invalid("Выберите столбец идентификаторов подгрупп.")
+                    }
+                    lines = ["\(verb) \(responses[0].id) \(id)"]
+                }
+            } else {
+                lines = ["IMRCHART \(responses[0].id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
+                if let id = processStageID, id != responses[0].id, sheet.columns.contains(where: { $0.id == id }) {
+                    lines.append("HPROCESS " + id)
+                }
             }
-            if let id = measurementStampID, id != column.id, sheet.columns.contains(where: { $0.id == id }) {
+            if let id = measurementStampID, !responses.contains(where: { $0.id == id }), sheet.columns.contains(where: { $0.id == id }) {
                 lines.append("STAMP " + id)
             }
             if let mean = try optionalNumber(historicalMean, name: "Историческое среднее") { lines.append("MU \(mean)") }
             if let sigma = try optionalNumber(historicalSigma, name: "Историческое σ") { lines.append("SIGMA \(sigma)") }
+            else if method.isSubgroupChart && pooledChartSigma { lines.append("POOLED") }
             let tests = chartTests.isEmpty ? "0" : chartTests.sorted().map(String.init).joined(separator: " ")
             lines.append("TEST " + tests)
             lines.append("DEFTEST 1 \(try number(limitWidth, name: "Ширина границ"))")
@@ -5646,33 +5689,8 @@ struct AnalysisInspector: View {
             metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
-        case .individuals:
+        case .individuals, .range, .deviation:
             throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
-        case .range, .deviation:
-            let options = try ControlChartOptions(tests: chartTests, limitWidth: number(limitWidth, name: "Ширина границ"),
-                historicalMean: optionalNumber(historicalMean, name: "Историческое среднее"),
-                historicalSigma: optionalNumber(historicalSigma, name: "Историческое σ"))
-            parameters = chartParameters(options)
-            if let target = options.historicalMean { parameters.append("Историческое среднее \(target.formatted())") }
-            if let sigma = options.historicalSigma { parameters.append("Историческое σ \(sigma.formatted())") }
-            let grouping: ControlCharts.Grouping
-            if useSubgroupColumn {
-                guard let label = labels.first(where: { $0.id == labelID }) else {
-                    throw SigmaError.invalid("Выберите столбец идентификаторов подгрупп.")
-                }
-                grouping = .identifiers(label.values)
-                parameters.append("Подгруппы по \(label.name)")
-            } else {
-                let size = try integer(chartSubgroup, name: "Строк в подгруппе")
-                grouping = .size(size)
-                parameters.append("До \(size) строк в подгруппе")
-            }
-            let result = try ControlCharts.subgroups(first.numbers, grouping: grouping,
-                dispersion: method == .range ? .range : .standardDeviation, options: options)
-            controlCharts = result.series
-            metrics = [AnalysisMetric("Наблюдения (N)", Double(result.observations)),
-                       AnalysisMetric("Пропуски", Double(result.missing)),
-                       AnalysisMetric("Стандартное отклонение процесса (σ)", result.sigma)]
         case .g:
             let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))
             let historical = try optionalNumber(eventProbability, name: "Историческая вероятность")
