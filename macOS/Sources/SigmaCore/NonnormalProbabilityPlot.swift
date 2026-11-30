@@ -46,13 +46,17 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
     public static func score(_ p: Double, model: CapabilityDistribution.Fit) throws -> Double {
         guard p > 0, p < 1 else { throw Statistics.rangeError }
         switch model.distribution {
-        case .weibull, .shiftedWeibull, .exponential, .shiftedExponential, .smallestExtreme: return log(-log1p(-p))
+        case .weibull, .shiftedWeibull, .exponential, .shiftedExponential, .smallestExtreme: return smallestExtremeScore(p)
         case .largestExtreme: return -log(-log(p))
         case .lognormal, .shiftedLognormal: return Statistics.normalQuantile(p)
         case .logistic, .loglogistic, .shiftedLoglogistic: return log(p) - log1p(-p)
         case .gamma, .shiftedGamma, .foldedNormal:
             return try (model.quantile(p) - (model[.threshold] ?? 0)) / (model[.scale] ?? 1)
         }
+    }
+
+    static func smallestExtremeScore(_ probability: Double) -> Double {
+        log(-log1p(-probability))
     }
 
     static func fit(_ values: [Double], model: CapabilityDistribution.Fit, options: NonnormalCapability.Options,

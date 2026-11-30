@@ -2,6 +2,47 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testTileWarpingWeibullProbabilityPlotAndProjectRoundTrip() throws {
+        let directory = ProcessInfo.processInfo.environment["MINITAB_NONNORMAL_CAPABILITY_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/nonnormal-capability"
+        let source = URL(fileURLWithPath: directory).appendingPathComponent("TileWarping.MWX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide TileWarping.MWX.") }
+        let workbook = try WorkbookReading.read(source)
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              WEIBULL;
+              CONFIDENCE 95;
+              PTILES 50.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        let report = try XCTUnwrap(outcome.reports.first)
+        let tables = try XCTUnwrap(report.minitabTables)
+        let summary = try XCTUnwrap(tables.first?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(summary[2].number), 1.69368164, accuracy: 1e-7)
+        XCTAssertEqual(try XCTUnwrap(summary[3].number), 3.27812348, accuracy: 1e-7)
+        let points = try XCTUnwrap(tables.first { $0.section == "PPLOT · Точки" })
+        XCTAssertEqual(points.rows.count, 100)
+        XCTAssertEqual(try XCTUnwrap(points.rows.first?[3].number), -4.962340925694, accuracy: 1e-10)
+        let lines = try XCTUnwrap(tables.first { $0.section == "PPLOT · Подгонка" })
+        XCTAssertEqual(lines.rows.count, 41)
+        XCTAssertTrue(lines.rows.allSatisfy { row in
+            guard let x = row[2].number, let lower = row[3].number, let upper = row[4].number else { return false }
+            return lower < x && x < upper
+        })
+        let reference = try XCTUnwrap(tables.first { $0.section == "PPLOT · Процентили" }?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(reference[2].number), 2.64024317, accuracy: 1e-7)
+
+        let project = SigmaProject(workbook: workbook, runs: [report])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
+        XCTAssertEqual(restored.minitabTables, tables)
+        XCTAssertNotNil(restored.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testShiftedWeibullInterpolatesAtReciprocalShapeBetweenRows() throws {
         let model = CapabilityDistribution.Fit(.shiftedWeibull, [1 / 0.225, 2, 1])
         let probabilities = [0.00002] + (1..<20).map { (Double($0) + 0.5) / 20 }

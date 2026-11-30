@@ -7,12 +7,12 @@ struct GroupedProbabilityPlotView: View {
 
     var body: some View {
         let ticks = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
-        let labels = Dictionary(uniqueKeysWithValues: ticks.map { (Statistics.normalQuantile($0), $0) })
-        let lower = min(labels.keys.min()!, plot.groups.compactMap { $0.fit.points.first?.quantile }.min()!,
+        let labels = Dictionary(uniqueKeysWithValues: ticks.map { (plot.distribution.score($0), $0) })
+        let lower = min(labels.keys.min()!, plot.groups.compactMap { $0.fit.points.first?.score }.min()!,
                         plot.percentileLines.map(\.score).min() ?? 0)
-        let upper = max(labels.keys.max()!, plot.groups.compactMap { $0.fit.points.last?.quantile }.max()!,
+        let upper = max(labels.keys.max()!, plot.groups.compactMap { $0.fit.points.last?.score }.max()!,
                         plot.percentileLines.map(\.score).max() ?? 0)
-        let multiplier = plot.confidence.map { -Statistics.normalQuantile((1 - $0) / 2) }
+        let curves = plot.groups.map { plot.curve(for: $0, scores: lower...upper) }
         let measurementLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .measurement }
         let probabilityLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .probability }
         VStack(alignment: .leading, spacing: 10) {
@@ -20,30 +20,26 @@ struct GroupedProbabilityPlotView: View {
             let level = plot.confidence.map { " · " + $0.formatted(.percent) + " ДИ" } ?? ""
             Text(plot.distribution.title + level).font(.caption).foregroundStyle(.secondary)
             Chart {
-                percentileMarks(lower: lower, multiplier: multiplier ?? 0)
+                percentileMarks(lower: lower, curves: curves)
                 ForEach(plot.groups.indices, id: \.self) { index in
                     let group = plot.groups[index]
-                    let fit = group.fit
-                    ForEach(0...32, id: \.self) { step in
-                        let score = lower + (upper - lower) * Double(step) / 32
-                        let measurement = fit.mean + score * fit.sigma
-                        let error = fit.sigma * sqrt((1 + score * score / 2) / Double(group.count))
-                        if let multiplier {
-                            LineMark(x: .value(plot.axis, measurement - multiplier * error), y: .value(plot.scale.label, score),
+                    ForEach(curves[index]) { point in
+                        if let lower = point.lower, let upper = point.upper {
+                            LineMark(x: .value(plot.axis, lower), y: .value(plot.scale.label, point.score),
                                      series: .value("Кривая", index * 3 + 1))
                                 .foregroundStyle(by: .value("Группа", group.label))
                                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                            LineMark(x: .value(plot.axis, measurement + multiplier * error), y: .value(plot.scale.label, score),
+                            LineMark(x: .value(plot.axis, upper), y: .value(plot.scale.label, point.score),
                                      series: .value("Кривая", index * 3 + 2))
                                 .foregroundStyle(by: .value("Группа", group.label))
                                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                         }
-                        LineMark(x: .value(plot.axis, measurement), y: .value(plot.scale.label, score),
+                        LineMark(x: .value(plot.axis, point.value), y: .value(plot.scale.label, point.score),
                                  series: .value("Кривая", index * 3))
                             .foregroundStyle(by: .value("Группа", group.label))
                     }
-                    ForEach(fit.points) { point in
-                        PointMark(x: .value(plot.axis, point.value), y: .value(plot.scale.label, point.quantile))
+                    ForEach(group.fit.points) { point in
+                        PointMark(x: .value(plot.axis, point.value), y: .value(plot.scale.label, point.score))
                             .foregroundStyle(by: .value("Группа", group.label)).symbolSize(19)
                     }
                 }
@@ -78,12 +74,16 @@ struct GroupedProbabilityPlotView: View {
             }
             .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
             .frame(height: 275)
-            AnalysisResultsTable(header: ["Группа", "N", "Расположение", "Масштаб", "AD", "p"],
+            AnalysisResultsTable(header: ["Группа", "N", plot.distribution.parameterTitle, "Масштаб", "AD", "p"],
                                  rows: plot.groups.map { group in
                 let fit = group.fit
-                let pValue = fit.test.pValue < 0.005 ? "< " + display(0.005) : display(fit.test.pValue)
-                return [group.label, String(group.count), display(fit.mean), display(fit.sigma),
-                        display(fit.test.statistic), pValue]
+                let pValue = fit.pValue.map { value in
+                    if let bound = fit.pBound { return bound.rawValue + " " + display(value) }
+                    if plot.distribution != .weibull, value < 0.005 { return "< " + display(0.005) }
+                    return display(value)
+                }
+                return [group.label, String(group.count), display(fit.firstParameter), display(fit.scale),
+                        fit.statistic.map { display($0) } ?? "—", pValue ?? "—"]
             })
             if plot.groups.count > 1, !measurementLines.isEmpty || !probabilityLines.isEmpty {
                 let headers = ["Группа"] + (probabilityLines.isEmpty ? [] : [plot.scale.label])
@@ -106,25 +106,21 @@ struct GroupedProbabilityPlotView: View {
         AxisTick()
         AxisValueLabel {
             if let x = value.as(Double.self) {
-                Text(display(plot.distribution == .lognormal ? exp(x) : x))
+                Text(display(plot.distribution.logarithmic ? exp(x) : x))
             }
         }
     }
 
     private func axisPosition(_ measurement: Double) -> Double {
-        plot.distribution == .lognormal ? log(measurement) : measurement
+        plot.distribution.logarithmic ? log(measurement) : measurement
     }
 
     @ChartContentBuilder
-    private func percentileMarks(lower: Double, multiplier: Double) -> some ChartContent {
+    private func percentileMarks(lower: Double, curves: [[NonnormalProbabilityPlot.Quantile]]) -> some ChartContent {
         if !plot.percentileLines.isEmpty {
             let positions = plot.percentileLines.map { axisPosition($0.measurement) }
-            let left = plot.groups.reduce(positions.min()!) { left, group in
-                let fit = group.fit
-                let estimate = fit.mean + lower * fit.sigma
-                let error = fit.sigma * sqrt((1 + lower * lower / 2) / Double(group.count))
-                return min(left, fit.points[0].value, estimate - multiplier * error)
-            }
+            let left = min(positions.min()!, plot.groups.compactMap { $0.fit.points.first?.value }.min()!,
+                           curves.joined().map { $0.lower ?? $0.value }.min()!)
             ForEach(plot.percentileLines.indices, id: \.self) { index in
                 let line = plot.percentileLines[index]
                 let x = positions[index]
@@ -146,7 +142,7 @@ struct GroupedProbabilityPlotView: View {
     }
 
     private func percentileLabel(_ score: Double) -> String {
-        let probability = erfc(-score / sqrt(2)) / 2
+        let probability = plot.distribution.probability(score)
         return switch plot.scale {
         case .percent: probability.formatted(.percent.precision(.fractionLength(0...2)))
         case .probability: display(probability)
