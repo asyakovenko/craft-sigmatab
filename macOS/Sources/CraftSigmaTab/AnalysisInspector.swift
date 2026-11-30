@@ -74,6 +74,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case independent = "Двухвыборочный t-тест"
     case oneProportion = "Оценка и проверка одной доли"
     case twoProportions = "Сравнение двух долей"
+    case crossTabulation = "Таблица сопряжённости и критерий χ²"
     case oneVariance = "Оценка и проверка одной дисперсии"
     case twoVariances = "Сравнение двух дисперсий"
     case equalVariances = "Проверка равенства дисперсий"
@@ -522,6 +523,15 @@ struct AnalysisInspector: View {
     @State private var covarianceInputs = Set<String>()
     @State private var storeCovariance = false
     @State private var tallyInputs = Set<String>()
+    @State private var crossTabSummarized = false
+    @State private var crossTabCounts = Set<String>()
+    @State private var crossTabRow: String?
+    @State private var crossTabColumn: String?
+    @State private var crossTabLabels: String?
+    @State private var crossTabFrequency: String?
+    @State private var crossTabExpected = true
+    @State private var crossTabContributions = true
+    @State private var crossTabResidual = ""
     @State private var tallyCounts = true
     @State private var tallyPercents = false
     @State private var tallyCumCounts = false
@@ -1237,6 +1247,28 @@ struct AnalysisInspector: View {
             oneProportionFields
         } else if method == .twoProportions {
             proportionFields
+        } else if method == .crossTabulation {
+            Picker("Исходные данные", selection: $crossTabSummarized) {
+                Text("Столбцы наблюдений").tag(false)
+                Text("Сводная таблица частот").tag(true)
+            }
+            if crossTabSummarized {
+                selectVariables("Столбцы частот", in: $crossTabCounts, candidates: numeric)
+                columnPicker("Метки строк", selection: $crossTabLabels,
+                             columns: sheet.columns.filter { $0.kind == .text }, emptyLabel: "Номера строк")
+            } else {
+                columnPicker("Категории строк", selection: $crossTabRow, columns: sheet.columns)
+                columnPicker("Категории столбцов", selection: $crossTabColumn, columns: sheet.columns)
+                columnPicker("Частоты", selection: $crossTabFrequency, columns: numeric, emptyLabel: "По одному наблюдению")
+            }
+            Toggle("Ожидаемые частоты", isOn: $crossTabExpected)
+            Toggle("Вклады ячеек в χ²", isOn: $crossTabContributions)
+            Picker("Остатки", selection: $crossTabResidual) {
+                Text("Скрыть").tag("")
+                Text("Обычные").tag("RESIDUALS")
+                Text("Стандартизованные").tag("SRESIDUALS")
+                Text("Скорректированные").tag("ARESIDUALS")
+            }
         } else if method.usesBinaryResponse {
             logisticResponseFields
         } else if usesSummaryChartFields {
@@ -3937,6 +3969,28 @@ struct AnalysisInspector: View {
             runAnalysisCommand(lines)
             return
         }
+        if method == .crossTabulation {
+            var lines: [String]
+            if crossTabSummarized {
+                let counts = numeric.filter { crossTabCounts.contains($0.id) }.map(\.id)
+                guard counts.count >= 2 else { error = "Выберите как минимум два столбца частот."; return }
+                lines = ["XTABS", "UNSTACKED " + counts.joined(separator: " ")]
+                if let labels = crossTabLabels { lines.append("RLEVELS " + labels) }
+            } else {
+                guard let row = crossTabRow, let column = crossTabColumn, row != column else {
+                    error = "Выберите разные столбцы для категорий строк и столбцов."
+                    return
+                }
+                lines = ["XTABS \(row) \(column)"]
+                if let frequency = crossTabFrequency { lines.append("FREQUENCIES " + frequency) }
+            }
+            lines += ["COUNTS", "CHISQUARE"]
+            if crossTabExpected { lines.append("EXPECTED") }
+            if crossTabContributions { lines.append("XRESIDUALS") }
+            if !crossTabResidual.isEmpty { lines.append(crossTabResidual) }
+            runAnalysisCommand(lines)
+            return
+        }
         if method == .stem {
             do {
                 let ids = inputColumns.filter { stemResponses.contains($0.id) }.map(\.id)
@@ -5715,7 +5769,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneZ, .oneProportion, .twoProportions, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .oneZ, .oneProportion, .twoProportions, .crossTabulation, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

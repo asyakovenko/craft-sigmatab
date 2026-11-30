@@ -102,6 +102,7 @@ public enum SessionCommands {
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
         case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY", covariance = "COVARIANCE", correlation = "CORRELATION"
+        case crossTabulation = "XTABS"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -1571,6 +1572,9 @@ public enum SessionCommands {
         if verb == .tally {
             return try tally(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .crossTabulation {
+            return ([try crossTabulation(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .stem {
             return ([try stem(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
@@ -1650,7 +1654,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3040,6 +3044,64 @@ public enum SessionCommands {
         run.minitabCommandLines = [command.text]
         run.minitabSourceColumns = inputs.map(\.id)
         return [run]
+    }
+
+    private static func crossTabulation(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                        cancellation: () throws -> Void) throws -> AnalysisRun {
+        let statistics = CrossTabulation.Display.allCases
+        let keywords = statistics.map(\.rawValue) + ["UNSTACKED", "FREQUENCIES", "RLEVELS", "CNAME", "LAYOUT", "CHISQUARE", "NOALL"]
+        var used = Set<String>()
+        var summary: [Column]?, rowLabels: Column?, frequency: Column?, columnHeading: String?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для XTABS.")
+            guard !clause.tokens[0].quoted,
+                  let key = keywords.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted else { throw error }
+            switch key {
+            case "UNSTACKED":
+                summary = try expandColumns(args).map { try column($0, in: sheet) }
+            case "FREQUENCIES", "RLEVELS":
+                guard args.count == 1 else { throw error }
+                let input = try column(args[0], in: sheet)
+                if key == "FREQUENCIES" { frequency = input } else { rowLabels = input }
+            case "CNAME":
+                guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw error }
+                columnHeading = args[0].value
+            case "LAYOUT":
+                guard args.count == 2, try args.allSatisfy({ try seriesInteger($0, sheet: sheet) == 1 }) else { throw error }
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        let source: [Column], rowHeading: String
+        let input: CorrespondenceAnalysis.Table
+        if let summary {
+            guard arguments.isEmpty, summary.count >= 2, frequency == nil else {
+                throw SigmaError.invalid("Для сводной таблицы XTABS укажите от двух столбцов частот в UNSTACKED.")
+            }
+            input = try .contingency(summary, rowNames: rowLabels)
+            rowHeading = rowLabels?.name ?? "Строка"
+            source = summary + [rowLabels].compactMap { $0 }
+        } else {
+            let categorical = try expandColumns(arguments).map { try column($0, in: sheet) }
+            guard categorical.count == 2, rowLabels == nil else {
+                throw SigmaError.invalid("Для XTABS укажите столбец строк и столбец категорий.")
+            }
+            input = try CrossTabulation.categories(categorical[0], categorical[1], frequency: frequency, cancellation: cancellation)
+            rowHeading = categorical[0].name
+            if columnHeading == nil { columnHeading = categorical[1].name }
+            source = categorical + [frequency].compactMap { $0 }
+        }
+        let display = statistics.filter { used.contains($0.rawValue) }
+        var run = AnalysisRun(title: CrossTabulation.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: source.map(\.name), parameters: [], metrics: [])
+        run.minitabTables = try CrossTabulation.tables(input, rowHeading: rowHeading, columnHeading: columnHeading,
+            display: display.isEmpty ? [.counts] : display, test: used.contains("CHISQUARE"), margins: !used.contains("NOALL"),
+            cancellation: cancellation)
+        run.minitabSourceColumns = source.map(\.id)
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return run
     }
 
     private static func tally(_ command: Command, arguments: [Token], sheet: inout Worksheet,
