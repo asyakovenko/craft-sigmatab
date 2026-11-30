@@ -1704,6 +1704,8 @@ P- и U-карты сохраняют пропуски на исходных п�
 
 Для однорядного графика с индексом или метками времени экспорт MPX сохраняет также подзаголовок и сноску. После открытия проекта Craft показывает подзаголовок над графиком, а сноску под осью времени. Команды `SUBTITLE` и `FOOTNOTE` воспроизводят обе подписи. [Пример MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-captions.mpx) · [Графики после открытия](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-captions.pdf).
 
+`AXLABEL 1` и `AXLABEL 2` сохраняют пользовательские названия горизонтальной и вертикальной осей в MPX. Подписи делений по-прежнему берутся из индекса или выбранных столбцов меток. [Проект с названиями осей](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-axis-titles.mpx) · [Графики после открытия](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/StockPrice-axis-titles.pdf).
+
 В консоли `TSPLOT` поддерживает `OVERLAY`, `PANEL`, `SEPARATE`, группы через `CONNECT`, `SYMBOL` и `PROJECT`, отбор `INCLUDE` или `EXCLUDE` с `ROWS` или `WHERE`, `GAPS`, `NOMISS`, шкалы времени и `GSAVE` в PNG. На официальном StockPrice сверены 48 значений. [Опубликованный пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/time-series-plot/before-you-start/example/) · [Протокол сверки и REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/research.md>)
 
 

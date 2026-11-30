@@ -87,7 +87,10 @@ struct MinitabHistogramDocument: Decodable {
         }
         struct AxisLabelState: Decodable {
             struct Label: Decodable {
-                struct Text: Decodable { let WorksheetVar: Column? }
+                struct Text: Decodable {
+                    let WorksheetVar: Column?
+                    let VarEntered: Int?
+                }
                 let LabelText: Text?
             }
             let AxisLabel: Label?

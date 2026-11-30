@@ -4,6 +4,8 @@ enum MinitabTimeSeriesWriting {
     static func validate(_ plot: TimeSeriesPlot.Result) throws {
         try plot.validate()
         var supported = TimeSeriesPlot.Options()
+        supported.xTitle = plot.options.xTitle
+        supported.yTitle = plot.options.yTitle
         supported.title = plot.options.title
         supported.windowTitle = plot.options.windowTitle
         supported.subtitle = plot.options.subtitle
@@ -122,7 +124,7 @@ enum MinitabTimeSeriesWriting {
                 }
             }
         }
-        var xLabel = try MinitabGraphWriting.axisLabel(xName, axis: 1)
+        var xLabel = try MinitabGraphWriting.axisLabel(plot.options.xTitle ?? xName, axis: 1)
         if case .stamps(let stamps) = plot.options.timeAxis.scale {
             let references = stamps.indices.map { index in
                 MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(index), index: index + 1)
@@ -149,13 +151,19 @@ enum MinitabTimeSeriesWriting {
             "GraphModels": [model], "ScaleStates": [xState,
                                                     MinitabGraphWriting.scaleState(axis: 2, type: 2)],
             "AxisLabelStates": [xLabel,
-                                try MinitabGraphWriting.axisLabel(series.name, axis: 2)],
+                                try MinitabGraphWriting.axisLabel(plot.options.yTitle ?? series.name, axis: 2)],
             "Panels": [MinitabGraphWriting.element(160).merging(["GraphModels": [0], "Frame": frame,
                                                                  "FrameType": 1, "Class_Version": [1, 1]]) { _, value in value }],
             "DataRepList": [MinitabGraphWriting.element(110).merging(["GraphType": 8, "PanelIndices": [0],
                                                                       "DataReps": reps, "Class_Version": [1, 1, 1]]) { _, value in value }],
             "FigureStateType": 7, "FigureState": figureState, "Class_Version": [1, 1, 8, 1]
         ]) { _, value in value }
+        for (side, label) in [(1, plot.options.xTitle), (2, plot.options.yTitle)] {
+            guard let label else { continue }
+            let quoted = SessionSyntax.Token(value: label, quoted: true, quotedTextValue: true).text
+            clauses.append(("AXLABEL", "AXLABEL " + String(side) + " " + quoted,
+                            [try literalArgument(.number(Double(side))), try literalArgument(.text(label))]))
+        }
         let customTitle = plot.options.title == TimeSeriesPlot.Options().title ? nil : plot.options.title
         for (verb, caption) in [("TITLE", customTitle), ("WTITLE", plot.options.windowTitle),
                                 ("SUBTITLE", plot.options.subtitle), ("FOOTNOTE", plot.options.footnote)] {

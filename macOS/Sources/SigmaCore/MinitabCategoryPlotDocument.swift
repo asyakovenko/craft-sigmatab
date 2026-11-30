@@ -204,6 +204,10 @@ struct MinitabCategoryPlotDocument: Decodable {
             let AxisLabel: FigureStorage.AxisLabelState.Label?
             let AxisLabels: [FigureStorage.AxisLabelState.Label]?
 
+            var enteredText: String? {
+                guard let label = AxisLabel?.LabelText, label.VarEntered == 3 else { return nil }
+                return label.WorksheetVar?.values.TextData?.first
+            }
             var text: String {
                 let explicit = AxisLabel?.LabelText?.WorksheetVar?.values.TextData?.first
                 if let explicit, !explicit.isEmpty, explicit != "Default Axis Label" { return explicit }
@@ -255,6 +259,7 @@ struct MinitabCategoryPlotDocument: Decodable {
                     axes = try? fields?.decode([GraphModel.Axis].self, forKey: .GraphVarGroup)
                 }
             }
+            let TimeUnitsBitMask: Int?
             let StampVars: StampVariables?
             let JitterAttr: JitterAttributes?
             let RegionMgr: RegionManager?
@@ -294,7 +299,9 @@ struct MinitabCategoryPlotDocument: Decodable {
               case .embedded(let sales) = columns[column].WorksheetVarBody,
               let values = sales.VarData.VarDataBody.NumericData, values.count <= WorkbookReading.maxCells,
               let rows = model.Rows?.indices(in: values.count, allowingAllRows: true),
-              let axis = Figure.AxisLabelStates?.first?.text, !axis.isEmpty else { return nil }
+              let horizontal = Figure.AxisLabelStates?.first else { return nil }
+        let axis = horizontal.enteredText ?? horizontal.text
+        let valueAxis = Figure.AxisLabelStates?.dropFirst().first?.enteredText ?? sales.name ?? ""
         let stamps: [FigureStorage.Column.Body]
         if let links = Figure.FigureState?.StampVars?.axes, !links.isEmpty {
             let prefix = "/" + String(match.1) + "/Figure/GraphModels/0/YCol/Graphsheet/Columns/"
@@ -316,9 +323,10 @@ struct MinitabCategoryPlotDocument: Decodable {
             guard dates.count <= 1 else { return nil }
             stamps = dates
         }
-        if stamps.isEmpty, axis == "Index", case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
+        let indexScale = axis == "Index" || (horizontal.enteredText != nil && (Figure.FigureState?.TimeUnitsBitMask ?? 0) == 0)
+        if stamps.isEmpty, indexScale, case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
            let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
-            let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: sales.name ?? "",
+            let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: valueAxis,
                 stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
                 connected: layer.shows(50), symbols: layer.shows(33))
             return result.isValid ? result : nil
@@ -336,7 +344,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             }
             return parts.count == stamps.count ? parts.joined(separator: " · ") : nil
         }
-        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: sales.name ?? "",
+        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: valueAxis,
             stamps: rows.compactMap(label), values: rows.map { values[$0] },
             connected: layer.shows(50), symbols: layer.shows(33))
         let frame = Figure.Panels.first?.Frame
