@@ -1906,6 +1906,9 @@ P- и U-карты сохраняют пропуски на исходных п�
 
 Для Load Time Baseline Data проверены карта I по 68 наблюдениям и первые четыре правила особых причин. Временной график разбит на семь панелей по дням недели. `VORDER` меняет порядок панелей и легенды без перестановки строк листа. `SAME 2` задаёт общую шкалу Y. В MPX стратифицированный отчёт записывается с таблицей числа строк и снимком для повторного открытия в Craft. [Расчёт, проекты и изображения](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-load-time-baseline/research.md>)
 
+
+На Visualizing Data семь панелей по дням недели используют общую ось дат и шкалу выпуска. Общая легенда обозначает две смены цветом и штрихом. При выборе наблюдения доступны дата, смена и исходная строка. Сверены 122 значения выпуска, 14 средних по дням и сменам, семь числовых гистограмм и частоты пяти категорий. [Сверка и проекты](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-visualizing-data/research.md)
+
 На общем графике можно назначить выбранные ряды правой оси Y. Для двух осей отдельно учитываются значения, сглаженные линии и ориентиры. Сглаживание LOWESS использует локальную линейную регрессию, долю окна и число робастных шагов. Можно сгладить группы отдельно и записать оценки и остатки на лист. В `TSPLOT` доступны повторные `LOWESS` с `F`, `NSTEPS`, `FITS` и `RESIDUALS`, а также `SCALE 2` с `SECSCALE`. [Метод LOWESS Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/labels-lines-and-annotations/smoother-lines/) · [Правая шкала Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/graph-framework-and-scale/secondary-scale/) · [Протокол проверки](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/time-series-plot/smoothing-and-axes/research.md>)
 
 ## Статистика столбца

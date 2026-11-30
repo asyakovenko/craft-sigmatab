@@ -136,11 +136,16 @@ struct TimeSeriesFacetGrid: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12, alignment: .topLeading)], spacing: 12) {
                 ForEach(facets) { facet in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(facet.title).font(.headline)
+                        Text(facet.title).font(.headline).accessibilityAddTraits(.isHeader)
                         TimeSeriesPanel(result: result, facet: facet, indices: [0], showTime: true)
                             .frame(height: 172)
                     }
                 }
+            }
+            if result.options.showLegend, let ids = result.groupIDs {
+                let visible = Set(facets.lazy.flatMap(\.rows).map { ids[$0] }).sorted()
+                TimeSeriesLegend(ids: visible, names: result.groupNames, band: false,
+                                 heading: result.grouping.joined(separator: " / "))
             }
             if let footnote = result.options.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
         }
@@ -178,7 +183,7 @@ struct TimeSeriesFigure: View {
                 let names = result.series.enumerated().map { index, column in
                     result.usesSecondaryScale(index) ? column.name + " · правая ось" : column.name
                 }
-                legend(overlaid, names: names, band: false)
+                TimeSeriesLegend(ids: overlaid, names: names, band: false)
             }
             if result.options.showLegend, let smoothers = result.smoothers {
                 ForEach(smoothers.indices, id: \.self) { index in
@@ -195,7 +200,8 @@ struct TimeSeriesFigure: View {
                 }
             }
             if result.options.showLegend, !stageIDs.isEmpty {
-                legend(stageIDs, names: result.groupNames, band: charts.contains { $0.count > 1 })
+                TimeSeriesLegend(ids: stageIDs, names: result.groupNames, band: charts.contains { $0.count > 1 },
+                                 heading: result.grouping.joined(separator: " / "))
             }
             if let footnote = result.options.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
         }
@@ -203,28 +209,10 @@ struct TimeSeriesFigure: View {
 
     static func color(_ index: Int) -> Color { colors[index % colors.count] }
 
+    static func seriesDash(_ index: Int) -> [CGFloat] { index.isMultiple(of: 2) ? [] : [5, 3] }
+
     static func smootherDash(_ index: Int) -> [CGFloat] {
         index == 0 ? [] : [CGFloat(4 + (index - 1) % 5 * 2), 3]
-    }
-
-    private func legend(_ ids: [Int], names: [String], band: Bool) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 14) {
-                ForEach(ids.prefix(16), id: \.self) { id in key(names[id], color: Self.color(id), band: band) }
-                if ids.count > 16 { Text("+\(ids.count - 16)").font(.caption) }
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), alignment: .leading)], alignment: .leading, spacing: 3) {
-                ForEach(ids.prefix(16), id: \.self) { id in key(names[id], color: Self.color(id), band: band) }
-                if ids.count > 16 { Text("+\(ids.count - 16)").font(.caption) }
-            }
-        }
-    }
-
-    private func key(_ name: String, color: Color, band: Bool) -> some View {
-        HStack(spacing: 5) {
-            Capsule().fill(band ? color.opacity(0.38) : color).frame(width: 15, height: band ? 8 : 3)
-            Text(name).font(.caption)
-        }
     }
 
     @MainActor func pngData() -> Data? {
@@ -245,6 +233,46 @@ struct TimeSeriesFigure: View {
         let renderer = ImageRenderer(content: document)
         renderer.scale = scale
         return renderer.cgImage.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+    }
+}
+
+private struct TimeSeriesLegend: View {
+    let ids: [Int]
+    let names: [String]
+    let band: Bool
+    var heading = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if !heading.isEmpty { Text(heading).font(.caption).foregroundStyle(.secondary) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { keys }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), alignment: .leading)], alignment: .leading, spacing: 3) {
+                    keys
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var keys: some View {
+        ForEach(ids.prefix(16), id: \.self) { id in
+            HStack(spacing: 5) {
+                let color = TimeSeriesFigure.color(id)
+                if band {
+                    Capsule().fill(color.opacity(0.38)).frame(width: 19, height: 8).accessibilityHidden(true)
+                } else {
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: 4))
+                        path.addLine(to: CGPoint(x: 19, y: 4))
+                    }
+                    .stroke(color, style: StrokeStyle(lineWidth: 2, dash: TimeSeriesFigure.seriesDash(id)))
+                    .frame(width: 19, height: 8)
+                    .accessibilityHidden(true)
+                }
+                Text(names[id]).font(.caption)
+            }
+        }
+        if ids.count > 16 { Text("+\(ids.count - 16)").font(.caption) }
     }
 }
 
@@ -280,6 +308,7 @@ private struct TimeSeriesPanel: View {
             return "Строка \(row + 1) вне выборки"
         }
         let labels = result.options.timeAxis.scale?.labels(for: row + 1).compactMap { $0 }.joined(separator: " · ")
+        let group = result.groupIDs.map { result.grouping.joined(separator: " / ") + " " + result.groupNames[$0[row]] }
         let values = indices.map { index in
             let series = result.series[index]
             let cell = series.values.indices.contains(row) ? series.values[row] : .missing
@@ -287,7 +316,7 @@ private struct TimeSeriesPanel: View {
             guard let estimate = result.smoothers?.first?.values[index][row] else { return raw }
             return raw + " · LOWESS " + series.displayText(for: .number(estimate))
         }
-        return (["Строка \(row + 1)", labels].compactMap { $0 } + values).joined(separator: " · ")
+        return (["Строка \(row + 1)", labels, group].compactMap { $0 } + values).joined(separator: " · ")
     }
 
     private func plotFrame(_ size: CGSize) -> CGRect {
@@ -436,7 +465,7 @@ private struct TimeSeriesPanel: View {
                 for group in visibleGroups {
                     let coloredByGroup = result.groupIDs != nil && indices.count == 1
                     let color = coloredByGroup ? TimeSeriesFigure.color(group) : color
-                    let dash: [CGFloat] = (coloredByGroup ? group : index).isMultiple(of: 2) ? [] : [5, 3]
+                    let dash = TimeSeriesFigure.seriesDash(coloredByGroup ? group : index)
                     var line = Path(), dots = Path(), projections = Path()
                     var priorRow: Int?
                     var onePoint: CGPoint?
