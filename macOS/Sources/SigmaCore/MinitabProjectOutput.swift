@@ -91,6 +91,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
     public internal(set) var probabilityPlots: [ProbabilityPlot]? = nil
     public internal(set) var residualScatters: [ResidualScatter]? = nil
+    public internal(set) var effectPareto: EffectPareto? = nil
 
     var isValid: Bool {
         timeSeries?.isValid != false && reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
@@ -100,6 +101,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
             && probabilityPlots?.allSatisfy(\.isValid) != false && (probabilityPlots?.count ?? 0) <= 16
             && residualScatters?.allSatisfy(\.isValid) != false && (residualScatters?.count ?? 2) == 2
+            && effectPareto?.isValid != false
     }
 
     public struct ConfidenceInterval: Codable, Equatable, Sendable {
@@ -338,7 +340,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 22
+    static let currentPreviewVersion = 23
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -430,6 +432,7 @@ struct MinitabProjectOutput: Decodable {
                     let residuals: [Double]?
                     let histogram: MinitabProjectGraph.Histogram?
                     let scatter: MinitabResidualPlotDocument.Scatter?
+                    let effectPareto: MinitabProjectGraph.EffectPareto?
 
                     private enum CodingKeys: CodingKey { case DataRepList, OutputElements, ClassId, Index }
 
@@ -443,6 +446,9 @@ struct MinitabProjectOutput: Decodable {
                         residuals = probabilityPlot != nil ? (try? MinitabResidualPlotDocument.ProbabilitySource(from: decoder))?.residuals : nil
                         histogram = classID == 239 ? (try? MinitabHistogramDocument.FigureData(from: decoder))?.histogram : nil
                         scatter = classID == 279 ? try? MinitabResidualPlotDocument.Scatter(from: decoder) : nil
+                        effectPareto = classID == 208 && OutputElements?.contains(where: { region in
+                            region.Show != false && region.OutputElements.contains { $0.Value.Tag == "Legend of Factor Labels" }
+                        }) == true ? (try? MinitabEffectParetoDocument(from: decoder))?.chart : nil
                     }
                 }
                 let reportCard: MinitabProjectGraph.ReportCard?
@@ -453,6 +459,11 @@ struct MinitabProjectOutput: Decodable {
                 private let embedded: [Figure]?
                 private let rows: Int?
                 private let columns: Int?
+
+                var effectPareto: MinitabProjectGraph.EffectPareto? {
+                    guard embedded?.count == 1 else { return nil }
+                    return embedded?.first?.effectPareto
+                }
 
                 func residualGrid(graphPath: String) -> (histogram: MinitabProjectGraph.Histogram, scatter: [MinitabProjectGraph.ResidualScatter])? {
                     guard rows == 2, columns == 2, let embedded, embedded.map(\.index) == Array(embedded.indices) else { return nil }
@@ -471,7 +482,8 @@ struct MinitabProjectOutput: Decodable {
 
                 func tables(budget: inout Int) -> [MinitabProjectTable] {
                     var result: [MinitabProjectTable] = []
-                    for region in regions where region.Show != false {
+                    let chartRegions = effectPareto != nil ? embedded?.first?.OutputElements ?? [] : []
+                    for region in regions + chartRegions where region.Show != false {
                         for element in region.OutputElements {
                             if let table = element.Value.table(section: nil, budget: &budget, inFigure: true) {
                                 result.append(table)
@@ -871,6 +883,10 @@ struct MinitabProjectOutput: Decodable {
            let residuals = groups.first?.residualGrid(graphPath: String(key.dropLast(5))) {
             plot.histograms = [residuals.histogram]
             plot.residualScatters = residuals.scatter
+        }
+        if let groups = graph.Graph.FigureList, groups.count == 1, var effects = groups.first?.effectPareto {
+            effects.subtitle = graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle).first
+            plot.effectPareto = effects
         }
         var budget = WorkbookReading.maxCells
         let tables = graph.Graph.FigureList?.flatMap { $0.tables(budget: &budget) } ?? []

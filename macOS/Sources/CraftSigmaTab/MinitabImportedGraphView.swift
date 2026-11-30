@@ -8,6 +8,7 @@ struct MinitabImportedGraphView: View {
 
     var body: some View {
         if showTitle, !graph.title.isEmpty { Text(graph.title).font(.headline).textSelection(.enabled) }
+        if let effects = graph.effectPareto { effectParetoChart(effects) }
         if let tables = graph.tables {
             ForEach(tables.indices, id: \.self) { index in
                 let table = tables[index]
@@ -115,10 +116,43 @@ struct MinitabImportedGraphView: View {
             if let plots = graph.probabilityPlots {
                 ForEach(plots.indices, id: \.self) { index in probabilityChart(plots[index]) }
             }
-        } else if graph.tables == nil && graph.detectionScale == nil && graph.reportCard == nil {
+        } else if graph.tables == nil && graph.effectPareto == nil && graph.detectionScale == nil && graph.reportCard == nil {
             Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func effectParetoChart(_ plot: MinitabProjectGraph.EffectPareto) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let subtitle = plot.subtitle { Text(verbatim: subtitle).font(.subheadline) }
+            Chart {
+                ForEach(plot.terms, id: \.name) { term in
+                    BarMark(x: .value(plot.effectAxis, term.value), y: .value(plot.termAxis, term.name), height: .fixed(13))
+                        .foregroundStyle(term.value > plot.threshold ? Color.accentColor : Color.accentColor.opacity(0.45))
+                        .accessibilityLabel(term.name)
+                        .accessibilityValue(term.value.formatted())
+                }
+                RuleMark(x: .value("Порог значимости", plot.threshold))
+                    .foregroundStyle(.secondary)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .annotation(position: .top) {
+                        Text(plot.threshold.formatted(.number.precision(.significantDigits(1...6))))
+                            .font(.caption.monospacedDigit())
+                    }
+            }
+            .chartYScale(domain: plot.terms.map(\.name))
+            .chartXAxisLabel(plot.effectAxis)
+            .chartYAxisLabel(plot.termAxis, position: .leading)
+            .chartYAxis {
+                AxisMarks(preset: .aligned, position: .leading, values: plot.terms.map(\.name)) { value in
+                    AxisTick()
+                    AxisValueLabel(centered: true, anchor: .trailing, collisionResolution: .disabled) {
+                        if let name = value.as(String.self) { Text(name) }
+                    }
+                }
+            }
+            .frame(height: max(230, CGFloat(plot.terms.count) * 24))
         }
     }
 

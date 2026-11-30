@@ -737,7 +737,7 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
-    func testNativeResidualPlotsKeepSavedCoordinatesAndEditableMember() throws {
+    func testNativeDOEGraphsKeepSavedCoordinatesAndEditableMembers() throws {
         let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
         let original = try WorkbookReading.openProject(source)
@@ -745,6 +745,8 @@ final class NativeWorkflowTests: XCTestCase {
         let member = "commands/7/graphs/10/graph.json"
         let deviationTitle = "Residual Plots for StdDev"
         let deviationMember = "commands/3/graphs/6/graph.json"
+        let meanParetoTitle = "Effects Pareto for Mean"
+        let deviationParetoTitle = "Effects Pareto for StdDev"
         func graph(in project: SigmaProject, named name: String) throws -> MinitabProjectGraph {
             try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first { $0.title == name })
         }
@@ -775,13 +777,26 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(deviationScatters.last?.points.map(\.x), (1...16).map(Double.init))
         XCTAssertEqual(try XCTUnwrap(deviationScatters.last?.points.first?.y), -0.010502411793900256, accuracy: 1e-12)
         XCTAssertEqual(deviation.histograms?.first?.panels.first?.bins.map(\.count), [4, 1, 1, 4, 1, 2, 3])
+        let meanPareto = try graph(in: original, named: meanParetoTitle)
+        let deviationPareto = try graph(in: original, named: deviationParetoTitle)
+        let meanEffects = try XCTUnwrap(meanPareto.effectPareto)
+        let deviationEffects = try XCTUnwrap(deviationPareto.effectPareto)
+        XCTAssertEqual(meanEffects.terms.map(\.name), ["CE", "A", "E", "C"])
+        XCTAssertEqual(deviationEffects.terms.map(\.name), ["CD", "B", "E", "D", "C"])
+        XCTAssertEqual(meanEffects.terms.map(\.value), [9.207311463187319, 8.124429253525738, 6.355252864234539, 0.9394354753947067])
+        XCTAssertEqual(deviationEffects.terms.map(\.value), [6.768340079055979, 5.913611352157902, 3.883873168344813, 1.7581421818567669, 0.02265364944580251])
+        XCTAssertEqual(meanEffects.threshold, 2.200985160054576, accuracy: 1e-12)
+        XCTAssertEqual(deviationEffects.threshold, 2.22813885197018, accuracy: 1e-12)
+        XCTAssertEqual(meanPareto.tables?.first?.rows.first, [.text("A"), .text("KnifePosition")])
+        XCTAssertEqual(meanEffects.subtitle, "(response is Mean, α = 0.05)")
         var olderProject = original
         let index = try XCTUnwrap(olderProject.runs.firstIndex { $0.minitabGraphCommand?.members[member] != nil })
         olderProject.runs[index].minitabGraphs = [MinitabProjectGraph(title: title)]
-        olderProject.runs[index].minitabGraphCommand?.previewVersion = 21
+        olderProject.runs[index].minitabGraphCommand?.previewVersion = 22
         let restored = try SigmaProject.decode(olderProject.encode())
         XCTAssertEqual(try graph(in: restored, named: title), report)
         XCTAssertEqual(try graph(in: restored, named: deviationTitle), deviation)
+        XCTAssertEqual(try graph(in: restored, named: meanParetoTitle), meanPareto)
         XCTAssertThrowsError(try MinitabProjectWriting.validateExport(restored)) { error in
             XCTAssertTrue(error.localizedDescription.contains(Workbook.unsupportedModels))
         }
@@ -803,9 +818,15 @@ final class NativeWorkflowTests: XCTestCase {
         let reopened = try WorkbookReading.openProject(exported)
         XCTAssertEqual(try graph(in: reopened, named: title), report)
         XCTAssertEqual(try graph(in: reopened, named: deviationTitle), deviation)
+        XCTAssertEqual(try graph(in: reopened, named: meanParetoTitle), meanPareto)
+        XCTAssertEqual(try graph(in: reopened, named: deviationParetoTitle), deviationPareto)
         XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), worksheet.columns.map(\.values))
         XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[member] }.first, raw)
         XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[deviationMember] }.first, rawDeviation)
+        for path in ["commands/7/graphs/9/graph.json", "commands/3/graphs/5/graph.json"] {
+            let expected = try XCTUnwrap(original.runs.compactMap { $0.minitabGraphCommand?.members[path] }.first)
+            XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[path] }.first, expected)
+        }
     }
 
     func testProjectImportAndNativeRoundTrip() throws {
