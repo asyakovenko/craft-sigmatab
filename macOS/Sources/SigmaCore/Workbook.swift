@@ -192,6 +192,15 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         }
         return nil
     }
+    public mutating func setDisplayWidth(characters: Double) throws {
+        guard (1...80).contains(characters) else { throw SigmaError.invalid("Укажите ширину от 1 до 80 символов.") }
+        var layout = importedColumnLayout ?? MinitabColumnLayout()
+        layout.AutoWidening = false
+        layout.WidthSetIndividually = true
+        layout.DisplayedWidthDouble = characters
+        layout.DisplayedWidthInt = Int(characters)
+        importedColumnLayout = layout
+    }
     var importedTextWidth: Int?
     public internal(set) var dateDisplay: DateDisplay? {
         didSet { if dateDisplay != oldValue { importedDateFormat = nil } }

@@ -43,6 +43,7 @@ struct SheetTable: NSViewRepresentable {
     var destination: Destination? = nil
     var onGoTo: (() -> Void)? = nil
     let onEdit: (Int, String, String) -> Void
+    let onResize: (String, Double) -> Void
     let onSelection: (IndexSet) -> Void
     let onValueOrder: (Column) -> Void
     let onDescription: (Column) -> Void
@@ -53,6 +54,12 @@ struct SheetTable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = NSTableView()
+        let header = WorksheetTableHeader()
+        header.didResize = { [weak coordinator = context.coordinator] column in
+            let characters = (column.width - 16) / WorksheetTableHeader.digitWidth
+            coordinator?.input.onResize(column.identifier.rawValue, min(80, max(1, characters)))
+        }
+        table.headerView = header
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         table.menu = NSMenu()
@@ -224,18 +231,18 @@ struct SheetTable: NSViewRepresentable {
             index.width = 54
             index.minWidth = 44
             table.addTableColumn(index)
-            let digitWidth = ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]).width
+            let digitWidth = WorksheetTableHeader.digitWidth
             for column in input.sheet.columns {
                 let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.id))
                 item.headerCell = DescriptionHeaderCell(textCell: "")
                 updateHeader(item, for: column)
+                item.minWidth = ceil(digitWidth) + 16
+                item.maxWidth = ceil(80 * digitWidth) + 16
                 if let characters = column.displayedWidthInCharacters {
                     let width = ceil(characters * digitWidth) + 16
-                    item.minWidth = min(90, width)
                     item.width = width
                 } else {
                     let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
-                    item.minWidth = 90
                     item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
                 }
                 item.isHidden = column.isHidden
@@ -383,6 +390,21 @@ struct SheetTable: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
+    }
+}
+
+private final class WorksheetTableHeader: NSTableHeaderView {
+    static let digitWidth = ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)]).width
+    var didResize: ((NSTableColumn) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let columns = tableView?.tableColumns.dropFirst() ?? []
+        let widths = columns.map(\.width)
+        super.mouseDown(with: event)
+        // Commit after AppKit finishes tracking so a drag produces one undo step.
+        for (column, original) in zip(columns, widths) where column.width != original {
+            didResize?(column)
+        }
     }
 }
 

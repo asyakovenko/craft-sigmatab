@@ -86,7 +86,7 @@ struct WorksheetEditor: View {
             SheetTable(sheet: sheet,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
-                       onEdit: editCell, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
+                       onEdit: editCell, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) })
             Divider()
@@ -400,6 +400,13 @@ struct WorksheetEditor: View {
     private func clearFormatting(_ columnID: String?) {
         workspace.editSheet(sheet.id, action: "Удалить правила условного форматирования") {
             $0.clearConditionalFormatting(columnID: columnID)
+        }
+    }
+
+    private func resizeColumn(_ id: String, _ characters: Double) {
+        workspace.editSheet(sheet.id, action: "Ширина столбца") { draft in
+            guard let index = draft.columns.firstIndex(where: { $0.id == id }) else { return }
+            try draft.columns[index].setDisplayWidth(characters: characters)
         }
     }
 
