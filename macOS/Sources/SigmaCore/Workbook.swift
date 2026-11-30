@@ -188,7 +188,8 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     struct MinitabIdentity: Codable, Equatable, Sendable {
         let uri: String?
         let id: String?
-        let columns: [String: String]
+        var columns: [String: String]
+        var deletedColumns: [String: String]? = nil
         let columnOrder: [String]
         var constantUUIDs: [Int: String]? = nil
     }

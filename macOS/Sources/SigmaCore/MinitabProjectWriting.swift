@@ -33,8 +33,18 @@ public enum MinitabProjectWriting {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
             for sheet in sheets {
-                if let original = sheet.minitabIdentity, let id = original.id, dependencies.contains(id),
-                   !sheet.columns.map(\.id).starts(with: original.columnOrder) {
+                guard let original = sheet.minitabIdentity, let id = original.id, dependencies.contains(id) else { continue }
+                if let deleted = original.deletedColumns, !deleted.isEmpty {
+                    let columns = info["DependentColumns"] as? [String]
+                    let slots = (info["CommandLines"] as? [[String: Any]] ?? []).flatMap { $0["Slots"] as? [[String: Any]] ?? [] }
+                    let references = Set(((columns ?? []) + slots.flatMap { $0["Variables"] as? [String] ?? [] }).map { $0.lowercased() })
+                    if let missing = deleted.keys.sorted().first(where: { key in
+                        columns == nil || deleted[key].map { references.contains($0.lowercased()) } == true
+                    }) {
+                        throw SigmaError.invalid("Для результата «\(run.title)» нужен удалённый исходный столбец \(missing) листа «\(sheet.name)». Отмените удаление для экспорта MPX.")
+                    }
+                }
+                if !sheet.columns.map(\.id).starts(with: original.columnOrder) {
                     throw SigmaError.invalid("Для экспорта сохранённых результатов Minitab восстановите порядок исходных столбцов листа «\(sheet.name)».")
                 }
             }
@@ -110,7 +120,11 @@ public enum MinitabProjectWriting {
                 tables += plots.tables
             }
             let sheetID = run.worksheetID ?? sheetsByName[run.worksheet].flatMap { $0.count == 1 ? $0[0].id : nil }
-            let columnIDs = sheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
+            var columnIDs = sheetID.flatMap { sourceColumnIDs[$0] } ?? [:]
+            if run.minitabGraphCommand?.tableGroupPath != nil, project.isOutdated(run),
+               let deleted = sheets.first(where: { $0.id == sheetID })?.minitabIdentity?.deletedColumns {
+                for column in deleted.keys { columnIDs.removeValue(forKey: column) }
+            }
             let source = sheetID.flatMap { identifiers[$0] } ?? ""
             let function = run.minitabCommandLines?.first { $0.hasPrefix("FUNCTION ") }
             let responseID = function?.matches(of: #/\bC[0-9]+\b/#).first.flatMap { columnIDs[String($0.output)] }

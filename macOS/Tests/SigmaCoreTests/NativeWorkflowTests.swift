@@ -620,6 +620,37 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), before)
     }
 
+    func testRecreatedColumnCannotInheritOriginalGraphDependencies() throws {
+        let source = try fixture("Reports.MPX")
+        let original = try WorkbookReading.openProject(source)
+        var updated = original
+        func replace(_ id: String, in sheet: inout Worksheet) throws {
+            let column = try XCTUnwrap(sheet.columns.first { $0.id == id })
+            try sheet.deleteColumn(id: id)
+            try sheet.addColumn(id: id, name: column.name, kind: column.kind)
+        }
+
+        // Distance is not used by either saved command.
+        try replace("C6", in: &updated.workbook.sheets[0])
+        try MinitabProjectWriting.validateExport(updated)
+        // Recreate the last three columns in the same order, including Days.
+        for id in ["C4", "C5", "C6"] { try replace(id, in: &updated.workbook.sheets[0]) }
+        let restored = try SigmaProject.decode(updated.encode())
+        XCTAssertEqual(restored.workbook.sheets[0].columns.map(\.id), original.workbook.sheets[0].columns.map(\.id))
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(restored)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("C4"))
+        }
+        var historical = restored
+        historical.runs.removeAll { $0.minitabGraphCommand?.tableGroupPath == nil }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(historical).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.runs.first?.minitabSourceColumns, ["C1"])
+        XCTAssertNotEqual(reopened.workbook.sheets[0].minitabIdentity?.columns["C4"],
+                          original.workbook.sheets[0].minitabIdentity?.columns["C4"])
+    }
+
     func testPreservesSalesRecodeSummaryAndStopsLossyMPXExport() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_MPX_GRAPH_SAMPLES"] else {
             throw XCTSkip("MINITAB_MPX_GRAPH_SAMPLES is not set")

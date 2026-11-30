@@ -130,6 +130,10 @@ extension Worksheet {
         }
         removeFormulas(for: [id])
         columns.remove(at: index)
+        if let uuid = minitabIdentity?.columns.removeValue(forKey: id) {
+            if minitabIdentity?.deletedColumns == nil { minitabIdentity?.deletedColumns = [:] }
+            minitabIdentity?.deletedColumns?[id] = uuid
+        }
         if factorialLayout?.factors.contains(id) == true { factorialLayout = nil }
         if factorialLayout?.block == id { factorialLayout?.block = nil }
         if factorialLayout?.center == id { factorialLayout?.center = nil }
