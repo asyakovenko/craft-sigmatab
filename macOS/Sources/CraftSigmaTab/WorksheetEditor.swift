@@ -101,7 +101,7 @@ struct WorksheetEditor: View {
                 Text("Перейти к ячейке").font(.headline)
                 TextField("Строка (1–\(sheet.rowCount))", text: $destinationRow)
                 Picker("Столбец", selection: $destinationColumn) {
-                    ForEach(sheet.columns) { column in Text(columnTitle(column)).tag(column.id) }
+                    ForEach(sheet.visibleColumns) { column in Text(columnTitle(column)).tag(column.id) }
                 }
                 HStack {
                     Spacer()
@@ -187,25 +187,25 @@ struct WorksheetEditor: View {
     private var validDestinationRow: Int? {
         guard let number = Int(destinationRow.trimmingCharacters(in: .whitespacesAndNewlines)),
               number > 0, number <= sheet.rowCount,
-              sheet.columns.contains(where: { $0.id == destinationColumn }) else { return nil }
+              sheet.visibleColumns.contains(where: { $0.id == destinationColumn }) else { return nil }
         return number - 1
     }
 
     private func showDestination() {
-        guard let first = sheet.columns.first, sheet.rowCount > 0 else { return }
+        guard let first = sheet.visibleColumns.first, sheet.rowCount > 0 else { return }
         destinationRow = String((validSelection.first ?? 0) + 1)
-        if !sheet.columns.contains(where: { $0.id == destinationColumn }) { destinationColumn = first.id }
+        if !sheet.visibleColumns.contains(where: { $0.id == destinationColumn }) { destinationColumn = first.id }
         showsDestination = true
     }
 
     private var sheetMenu: some View {
         Menu {
             Button("Перейти к ячейке…", action: showDestination)
-                .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
+                .disabled(sheet.rowCount == 0 || sheet.visibleColumns.isEmpty)
             Button("К первой ячейке") { revealCell = SheetTable.Boundary.first.destination(in: sheet) }
-                .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
+                .disabled(sheet.rowCount == 0 || sheet.visibleColumns.isEmpty)
             Button("К последней заполненной ячейке") { revealCell = SheetTable.Boundary.lastUsed.destination(in: sheet) }
-                .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
+                .disabled(sheet.rowCount == 0 || sheet.visibleColumns.isEmpty)
             Divider()
             Button("Добавить строку в конец") {
                 workspace.editSheet(sheet.id, action: "Добавить строку") {
@@ -239,6 +239,16 @@ struct WorksheetEditor: View {
 
             Divider()
             Button("Добавить столбец…") { show(.addColumn, name: "") }
+            Menu("Видимые столбцы") {
+                ForEach(sheet.columns) { column in
+                    Toggle(columnTitle(column), isOn: Binding(get: { !column.isHidden }, set: { visible in
+                        workspace.editSheet(sheet.id, action: visible ? "Показать столбец" : "Скрыть столбец") { sheet in
+                            guard let index = sheet.columns.firstIndex(where: { $0.id == column.id }) else { return }
+                            sheet.columns[index].isHidden = !visible
+                        }
+                    }))
+                }
+            }.disabled(sheet.columns.isEmpty)
             Menu("Переименовать столбец") {
                 ForEach(sheet.columns) { column in
                     Button(columnTitle(column)) { show(.renameColumn(column), name: column.name) }

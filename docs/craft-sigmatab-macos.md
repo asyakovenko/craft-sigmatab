@@ -57,6 +57,8 @@ CSV и TSV импортируются как UTF-8 со строкой заго�
 
 Для столбцов MWX и MPX также переносится настройка ширины отображения. В исходном Delivery Time.mwx ширина Product равна 12,1111, а Delivery Time — 11,5556. После сохранения проекта в .sigmatab и экспорта обе копии сохранили точные значения ширины и связанные флаги Minitab. [Сравнение полей GeneralVarFmt](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-info/column-layout/comparison.log). В таблице macOS ширина из файла пересчитывается в пункты по шрифту ячеек. При нулевой ширине в файле приложение подбирает ширину по заголовку и типу данных. [Вид листа Delivery Time](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-info/column-layout/Delivery-column-widths.pdf).
 
+В меню «Правка листа → Видимые столбцы» можно снять или вернуть отметку у нужного столбца. Скрытый столбец сохраняет значения и доступен для расчётов. Переход к ячейке и команды начала и конца листа используют видимые столбцы. Флаг видимости сохраняется в .sigmatab, MWX и MPX. [Лист с видимым C2](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-info/column-layout/Hidden-Delivery.pdf).
+
 В консоли команда `FNUMERIC` назначает числовым столбцам формат `AUTO`, `FIXED` (0–16 знаков), `EXPONENTIAL`, `PERCENTAGE` (0–16 знаков) или `CURRENCY` (0–30 знаков). Для денежного формата доступны `SYMBOL` и `NEGATIVE`. Например, эта команда показывает отрицательные суммы в скобках и сохраняет исходную точность данных.
 
 ```text

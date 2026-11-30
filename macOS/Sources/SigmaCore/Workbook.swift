@@ -177,6 +177,14 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         var WidthSetIndividually = false
     }
     var importedColumnLayout: MinitabColumnLayout?
+    public var isHidden: Bool {
+        get { importedColumnLayout?.Hidden == true }
+        set {
+            var layout = importedColumnLayout ?? MinitabColumnLayout()
+            layout.Hidden = newValue
+            importedColumnLayout = layout == MinitabColumnLayout() ? nil : layout
+        }
+    }
     public var displayedWidthInCharacters: Double? {
         guard let layout = importedColumnLayout else { return nil }
         for width in [layout.DisplayedWidthDouble, Double(layout.DisplayedWidthInt)] where width > 0 && width <= 80 {
@@ -240,6 +248,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var rowCount: Int
     public var columns: [Column]
+    public var visibleColumns: [Column] { columns.filter { !$0.isHidden } }
     public internal(set) var dataRevision: UUID?
     var constants: [Int: StoredConstant]?
     var matrices: [Int: [[Double?]]]?

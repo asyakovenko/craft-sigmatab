@@ -14,16 +14,17 @@ struct SheetTable: NSViewRepresentable {
         case first, lastUsed, columnFirst, columnLastUsed
 
         func destination(in sheet: Worksheet, columnID: String? = nil) -> Destination? {
-            guard sheet.rowCount > 0, let first = sheet.columns.first else { return nil }
+            let visible = sheet.visibleColumns
+            guard sheet.rowCount > 0, let first = visible.first else { return nil }
             if self == .columnFirst || self == .columnLastUsed {
-                guard let column = sheet.columns.first(where: { $0.id == columnID }) else { return nil }
+                guard let column = visible.first(where: { $0.id == columnID }) else { return nil }
                 let row = self == .columnFirst ? 0 : column.values.lastIndex(where: { $0 != .missing }) ?? 0
                 return Destination(sheetID: sheet.id, row: row, columnID: column.id)
             }
             if self == .lastUsed {
                 var lastRow = -1
                 var lastColumn = first.id
-                for column in sheet.columns.reversed() {
+                for column in visible.reversed() {
                     // Rightmost column wins when several values lie on the last occupied row.
                     if let row = column.values.dropFirst(lastRow + 1).lastIndex(where: { $0 != .missing }) {
                         lastRow = row
@@ -90,7 +91,7 @@ struct SheetTable: NSViewRepresentable {
             coordinator.refreshHighlights()
             let oldColumns = previous.sheet.columns
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
-                .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
+                .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.isHidden != next.isHidden || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
             coordinator.isReloading = true
             if headerChanged { coordinator.installColumns(in: table) }
             else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
@@ -106,7 +107,7 @@ struct SheetTable: NSViewRepresentable {
             coordinator.isReloading = false
         }
         if let revealColumnID, previous.revealColumnID != revealColumnID || previous.sheet != sheet,
-           let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == revealColumnID }) {
+           let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == revealColumnID && !$0.isHidden }) {
             table.scrollColumnToVisible(column)
         }
         if let destination, previous.destination != destination {
@@ -123,7 +124,7 @@ struct SheetTable: NSViewRepresentable {
         var input: SheetTable
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
-            if input.onGoTo != nil && input.sheet.rowCount > 0 && !input.sheet.columns.isEmpty {
+            if input.onGoTo != nil && input.sheet.rowCount > 0 && !input.sheet.visibleColumns.isEmpty {
                 menu.addItem(withTitle: "Перейти к ячейке…", action: #selector(chooseDestination), keyEquivalent: "").target = self
                 menu.addItem(withTitle: "К первой ячейке", action: #selector(goToFirstCell), keyEquivalent: "").target = self
                 menu.addItem(withTitle: "К последней заполненной ячейке", action: #selector(goToLastCell), keyEquivalent: "").target = self
@@ -173,7 +174,7 @@ struct SheetTable: NSViewRepresentable {
         @MainActor func go(to destination: Destination) {
             guard destination.sheetID == input.sheet.id, let table,
                   (0..<table.numberOfRows).contains(destination.row),
-                  let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == destination.columnID }) else { return }
+                  let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == destination.columnID && !$0.isHidden }) else { return }
             table.scrollRowToVisible(destination.row)
             table.scrollColumnToVisible(column)
             table.selectRowIndexes(IndexSet(integer: destination.row), byExtendingSelection: false)
@@ -237,6 +238,7 @@ struct SheetTable: NSViewRepresentable {
                     item.minWidth = 90
                     item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
                 }
+                item.isHidden = column.isHidden
                 table.addTableColumn(item)
             }
         }
