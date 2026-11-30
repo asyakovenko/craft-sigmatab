@@ -737,30 +737,51 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
-    func testNativeResidualProbabilityPlotKeepsSavedCoordinatesAndEditableMember() throws {
+    func testNativeResidualPlotsKeepSavedCoordinatesAndEditableMember() throws {
         let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
         let original = try WorkbookReading.openProject(source)
         let title = "Residual Plots for Mean"
         let member = "commands/7/graphs/10/graph.json"
-        func plot(in project: SigmaProject) throws -> MinitabProjectGraph.ProbabilityPlot {
-            let graph = try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first { $0.title == title })
-            return try XCTUnwrap(graph.probabilityPlots?.first)
+        let deviationTitle = "Residual Plots for StdDev"
+        let deviationMember = "commands/3/graphs/6/graph.json"
+        func graph(in project: SigmaProject, named name: String) throws -> MinitabProjectGraph {
+            try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first { $0.title == name })
         }
         let raw = try XCTUnwrap(original.runs.compactMap { $0.minitabGraphCommand?.members[member] }.first)
-        let chart = try plot(in: original)
+        let rawDeviation = try XCTUnwrap(original.runs.compactMap { $0.minitabGraphCommand?.members[deviationMember] }.first)
+        let report = try graph(in: original, named: title)
+        let chart = try XCTUnwrap(report.probabilityPlots?.first)
         XCTAssertEqual(chart.xAxis, "Residual")
         XCTAssertEqual(chart.points.count, 16)
         XCTAssertEqual(chart.fit.count, 229)
         XCTAssertEqual(try XCTUnwrap(chart.points.first?.x), -1.6843749999999886, accuracy: 1e-12)
         XCTAssertEqual(try XCTUnwrap(chart.points.first?.score), -1.2609771685397866, accuracy: 1e-12)
         XCTAssertEqual(try XCTUnwrap(chart.fit.last?.x), 3.541399210684949, accuracy: 1e-12)
+        let panels = try XCTUnwrap(report.residualScatters)
+        XCTAssertEqual(panels.map(\.xAxis), ["Fitted Value", "Observation Order"])
+        XCTAssertEqual(panels.map(\.yAxis), ["Residual", "Residual"])
+        XCTAssertEqual(panels.map(\.connected), [false, true])
+        XCTAssertEqual(panels[0].points.count, 16)
+        XCTAssertEqual(panels[0].points[0].x, 106.974375, accuracy: 1e-12)
+        XCTAssertEqual(panels[0].points[9].y, 3.190624999999997, accuracy: 1e-12)
+        XCTAssertEqual(panels[1].points.map(\.x), (1...16).map(Double.init))
+        XCTAssertEqual(panels[1].points.map(\.y), panels[0].points.map(\.y))
+        XCTAssertEqual(report.histograms?.first?.panels.first?.bins.map(\.count), [1, 1, 5, 3, 3, 2, 1])
+        let deviation = try graph(in: original, named: deviationTitle)
+        let deviationScatters = try XCTUnwrap(deviation.residualScatters)
+        XCTAssertNil(deviation.probabilityPlots)
+        XCTAssertEqual(deviationScatters.map(\.yAxis), ["Ln Residual", "Ln Residual"])
+        XCTAssertEqual(deviationScatters.last?.points.map(\.x), (1...16).map(Double.init))
+        XCTAssertEqual(try XCTUnwrap(deviationScatters.last?.points.first?.y), -0.010502411793900256, accuracy: 1e-12)
+        XCTAssertEqual(deviation.histograms?.first?.panels.first?.bins.map(\.count), [4, 1, 1, 4, 1, 2, 3])
         var olderProject = original
         let index = try XCTUnwrap(olderProject.runs.firstIndex { $0.minitabGraphCommand?.members[member] != nil })
-        olderProject.runs[index].minitabGraphs = nil
-        olderProject.runs[index].minitabGraphCommand?.previewVersion = 20
+        olderProject.runs[index].minitabGraphs = [MinitabProjectGraph(title: title)]
+        olderProject.runs[index].minitabGraphCommand?.previewVersion = 21
         let restored = try SigmaProject.decode(olderProject.encode())
-        XCTAssertEqual(try plot(in: restored), chart)
+        XCTAssertEqual(try graph(in: restored, named: title), report)
+        XCTAssertEqual(try graph(in: restored, named: deviationTitle), deviation)
         XCTAssertThrowsError(try MinitabProjectWriting.validateExport(restored)) { error in
             XCTAssertTrue(error.localizedDescription.contains(Workbook.unsupportedModels))
         }
@@ -768,8 +789,11 @@ final class NativeWorkflowTests: XCTestCase {
         var worksheet = Worksheet(id: sourceSheet.id, name: sourceSheet.name,
                                   rowCount: sourceSheet.rowCount, columns: sourceSheet.columns)
         worksheet.minitabIdentity = sourceSheet.minitabIdentity
+        let runs = restored.runs.filter { run in
+            run.minitabGraphCommand?.members[member] != nil || run.minitabGraphCommand?.members[deviationMember] != nil
+        }
         let chartProject = SigmaProject(workbook: Workbook(name: "Portion_M", sheets: [worksheet]),
-                                        runs: [restored.runs[index]])
+                                        runs: runs)
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -777,9 +801,11 @@ final class NativeWorkflowTests: XCTestCase {
         let exportedBytes = try MinitabProjectWriting.encode(chartProject)
         try exportedBytes.write(to: exported)
         let reopened = try WorkbookReading.openProject(exported)
-        XCTAssertEqual(try plot(in: reopened), chart)
+        XCTAssertEqual(try graph(in: reopened, named: title), report)
+        XCTAssertEqual(try graph(in: reopened, named: deviationTitle), deviation)
         XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), worksheet.columns.map(\.values))
         XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[member] }.first, raw)
+        XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[deviationMember] }.first, rawDeviation)
     }
 
     func testProjectImportAndNativeRoundTrip() throws {

@@ -90,6 +90,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var boxplots: [Boxplot]? = nil
     public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
     public internal(set) var probabilityPlots: [ProbabilityPlot]? = nil
+    public internal(set) var residualScatters: [ResidualScatter]? = nil
 
     var isValid: Bool {
         timeSeries?.isValid != false && reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
@@ -98,6 +99,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
             && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
             && probabilityPlots?.allSatisfy(\.isValid) != false && (probabilityPlots?.count ?? 0) <= 16
+            && residualScatters?.allSatisfy(\.isValid) != false && (residualScatters?.count ?? 2) == 2
     }
 
     public struct ConfidenceInterval: Codable, Equatable, Sendable {
@@ -336,7 +338,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 21
+    static let currentPreviewVersion = 22
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -422,15 +424,25 @@ struct MinitabProjectOutput: Decodable {
                     }
                     let DataRepList: [Layer]?
                     let OutputElements: [Region]?
+                    let classID: Int?
+                    let index: Int?
                     let probabilityPlot: MinitabProjectGraph.ProbabilityPlot?
+                    let residuals: [Double]?
+                    let histogram: MinitabProjectGraph.Histogram?
+                    let scatter: MinitabResidualPlotDocument.Scatter?
 
-                    private enum CodingKeys: CodingKey { case DataRepList, OutputElements }
+                    private enum CodingKeys: CodingKey { case DataRepList, OutputElements, ClassId, Index }
 
                     init(from decoder: any Decoder) throws {
                         let fields = try decoder.container(keyedBy: CodingKeys.self)
                         DataRepList = try? fields.decode([Layer].self, forKey: .DataRepList)
                         OutputElements = try? fields.decode([Region].self, forKey: .OutputElements)
-                        probabilityPlot = (try? MinitabProbabilityPlotDocument.Figure(from: decoder))?.plot
+                        classID = try? fields.decode(Int.self, forKey: .ClassId)
+                        index = try? fields.decode(Int.self, forKey: .Index)
+                        probabilityPlot = classID == 283 ? (try? MinitabProbabilityPlotDocument.Figure(from: decoder))?.plot : nil
+                        residuals = probabilityPlot != nil ? (try? MinitabResidualPlotDocument.ProbabilitySource(from: decoder))?.residuals : nil
+                        histogram = classID == 239 ? (try? MinitabHistogramDocument.FigureData(from: decoder))?.histogram : nil
+                        scatter = classID == 279 ? try? MinitabResidualPlotDocument.Scatter(from: decoder) : nil
                     }
                 }
                 let reportCard: MinitabProjectGraph.ReportCard?
@@ -438,6 +450,24 @@ struct MinitabProjectOutput: Decodable {
                 let probabilityPlots: [MinitabProjectGraph.ProbabilityPlot]
                 let Figures: [String]?
                 private let regions: [Region]
+                private let embedded: [Figure]?
+                private let rows: Int?
+                private let columns: Int?
+
+                func residualGrid(graphPath: String) -> (histogram: MinitabProjectGraph.Histogram, scatter: [MinitabProjectGraph.ResidualScatter])? {
+                    guard rows == 2, columns == 2, let embedded, embedded.map(\.index) == Array(embedded.indices) else { return nil }
+                    let classIDs = embedded.map(\.classID)
+                    guard classIDs == [283, 279, 239, 279] || classIDs == [279, 239, 279] else { return nil }
+                    let hasProbability = embedded.count == 4
+                    let fitIndex = hasProbability ? 1 : 0
+                    let origin = hasProbability ? "XCol" : "YCol"
+                    let reference = "/" + graphPath + "/Graph/FigureList/0/Figures/0/GraphModels/0/\(origin)/WorksheetVar/WorksheetVarBody"
+                    guard let residuals = hasProbability ? embedded[0].residuals : embedded[0].scatter?.residuals,
+                          let histogram = embedded[fitIndex + 1].histogram,
+                          let fits = embedded[fitIndex].scatter?.plot(residuals: residuals, reference: reference, connected: false),
+                          let order = embedded[fitIndex + 2].scatter?.plot(residuals: residuals, reference: reference, connected: true) else { return nil }
+                    return (histogram, [fits, order])
+                }
 
                 func tables(budget: inout Int) -> [MinitabProjectTable] {
                     var result: [MinitabProjectTable] = []
@@ -456,7 +486,9 @@ struct MinitabProjectOutput: Decodable {
                     let fields = try? decoder.container(keyedBy: CodingKeys.self)
                     regions = (try? fields?.decode([Region].self, forKey: .OutputElements)) ?? []
                     Figures = try? fields?.decode([String].self, forKey: .Figures)
-                    let embedded = try? fields?.decode([Figure].self, forKey: .Figures)
+                    embedded = try? fields?.decode([Figure].self, forKey: .Figures)
+                    rows = try? fields?.decode(Int.self, forKey: .NumFigRows)
+                    columns = try? fields?.decode(Int.self, forKey: .NumFigCols)
                     probabilityPlots = embedded?.prefix(16).compactMap(\.probabilityPlot) ?? []
                     reportCard = embedded?.flatMap { $0.OutputElements ?? [] }.filter { $0.Show != false }
                         .flatMap(\.OutputElements).compactMap { $0.Value.reportCard }.first
@@ -465,7 +497,7 @@ struct MinitabProjectOutput: Decodable {
                         .compactMap { $0.Value.DataRepState }.first { $0.isValid }
                 }
 
-                private enum CodingKeys: String, CodingKey { case Figures, OutputElements }
+                private enum CodingKeys: String, CodingKey { case Figures, OutputElements, NumFigRows, NumFigCols }
             }
             let Title: String?
             let FigureList: [FigureGroup]?
@@ -835,6 +867,11 @@ struct MinitabProjectOutput: Decodable {
         plot.detectionScale = graph.Graph.FigureList?.compactMap(\.detectionScale).first
         let embeddedProbabilityPlots = graph.Graph.FigureList?.flatMap(\.probabilityPlots).prefix(16) ?? []
         if !embeddedProbabilityPlots.isEmpty { plot.probabilityPlots = Array(embeddedProbabilityPlots) }
+        if let groups = graph.Graph.FigureList, groups.count == 1,
+           let residuals = groups.first?.residualGrid(graphPath: String(key.dropLast(5))) {
+            plot.histograms = [residuals.histogram]
+            plot.residualScatters = residuals.scatter
+        }
         var budget = WorkbookReading.maxCells
         let tables = graph.Graph.FigureList?.flatMap { $0.tables(budget: &budget) } ?? []
         if !tables.isEmpty { plot.tables = tables }

@@ -80,6 +80,28 @@ struct MinitabImportedGraphView: View {
             .frame(minHeight: 240)
         } else if let heatmap = graph.heatmap {
             heatmapChart(heatmap)
+        } else if let scatters = graph.residualScatters, scatters.count == 2, let histogram = graph.histograms?.first {
+            Grid(alignment: .topLeading, horizontalSpacing: 20, verticalSpacing: 16) {
+                if let probability = graph.probabilityPlots?.first {
+                    GridRow {
+                        probabilityChart(probability, height: 195)
+                        residualScatter(scatters[0], title: "Остатки и прогнозы")
+                    }
+                    GridRow {
+                        residualHistogram(histogram)
+                        residualScatter(scatters[1], title: "Остатки по порядку")
+                    }
+                } else {
+                    GridRow {
+                        residualScatter(scatters[0], title: "Остатки и прогнозы")
+                        residualHistogram(histogram)
+                    }
+                    GridRow {
+                        residualScatter(scatters[1], title: "Остатки по порядку")
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                    }
+                }
+            }
         } else if graph.histograms != nil || graph.boxplots != nil || graph.individualValuePlots != nil || graph.probabilityPlots != nil {
             if let histograms = graph.histograms {
                 ForEach(histograms.indices, id: \.self) { index in histogramCharts(histograms[index]) }
@@ -100,7 +122,7 @@ struct MinitabImportedGraphView: View {
         }
     }
 
-    private func probabilityChart(_ plot: MinitabProjectGraph.ProbabilityPlot) -> some View {
+    private func probabilityChart(_ plot: MinitabProjectGraph.ProbabilityPlot, height: CGFloat = 240) -> some View {
         let levels = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
         let distribution = GroupedProbabilityPlot.Distribution.normal
         let ticks = levels.map { distribution.score($0) }
@@ -131,7 +153,35 @@ struct MinitabImportedGraphView: View {
                     }
                 }
             }
-            .frame(height: 240)
+            .frame(height: height)
+        }
+    }
+
+    private func residualScatter(_ plot: MinitabProjectGraph.ResidualScatter, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline)
+            Chart {
+                ForEach(plot.points.indices, id: \.self) { index in
+                    let point = plot.points[index]
+                    if plot.connected {
+                        LineMark(x: .value(plot.xAxis, point.x), y: .value(plot.yAxis, point.y))
+                            .foregroundStyle(Color.accentColor.opacity(0.65))
+                    }
+                    PointMark(x: .value(plot.xAxis, point.x), y: .value(plot.yAxis, point.y))
+                }
+            }
+            .chartXScale(domain: .automatic(includesZero: false))
+            .chartXAxisLabel(plot.xAxis)
+            .chartYAxisLabel(plot.yAxis)
+            .frame(height: 195)
+            .accessibilityLabel(title)
+        }
+    }
+
+    private func residualHistogram(_ histogram: MinitabProjectGraph.Histogram) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Гистограмма остатков").font(.subheadline)
+            histogramCharts(histogram).frame(height: 195)
         }
     }
 
