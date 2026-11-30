@@ -89,6 +89,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var histograms: [Histogram]? = nil
     public internal(set) var boxplots: [Boxplot]? = nil
     public internal(set) var individualValuePlots: [IndividualValuePlot]? = nil
+    public internal(set) var probabilityPlots: [ProbabilityPlot]? = nil
 
     var isValid: Bool {
         timeSeries?.isValid != false && reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
@@ -96,6 +97,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
             && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
+            && probabilityPlots?.allSatisfy(\.isValid) != false && (probabilityPlots?.count ?? 0) <= 16
     }
 
     public struct ConfidenceInterval: Codable, Equatable, Sendable {
@@ -334,7 +336,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 20
+    static let currentPreviewVersion = 21
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -420,6 +422,7 @@ struct MinitabProjectOutput: Decodable {
                     }
                     let DataRepList: [Layer]?
                     let OutputElements: [Region]?
+                    let probabilityPlot: MinitabProjectGraph.ProbabilityPlot?
 
                     private enum CodingKeys: CodingKey { case DataRepList, OutputElements }
 
@@ -427,10 +430,12 @@ struct MinitabProjectOutput: Decodable {
                         let fields = try decoder.container(keyedBy: CodingKeys.self)
                         DataRepList = try? fields.decode([Layer].self, forKey: .DataRepList)
                         OutputElements = try? fields.decode([Region].self, forKey: .OutputElements)
+                        probabilityPlot = (try? MinitabProbabilityPlotDocument.Figure(from: decoder))?.plot
                     }
                 }
                 let reportCard: MinitabProjectGraph.ReportCard?
                 let detectionScale: MinitabProjectGraph.DetectionScale?
+                let probabilityPlots: [MinitabProjectGraph.ProbabilityPlot]
                 let Figures: [String]?
                 private let regions: [Region]
 
@@ -452,6 +457,7 @@ struct MinitabProjectOutput: Decodable {
                     regions = (try? fields?.decode([Region].self, forKey: .OutputElements)) ?? []
                     Figures = try? fields?.decode([String].self, forKey: .Figures)
                     let embedded = try? fields?.decode([Figure].self, forKey: .Figures)
+                    probabilityPlots = embedded?.prefix(16).compactMap(\.probabilityPlot) ?? []
                     reportCard = embedded?.flatMap { $0.OutputElements ?? [] }.filter { $0.Show != false }
                         .flatMap(\.OutputElements).compactMap { $0.Value.reportCard }.first
                     detectionScale = embedded?.flatMap { $0.DataRepList ?? [] }
@@ -827,6 +833,8 @@ struct MinitabProjectOutput: Decodable {
         var plot = MinitabProjectGraph(title: graph.Graph.Title ?? "")
         plot.reportCard = graph.Graph.FigureList?.compactMap(\.reportCard).first
         plot.detectionScale = graph.Graph.FigureList?.compactMap(\.detectionScale).first
+        let embeddedProbabilityPlots = graph.Graph.FigureList?.flatMap(\.probabilityPlots).prefix(16) ?? []
+        if !embeddedProbabilityPlots.isEmpty { plot.probabilityPlots = Array(embeddedProbabilityPlots) }
         var budget = WorkbookReading.maxCells
         let tables = graph.Graph.FigureList?.flatMap { $0.tables(budget: &budget) } ?? []
         if !tables.isEmpty { plot.tables = tables }
@@ -840,6 +848,9 @@ struct MinitabProjectOutput: Decodable {
             if let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram {
                 if plot.histograms == nil { plot.histograms = [] }
                 plot.histograms?.append(histogram)
+            } else if let probability = (try? decoder.decode(MinitabProbabilityPlotDocument.self, from: figure))?.Figure.plot {
+                if plot.probabilityPlots == nil { plot.probabilityPlots = [] }
+                if (plot.probabilityPlots?.count ?? 0) < 16 { plot.probabilityPlots?.append(probability) }
             } else if let category = try? decoder.decode(MinitabCategoryPlotDocument.self, from: figure) {
                 let path = String(file.dropLast(5))
                 let parent = "/" + path + "/Figure/GraphModels/0"

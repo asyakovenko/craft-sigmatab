@@ -80,7 +80,7 @@ struct MinitabImportedGraphView: View {
             .frame(minHeight: 240)
         } else if let heatmap = graph.heatmap {
             heatmapChart(heatmap)
-        } else if graph.histograms != nil || graph.boxplots != nil || graph.individualValuePlots != nil {
+        } else if graph.histograms != nil || graph.boxplots != nil || graph.individualValuePlots != nil || graph.probabilityPlots != nil {
             if let histograms = graph.histograms {
                 ForEach(histograms.indices, id: \.self) { index in histogramCharts(histograms[index]) }
             }
@@ -90,10 +90,48 @@ struct MinitabImportedGraphView: View {
             if let plots = graph.individualValuePlots {
                 ForEach(plots.indices, id: \.self) { index in individualCharts(plots[index]) }
             }
+            if let plots = graph.probabilityPlots {
+                ForEach(plots.indices, id: \.self) { index in probabilityChart(plots[index]) }
+            }
         } else if graph.tables == nil && graph.detectionScale == nil && graph.reportCard == nil {
             Label("Исходный график сохранён для экспорта MPX", systemImage: "chart.xyaxis.line")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private func probabilityChart(_ plot: MinitabProjectGraph.ProbabilityPlot) -> some View {
+        let levels = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
+        let distribution = GroupedProbabilityPlot.Distribution.normal
+        let ticks = levels.map { distribution.score($0) }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Нормальный вероятностный график").font(.subheadline)
+            Chart {
+                ForEach(plot.fit.indices, id: \.self) { index in
+                    let point = plot.fit[index]
+                    LineMark(x: .value(plot.xAxis, point.x), y: .value("Процент", point.score))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(plot.points.indices, id: \.self) { index in
+                    let point = plot.points[index]
+                    PointMark(x: .value(plot.xAxis, point.x), y: .value("Процент", point.score))
+                        .accessibilityValue(distribution.probability(point.score).formatted(.percent))
+                }
+            }
+            .chartXAxisLabel(plot.xAxis)
+            .chartYAxisLabel("Процент")
+            .chartYAxis {
+                AxisMarks(position: .leading, values: ticks) { tick in
+                    AxisGridLine()
+                    AxisTick()
+                    AxisValueLabel {
+                        if let score = tick.as(Double.self), let index = ticks.firstIndex(of: score) {
+                            Text(levels[index].formatted(.percent))
+                        }
+                    }
+                }
+            }
+            .frame(height: 240)
         }
     }
 

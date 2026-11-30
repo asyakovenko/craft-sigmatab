@@ -737,6 +737,51 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testNativeResidualProbabilityPlotKeepsSavedCoordinatesAndEditableMember() throws {
+        let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
+        let original = try WorkbookReading.openProject(source)
+        let title = "Residual Plots for Mean"
+        let member = "commands/7/graphs/10/graph.json"
+        func plot(in project: SigmaProject) throws -> MinitabProjectGraph.ProbabilityPlot {
+            let graph = try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first { $0.title == title })
+            return try XCTUnwrap(graph.probabilityPlots?.first)
+        }
+        let raw = try XCTUnwrap(original.runs.compactMap { $0.minitabGraphCommand?.members[member] }.first)
+        let chart = try plot(in: original)
+        XCTAssertEqual(chart.xAxis, "Residual")
+        XCTAssertEqual(chart.points.count, 16)
+        XCTAssertEqual(chart.fit.count, 229)
+        XCTAssertEqual(try XCTUnwrap(chart.points.first?.x), -1.6843749999999886, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(chart.points.first?.score), -1.2609771685397866, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(chart.fit.last?.x), 3.541399210684949, accuracy: 1e-12)
+        var olderProject = original
+        let index = try XCTUnwrap(olderProject.runs.firstIndex { $0.minitabGraphCommand?.members[member] != nil })
+        olderProject.runs[index].minitabGraphs = nil
+        olderProject.runs[index].minitabGraphCommand?.previewVersion = 20
+        let restored = try SigmaProject.decode(olderProject.encode())
+        XCTAssertEqual(try plot(in: restored), chart)
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(restored)) { error in
+            XCTAssertTrue(error.localizedDescription.contains(Workbook.unsupportedModels))
+        }
+        let sourceSheet = try XCTUnwrap(restored.workbook.sheets.first)
+        var worksheet = Worksheet(id: sourceSheet.id, name: sourceSheet.name,
+                                  rowCount: sourceSheet.rowCount, columns: sourceSheet.columns)
+        worksheet.minitabIdentity = sourceSheet.minitabIdentity
+        let chartProject = SigmaProject(workbook: Workbook(name: "Portion_M", sheets: [worksheet]),
+                                        runs: [restored.runs[index]])
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let exported = scratch.appendingPathComponent("Portion_M.mpx")
+        let exportedBytes = try MinitabProjectWriting.encode(chartProject)
+        try exportedBytes.write(to: exported)
+        let reopened = try WorkbookReading.openProject(exported)
+        XCTAssertEqual(try plot(in: reopened), chart)
+        XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), worksheet.columns.map(\.values))
+        XCTAssertEqual(reopened.runs.compactMap { $0.minitabGraphCommand?.members[member] }.first, raw)
+    }
+
     func testProjectImportAndNativeRoundTrip() throws {
         let url = try fixture("Reports.MPX")
         let before = try Data(contentsOf: url)
