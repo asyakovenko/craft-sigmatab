@@ -111,7 +111,7 @@ DISTRIBUTION	command	1091	14	unverified
 DO	command	1199	14	unverified
 DOT	subcommand	1094	14	unverified
 DOTPLOT	command	1034	14	unverified
-DPLOT	command	1043	14	unverified
+DPLOT	command	1043	14	session_command_subset
 DROUND	command	123	14	unverified
 DSDESIGN	command	258	14	unverified
 DSET	command	83	14	session_command_subset

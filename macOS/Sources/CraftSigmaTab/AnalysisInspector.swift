@@ -36,6 +36,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case stem = "Стебель и листья"
     case histogram = "Гистограмма"
     case empiricalCDF = "Эмпирическая функция распределения"
+    case distributionPlot = "График распределения вероятностей"
     case matrixPlot = "Матрица диаграмм рассеяния"
     case intervalPlot = "Интервальный график"
     case boxplot = "Диаграмма размаха"
@@ -467,6 +468,10 @@ struct AnalysisInspector: View {
     @State private var transposeNames: String?
     @State private var transposeAppend = false
     @State private var ecdfInputs = Set<String>()
+    @State private var distributionPlot = DistributionPlotSettings()
+    @State private var comparisonDistribution = DistributionPlotSettings(first: "2")
+    @State private var comparesDistributions = false
+    @State private var separatesDistributions = false
     @State private var ecdfGroups = Set<String>()
     @State private var ecdfFrequency: String?
     @State private var ecdfPercent = true
@@ -892,7 +897,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .distributionPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -903,7 +908,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.matrixPlot, .empiricalCDF])
+                methodItems([.matrixPlot, .empiricalCDF, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1056,6 +1061,18 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var distributionPlotFields: some View {
+        Group {
+            DistributionPlotFields(settings: $distributionPlot, columns: numeric)
+            Toggle("Добавить второе распределение", isOn: $comparesDistributions)
+            if comparesDistributions {
+                Divider()
+                DistributionPlotFields(settings: $comparisonDistribution, columns: numeric)
+                Toggle("Показать на отдельных графиках", isOn: $separatesDistributions)
+            }
+        }
+    }
+
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
         if method == .oneZ {
@@ -1079,6 +1096,8 @@ struct AnalysisInspector: View {
             }
         } else if method == .empiricalCDF {
             ecdfFields
+        } else if method == .distributionPlot {
+            distributionPlotFields
         } else if method == .matrixPlot {
             Picker("Оси", selection: $separateMatrixAxes) {
                 Text("Один список").tag(false)
@@ -2599,7 +2618,7 @@ struct AnalysisInspector: View {
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
-            || (method == .normalTolerance && normalToleranceForm.input == .summary)
+            || method == .distributionPlot || (method == .normalTolerance && normalToleranceForm.input == .summary)
     }
 
     private var oneZFields: some View {
@@ -3696,6 +3715,17 @@ struct AnalysisInspector: View {
                 } catch { self.error = error.localizedDescription; return }
             }
             runAnalysisCommand(lines)
+            return
+        }
+        if method == .distributionPlot {
+            do {
+                var lines = ["DPLOT"] + (try distributionPlot.commands(number: number))
+                if comparesDistributions {
+                    lines += try comparisonDistribution.commands(number: number)
+                    if separatesDistributions { lines.append("SEPARATE") }
+                }
+                runAnalysisCommand(lines)
+            } catch { self.error = error.localizedDescription }
             return
         }
         if method == .matrixPlot {
@@ -5490,7 +5520,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .empiricalCDF, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .empiricalCDF, .distributionPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

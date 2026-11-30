@@ -117,7 +117,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
-        case empiricalCDF = "ECDF", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
+        case empiricalCDF = "ECDF", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
@@ -1537,6 +1537,9 @@ public enum SessionCommands {
         if verb == .empiricalCDF {
             return (try empiricalCDF(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .distributionPlot {
+            return (try distributionPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
         }
@@ -1625,7 +1628,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .empiricalCDF, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .empiricalCDF, .distributionPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2427,6 +2430,120 @@ public enum SessionCommands {
                                                         referenceRequests: referenceRequests, cancellation: cancellation)
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
             run.minitabSourceColumns = (columns + groups + (frequency.map { [$0] } ?? [])).map(\.id)
+            return run
+        }
+    }
+
+    private struct DistributionPlotInput {
+        var family: ContinuousDistribution?
+        var parameters: [Double] = []
+        var columns: [Column] = []
+        var countTrials: Bool?
+        var region: ProbabilityDistributionPlot.Region?
+        var byX: Bool?
+        var boundaries: [Double] = []
+
+        func tables(cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+            guard let family else { throw SigmaError.invalid("После DISTRIBUTION укажите распределение и его параметры.") }
+            var shade: ProbabilityDistributionPlot.Shade?
+            if let region {
+                guard boundaries.count == (region == .middle ? 2 : 1),
+                      (byX == true || boundaries.allSatisfy({ $0 > 0 && $0 < 1 })),
+                      (region != .middle || boundaries[0] <= boundaries[1]) else {
+                    throw SigmaError.invalid("Проверьте границы области. Вероятности задаются числами между 0 и 1.")
+                }
+                shade = .init(region: region, byX: byX ?? false, values: boundaries)
+            }
+            let first = parameters.first ?? family.defaults.first
+            let second = parameters.dropFirst().first ?? family.defaults.second
+            let third = parameters.dropFirst(2).first ?? 0
+            try family.validate(first: first, second: second, third: third)
+            let table = try family == .discrete
+                ? DiscreteProbabilityTable(values: columns[0], probabilities: columns[1], cancellation: cancellation) : nil
+            let details = table == nil ? parameters.map { String($0) } : columns.map(\.name)
+            let trials = family.hasTrialCountMode && (countTrials ?? true)
+            let label = family.title + " (" + details.joined(separator: ", ") + ")"
+                + (family.hasTrialCountMode ? (trials ? " · испытания" : " · неудачи") : "")
+            let distribution = ProbabilityDistributionPlot.Distribution(kind: family, first: first, second: second, third: third,
+                                                                          table: table, countTrials: trials, label: label)
+            return try distribution.tables(shade: shade, cancellation: cancellation)
+        }
+    }
+
+    private static func distributionPlot(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                         cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        guard arguments.isEmpty else { throw SigmaError.invalid("Параметры DPLOT задаются подкомандами.") }
+        var inputs: [DistributionPlotInput] = []
+        var title: String?
+        var overlay: Bool?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DPLOT.")
+            let tokens = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted else { throw invalid }
+            if clause.verb == "DISTRIBUTION" {
+                guard tokens.isEmpty else { throw invalid }
+                inputs.append(.init())
+                continue
+            }
+            if clause.verb == "TITLE" {
+                guard title == nil, tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
+                title = tokens[0].value
+                continue
+            }
+            if ["OVERLAY", "SEPARATE"].contains(clause.verb) {
+                guard overlay == nil, tokens.isEmpty else { throw invalid }
+                overlay = clause.verb == "OVERLAY"
+                continue
+            }
+            guard let index = inputs.indices.last else { throw invalid }
+            func numbers() throws -> [Double] {
+                try tokens.map {
+                    guard let value = try scalarArgument($0, sheet: sheet), value.isFinite else { throw invalid }
+                    return value
+                }
+            }
+            switch clause.verb {
+            case "SHADE":
+                let values = try numbers()
+                guard inputs[index].family != nil, inputs[index].region == nil,
+                      values.count == 1, let code = Int(exactly: values[0]), let region = ProbabilityDistributionPlot.Region(rawValue: code) else { throw invalid }
+                inputs[index].region = region
+            case "SHTYPE":
+                let values = try numbers()
+                guard inputs[index].region != nil, inputs[index].byX == nil,
+                      values.count == 1, values[0] == 1 || values[0] == 2 else { throw invalid }
+                inputs[index].byX = values[0] == 2
+            case "SHVALUE":
+                guard let region = inputs[index].region, inputs[index].boundaries.isEmpty,
+                      tokens.count == (region == .middle ? 2 : 1) else { throw invalid }
+                inputs[index].boundaries = try numbers()
+            case "TOTAL", "NONEVENT":
+                guard inputs[index].family?.hasTrialCountMode == true, inputs[index].countTrials == nil, tokens.isEmpty else { throw invalid }
+                inputs[index].countTrials = clause.verb == "TOTAL"
+            default:
+                guard inputs[index].family == nil, let family = ContinuousDistribution(rawValue: clause.verb) else { throw invalid }
+                inputs[index].family = family
+                switch family {
+                case .discrete:
+                    guard tokens.count == 2 else { throw invalid }
+                    inputs[index].columns = try tokens.map { try column($0, in: sheet) }
+                default:
+                    guard family.dplotParameterCount.contains(tokens.count) else { throw invalid }
+                    inputs[index].parameters = try numbers()
+                }
+            }
+        }
+        guard !inputs.isEmpty else { throw SigmaError.invalid("Для DPLOT добавьте хотя бы одну подкоманду DISTRIBUTION.") }
+        return try (overlay == false ? inputs.map { [$0] } : [inputs]).map { group in
+            let tables = try group.flatMap { try $0.tables(cancellation: cancellation) }
+            guard tables.reduce(0, { $0 + $1.rows.count * $1.headers.count }) <= WorkbookReading.maxCells,
+                  ProbabilityDistributionPlot(tables: tables) != nil else { throw Statistics.rangeError }
+            let columns = group.flatMap(\.columns)
+            var run = AnalysisRun(title: title ?? ProbabilityDistributionPlot.title, worksheet: sheet.name,
+                                  worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), metrics: [])
+            run.minitabTables = tables
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            run.minitabSourceColumns = columns.map(\.id)
             return run
         }
     }
