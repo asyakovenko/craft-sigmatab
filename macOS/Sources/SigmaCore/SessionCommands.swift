@@ -3197,7 +3197,8 @@ public enum SessionCommands {
         let responses = try expandColumns(arguments).map { try column($0, in: sheet) }
         let distributions = GroupedProbabilityPlot.Distribution.allCases.map(\.rawValue)
         let scales = NormalityTest.Scale.allCases.map(\.rawValue)
-        let keys = distributions + scales + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE"]
+        let keys = distributions + scales + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE",
+                                               "PTILES", "DVALUE", "PSHOW"]
         var used = Set<String>()
         var groups: [Column] = []
         var options = GroupedProbabilityPlot.Options()
@@ -3227,6 +3228,20 @@ public enum SessionCommands {
                 case "OVERLAY":
                     guard args.isEmpty else { throw error }
                     options.overlay = true
+                case "PTILES":
+                    guard (1...GroupedProbabilityPlot.maxPercentiles).contains(args.count) else { throw error }
+                    options.percentileValues = try args.map { token in
+                        guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                        return value
+                    }
+                case "DVALUE":
+                    guard args.isEmpty, !options.percentileValues.isEmpty else { throw error }
+                    options.percentilesAreMeasurements = true
+                case "PSHOW":
+                    guard args.count == 1, !options.percentileValues.isEmpty,
+                          let value = try scalarArgument(args[0], sheet: sheet), let style = Int(exactly: value),
+                          let labels = GroupedProbabilityPlot.PercentileLabels(rawValue: style) else { throw error }
+                    options.percentileLabels = labels
                 case "TITLE", "WTITLE":
                     guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw error }
                     if keyword == "TITLE" { options.title = args[0].value } else { options.windowTitle = args[0].value }

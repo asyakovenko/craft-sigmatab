@@ -13,6 +13,17 @@ public struct GroupedProbabilityPlot {
         public let fit: NormalProbabilityPlot
     }
 
+    public enum PercentileLabels: Int {
+        case hidden = 0, both, measurement, probability
+    }
+
+    public struct PercentileLine {
+        public let group: Int
+        public let score: Double
+        public let measurement: Double
+        public let labels: PercentileLabels
+    }
+
     struct Options {
         var distribution: Distribution = .normal
         var scale: NormalityTest.Scale = .percent
@@ -20,6 +31,9 @@ public struct GroupedProbabilityPlot {
         var overlay = false
         var title: String?
         var windowTitle: String?
+        var percentileValues: [Double] = []
+        var percentilesAreMeasurements = false
+        var percentileLabels: PercentileLabels = .both
     }
 
     public let title: String
@@ -28,14 +42,18 @@ public struct GroupedProbabilityPlot {
     public let scale: NormalityTest.Scale
     public let confidence: Double?
     public let groups: [Group]
+    public let percentileLines: [PercentileLine]
 
     private static let summary = "PPLOT · Параметры"
     private static let coordinates = "PPLOT · Точки"
     private static let labels = "PPLOT · Столбцы"
     private static let labelHeaders = ["Роль", "Столбец"]
+    private static let percentiles = "PPLOT · Процентили"
+    private static let percentileHeaders = ["Номер группы", "Квантиль", "Измерение", "Подписи"]
+    static let maxPercentiles = 100
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
-        table.section == summary || table.section == coordinates || table.section == labels
+        table.section == summary || table.section == coordinates || table.section == labels || table.section == percentiles
     }
 
     static func reports(in sheet: Worksheet, responses: [Column], by keys: [Column], options: Options,
@@ -43,6 +61,16 @@ public struct GroupedProbabilityPlot {
         guard !responses.isEmpty, responses.allSatisfy({ $0.kind == .numeric }),
               Set(responses.map(\.id)).count == responses.count, keys.count <= 3 else {
             throw SigmaError.invalid("Выберите числовые измерения и до трёх столбцов группировки для PPLOT.")
+        }
+        let lognormal = options.distribution == .lognormal
+        if options.percentilesAreMeasurements {
+            guard !lognormal || options.percentileValues.allSatisfy({ $0 > 0 }) else {
+                throw SigmaError.invalid("Для DVALUE логнормального графика укажите положительные значения.")
+            }
+        } else {
+            guard options.percentileValues.allSatisfy({ $0 > 0 && $0 < 100 }) else {
+                throw SigmaError.invalid("Для PTILES укажите процентили строго между 0 и 100.")
+            }
         }
         let batches = options.overlay ? [responses] : responses.map { [$0] }
         return try batches.map { columns in
@@ -78,7 +106,7 @@ public struct GroupedProbabilityPlot {
                     [.number(Double(index)), .number(Double(point.id)), .number(point.value), .number(point.quantile)]
                 }
             }
-            let tables = [
+            var tables = [
                 MinitabProjectTable(section: summary, title: title,
                     headers: ["Группа", "N", "Расположение", "Масштаб", "AD", "p", "Распределение", "Шкала", "Доверие"], rows: rows),
                 MinitabProjectTable(section: labels, title: nil, headers: labelHeaders,
@@ -89,6 +117,28 @@ public struct GroupedProbabilityPlot {
             ]
             guard Self(tables: tables) != nil else {
                 throw SigmaError.invalid("Для вероятностного графика нужны группы с ненулевым разбросом.")
+            }
+            if !options.percentileValues.isEmpty {
+                let references = try groups.enumerated().flatMap { index, group in
+                    try options.percentileValues.map { value -> [Cell] in
+                        let fit = group.fit
+                        let score: Double, measurement: Double
+                        if options.percentilesAreMeasurements {
+                            measurement = value
+                            score = ((lognormal ? log(value) : value) - fit.mean) / fit.sigma
+                        } else {
+                            score = Statistics.normalQuantile(value / 100)
+                            let estimate = fit.mean + score * fit.sigma
+                            measurement = lognormal ? exp(estimate) : estimate
+                        }
+                        guard (score * score).isFinite, measurement.isFinite,
+                              abs(measurement) != WorkbookReading.minitabMissingNumber,
+                              !lognormal || measurement > 0 else { throw Statistics.rangeError }
+                        return [.number(Double(index)), .number(score), .number(measurement),
+                                .number(Double(options.percentileLabels.rawValue))]
+                    }
+                }
+                tables.append(.init(section: percentiles, title: nil, headers: percentileHeaders, rows: references))
             }
             var report = AnalysisRun(title: options.windowTitle ?? title, worksheet: sheet.name, worksheetID: sheet.id,
                                      worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name),
@@ -160,11 +210,25 @@ public struct GroupedProbabilityPlot {
             guard fit.valid else { return nil }
             groups.append(Group(label: name, count: count, fit: fit))
         }
+        var references: [PercentileLine] = []
+        if let table = tables.first(where: { $0.section == Self.percentiles }) {
+            guard table.headers == Self.percentileHeaders, table.rows.count <= groups.count * Self.maxPercentiles else { return nil }
+            for row in table.rows {
+                guard row.count == 4, let group = row[0].number.flatMap(Int.init(exactly:)), groups.indices.contains(group),
+                      let score = row[1].number, (score * score).isFinite,
+                      let measurement = row[2].number, measurement.isFinite,
+                      abs(measurement) != WorkbookReading.minitabMissingNumber, distribution == .normal || measurement > 0,
+                      let style = row[3].number.flatMap(Int.init(exactly:)), let labels = PercentileLabels(rawValue: style)
+                else { return nil }
+                references.append(.init(group: group, score: score, measurement: measurement, labels: labels))
+            }
+        }
         title = summary.title ?? "Вероятностный график"
         axis = coordinates.headers[2]
         self.distribution = distribution
         self.scale = scale
         confidence = first[8].number
         self.groups = groups
+        percentileLines = references
     }
 }

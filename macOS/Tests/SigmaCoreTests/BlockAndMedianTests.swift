@@ -56,6 +56,45 @@ final class BlockAndMedianTests: XCTestCase {
         XCTAssertEqual(reopened.runs.first?.parameters, ["Product"])
     }
 
+    func testProbabilityPlotReferenceLinesRetainScaleAndLabelsInMPX() throws {
+        let sheet = Worksheet(id: 1, name: "Set-up", rowCount: 3, columns: [
+            Column(id: "C1", name: "Minutes", kind: .numeric, values: [2, 4, 8].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              LNORMAL;
+              PTILES 50;
+              PSHOW 3.
+            PPLOT C1;
+              LNORMAL;
+              PTILES 8;
+              DVALUE;
+              PSHOW 2.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 2)
+        let tables = try outcome.reports.map { report in
+            try XCTUnwrap(report.minitabTables?.first { $0.section == "PPLOT · Процентили" })
+        }
+        let median = try XCTUnwrap(tables.first?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(median[1].number), 0, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(median[2].number), 4, accuracy: 1e-12)
+        XCTAssertEqual(median[3], .number(3))
+        let fixedValue = try XCTUnwrap(tables.last?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(fixedValue[1].number), 1, accuracy: 1e-12)
+        XCTAssertEqual(fixedValue[2], .number(8))
+        XCTAssertEqual(fixedValue[3], .number(2))
+
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.map(\.minitabTables), outcome.reports.map(\.minitabTables))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testPublishedFriedmanAndMoodReportsRoundTrip() throws {
         let advertising = try sample("AdvertisingEffectiveness")
         let advertisingColumns = try XCTUnwrap(advertising.sheets.first).columns
