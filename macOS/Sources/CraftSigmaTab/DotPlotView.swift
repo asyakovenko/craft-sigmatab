@@ -1,0 +1,146 @@
+import Charts
+import SigmaCore
+import SwiftUI
+
+struct DotPlotView: View {
+    let plot: DotPlot
+    let accent: Color
+
+    private var colors: [Color] { [accent, .orange, .indigo, .green, .pink, .blue] }
+    private let axisHeight: CGFloat = 38
+
+    var body: some View {
+        let lanes = plot.stacked ? 1 : plot.groups.count
+        let laneHeight: CGFloat = plot.stacked ? 134 : 57
+        let weight = observationsPerDot
+        VStack(alignment: .leading, spacing: 9) {
+            if !plot.title.isEmpty, plot.title != plot.axis { Text(plot.title).font(.headline) }
+            if plot.groups.count > 1, !plot.category.isEmpty { Text(plot.category).font(.caption).foregroundStyle(.secondary) }
+            HStack(alignment: .top, spacing: 10) {
+                if !plot.stacked, plot.groups.count > 1 {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        ForEach(plot.groups.indices, id: \.self) { index in
+                            Text(plot.groups[index].label).font(.caption)
+                                .lineLimit(1).help(plot.groups[index].label)
+                                .frame(width: 96, height: laneHeight, alignment: .trailing)
+                        }
+                    }
+                }
+                Chart {
+                    RuleMark(x: .value("Ось X", plot.domain.lowerBound)).foregroundStyle(.clear)
+                }
+                .chartXScale(domain: plot.domain)
+                .chartYScale(domain: 0...1)
+                .chartYAxis(.hidden)
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.17))
+                        AxisTick()
+                        AxisValueLabel {
+                            if let tick = value.as(Double.self) { Text(axisLabel(tick)) }
+                        }
+                    }
+                }
+                .chartXAxisLabel(plot.axis, alignment: .center)
+                .chartOverlay { proxy in
+                    GeometryReader { geometry in
+                        if let anchor = proxy.plotFrame {
+                            let frame = geometry[anchor]
+                            marks(frame: frame, lanes: lanes, weight: weight)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+                .frame(height: laneHeight * CGFloat(lanes) + axisHeight)
+                .accessibilityLabel("Точечная диаграмма · " + plot.axis)
+                .accessibilityValue(plot.groups.map { group in
+                    "\(group.label) · \(group.bins.map(\.count).reduce(0, +))"
+                }.joined(separator: ", "))
+            }
+            if plot.stacked {
+                ViewThatFits(in: .horizontal) {
+                    HStack { legend }
+                    VStack(alignment: .leading) { legend }
+                }
+                .font(.caption)
+            }
+            if weight > 1, !plot.hidesFootnote {
+                Text("До \(weight) наблюдений на точку").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var legend: some View {
+        ForEach(plot.groups.indices, id: \.self) { index in
+            HStack(spacing: 4) {
+                Circle().fill(colors[index % colors.count]).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(plot.groups[index].label)
+            }
+        }
+    }
+
+    private var observationsPerDot: Int {
+        let bins = plot.groups.flatMap(\.bins)
+        let peak: Int
+        if plot.stacked {
+            var totals: [Double: Int] = [:]
+            for bin in bins { totals[bin.center, default: 0] += bin.count }
+            peak = totals.values.max() ?? 1
+        } else {
+            peak = bins.map(\.count).max() ?? 1
+        }
+        return max(1, (peak + 7) / 8, (bins.map(\.count).reduce(0, +) + 4999) / 5000)
+    }
+
+    private func marks(frame: CGRect, lanes: Int, weight: Int) -> some View {
+        Canvas { context, _ in
+            let laneHeight = frame.height / CGFloat(lanes)
+            var stackHeights: [Double: Int] = [:]
+            var maximum = 1
+            if plot.stacked {
+                for bin in plot.groups.flatMap(\.bins) { stackHeights[bin.center, default: 0] += markerCount(bin, weight) }
+                maximum = stackHeights.values.max() ?? 1
+                stackHeights.removeAll(keepingCapacity: true)
+            }
+            let spacing = min(7, (laneHeight - 2) / CGFloat(max(plot.stacked ? 1 : 8, maximum) + 1))
+            let radius = min(2.8, spacing * 0.43)
+            var separators = Path()
+            for index in 1...lanes {
+                let y = frame.minY + CGFloat(index) * laneHeight
+                separators.move(to: CGPoint(x: frame.minX, y: y))
+                separators.addLine(to: CGPoint(x: frame.maxX, y: y))
+            }
+            context.stroke(separators, with: .color(.secondary.opacity(0.22)), lineWidth: 1)
+            for (index, group) in plot.groups.enumerated() {
+                let baseline = frame.minY + CGFloat(plot.stacked ? 1 : index + 1) * laneHeight
+                var path = Path()
+                for bin in group.bins {
+                    let location = (bin.center - plot.domain.lowerBound) / (plot.domain.upperBound - plot.domain.lowerBound)
+                    let x = frame.minX + frame.width * CGFloat(location)
+                    let start = plot.stacked ? stackHeights[bin.center, default: 0] : 0
+                    let end = start + markerCount(bin, weight)
+                    if plot.stacked { stackHeights[bin.center] = end }
+                    for level in start..<end {
+                        let y = baseline - CGFloat(level + 1) * spacing
+                        path.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
+                    }
+                }
+                context.fill(path, with: .color(plot.stacked ? colors[index % colors.count] : accent))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func markerCount(_ bin: DotPlot.Bin, _ weight: Int) -> Int {
+        (bin.count + weight - 1) / weight
+    }
+
+    private func axisLabel(_ value: Double) -> String {
+        if let display = plot.dateDisplay {
+            let column = Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: display)
+            return column.displayText(for: .number(value))
+        }
+        return value.formatted(.number.precision(.significantDigits(1...5)))
+    }
+}

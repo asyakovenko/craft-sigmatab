@@ -2,10 +2,14 @@ import Foundation
 
 enum CategoryPlots {
     enum Kind {
-        case boxplot, individual
+        case boxplot, individual, dot
 
         var title: String {
-            self == .boxplot ? "Диаграмма размаха" : "График отдельных значений"
+            switch self {
+            case .boxplot: "Диаграмма размаха"
+            case .individual: "График отдельных значений"
+            case .dot: "Точечная диаграмма"
+            }
         }
     }
 
@@ -23,6 +27,9 @@ enum CategoryPlots {
         var title: String?
         var categoryAxis: String?
         var valueAxis: String?
+        var dot = DotPlot.Options()
+        var filterRows: Set<Int>?
+        var excludeRows = false
     }
 
     private struct Key: Hashable {
@@ -58,6 +65,7 @@ enum CategoryPlots {
             var groups: [[Cell]: [Double]] = [:]
             for (i, cell) in response.values.enumerated() {
                 if i.isMultiple(of: 1024) { try cancellation() }
+                if let rows = options.filterRows, rows.contains(i + 1) == options.excludeRows { continue }
                 guard let value = cell.number else { continue }
                 let levels = grouping.map { column -> Cell in
                     guard column.values.indices.contains(i), column.values[i] != .text("") else { return .missing }
@@ -76,6 +84,10 @@ enum CategoryPlots {
                     weightedCount += weight
                     groups[levels, default: []].append(contentsOf: repeatElement(value, count: weight))
                 } else {
+                    if kind == .dot {
+                        guard weightedCount < WorkbookReading.maxCells else { throw Statistics.rangeError }
+                        weightedCount += 1
+                    }
                     groups[levels, default: []].append(value)
                 }
             }
@@ -86,7 +98,7 @@ enum CategoryPlots {
             }
         }
         let range: ClosedRange<Double>?
-        if options.sameY {
+        if options.sameY && kind != .dot {
             guard let low = samples.compactMap({ $0.observations.min() }).min(),
                   let high = samples.compactMap({ $0.observations.max() }).max(), (high - low).isFinite else {
                 throw Statistics.rangeError
@@ -95,6 +107,8 @@ enum CategoryPlots {
         } else {
             range = nil
         }
+        let sharedDotEdges = kind == .dot && options.sameY
+            ? try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins) : nil
         let graphKeys = samples.map {
             Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
         }
@@ -133,6 +147,26 @@ enum CategoryPlots {
                 throw SigmaError.invalid("Выбранная сетка не вмещает все панели.")
             }
             let layout = options.panelLayout == .init() ? nil : options.panelLayout
+            let category = options.categoryAxis ?? (factors.isEmpty ? "Переменная" : factors.map(\.name).joined(separator: " · "))
+            let value = options.valueAxis ?? (multiple ? "Значение" : response.name)
+            if kind == .dot {
+                let edges = try sharedDotEdges ?? DotPlot.boundaries(indices.flatMap { samples[$0].observations }, binning: options.dot.bins)
+                for panel in orderedPanels {
+                    guard let positions = groupsByPanel[panel], let first = positions.first else { continue }
+                    let panelTitle = [options.title ?? (hasModelPanels ? samples[indices[first]].response.name : value),
+                                      label(options.splitBy ? key.by : panel.by, by)]
+                        .filter { !$0.isEmpty }.joined(separator: " · ")
+                    let groups = positions.map { index in
+                        let sample = samples[indices[index]]
+                        let name = sample.factorLabel.isEmpty ? sample.response.name
+                            : (options.layout == .overlay && multiple ? sample.response.name + " · " + sample.factorLabel : sample.factorLabel)
+                        return (label: name, values: sample.observations)
+                    }
+                    tables.append(try DotPlot.table(title: panelTitle, axis: value, category: category, date: date,
+                                                    groups: groups, edges: edges, options: options.dot, cancellation: cancellation))
+                }
+                continue
+            }
             for panel in orderedPanels {
                 try cancellation()
                 guard let positions = groupsByPanel[panel], let start = positions.first else { continue }
@@ -169,8 +203,6 @@ enum CategoryPlots {
             }
             let graphTitle = options.title ?? [kind.title, multiple ? "" : response.name, label(key.by, by)]
                 .filter { !$0.isEmpty }.joined(separator: " · ")
-            let category = options.categoryAxis ?? (factors.isEmpty ? "Переменная" : factors.map(\.name).joined(separator: " · "))
-            let value = options.valueAxis ?? (multiple ? "Значение" : response.name)
             let showMean = options.mean ? true : nil
             let connect = options.connectMeans ? true : nil
             var graph = MinitabProjectGraph(title: graphTitle)
@@ -190,7 +222,7 @@ enum CategoryPlots {
         }
         var run = AnalysisRun(title: kind.title, worksheet: source.name, worksheetID: source.id,
                               worksheetRevision: source.dataRevision, inputs: responses.map(\.name), parameters: [], metrics: [])
-        run.minitabGraphs = graphs
+        if !graphs.isEmpty { run.minitabGraphs = graphs }
         run.minitabTables = tables
         run.minitabSourceColumns = (responses + grouping + frequencies).map(\.id)
         run.minitabCommandLines = command

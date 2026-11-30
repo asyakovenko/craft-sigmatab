@@ -120,7 +120,7 @@ public enum SessionCommands {
         case empiricalCDF = "ECDF", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT"
         case pieChart = "PIECHART"
-        case boxplot = "BOXPLOT", individualPlot = "INDPLOT"
+        case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
         case pareto = "PARETO"
         case processRunChart = "RUNCHART"
@@ -1576,7 +1576,7 @@ public enum SessionCommands {
         if verb == .intervalPlot {
             return ([try intervalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
-        if verb == .boxplot || verb == .individualPlot {
+        if verb == .boxplot || verb == .individualPlot || verb == .dotPlot {
             return ([try categoryPlot(command, arguments: arguments, sheet: sheet, verb: verb, cancellation: cancellation)], nil)
         }
         if verb == .oneProportion {
@@ -1640,7 +1640,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -10105,17 +10105,22 @@ public enum SessionCommands {
         var by: [Column] = []
         var frequencies: [Column] = []
         var options = CategoryPlots.Options()
+        let dots = verb == .dotPlot
+        var rowFilter: String?
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE", "VFIRST", "VLAST"]
-        let keys = flags + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
+        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "INCLUDE", "EXCLUDE", "ROWS", "WHERE"]
+        let keys = (dots ? dotKeys : []) + flags + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
             guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
                   ["PANEL", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
+            guard rowFilter == nil || ["ROWS", "WHERE"].contains(key) else { throw error }
             if flags.contains(key), !args.isEmpty { throw error }
             switch key {
             case "VFIRST", "VLAST", "RC", "MARGIN":
+                guard !dots || key == "VFIRST" || key == "VLAST" else { throw error }
                 try setPanelLayout(&options.panelLayout, key: key, args: args, sheet: sheet, error: error)
             case "JITTER", "NOJITTER":
                 guard verb == .individualPlot else { throw error }
@@ -10145,14 +10150,48 @@ public enum SessionCommands {
                     by = try expandColumns(args).map { try column($0, in: sheet) }
                 }
                 if key == "SEPARATE" { options.splitBy = true }
+            case "STACK":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), [1, 2].contains(value) else { throw error }
+                options.dot.stack = Int(value)
+            case "NODOTFOOTNOTE":
+                guard args.isEmpty else { throw error }
+                options.dot.hideFootnote = true
+            case "CUTPOINT", "MIDPOINT":
+                guard !seen.contains(key == "CUTPOINT" ? "MIDPOINT" : "CUTPOINT") else { throw error }
+                if args.isEmpty { continue }
+                guard !seen.contains("NINTERVAL") else { throw error }
+                let values = try binLocations(args, sheet: sheet, invalid: error)
+                options.dot.bins = key == "CUTPOINT" ? .cutpoints(values) : .midpoints(values)
+            case "NINTERVAL":
+                guard case .automatic = options.dot.bins, (1...2).contains(args.count) else { throw error }
+                let counts = try args.map { try seriesInteger($0, sheet: sheet) }
+                guard let first = counts.first, let last = counts.last,
+                      (2...1000).contains(first), (first...1000).contains(last) else { throw error }
+                options.dot.bins = .intervals(first...last)
+            case "INCLUDE", "EXCLUDE":
+                guard args.isEmpty, options.filterRows == nil else { throw error }
+                rowFilter = key
+                options.excludeRows = key == "EXCLUDE"
+            case "ROWS", "WHERE":
+                guard rowFilter != nil, !args.isEmpty, let length = responses.map(\.dataRowCount).max() else { throw error }
+                if key == "WHERE" {
+                    guard args.count == 1, args[0].quoted else { throw error }
+                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    guard values.kind == .numeric else { throw error }
+                    options.filterRows = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
+                } else {
+                    options.filterRows = try plotRows(args, length: length, in: sheet, invalid: error)
+                }
+                rowFilter = nil
             case "OVERLAY": options.layout = .overlay
             case "NOMISS": options.omitMissing = true
-            case "MEAN": options.mean = true
-            case "CMEAN": options.connectMeans = true
+            case "MEAN", "CMEAN":
+                guard !dots else { throw error }
+                if key == "MEAN" { options.mean = true } else { options.connectMeans = true }
             case "NODTITLE": options.title = ""
             case "SAME":
-                guard args.count == 1, try scalarArgument(args[0], sheet: sheet) == 2,
-                      responses.allSatisfy({ $0.kind == .numeric }) else { throw error }
+                guard args.count == 1, try scalarArgument(args[0], sheet: sheet) == (dots ? 1 : 2),
+                      dots ? responses.allSatisfy({ $0.kind == responses.first?.kind }) : responses.allSatisfy({ $0.kind == .numeric }) else { throw error }
                 options.sameY = true
             case "TITLE":
                 guard args.count == 1, args[0].quoted else { throw error }
@@ -10160,10 +10199,11 @@ public enum SessionCommands {
             case "AXLABEL":
                 guard args.count == 2, args[1].quoted, let axis = try scalarArgument(args[0], sheet: sheet),
                       [1, 2].contains(axis) else { throw error }
-                if axis == 1 { options.categoryAxis = args[1].value } else { options.valueAxis = args[1].value }
+                if axis == (dots ? 2 : 1) { options.categoryAxis = args[1].value } else { options.valueAxis = args[1].value }
             default: throw error
             }
         }
+        guard rowFilter == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
         let all = responses + factors + by
         guard factors.count <= 4, by.count <= 4, Set(all.map(\.id)).count == all.count,
               !options.splitBy || !by.isEmpty else {
@@ -10171,8 +10211,11 @@ public enum SessionCommands {
         }
         try validatePanelLayout(options.panelLayout, byVariable: options.layout == .panels && responses.count > 1,
                                 byCategory: !by.isEmpty && !options.splitBy)
-        return try CategoryPlots.report(verb == .boxplot ? .boxplot : .individual, responses: responses, factors: factors,
-                                        by: by, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
+        let kind: CategoryPlots.Kind = dots ? .dot : (verb == .boxplot ? .boxplot : .individual)
+        let outerStackGroups = options.dot.stack > 0 ? Array(factors.dropLast()) : []
+        let laneGroups = outerStackGroups.isEmpty ? factors : Array(factors.suffix(1))
+        return try CategoryPlots.report(kind, responses: responses, factors: laneGroups,
+                                        by: by + outerStackGroups, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
                                         cancellation: cancellation)
     }
 
@@ -10308,22 +10351,7 @@ public enum SessionCommands {
                     guard source.kind == .numeric else { throw invalid }
                     binning = .column(source)
                 } else {
-                    let values = try args.flatMap { token in
-                        if let value = try scalarArgument(token, sheet: sheet) { return [value] }
-                        let pattern = token.value.split(separator: "/", omittingEmptySubsequences: false)
-                        guard !token.quoted, (1...2).contains(pattern.count) else { throw invalid }
-                        let bounds = pattern[0].split(separator: ":", omittingEmptySubsequences: false)
-                        let step = pattern.count == 1 ? 1 : Double(pattern[1])
-                        guard bounds.count == 2,
-                              let lower = Double(bounds[0]), let upper = Double(bounds[1]),
-                              let step, step.isFinite, step > 0 else { throw invalid }
-                        let steps = (upper - lower) / step
-                        guard steps.isFinite, steps >= 0, steps <= 1_000 else { throw invalid }
-                        let limit = Int((steps + 4 * steps.ulp).rounded(.down))
-                        return (0...limit).map { i in
-                            i == limit && abs(steps - Double(i)) <= 4 * steps.ulp ? upper : lower + Double(i) * step
-                        }
-                    }
+                    let values = try binLocations(args, sheet: sheet, invalid: invalid)
                     binning = .boundaries(values)
                 }
             default:
@@ -10581,6 +10609,32 @@ public enum SessionCommands {
         }
         if !outputs.isEmpty { try sheet.storeAnalysisColumns(outputs, replacing: ids) }
         return (result, path, ids.last)
+    }
+
+    private static func binLocations(_ args: [Token], sheet: Worksheet, invalid: AtLine) throws -> [Double] {
+        guard (1...1001).contains(args.count) else { throw invalid }
+        if args.count == 1, let token = args.first, token.quoted || !token.value.contains(":"),
+           try scalarArgument(token, sheet: sheet) == nil {
+            let source = try column(token, in: sheet)
+            guard source.kind == .numeric else { throw invalid }
+            return source.values.compactMap(\.number)
+        }
+        return try args.flatMap { token in
+            if let value = try scalarArgument(token, sheet: sheet) { return [value] }
+            let pattern = token.value.split(separator: "/", omittingEmptySubsequences: false)
+            guard !token.quoted, (1...2).contains(pattern.count) else { throw invalid }
+            let bounds = pattern[0].split(separator: ":", omittingEmptySubsequences: false)
+            let step = pattern.count == 1 ? 1 : Double(pattern[1])
+            guard bounds.count == 2,
+                  let lower = Double(bounds[0]), let upper = Double(bounds[1]),
+                  let step, step.isFinite, step > 0 else { throw invalid }
+            let steps = (upper - lower) / step
+            guard steps.isFinite, steps >= 0, steps <= 1_000 else { throw invalid }
+            let limit = Int((steps + 4 * steps.ulp).rounded(.down))
+            return (0...limit).map { i in
+                i == limit && abs(steps - Double(i)) <= 4 * steps.ulp ? upper : lower + Double(i) * step
+            }
+        }
     }
 
     private static func plotRows(_ args: [Token], length: Int, in sheet: Worksheet, invalid: AtLine) throws -> Set<Int> {

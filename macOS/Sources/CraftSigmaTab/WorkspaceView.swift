@@ -897,6 +897,11 @@ private struct ResultView: View {
             if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
             let pie = tables.lazy.compactMap(PieChart.init(table:)).first
             if let pie { PieChartView(chart: pie, accent: accent).id(run.id) }
+            let dots = tables.indices.compactMap { index in
+                DotPlot(table: tables[index]).map { (index: index, plot: $0) }
+            }
+            let dotIndices = Set(dots.map(\.index))
+            ForEach(dots, id: \.index) { DotPlotView(plot: $0.plot, accent: accent) }
             let plot = CorrelationMatrixPlot(tables: tables)
             if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
@@ -904,7 +909,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, distribution == nil, marginal == nil, pie == nil, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, distribution == nil, marginal == nil, pie == nil, dots.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -914,6 +919,7 @@ private struct ResultView: View {
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }
+                if dotIndices.contains(index) { return false }
                 if !curves.isEmpty, TestPower.isCurveTable(tables[index]) { return false }
                 if plot != nil, CorrelationMatrixPlot.isPlotTable(tables[index]) { return false }
                 if run.tTestPlots != nil && TTestPlots.isPlotTable(tables[index]) { return false }

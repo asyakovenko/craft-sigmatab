@@ -39,6 +39,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case distributionPlot = "График распределения вероятностей"
     case marginalPlot = "Рассеяние с распределениями"
     case pieChart = "Круговая диаграмма"
+    case dotPlot = "Точечная диаграмма"
     case matrixPlot = "Матрица диаграмм рассеяния"
     case intervalPlot = "Интервальный график"
     case boxplot = "Диаграмма размаха"
@@ -492,6 +493,8 @@ struct AnalysisInspector: View {
     @State private var marginalStyle = MarginalPlot.Style.histogram
     @State private var marginalAxes = MarginalPlot.Margins.both
     @State private var pieChartForm = PieChartForm()
+    @State private var dotIntervals = ""
+    @State private var dotStack = false
     @State private var ecdfGroups = Set<String>()
     @State private var ecdfFrequency: String?
     @State private var ecdfPercent = true
@@ -918,7 +921,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .pieChart && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -929,7 +932,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.matrixPlot, .marginalPlot, .pieChart, .empiricalCDF, .distributionPlot])
+                methodItems([.matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -3546,6 +3549,7 @@ struct AnalysisInspector: View {
         case .intervalPlot: "INTPLOT"
         case .boxplot: "BOXPLOT"
         case .individualPlot: "INDPLOT"
+        case .dotPlot: "DOTPLOT"
         default: nil
         }
     }
@@ -3566,8 +3570,8 @@ struct AnalysisInspector: View {
             if !intervalPlot.by.isEmpty {
                 Toggle("Отдельный график на категорию", isOn: $intervalPlot.splitBy)
             }
-            categoryPanelArrangementFields
-            if sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
+            if method != .dotPlot { categoryPanelArrangementFields }
+            if method == .dotPlot || sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
                intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
                 Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
             }
@@ -3586,6 +3590,11 @@ struct AnalysisInspector: View {
             }
             if method == .intervalPlot {
                 intervalBarFields
+            } else if method == .dotPlot {
+                field("Число интервалов", text: $dotIntervals, hint: "Автоматически")
+                if !intervalPlot.groups.isEmpty {
+                    Toggle("Наложить группы", isOn: $dotStack)
+                }
             } else {
                 if method == .individualPlot {
                     Toggle("Смещать точки", isOn: $intervalPlot.jitterPoints)
@@ -4567,6 +4576,13 @@ struct AnalysisInspector: View {
                 }
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
+            } else if method == .dotPlot {
+                if !dotIntervals.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let count = try integer(dotIntervals, name: "Число интервалов")
+                    guard (2...1000).contains(count) else { throw SigmaError.invalid("Укажите от 2 до 1000 интервалов.") }
+                    lines.append("NINTERVAL \(count)")
+                }
+                if dotStack, !groups.isEmpty { lines.append("STACK 1") }
             } else {
                 if method == .individualPlot {
                     if input.jitterPoints {
@@ -4608,8 +4624,8 @@ struct AnalysisInspector: View {
             }
             let byVariable = responses.count > 1 && input.layout == .panels
             let byCategory = !by.isEmpty && !input.splitBy
-            if byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
-            if byVariable || byCategory {
+            if method != .dotPlot, byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
+            if method != .dotPlot, byVariable || byCategory {
                 if !input.panelRows.isEmpty || !input.panelColumns.isEmpty {
                     let rows = try integer(input.panelRows, name: "Строки панелей")
                     let columns = try integer(input.panelColumns, name: "Столбцы панелей")
@@ -4620,8 +4636,8 @@ struct AnalysisInspector: View {
                     lines.append("MARGIN \(margin)")
                 }
             }
-            if input.sameY, sheet.columns.filter({ input.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }) {
-                lines.append("SAME 2")
+            if input.sameY, method == .dotPlot || sheet.columns.filter({ input.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }) {
+                lines.append(method == .dotPlot ? "SAME 1" : "SAME 2")
             }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
@@ -5596,7 +5612,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics
