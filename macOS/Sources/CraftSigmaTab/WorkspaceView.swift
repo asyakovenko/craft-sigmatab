@@ -889,10 +889,11 @@ private struct ResultView: View {
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
         if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
         if let tables = run.minitabTables {
-            let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace }.uppercased()
+            let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
             let displayed = verb == "PRINT" || verb == "PRIN"
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
-            if !displayed, !covariance, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
+            if !displayed, !covariance, !correlation, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -918,7 +919,8 @@ private struct ResultView: View {
                 } else {
                     AnalysisResultsTable(header: table.headers, rows: table.rows.enumerated().map { row, values in
                         values.enumerated().map { column, cell in
-                            covariance && column > row + 1 ? "" : cell.text
+                            let triangle = covariance || (correlation && table.section == "Матрица корреляций")
+                            return triangle && column > row + 1 ? "" : cell.text
                         }
                     })
                 }

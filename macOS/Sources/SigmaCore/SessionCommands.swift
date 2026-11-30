@@ -101,7 +101,7 @@ public enum SessionCommands {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
-        case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY", covariance = "COVARIANCE"
+        case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY", covariance = "COVARIANCE", correlation = "CORRELATION"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
         case sign = "STEST", signInterval = "SINTERVAL", wilcoxon = "WTEST", wilcoxonInterval = "WINTERVAL"
         case runs = "RUNS", mannWhitney = "MANN-WHITNEY", kruskalWallis = "KRUSKAL-WALLIS"
@@ -1226,7 +1226,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.tally, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1534,6 +1534,9 @@ public enum SessionCommands {
         if verb == .oneVariance {
             return ([try oneVariance(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .correlation {
+            return (try correlation(command, variables: expandColumns(arguments), sheet: &sheet, cancellation: cancellation), nil)
+        }
         if verb == .tally {
             return try tally(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1616,7 +1619,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2320,6 +2323,118 @@ public enum SessionCommands {
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id) + (by.map { [$0.id] } ?? [])
         return run
+    }
+
+    private static func correlation(_ command: Command, variables: [Token], sheet: inout Worksheet,
+                                    cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let revision = sheet.dataRevision
+        let inputs = try variables.map { try column($0, in: sheet) }
+        let count = inputs.count
+        guard count >= 2, inputs.allSatisfy({ $0.kind == .numeric }), Set(inputs.map(\.id)).count == count else {
+            throw SigmaError.invalid("Для CORRELATION выберите не менее двух разных числовых столбцов.")
+        }
+        guard count <= WorkbookReading.maxCells / count else { throw Statistics.rangeError }
+
+        let invalid = SigmaError.invalid("Проверьте параметры и матрицы назначения CORRELATION.")
+        var options = Set<String>()
+        var level = 0.95
+        var storage: [(Int, KeyPath<CorrelationAnalysis.Pair, Double?>)] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let key = clause.verb
+            let arguments = clause.tokens.dropFirst()
+            guard options.insert(key).inserted else { throw invalid }
+            switch key {
+            case "PEARSON", "SPEARMAN", "NODEFAULT", "TMETHOD", "TCORRELATION", "TPCORRELATION":
+                guard arguments.isEmpty else { throw invalid }
+            case "CONFIDENCE":
+                guard arguments.count == 1, let argument = arguments.first,
+                      let value = try scalarArgument(argument, sheet: sheet) else { throw invalid }
+                level = value / 100
+                guard (0..<1).contains(level), level > 0 else { throw invalid }
+            case "SCORRELATION", "SPVALUES", "SCIS":
+                let ids = try arguments.compactMap { try matrixNumber($0, in: sheet) }
+                guard ids.count == arguments.count, ids.count == (key == "SCIS" ? 2 : 1) else { throw invalid }
+                if key == "SCIS" {
+                    storage.append((ids[0], \.lower))
+                    storage.append((ids[1], \.upper))
+                } else {
+                    storage.append((ids[0], key == "SCORRELATION" ? \.coefficient : \.probability))
+                }
+            default:
+                throw SigmaError.invalid("Неизвестная подкоманда CORRELATION: \(key).")
+            }
+        }
+        guard !options.isSuperset(of: ["PEARSON", "SPEARMAN"]), Set(storage.map { $0.0 }).count == storage.count else { throw invalid }
+        let showDefaults = !options.contains("NODEFAULT")
+        let showMatrix = showDefaults || options.contains("TCORRELATION")
+        let showPairs = options.contains("TPCORRELATION")
+        if showPairs, count * (count - 1) / 2 > WorkbookReading.maxCells / 7 { throw Statistics.rangeError }
+
+        let spearman = options.contains("SPEARMAN")
+        let quantile = -Statistics.normalQuantile((1 - level) / 2)
+        var matrixRows: [[Cell]] = []
+        var pairRows: [[Cell]] = []
+        var saved = storage.map { _ in Array(repeating: Array<Double?>(repeating: nil, count: count), count: count) }
+        let names = inputs.map(\.name)
+        for row in inputs.indices {
+            var matrixRow: [Cell] = [.text(names[row])]
+            for column in 0..<row {
+                let pair = try CorrelationAnalysis.calculate(inputs[row], inputs[column], spearman: spearman,
+                                                             quantile: quantile, cancellation: cancellation)
+                let coefficient = pair.coefficient.map(Cell.number) ?? .missing
+                if showMatrix { matrixRow.append(coefficient) }
+                if showPairs {
+                    pairRows.append([.text(names[row]), .text(names[column]), .number(Double(pair.count)), coefficient,
+                                     pair.lower.map(Cell.number) ?? .missing, pair.upper.map(Cell.number) ?? .missing,
+                                     pair.probability.map(Cell.number) ?? .missing])
+                }
+                for (index, entry) in storage.enumerated() {
+                    let value = pair[keyPath: entry.1]
+                    saved[index][row][column] = value
+                    saved[index][column][row] = value
+                }
+            }
+            if showMatrix, row > 0 {
+                matrixRow += Array(repeating: .missing, count: count - row - 1)
+                matrixRows.append(matrixRow)
+            }
+        }
+        for (index, entry) in storage.enumerated() {
+            if entry.1 == \.coefficient {
+                for (column, input) in inputs.enumerated() {
+                    let values = input.values.lazy.compactMap(\.number)
+                    if let first = values.first, values.contains(where: { $0 != first }) {
+                        saved[index][column][column] = 1
+                    }
+                }
+            }
+            sheet.setMatrix(saved[index], id: entry.0)
+        }
+
+        let method = spearman ? "Спирмен" : "Пирсон"
+        let confidenceLabel = level.formatted(.percent.precision(.fractionLength(0...4)))
+        var tables: [MinitabProjectTable] = []
+        if showDefaults || options.contains("TMETHOD") {
+            tables.append(.init(section: "Метод", title: nil, headers: ["Параметр", "Значение"],
+                                rows: [[.text("Коэффициент"), .text(method)], [.text("Доверие"), .text(confidenceLabel)]]))
+        }
+        if showMatrix {
+            tables.append(.init(section: "Матрица корреляций", title: nil, headers: ["Переменная"] + Array(names.dropLast()),
+                                rows: matrixRows))
+        }
+        if showPairs {
+            tables.append(.init(section: "Попарные корреляции", title: nil,
+                                headers: ["Переменная 1", "Переменная 2", "N", "Корреляция", "Нижняя граница", "Верхняя граница", "p-value"],
+                                rows: pairRows))
+        }
+        guard !tables.isEmpty else { return [] }
+        var run = AnalysisRun(title: "Корреляция", worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: revision, inputs: names,
+                              parameters: [method, "Доверие " + confidenceLabel], metrics: [])
+        run.minitabTables = tables
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabSourceColumns = inputs.map(\.id)
+        return [run]
     }
 
     private static func covariance(_ command: Command, variables: [Token], sheet: inout Worksheet,

@@ -2,6 +2,41 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testCorrelationRanksCompletePairsAndStoresInference() throws {
+        let source = """
+            A,B,Constant
+            45,23,1
+            78,25,1
+            24,25,1
+            51,25,1
+            13,34,1
+            13,30,1
+            100,*,1
+            *,100,1
+            """
+        let book = try DelimitedWorkbook.read(Data(source.utf8), name: "Correlation")
+        let script = "CORRELATION C1-C3;\nSPEARMAN;\nNODEFAULT;\nTPCORRELATION;\nSCORRELATION M1;\nSPVALUES M2;\nSCIS M3 M4."
+        let result = try SessionCommands.execute(script, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        let rows = try XCTUnwrap(report.minitabTables?.first?.rows)
+        XCTAssertEqual(rows[0][2], .number(6))
+        XCTAssertEqual(try XCTUnwrap(rows[0][3].number), -0.678, accuracy: 0.0005)
+        XCTAssertEqual(try XCTUnwrap(rows[0][6].number), 0.139, accuracy: 0.0005)
+        XCTAssertEqual(rows[1][3], .missing)
+        XCTAssertEqual(rows[2][6], .missing)
+        let matrices = try XCTUnwrap(result.worksheet.matrices)
+        for (id, column) in [(1, 3), (2, 6), (3, 4), (4, 5)] {
+            XCTAssertEqual(matrices[id]?[1][0], rows[0][column].number)
+            XCTAssertEqual(matrices[id]?[0][1], rows[0][column].number)
+        }
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        XCTAssertFalse(project.isOutdated(report))
+        let mpx = try MinitabProjectWriting.encode(project)
+        let reopened = try WorkbookReading.readMinitab(mpx, isProject: true)
+        XCTAssertEqual(reopened.sheets[0].matrices, matrices)
+    }
+
     func testCovarianceUsesPairwiseRowsAndStoresSymmetricMatrix() throws {
         let columns = [
             Column(id: "C1", name: "A", kind: .numeric, values: [.number(1e12 + 1), .number(1e12 + 2), .number(1e12 + 3), .missing]),

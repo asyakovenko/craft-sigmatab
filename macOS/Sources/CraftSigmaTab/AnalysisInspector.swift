@@ -29,6 +29,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case factorAnalysis = "Факторный анализ"
     case principalComponents = "Метод главных компонент"
     case describe = "Описательная статистика"
+    case correlation = "Корреляция"
     case covariance = "Ковариация"
     case transpose = "Транспонирование столбцов"
     case tally = "Таблица частот"
@@ -463,6 +464,9 @@ struct AnalysisInspector: View {
     @State private var transposeInputs = Set<String>()
     @State private var transposeNames: String?
     @State private var transposeAppend = false
+    @State private var correlationInputs = Set<String>()
+    @State private var useSpearman = false
+    @State private var correlationConfidence = "95"
     @State private var covarianceInputs = Set<String>()
     @State private var storeCovariance = false
     @State private var tallyInputs = Set<String>()
@@ -1023,6 +1027,13 @@ struct AnalysisInspector: View {
                 Text("Новый лист").tag(false)
                 Text("После последнего столбца").tag(true)
             }
+        } else if method == .correlation {
+            selectVariables("Переменные", in: $correlationInputs, candidates: numeric)
+            Picker("Коэффициент", selection: $useSpearman) {
+                Text("Пирсона").tag(false)
+                Text("Спирмена").tag(true)
+            }
+            field("Уровень доверия, %", text: $correlationConfidence, hint: "95")
         } else if method == .covariance {
             selectVariables("Переменные", in: $covarianceInputs, candidates: numeric)
             Toggle("Сохранить матрицу на лист", isOn: $storeCovariance)
@@ -3579,6 +3590,17 @@ struct AnalysisInspector: View {
             onWorksheetCommand(lines.joined(separator: ";\n") + ".", method.rawValue)
             return
         }
+        if method == .correlation {
+            do {
+                let ids = numeric.filter { correlationInputs.contains($0.id) }.map(\.id)
+                guard ids.count >= 2 else { throw SigmaError.invalid("Выберите не менее двух числовых столбцов.") }
+                let level = try number(correlationConfidence, name: "Уровень доверия")
+                guard level > 0, level < 100 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
+                runAnalysisCommand(["CORRELATION " + ids.joined(separator: " "), useSpearman ? "SPEARMAN" : "PEARSON",
+                                    "CONFIDENCE " + String(level), "TPCORRELATION"])
+            } catch { self.error = error.localizedDescription }
+            return
+        }
         if method == .covariance {
             let ids = numeric.filter { covarianceInputs.contains($0.id) }.map(\.id)
             guard ids.count >= 2 else { error = "Выберите не менее двух числовых столбцов."; return }
@@ -5338,7 +5360,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics
