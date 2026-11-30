@@ -16,7 +16,8 @@ struct FactorialAnalysisView: View {
                 if let store {
                     Menu("Записать на лист") {
                         ForEach(FactorialAnalysis.Output.allCases.filter {
-                            (result.generalFactors == nil || $0 != .effects) && (result.means != nil || $0 != .means)
+                            (result.isVariabilityAnalysis || !$0.isVariabilityOnly)
+                                && (result.generalFactors == nil || $0 != .effects) && (result.means != nil || $0 != .means)
                         }, id: \.self) { output in
                             Button(output.title) {
                                 store([Column(id: output.rawValue, name: output.title, kind: .numeric, values: result.values(for: output))])
@@ -33,7 +34,8 @@ struct FactorialAnalysisView: View {
     @MainActor private func save() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = result.generalFactors == nil ? "FFACTORIAL.png" : "GFACTORIAL.png"
+        panel.nameFieldStringValue = result.isVariabilityAnalysis ? "VFACTORIAL.png"
+            : result.generalFactors == nil ? "FFACTORIAL.png" : "GFACTORIAL.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try Self.render(result, tint: tint).write(to: url, options: .atomic)
@@ -63,6 +65,10 @@ private struct FactorialAnalysisReport: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            if result.isVariabilityAnalysis {
+                Text("Взвешенный метод наименьших квадратов для ln(стандартного отклонения)")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             summary
             if let factors = result.generalFactors {
                 FactorialReportTable(headers: ["Фактор", "Уровни в порядке кодирования"],
@@ -82,7 +88,9 @@ private struct FactorialAnalysisReport: View {
             }
             FactorialPlots(graphs: result.graphs, effects: result.effects, margin: result.margin, pseudoSE: result.pseudoSE,
                            standardized: result.fit.errorDF > 0, residualPoints: residualPoints, residualTitle: result.residual.title,
-                           runOrder: result.order, fittedLabel: "Предсказанное значение", tint: tint)
+                           runOrder: result.order,
+                           fittedLabel: result.isVariabilityAnalysis ? "Предсказанное ln(SD)" : "Предсказанное значение",
+                           tint: tint)
         }
     }
 
@@ -133,7 +141,9 @@ private struct FactorialAnalysisReport: View {
         }
         return VStack(alignment: .leading, spacing: 5) {
             Text(result.uncodedEquation == nil ? "Уравнение в кодах факторов" : "Уравнение в исходной шкале").font(.headline)
-            Text(result.fit.model.response + " = " + pieces.joined()).font(.callout.monospaced()).textSelection(.enabled)
+            let response = result.fit.model.response
+            Text((result.isVariabilityAnalysis ? "ln(\(response))" : response) + " = " + pieces.joined())
+                .font(.callout.monospaced()).textSelection(.enabled)
             if result.uncodedEquation != nil {
                 ForEach(Array(result.factors.enumerated()), id: \.offset) { _, factor in
                     if case .text = factor.low {

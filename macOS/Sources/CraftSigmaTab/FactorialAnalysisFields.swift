@@ -16,6 +16,7 @@ struct FactorialAnalysisFields: View {
         var confidence = "95"
         var interval = PredictionIntervalKind.twoSided
         var trials: String?
+        var fixedCount = ""
         var eventName = "Событие"
         var link = BinaryLogistic.Link.logit
         var hosmerGroups = "10"
@@ -37,12 +38,12 @@ struct FactorialAnalysisFields: View {
 
         init(screening: Bool = false) { self.screening = screening }
 
-        mutating func applyDefaults(in sheet: Worksheet) {
+        mutating func applyDefaults(in sheet: Worksheet, variability: Bool = false) {
             guard !defaultsApplied else { return }
             defaultsApplied = true
             let layout = screening ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true) : sheet.factorialLayout
             guard let layout else { return }
-            general = layout.isGeneralFull == true
+            general = !variability && layout.isGeneralFull == true
             factors = layout.factors
             block = layout.block.flatMap { id in
                 let values = sheet.columns.first { $0.id == id }?.values ?? []
@@ -145,6 +146,16 @@ struct FactorialAnalysisFields: View {
                                              order: input.order, options: input.options, cancellation: cancellation)
         }
 
+        func variabilityOutcome(in sheet: Worksheet, cancellation: () throws -> Void) throws -> FactorialAnalysis.Outcome {
+            let input = try inputs(in: sheet)
+            let counts = sheet.columns.first { $0.id == trials }
+            let count = counts == nil ? try ReliabilityDistributionIDFields.Form().number(fixedCount) : nil
+            return try FactorialAnalysis.fitVariability(response: input.response, counts: counts, count: count,
+                                                        factors: input.factors, covariates: input.covariates,
+                                                        block: input.block, center: input.center, order: input.order,
+                                                        options: input.options, cancellation: cancellation)
+        }
+
         func binaryOutcome(in sheet: Worksheet, cancellation: () throws -> Void = {}) throws -> BinaryFactorialAnalysis.Outcome {
             let input = try inputs(in: sheet)
             guard let trials = sheet.columns.first(where: { $0.id == trials }),
@@ -183,12 +194,19 @@ struct FactorialAnalysisFields: View {
     let sheet: Worksheet
     @Binding var form: Form
     var binary = false
+    var variability = false
     @State private var showRoles = false
     @State private var showGraphs = false
 
     var body: some View {
-        picker(binary ? "Число событий" : "Отклик", value: $form.response, choices: numeric.filter { $0.id != form.trials })
-        if !form.screening { Toggle("Общий полный факторный план", isOn: $form.general) }
+        picker(variability ? "Стандартные отклонения" : binary ? "Число событий" : "Отклик",
+               value: $form.response, choices: numeric.filter { $0.id != form.trials })
+        if variability {
+            picker("Столбец числа повторов", value: $form.trials, choices: numeric.filter { $0.id != form.response })
+            if form.trials == nil { TextField("Число повторов для каждого опыта", text: $form.fixedCount) }
+        } else if !form.screening {
+            Toggle("Общий полный факторный план", isOn: $form.general)
+        }
         if binary {
             picker("Число испытаний", value: $form.trials, choices: numeric.filter { $0.id != form.response })
             TextField("Название события", text: $form.eventName)
@@ -248,13 +266,16 @@ struct FactorialAnalysisFields: View {
             VStack(alignment: .leading, spacing: 7) {
                 TextField("Члены, например C5 C6 C5*C6", text: $form.customTerms)
                 TextField("Члены для средних, например C5 C5*C6", text: $form.meanTerms)
-                let candidates = sheet.columns.filter { $0.id != form.response && !form.factors.contains($0.id) }
+                let candidates = sheet.columns.filter { $0.id != form.response && !form.factors.contains($0.id)
+                    && (!variability || $0.id != form.trials) }
                 let controls = candidates.filter { !form.covariates.contains($0.id) }
                 picker("Блоки", value: $form.block, choices: controls)
                 if !form.general && (!form.screening || sheet.factorialLayout?.plackettBurmanRuns != nil) {
                     picker("Центральные точки", value: $form.center, choices: controls.filter { $0.kind == .numeric })
                 }
-                picker("Веса", value: $form.weight, choices: controls.filter { $0.kind == .numeric })
+                if !variability {
+                    picker("Веса", value: $form.weight, choices: controls.filter { $0.kind == .numeric })
+                }
                 picker("Порядок опытов", value: $form.order, choices: controls.filter { $0.kind != .text })
                 DisclosureGroup("Ковариаты") {
                     ForEach(candidates.filter { $0.kind != .text && !specialIDs.contains($0.id) }) { column in
@@ -307,7 +328,7 @@ struct FactorialAnalysisFields: View {
     }
 
     private var numeric: [Column] {
-        sheet.columns.filter { (binary ? $0.kind == .numeric : $0.kind != .text) && !form.factors.contains($0.id) }
+        sheet.columns.filter { (binary || variability ? $0.kind == .numeric : $0.kind != .text) && !form.factors.contains($0.id) }
     }
     private var specialIDs: Set<String> { Set([form.trials, form.block, form.center, form.weight, form.order].compactMap { $0 }) }
 

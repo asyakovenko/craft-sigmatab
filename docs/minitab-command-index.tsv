@@ -544,7 +544,7 @@ VARTEST	command	250	27	session_command_subset
 VASAMPLING	command	753	27	session_command_subset
 VASPECT	subcommand	1164	27	unverified
 VBOX	subcommand	1165	27	unverified
-VFACTORIAL	command	328	27	unverified
+VFACTORIAL	command	328	27	session_command_subset
 VFIELD	subcommand	1165	27	unverified
 VMASK	command	596	27	session_command_subset
 VORDER	command	138	27	session_command_subset

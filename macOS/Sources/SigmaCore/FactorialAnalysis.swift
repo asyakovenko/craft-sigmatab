@@ -56,6 +56,14 @@ public enum FactorialAnalysis {
         case fits = "FITS", residuals = "RESIDUALS", standardized = "SRESIDUALS", deleted = "TRESIDUALS"
         case leverage = "HI", cook = "COOK", differenceFits = "DFITS", effects = "EFFECTS", coefficients = "COEFFICIENTS"
         case means = "SMEANS"
+        case logResponse = "LNRESP", fittedDeviation = "BFITS", ratioResidual = "RRESIDUALS", ratioEffect = "REFFECTS"
+
+        public var isVariabilityOnly: Bool {
+            switch self {
+            case .logResponse, .fittedDeviation, .ratioResidual, .ratioEffect: true
+            default: false
+            }
+        }
 
         public var title: String {
             switch self {
@@ -69,6 +77,10 @@ public enum FactorialAnalysis {
             case .effects: "Эффекты"
             case .coefficients: "Коэффициенты"
             case .means: "Скорректированные средние"
+            case .logResponse: "Логарифмы стандартных отклонений"
+            case .fittedDeviation: "Предсказанные стандартные отклонения"
+            case .ratioResidual: "Относительные остатки"
+            case .ratioEffect: "Относительные эффекты"
             }
         }
     }
@@ -86,6 +98,7 @@ public enum FactorialAnalysis {
         public var curvature = true
         public var generalFull = false
         public var screeningCategories: Set<String>?
+        fileprivate var regressionInterval = PredictionIntervalKind.twoSided
         public init() {}
     }
 
@@ -122,7 +135,7 @@ public enum FactorialAnalysis {
     }
 
     public struct Result: Codable, Equatable, Sendable {
-        public let fit: LinearRegressionResult
+        public internal(set) var fit: LinearRegressionResult
         public let anova: [RegressionANOVARow]
         public let factors: [Factor]
         public let effects: [Effect]
@@ -139,7 +152,12 @@ public enum FactorialAnalysis {
         public var means: [Mean]? = nil
         public internal(set) var predictionModel: LinearRegressionModel? = nil
 
-        public var title: String { generalFactors == nil ? FactorialAnalysis.title : FactorialAnalysis.generalTitle }
+        public var isVariabilityAnalysis: Bool { fit.model.variabilityCountsColumnID != nil }
+
+        public var title: String {
+            if isVariabilityAnalysis { return "Анализ вариации факторного плана" }
+            return generalFactors == nil ? FactorialAnalysis.title : FactorialAnalysis.generalTitle
+        }
         var inputs: [String] { [fit.model.response] + (generalFactors?.map(\.name) ?? factors.map(\.name)) }
 
         public func residual(_ row: RegressionObservation, as type: Residual) -> Double? {
@@ -158,6 +176,7 @@ public enum FactorialAnalysis {
         public func values(for output: Output) -> [Cell] {
             switch output {
             case .effects: return effects.map { .number($0.value) }
+            case .ratioEffect: return effects.map { exp($0.value) }.map { $0.isFinite ? .number($0) : .missing }
             case .coefficients: return fit.coefficients.map { .number($0.estimate) }
             case .means: return means?.map { .number($0.value) } ?? []
             default:
@@ -166,6 +185,9 @@ public enum FactorialAnalysis {
                     let value: Double?
                     switch output {
                     case .fits: value = row.fitted
+                    case .logResponse: value = row.fitted + row.residual
+                    case .fittedDeviation: value = exp(row.fitted)
+                    case .ratioResidual: value = exp(row.residual)
                     case .residuals: value = row.residual
                     case .standardized: value = row.standardizedResidual
                     case .deleted: value = residual(row, as: .deleted)
@@ -193,7 +215,8 @@ public enum FactorialAnalysis {
             var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                                      worksheetRevision: sheet.dataRevision, inputs: inputs, metrics: [], factorialAnalysis: self)
             if let layout = sheet.factorialLayout {
-                let dependencies = [fit.model.responseColumnID, layout.block, layout.center, layout.runOrder].compactMap { $0 }
+                let dependencies = [fit.model.responseColumnID, layout.block, layout.center, layout.runOrder,
+                                    fit.model.variabilityCountsColumnID].compactMap { $0 }.filter { !$0.isEmpty }
                 report.minitabSourceColumns = dependencies + layout.factors + (predictionModel?.predictors.map(\.id) ?? [])
             }
             return report
@@ -717,7 +740,8 @@ public enum FactorialAnalysis {
                                    center: center, weight: weight, order: order, options: options, cancellation: cancellation)
         let kept = prepared.terms
         let model = try LinearRegression.fit(response: prepared.response, predictors: prepared.predictors, weights: prepared.weight,
-                                             confidence: options.confidence, allowSaturated: true, cancellation: cancellation)
+                                             confidence: options.confidence, allowSaturated: true,
+                                             interval: options.regressionInterval, cancellation: cancellation)
         var effects: [Effect] = []
         if !options.generalFull {
             effects = zip(kept, model.coefficients.dropFirst()).compactMap { (term, coefficient) -> Effect? in
@@ -788,6 +812,66 @@ public enum FactorialAnalysis {
             result.predictionModel = model.model.usingFactorialDesign(inputs)
         }
         return Outcome(result: result, matrix: prepared.matrix(rows: rows))
+    }
+
+    public static func fitVariability(response: Column, counts: Column?, count: Double? = nil,
+                                      factors: [Column], covariates: [Column] = [], block: Column? = nil, center: Column? = nil,
+                                      order: Column? = nil, options: Options = Options(),
+                                      cancellation: () throws -> Void = {}) throws -> Outcome {
+        guard response.kind == .numeric, !options.generalFull,
+              (counts == nil) != (count == nil),
+              counts.map({ $0.kind == .numeric && $0.values.count == response.values.count }) ?? true else {
+            throw SigmaError.invalid("Выберите столбец стандартных отклонений и задайте число повторов.")
+        }
+        func checkedCount(_ value: Double?) throws -> Double {
+            guard let value, value.isFinite, value >= 2, Int(exactly: value) != nil else {
+                throw SigmaError.invalid("Число повторов должно быть целым и не меньше двух.")
+            }
+            return value
+        }
+        var logged = response
+        logged.values = try response.values.map { cell in
+            if cell == .missing { return .missing }
+            guard let deviation = cell.number, deviation.isFinite, deviation > 0 else {
+                throw SigmaError.invalid("Стандартные отклонения должны быть положительными.")
+            }
+            return .number(log(deviation))
+        }
+        let values: [Cell]
+        if let counts {
+            values = try counts.values.map { cell in
+                if cell == .missing { return .missing }
+                return .number(variabilityWeight(try checkedCount(cell.number)))
+            }
+        } else {
+            values = Array(repeating: .number(variabilityWeight(try checkedCount(count))), count: response.values.count)
+        }
+        let weights = Column(id: counts?.id ?? "VariabilityCount", name: counts?.name ?? "Число повторов",
+                             kind: .numeric, values: values)
+        var options = options
+        options.regressionInterval = PredictionIntervalKind(rawValue: options.intervalType) ?? .twoSided
+        let fitted = try fit(response: logged, factors: factors, covariates: covariates, block: block,
+                             center: center, weight: weights, order: order, options: options, cancellation: cancellation)
+        var result = fitted.result
+        // An empty ID denotes a fixed repeat count. Both forms are confidence-only fits.
+        result.fit.model.variabilityCountsColumnID = counts?.id ?? ""
+        result.predictionModel?.variabilityCountsColumnID = counts?.id ?? ""
+        result.predictionModel?.responsePower = 0
+        return Outcome(result: result, matrix: fitted.matrix)
+    }
+
+    private static func variabilityWeight(_ count: Double) -> Double {
+        // 1 / Var(log(s)), where (n−1)s²/σ² follows a chi-squared distribution.
+        var x = (count - 1) / 2
+        var trigamma = 0.0
+        while x < 16 {
+            trigamma += 1 / (x * x)
+            x += 1
+        }
+        let z = 1 / x
+        let z2 = z * z
+        trigamma += z + z2 / 2 + z * z2 * (1.0 / 6 - z2 * (1.0 / 30 - z2 * (1.0 / 42 - z2 / 30)))
+        return 4 / trigamma
     }
 
     private static func median(_ sorted: [Double]) -> Double {

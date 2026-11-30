@@ -185,6 +185,7 @@ public enum SessionCommands {
         case definitiveScreeningDesign = "DSDESIGN"
         case centralCompositeDesign = "CCDESIGN"
         case factorialAnalysis = "FFACTORIAL"
+        case variabilityFactorialAnalysis = "VFACTORIAL"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
@@ -931,14 +932,15 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if verb == .factorialAnalysis || verb == .binaryFactorialAnalysis || verb == .binaryDefinitiveScreening
+            if verb == .factorialAnalysis || verb == .variabilityFactorialAnalysis || verb == .binaryFactorialAnalysis || verb == .binaryDefinitiveScreening
                 || verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis {
                 let source = sheet
                 var draft = source
                 let screening = verb == .binaryDefinitiveScreening
                 let binary = verb == .binaryFactorialAnalysis || verb == .generalBinaryFactorialAnalysis || screening
                 let general = verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis
-                let (results, stored) = try factorialAnalysis(command, binary: binary, general: general, screening: screening, sheet: &draft,
+                let (results, stored) = try factorialAnalysis(command, binary: binary, general: general, screening: screening,
+                                                              variability: verb == .variabilityFactorialAnalysis, sheet: &draft,
                                                               cancellation: cancellation)
                 if draft != source {
                     try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
@@ -1661,7 +1663,7 @@ public enum SessionCommands {
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
-             .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
+             .factorialAnalysis, .variabilityFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -6799,14 +6801,21 @@ public enum SessionCommands {
     }
 
     private static func factorialAnalysis(_ command: Command, binary: Bool, general: Bool, screening: Bool,
-                                          sheet: inout Worksheet, cancellation: () throws -> Void)
+                                          variability: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], String?) {
-        let name = screening ? "BSCREEN" : binary ? (general ? "BGFACTORIAL" : "BFFACTORIAL") : (general ? "GFACTORIAL" : "FFACTORIAL")
+        let name = variability ? "VFACTORIAL" : screening ? "BSCREEN" : binary
+            ? (general ? "BGFACTORIAL" : "BFFACTORIAL") : (general ? "GFACTORIAL" : "FFACTORIAL")
         let syntax = AtLine(number: command.main.number, detail: "Укажите \(name) с подкомандами RESPONSE и FACTOR.")
         guard command.main.tokens.count == 1 else { throw syntax }
         let binaryOutputs = Dictionary(uniqueKeysWithValues: BinaryFactorialAnalysis.Output.allCases.map { ($0.rawValue, $0.title) })
-        let linearOutputs = Dictionary(uniqueKeysWithValues: FactorialAnalysis.Output.allCases.map { ($0.rawValue, $0.title) })
-        var storage = binary ? binaryOutputs : linearOutputs
+        let variabilityOutputs: [String: FactorialAnalysis.Output] = [
+            "LFITS": .fits, "BFITS": .fittedDeviation, "LRESIDUALS": .residuals, "RRESIDUALS": .ratioResidual,
+            "SLRESIDUALS": .standardized, "LNRESP": .logResponse, "REFFECTS": .ratioEffect, "EFFECTS": .effects,
+            "HI": .leverage, "COOK": .cook, "DFITS": .differenceFits, "COEFFICIENTS": .coefficients, "SMEANS": .means
+        ]
+        let linearOutputs = Dictionary(uniqueKeysWithValues: FactorialAnalysis.Output.allCases
+            .filter { !$0.isVariabilityOnly }.map { ($0.rawValue, $0.title) })
+        var storage = variability ? variabilityOutputs.mapValues(\.title) : binary ? binaryOutputs : linearOutputs
         if general { storage.removeValue(forKey: FactorialAnalysis.Output.effects.rawValue) }
         let links = Dictionary(uniqueKeysWithValues: BinaryLogistic.Link.allCases.map { ($0.rawValue.uppercased(), $0) })
         var keys: Set<String> = ["RESPONSE", "FACTOR", "COVARIATES", "BLOCKS", "TERMS", "LEVELS", "MEANS", "TMEANS",
@@ -6825,6 +6834,9 @@ public enum SessionCommands {
                 keys.formUnion(RegressionSelection.Method.allCases.filter { $0 != .validation }.map(\.rawValue))
                 keys.remove("CTPT")
             }
+        } else if variability {
+            keys.formUnion(["COUNT", "MLE", "NODEFAULT", "TSIMPLE", "TMETHOD", "TANOVA", "TSUMMARY",
+                            "TCOEFFICIENT", "NOFULL", "TEQUATION", "TDIAGNOSTICS", "TALIAS"])
         } else {
             keys.formUnion(general ? ["WEIGHTS", "WEIGHT", "TOLER"] : ["WEIGHTS"])
         }
@@ -6845,13 +6857,15 @@ public enum SessionCommands {
                                           "ATEND", "SINGLE", "MULTIPLE"]
         var responses: [Column] = []
         var trials: Column?, block: Column?, center: Column?, weight: Column?, order: Column?
+        var counts: Column?, fixedCount: Double?
         var factors: [Column] = [], covariates: [Column] = [], levels: [Cell]?
         var levelCounts: [Int]?
         var seen: Set<String> = [], graphs: Set<FactorialAnalysis.Graph> = []
         var output: [(String, [Token])] = []
         var matrixID: Int?, covarianceID: Int?
         for clause in command.subcommands where !clause.tokens.isEmpty {
-            let args = Array(clause.tokens.dropFirst()), verb = clause.verb
+            let args = Array(clause.tokens.dropFirst())
+            let verb = variability && clause.verb == "FACTORS" ? "FACTOR" : clause.verb
             let choices = keys.filter { verb.count >= 4 && $0.hasPrefix(verb) }
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(verb) для \(name).")
             guard clause.tokens.first?.quoted == false,
@@ -6889,6 +6903,19 @@ public enum SessionCommands {
                     guard binary ? fields.count == 2 : general ? (1...25).contains(fields.count) : fields.count == 1 else { throw error }
                     responses = try fields.prefix(binary ? 1 : fields.count).map { try column($0, in: sheet) }
                     if binary { trials = try column(fields[1], in: sheet) }
+                case "COUNT":
+                    let token = try one()
+                    counts = try find(token, in: sheet)
+                    if counts == nil {
+                        guard let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                        fixedCount = value
+                    }
+                case "MLE":
+                    throw AtLine(number: clause.number, detail: "Для VFACTORIAL доступен метод взвешенных наименьших квадратов.")
+                case "NODEFAULT", "TSIMPLE", "TMETHOD", "TANOVA", "TSUMMARY", "TCOEFFICIENT", "NOFULL", "TEQUATION", "TALIAS":
+                    guard args.isEmpty else { throw error }
+                case "TDIAGNOSTICS":
+                    guard args.isEmpty || (try? integer()) == 0 else { throw error }
                 case "FACTOR": factors = try expandColumns(args).map { try column($0, in: sheet) }
                 case "COVARIATES": covariates = try expandColumns(args).map { try column($0, in: sheet) }
                 case "BLOCKS": block = try column(one(), in: sheet)
@@ -7016,7 +7043,7 @@ public enum SessionCommands {
             }
             if general { options.coded = true }
         }
-        if !graphs.isEmpty { options.graphs = graphs }
+        if !graphs.isEmpty || (variability && seen.contains("NODEFAULT")) { options.graphs = graphs }
         var matrix: [Column] = [], covariance: [Column] = []
         var reports: [AnalysisRun] = [], requested: [(String, Token, [Cell])] = []
         for (index, response) in responses.enumerated() {
@@ -7030,21 +7057,31 @@ public enum SessionCommands {
                 covariance = covarianceID == nil ? [] : try outcome.covarianceColumns()
                 requested += output.map { ($0.0, $0.1[index], outcome.result.values(for: BinaryFactorialAnalysis.Output(rawValue: $0.0)!)) }
             } else {
-                let outcome = try FactorialAnalysis.fit(response: response, factors: factors, covariates: covariates,
+                let outcome: FactorialAnalysis.Outcome
+                if variability {
+                    outcome = try FactorialAnalysis.fitVariability(response: response, counts: counts, count: fixedCount,
+                                                                   factors: factors, covariates: covariates, block: block,
+                                                                   center: center, order: order, options: options, cancellation: cancellation)
+                } else {
+                    outcome = try FactorialAnalysis.fit(response: response, factors: factors, covariates: covariates,
                                                         block: block, center: center, weight: weight, order: order, options: options,
                                                         cancellation: cancellation)
+                }
                 var report = outcome.result.report(in: sheet)
                 report.minitabCommandLines = command.text.components(separatedBy: .newlines)
-                report.minitabSourceColumns = ([response] + factors + covariates + [block, center, weight, order].compactMap { $0 }).map(\.id)
+                report.minitabSourceColumns = ([response] + factors + covariates + [block, center, weight, order, counts].compactMap { $0 }).map(\.id)
                 reports.append(report)
                 matrix = outcome.matrix
-                requested += output.map { ($0.0, $0.1[index], outcome.result.values(for: FactorialAnalysis.Output(rawValue: $0.0)!)) }
+                requested += output.map { key, tokens in
+                    let field = variabilityOutputs[key] ?? FactorialAnalysis.Output(rawValue: key)!
+                    return (key, tokens[index], outcome.result.values(for: field))
+                }
             }
         }
         var destinations: [String] = []
         if !requested.isEmpty {
             destinations = try requested.map { try destination($0.1, in: &sheet) }
-            let sourceIDs = Set((responses + factors + covariates + [trials, block, center, weight, order].compactMap { $0 }).map(\.id))
+            let sourceIDs = Set((responses + factors + covariates + [trials, block, center, weight, order, counts].compactMap { $0 }).map(\.id))
             guard Set(destinations).count == destinations.count, sourceIDs.isDisjoint(with: destinations) else {
                 throw SigmaError.invalid("Выберите отдельные выходные столбцы для факторного анализа.")
             }

@@ -852,6 +852,95 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testNativeVariabilityRefitMatchesMinitabPortionModel() throws {
+        let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
+        let original = try WorkbookReading.openProject(source)
+        let sheet = try XCTUnwrap(original.workbook.sheets.first)
+        let saved = try XCTUnwrap(original.runs.first { $0.storedFactorialRegression?.response == "StdDev" }?.predictionFit)
+        let expected = try saved.predict(in: sheet, columns: saved.predictors.map(\.id))
+        let command = """
+            VFACTORIAL;
+              RESPONSE C30;
+              COUNT 'Count';
+              FACTORS C5 C6 C7 C8 C9;
+              TERMS C6 C7 C8 C9 C7*C8;
+              CONFIDENCE 95;
+              ITYPE 0;
+              INUNIT 1;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4;
+              CTPT C3;
+              GPARETO;
+              GMODEL;
+              RTYPE 2;
+              GFOURPACK C2;
+              NODEFAULT;
+              TSIMPLE;
+              TMETHOD;
+              TANOVA;
+              TSUMMARY;
+              TCOEFFICIENT;
+              NOFULL;
+              TEQUATION;
+              TDIAGNOSTICS 0;
+              TALIAS;
+              LFITS C34;
+              BFITS C35;
+              LRESIDUALS C36;
+              RRESIDUALS C37.
+            """
+        let execution = try SessionCommands.execute(command, workbook: original.workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue)
+        let report = try XCTUnwrap(execution.reports.last)
+        let result = try XCTUnwrap(report.factorialAnalysis)
+        XCTAssertEqual(result.fit.errorDF, 10)
+        XCTAssertEqual(result.fit.s * result.fit.s, 0.7557068334155737, accuracy: 1e-12)
+        let estimates = [1.6441498431933133, 0.21408963975106693, 0.0008201268835715866,
+                         0.06364977404332127, -0.14060731386183487, -0.24503326359265132]
+        XCTAssertEqual(result.fit.coefficients.count, estimates.count)
+        for (coefficient, expected) in zip(result.fit.coefficients, estimates) {
+            XCTAssertEqual(coefficient.estimate, expected, accuracy: 1e-12)
+            XCTAssertEqual(coefficient.standardError, 0.03620285930236939, accuracy: 1e-12)
+        }
+        let project = SigmaProject(workbook: execution.workbook, runs: [report])
+        let restored = try SigmaProject.decode(project.encode())
+        let model = try XCTUnwrap(restored.runs.first?.predictionFit)
+        let actual = try model.predict(in: sheet, columns: model.predictors.map(\.id))
+        XCTAssertFalse(actual.hasPredictionIntervals)
+        XCTAssertEqual(actual.fittedCount, 16)
+        let output = execution.workbook.sheets[0]
+        let response = try XCTUnwrap(sheet.columns.first { $0.id == "C30" })
+        for (index, pair) in zip(actual.rows, expected.rows).enumerated() {
+            let (row, reference) = pair
+            let value = try XCTUnwrap(row.estimate)
+            let archived = try XCTUnwrap(reference.estimate)
+            XCTAssertEqual(value.fit, archived.fit, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(value.lower), try XCTUnwrap(archived.lower), accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(value.upper), try XCTUnwrap(archived.upper), accuracy: 1e-10)
+            let logged = try XCTUnwrap(value.modelScale?.value)
+            for (column, value) in [("C34", logged), ("C35", value.fit),
+                                    ("C36", log(try XCTUnwrap(response.numbers[index])) - logged),
+                                    ("C37", try XCTUnwrap(response.numbers[index]) / value.fit)] {
+                XCTAssertEqual(try XCTUnwrap(output.columns.first { $0.id == column }?.numbers[index] ?? nil),
+                               value, accuracy: 1e-12)
+            }
+        }
+        let scalarCommand = command.replacingOccurrences(of: "COUNT 'Count'", with: "COUNT 20")
+            .replacingOccurrences(of: "ITYPE 0", with: "ITYPE -1")
+        let scalar = try SessionCommands.execute(scalarCommand, workbook: original.workbook, sheetID: sheet.id)
+        XCTAssertNil(scalar.issue)
+        let scalarModel = try XCTUnwrap(scalar.reports.last?.predictionFit)
+        let lowerOnly = try scalarModel.predict(in: sheet, columns: scalarModel.predictors.map(\.id))
+        let first = try XCTUnwrap(lowerOnly.rows.first?.estimate)
+        XCTAssertEqual(first.fit, 4.015268240027074, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(first.lower), exp(log(first.fit) - 1.81246112281168 * first.standardError), accuracy: 1e-10)
+        XCTAssertNil(first.upper)
+        let invalid = try SessionCommands.execute(command.replacingOccurrences(of: "COUNT 'Count'", with: "COUNT 1"),
+                                                  workbook: original.workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook.sheets[0].columns, sheet.columns)
+    }
+
     func testNativeVariabilityModelMatchesSavedLogFitsAndSurvivesExport() throws {
         let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
