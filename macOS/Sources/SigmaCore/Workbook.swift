@@ -699,8 +699,14 @@ public enum WorkbookReading {
                         return graph
                     }
                     if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty {
-                        var run = AnalysisRun(title: group.Title ?? "Результаты Minitab", worksheet: source?.name ?? name, worksheetID: source?.id,
-                                              worksheetRevision: source?.dataRevision, inputs: [], metrics: [])
+                        let line = content.fittedLine?.result
+                        let historicalLine = content.fittedLine?.historical == true
+                        let title = line.map { $0.options.windowTitle ?? FittedLine.title } ?? group.Title ?? "Результаты Minitab"
+                        var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
+                                              worksheetRevision: historicalLine ? UUID() : source?.dataRevision,
+                                              inputs: line.map { [$0.response, $0.predictor] } ?? [],
+                                              parameters: line?.reportParameters ?? [], metrics: line?.reportMetrics ?? [])
+                        run.fittedLine = line
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
                         runIDs.insert(run.id)

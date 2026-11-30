@@ -748,6 +748,20 @@ struct MinitabProjectOutput: Decodable {
     }
 
     private let Outputs: [Node]
+    let fittedLine: FittedLine.Archive?
+    private let damagedFittedLine: Bool
+
+    private enum CodingKeys: CodingKey { case Outputs, ExtraInformation }
+
+    init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        Outputs = try fields.decode([Node].self, forKey: .Outputs)
+        let extra = try? fields.nestedContainer(keyedBy: FittedLine.Archive.Key.self, forKey: .ExtraInformation)
+        let snapshot = try? extra?.decode(String.self, forKey: .snapshot)
+        fittedLine = snapshot.flatMap { try? FittedLine.Archive.decode($0) }
+        damagedFittedLine = extra?.contains(.snapshot) == true && fittedLine == nil
+    }
+
     var assistantActions: Set<AssistantAction> {
         Outputs.reduce(into: []) { actions, node in node.collectActions(into: &actions) }
     }
@@ -812,7 +826,7 @@ struct MinitabProjectOutput: Decodable {
         var tables: [MinitabProjectTable] = []
         var graphs: [MinitabProjectGraph] = []
         var text: [String] = []
-        var complete = !Outputs.isEmpty
+        var complete = !Outputs.isEmpty && !damagedFittedLine
         var recode = false
         for node in Outputs {
             node.collect(section: nil, tables: &tables, graphs: &graphs, text: &text, complete: &complete,

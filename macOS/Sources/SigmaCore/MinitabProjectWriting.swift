@@ -153,7 +153,8 @@ public enum MinitabProjectWriting {
             let base = "/commands/\(index)"
             let command = base + "/command"
             let group = base + "/groups/\(index + 1)/group"
-            let title = project.isOutdated(run) ? run.title + " · прежняя версия листа" : run.title
+            let outdated = project.isOutdated(run)
+            let title = outdated ? run.title + " · прежняя версия листа" : run.title
             var record = run
             var graphDocuments: [MinitabGraphWriting.Documents] = []
             if let plot = run.timeSeriesPlot {
@@ -256,8 +257,14 @@ public enum MinitabProjectWriting {
             commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
             documents.append((command + ".json", ["Cmnds": graphDocuments.flatMap(\.commandLinks)]))
-            let output = try outputGroup(tables, graphNodes: graphNodes)
-            if let saved = run.minitabGraphCommand, let path = saved.tableGroupPath, let bytes = saved.members[path] {
+            var output = try outputGroup(tables, graphNodes: graphNodes)
+            if let line = run.fittedLine {
+                // Keep the statistical snapshot alongside the standard Minitab output tables.
+                let snapshot = FittedLine.Archive(result: line, historical: outdated)
+                output["ExtraInformation"] = [FittedLine.Archive.Key.snapshot.rawValue: try snapshot.encodedText()]
+            }
+            if run.fittedLine == nil, let saved = run.minitabGraphCommand,
+               let path = saved.tableGroupPath, let bytes = saved.members[path] {
                 members.append((group + ".json", bytes))
             } else if graphNodes.isEmpty {
                 documents.append((group + ".json", output))
@@ -312,7 +319,7 @@ public enum MinitabProjectWriting {
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let hasVariables = storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
-                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK"].contains(verb)
+                                "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE"].contains(verb)
             let matches = hasVariables ? original.matches(of: #/"[^"]*"|'[^']*'|\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in
                 guard let identifier = columnIDs[match.output.uppercased()] else { return nil }

@@ -3,6 +3,27 @@ import Foundation
 public enum FittedLine {
     public static let title = "Линия регрессии"
 
+    struct Archive: Codable {
+        enum Key: String, CodingKey { case snapshot = "CraftSigmaTab.FittedLine.v1" }
+
+        let result: Result
+        let historical: Bool
+
+        func encodedText() throws -> String {
+            try result.validate()
+            let data = try JSONEncoder().encode(self)
+            guard data.count <= WorkbookReading.maxFile else { throw Statistics.rangeError }
+            return String(decoding: data, as: UTF8.self)
+        }
+
+        static func decode(_ text: String) throws -> Self {
+            guard text.utf8.count <= WorkbookReading.maxFile else { throw WorkbookReading.archiveError }
+            let archive = try JSONDecoder().decode(Self.self, from: Data(text.utf8))
+            try archive.result.validate()
+            return archive
+        }
+    }
+
     public enum Degree: Int, CaseIterable, Codable, Sendable {
         case linear = 1, quadratic, cubic
 
@@ -101,7 +122,39 @@ public enum FittedLine {
             return "\(y) = \(rhs)"
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportParameters: [String] { [options.degree.title, "Доверие \(options.confidence.formatted(.percent))"] }
+        var reportMetrics: [AnalysisMetric] {
+            [AnalysisMetric("Использовано строк", Double(fit.observations.count)),
+             AnalysisMetric("Пропущено строк", Double(fit.missing))]
+        }
+
+        func validate() throws {
+            let count = observed.count
+            let terms = options.degree.rawValue + 1
+            guard (terms + 1...WorkbookReading.maxCells).contains(count),
+                  (0...(WorkbookReading.maxCells - count)).contains(fit.missing),
+                  options.confidence > 0, options.confidence < 1,
+                  coefficients.count == terms, fit.coefficients.count == terms, fit.errorDF == count - terms,
+                  sequential.count == terms - 1, curve.count == 121,
+                  zip(observed, observed.dropFirst()).allSatisfy({ $0.id < $1.id }),
+                  observed.first.map({ $0.id >= 1 }) == true,
+                  observed.last.map({ $0.id <= count + fit.missing }) == true,
+                  fit.observations.count == count,
+                  zip(observed, fit.observations).allSatisfy({ $0.id == $1.row }),
+                  zip(curve, curve.dropFirst()).allSatisfy({ $0.x <= $1.x }),
+                  observed.allSatisfy({ (!options.logX || $0.x > 0) && (!options.logY || $0.y > 0) }),
+                  curve.allSatisfy({ point in
+                      let y = point.prediction
+                      return (!options.logX || point.x > 0) && (!options.logY || y.predictionLower > 0)
+                          && y.predictionLower <= y.meanLower && y.meanLower <= y.value
+                          && y.value <= y.meanUpper && y.meanUpper <= y.predictionUpper
+                  }),
+                  panels.allSatisfy({ panel in
+                      panel.points.count <= count && (panel.histogram?.count ?? 0) <= WorkbookReading.maxCells
+                  }) else { throw SigmaError.invalid("Сохранённая линия регрессии повреждена.") }
+        }
+
+        public func report(in sheet: Worksheet, sourceColumns: [String]? = nil) -> AnalysisRun {
             func row(_ item: RegressionANOVARow) -> [Cell] {
                 [.text(item.source), .number(Double(item.df)), .number(item.sumSquares),
                  item.meanSquare.map(Cell.number) ?? .missing, item.f.map(Cell.number) ?? .missing,
@@ -118,10 +171,9 @@ public enum FittedLine {
             ]
             var result = AnalysisRun(title: options.windowTitle ?? FittedLine.title, worksheet: sheet.name, worksheetID: sheet.id,
                                      worksheetRevision: sheet.dataRevision, inputs: [response, predictor],
-                                     parameters: [options.degree.title, "Доверие \(options.confidence.formatted(.percent))"],
-                                     metrics: [AnalysisMetric("Использовано строк", Double(fit.observations.count)),
-                                               AnalysisMetric("Пропущено строк", Double(fit.missing))])
+                                     parameters: reportParameters, metrics: reportMetrics)
             result.fittedLine = self
+            result.minitabSourceColumns = sourceColumns
             result.minitabTables = tables
             return result
         }

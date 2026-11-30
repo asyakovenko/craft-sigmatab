@@ -5513,7 +5513,8 @@ struct AnalysisInspector: View {
             let source = sheet, settings = options
             startAnalysis {
                 try FittedLine.fit(response: response, predictor: predictor, options: settings, residualVariables: variables,
-                                   cancellation: Task.checkCancellation).report(in: source)
+                                   cancellation: Task.checkCancellation)
+                    .report(in: source, sourceColumns: [response.id, predictor.id] + variables.map(\.id))
             }
         } catch { self.error = error.localizedDescription }
     }

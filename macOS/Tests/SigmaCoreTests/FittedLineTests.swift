@@ -52,7 +52,7 @@ final class FittedLineTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
-    func testLogCubicUsesOriginalCoordinatesAndStoresBothResponseScales() throws {
+    func testLogCubicUsesOriginalCoordinatesAndSurvivesMPXExchange() throws {
         let x = [1.0, 2, 3, 5, 8, 13, 21, 34, 54]
         let y = [1.2, 2.7, 2.9, 5.2, 7.5, 11.0, 16.3, 30.1, 48.5]
         let columns = [Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number) + [.number(-5)]),
@@ -92,5 +92,26 @@ final class FittedLineTests: XCTestCase {
         XCTAssertEqual(back, pow(10, fit), accuracy: 1e-12)
         XCTAssertEqual(try XCTUnwrap(result.worksheet.columns[5].values[0].number), y[0] - back, accuracy: 1e-12)
         XCTAssertEqual(result.worksheet.columns[2].values[9], .missing)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let restored = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(restored.fittedLine, line)
+        XCTAssertEqual(restored.inputs, ["Y", "X"])
+        XCTAssertEqual(restored.minitabTables, result.reports[0].minitabTables)
+        XCTAssertFalse(reopened.isOutdated(restored))
+
+        var edited = reopened
+        edited.workbook.sheets[0].columns[1].values[0] = .number(8)
+        edited.workbook.sheets[0].dataRevision = UUID()
+        try MinitabProjectWriting.encode(edited).write(to: url)
+        let historical = try WorkbookReading.openProject(url)
+        let prior = try XCTUnwrap(historical.runs.first)
+        XCTAssertEqual(prior.fittedLine, line)
+        XCTAssertEqual(prior.title, result.reports[0].title)
+        XCTAssertTrue(historical.isOutdated(prior))
     }
 }

@@ -5801,7 +5801,7 @@ public enum SessionCommands {
         }
         if !columns.isEmpty { try sheet.storeNumericColumns(columns, replacing: destinations) }
         let export = file.map { GraphExport(path: $0, plot: .fittedLine(result, format: format ?? .png, dpi: dpi)) }
-        var report = result.report(in: source)
+        var report = result.report(in: source, sourceColumns: [response.id, predictor.id] + variables.map(\.id))
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return (report, export, destinations.last)
     }

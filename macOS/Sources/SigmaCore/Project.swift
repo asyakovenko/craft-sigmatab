@@ -387,6 +387,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
         }
         for run in project.runs {
             try run.surfacePlot?.validate()
+            try run.fittedLine?.validate()
             try run.responseOptimization?.validate()
             try run.minitabTables?.forEach { try $0.validate() }
             try run.pareto?.validate()
