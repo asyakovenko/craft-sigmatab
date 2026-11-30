@@ -381,6 +381,7 @@ struct MinitabProjectOutput: Decodable {
         case attributeAgreement = "CraftSigmaTab.AttributeAgreement.v1"
         case gageLinearity = "CraftSigmaTab.GageLinearity.v1"
         case stratifiedTimeSeries = "CraftSigmaTab.StratifiedTimeSeries.v1"
+        case normalCapability = "CraftSigmaTab.NormalCapability.v1"
     }
 
     struct Snapshot<Value: Codable>: Codable {
@@ -770,7 +771,10 @@ struct MinitabProjectOutput: Decodable {
     let attributeAgreement: Snapshot<AttributeAgreement.Result>?
     let gageLinearity: Snapshot<GageLinearity.Result>?
     let stratifiedTimeSeries: Snapshot<TimeSeriesPlot.Result>?
-    var hasSnapshot: Bool { fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil }
+    let normalCapability: Snapshot<NormalCapability.Result>?
+    var hasSnapshot: Bool {
+        fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil || normalCapability != nil
+    }
     private let damagedSnapshot: Bool
 
     private enum CodingKeys: CodingKey { case Outputs, ExtraInformation }
@@ -790,10 +794,12 @@ struct MinitabProjectOutput: Decodable {
         attributeAgreement = decode(.attributeAgreement) { try $0.validate() }
         gageLinearity = decode(.gageLinearity) { try $0.validate() }
         stratifiedTimeSeries = decode(.stratifiedTimeSeries) { try $0.validate() }
+        normalCapability = decode(.normalCapability) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
             || extra?.contains(.stratifiedTimeSeries) == true && stratifiedTimeSeries == nil
+            || extra?.contains(.normalCapability) == true && normalCapability == nil
     }
 
     var assistantActions: Set<AssistantAction> {

@@ -28,7 +28,8 @@ public enum MinitabProjectWriting {
             let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
                 + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
             // A detached or stale table remains a historical result with its original output formatting.
-            if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil || run.gageLinearity != nil { continue }
+            if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
+                || run.gageLinearity != nil || run.normalCapability != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -110,7 +111,9 @@ public enum MinitabProjectWriting {
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
                 continue
             }
-            var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables ?? (run.metrics.isEmpty ? [] : [
+            try run.normalCapability?.validate()
+            var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
+                ?? run.normalCapability?.exportTables ?? (run.metrics.isEmpty ? [] : [
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
@@ -297,6 +300,10 @@ public enum MinitabProjectWriting {
             if let stratifiedSeries {
                 snapshots[MinitabProjectOutput.ExtraKey.stratifiedTimeSeries.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: stratifiedSeries, historical: outdated).encodedText()
+            }
+            if let capability = run.normalCapability {
+                snapshots[MinitabProjectOutput.ExtraKey.normalCapability.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: capability, historical: outdated).encodedText()
             }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,

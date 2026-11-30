@@ -2,6 +2,46 @@ import XCTest
 @testable import SigmaCore
 
 final class NormalCapabilityTests: XCTestCase {
+    func testOneSidedCapabilityReportsSurviveMPXWithDisplayOptions() throws {
+        let sheet = Worksheet(id: 1, name: "Process", rowCount: 5, columns: [
+            Column(id: "C1", name: "Load Time", kind: .numeric, values: [9, 10, 11, 12, 13].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let session = try SessionCommands.execute("""
+            CAPA C1 1;
+              USPEC 10;
+              PPM.
+            CAPA C1 1;
+              USPEC 10;
+              PERCENT;
+              ZBENCH.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(session.issue)
+        let expected = session.reports.compactMap(\.normalCapability)
+        XCTAssertEqual(expected.count, 2)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var project = SigmaProject(workbook: workbook, runs: session.reports)
+        project.sessionHistory = session.history
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.compactMap(\.normalCapability), expected)
+        XCTAssertEqual(reopened.workbook.minitabHistory, session.history.map(\.text))
+        let observed = reopened.runs.map { run in
+            run.minitabTables?.last?.rows.first { $0.first == .text("Выше USL") }?[1].number
+        }
+        XCTAssertEqual(observed, [600_000, 60])
+        XCTAssertTrue(reopened.runs.allSatisfy { !reopened.isOutdated($0) })
+
+        var edited = reopened
+        edited.workbook.sheets[0].columns[0].values[0] = .number(14)
+        edited.workbook.sheets[0].dataRevision = UUID()
+        try MinitabProjectWriting.encode(edited).write(to: url)
+        let historical = try WorkbookReading.openProject(url)
+        XCTAssertEqual(historical.runs.compactMap(\.normalCapability), expected)
+        XCTAssertTrue(historical.runs.allSatisfy(historical.isOutdated))
+    }
+
     func testPublishedRingCapabilityAndIntervals() throws {
         let directory = ProcessInfo.processInfo.environment["MINITAB_NORMAL_CAPABILITY_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/normal-capability"

@@ -2,6 +2,7 @@ import Foundation
 
 public enum NormalCapability {
     public static let title = "Нормальная пригодность"
+    public static func isExportTable(_ table: MinitabProjectTable) -> Bool { table.section == title }
 
     public enum Grouping: Sendable {
         case size(Int), identifiers(Column), acrossRows
@@ -265,6 +266,52 @@ public enum NormalCapability {
                         inputs: inputs, metrics: [], normalCapability: self)
         }
 
+        var exportTables: [MinitabProjectTable] {
+            func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            func table(_ title: String, _ headers: [String], _ rows: [[Cell]]) -> MinitabProjectTable {
+                .init(section: NormalCapability.title, title: title, headers: headers, rows: rows)
+            }
+            let measurements: [(String, Double?)] = [
+                ("N", Double(count)), ("Подгруппы", Double(subgroups)), ("Пропуски", Double(missing)),
+                ("Среднее выборки", sampleMean), ("Среднее модели", mean), ("LSL", options.lower), ("USL", options.upper),
+                ("Цель", options.target), ("Внутригрупповое σ", within?.sigma), ("Общее σ", overall?.sigma)
+            ]
+            var tables = [table("Данные процесса", ["Показатель", "Значение"],
+                                measurements.map { [.text($0.0), number($0.1)] })]
+            for (model, isWithin) in [(within, true), (overall, false)] {
+                guard let model else { continue }
+                let names = labels(within: isWithin)
+                let estimates: [Double?]
+                if options.benchmark {
+                    let width = options.tolerance / 2
+                    estimates = [model.benchmark, model.lower.map { $0 * width }, model.upper.map { $0 * width }]
+                } else {
+                    estimates = [model.spread?.estimate, model.lower, model.upper, model.centered?.estimate]
+                }
+                var rows = zip(names, estimates).map { [Cell.text($0), number($1)] }
+                if !isWithin, !options.benchmark, let cpm { rows.append([.text("Cpm"), .number(cpm.estimate)]) }
+                let withinTitle = options.betweenWithin == nil ? "Внутригрупповая пригодность" : "Между и внутри подгрупп"
+                tables.append(table(isWithin ? withinTitle : "Общая пригодность", ["Индекс", "Оценка"], rows))
+            }
+            var performanceHeaders = ["Доля вне допуска", "Наблюдаемая"]
+            var rates = [observed]
+            if let within {
+                performanceHeaders.append("Ожидаемая внутригрупповая")
+                rates.append(within.expected)
+            }
+            if let overall {
+                performanceHeaders.append("Ожидаемая общая")
+                rates.append(overall.expected)
+            }
+            let ratesByLimit: [(String, KeyPath<Performance, Double?>)] =
+                [("Ниже LSL", \.below), ("Выше USL", \.above), ("Всего", \.total)]
+            tables.append(table("Изделия вне допуска · " + options.units, performanceHeaders,
+                                ratesByLimit.map { label, key in
+                [.text(label)] + rates.map { number($0[keyPath: key].map { $0 * options.multiplier }) }
+            }))
+            return tables
+        }
+
         func validate() throws {
             guard options.valid, !inputs.isEmpty, (1...WorkbookReading.maxCells).contains(count),
                   (0...(WorkbookReading.maxCells - count)).contains(missing), (1...count).contains(subgroups),
@@ -280,9 +327,10 @@ public enum NormalCapability {
                   [lambda, plotLower, plotUpper, plotTarget, ccpk].allSatisfy({ $0?.isFinite ?? true }),
                   (within != nil) == (options.scope != .overall), (overall != nil) == (options.scope != .within),
                   (within?.valid ?? true), (overall?.valid ?? true), (cpm?.valid ?? true), observed.valid,
-                  (1...30).contains(bins.count), bins.allSatisfy({
+                  (1...1_000).contains(bins.count), bins.allSatisfy({
                       $0.lower.isFinite && $0.upper.isFinite && $0.lower < $0.upper && (0...count).contains($0.count)
-                  }), bins.reduce(0, { $0 + $1.count }) == count else {
+                  }), zip(bins, bins.dropFirst()).allSatisfy({ $0.upper == $1.lower }),
+                  bins.reduce(0, { $0 + $1.count }) == count else {
                 throw SigmaError.invalid("Повреждён отчёт о нормальной пригодности.")
             }
         }
@@ -410,7 +458,7 @@ public enum NormalCapability {
         let centered = [lower.map { aim - $0 }, upper.map { $0 - aim }].compactMap { $0 }.min()
         let corrected = within.flatMap { model in centered.flatMap { finite($0 / model.sigma / (options.tolerance / 2)) } }
         try cancellation()
-        let bins = try Statistics.histogram(data)
+        let bins = try HistogramAnalysis.automaticHistogram(data)
         let sixpack = try options.sixpack.map {
             try CapabilitySixpack.fit(layout: layout, transformed: values, transform: transform,
                                       capability: options, options: $0, cancellation: cancellation)

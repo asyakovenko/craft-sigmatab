@@ -893,6 +893,7 @@ private struct ResultView: View {
         if let tables = run.minitabTables?.filter({
             (run.attributeAgreement == nil || !AttributeAgreement.isExportTable($0))
                 && (run.gageLinearity == nil || !GageLinearity.isExportTable($0))
+                && (run.normalCapability == nil || !NormalCapability.isExportTable($0))
         }),
            !tables.isEmpty {
             let ecdf = EmpiricalCDF(tables: tables)

@@ -703,18 +703,22 @@ public enum WorkbookReading {
                         let agreement = content.attributeAgreement?.result
                         let gage = content.gageLinearity?.result
                         let timeSeries = content.stratifiedTimeSeries?.result
+                        let capability = content.normalCapability?.result
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
+                            || content.normalCapability?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
+                            ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
                         let title = archivedTitle ?? group.Title ?? "Результаты Minitab"
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
-                                                ?? timeSeries?.series.map(\.name) ?? [],
+                                                ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? [],
                                               parameters: line?.reportParameters ?? [], metrics: line?.reportMetrics ?? [],
-                                              timeSeriesPlot: timeSeries, gageLinearity: gage, attributeAgreement: agreement)
+                                              timeSeriesPlot: timeSeries, normalCapability: capability,
+                                              gageLinearity: gage, attributeAgreement: agreement)
                         run.fittedLine = line
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
