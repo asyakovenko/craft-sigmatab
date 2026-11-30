@@ -2,6 +2,58 @@ import XCTest
 @testable import SigmaCore
 
 final class BlockAndMedianTests: XCTestCase {
+    func testMoodReportRetainsDiagnosticsAndWorksheetLinkInMPX() throws {
+        let sheet = Worksheet(id: 1, name: "Set-up", rowCount: 6, columns: [
+            Column(id: "C1", name: "Minutes", kind: .numeric, values: [2, 3, 4, 9, 8, 27].map(Cell.number)),
+            Column(id: "C2", name: "Product", kind: .text, values: ["B", "A", "B", "A", "B", "A"].map(Cell.text))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("MOOD C1 C2.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        let expected = try XCTUnwrap(outcome.reports.first?.moodMedian)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: outcome.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let report = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(report.moodMedian, expected)
+        XCTAssertEqual(report.minitabSourceColumns, ["C1", "C2"])
+        XCTAssertEqual(report.minitabCommandLines, ["MOOD C1 C2."])
+        XCTAssertEqual(report.worksheetID, reopened.workbook.sheets.first?.id)
+        XCTAssertEqual(report.inputs, outcome.reports.first?.inputs)
+        XCTAssertEqual(report.parameters, outcome.reports.first?.parameters)
+    }
+
+    func testMultipleLognormalProbabilityPlotRetainsAllGroupsInMPX() throws {
+        let sheet = Worksheet(id: 1, name: "Set-up", rowCount: 6, columns: [
+            Column(id: "C1", name: "Minutes", kind: .numeric, values: [2, 3, 4, 9, 8, 27].map(Cell.number)),
+            Column(id: "C2", name: "Product", kind: .text, values: ["B", "A", "B", "A", "B", "A"].map(Cell.text))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let outcome = try SessionCommands.execute("""
+            PPLOT C1;
+              LNORMAL;
+              SYMBOL C2;
+              FITD C2;
+              CONFIDENCE 95.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 1)
+        let report = try XCTUnwrap(outcome.reports.first)
+        let tables = try XCTUnwrap(report.minitabTables)
+        XCTAssertEqual(tables.first?.rows.map { $0[0].text }, ["A", "B"])
+        XCTAssertEqual(tables.first?.rows.map { $0[1].number }, [3, 3])
+        XCTAssertEqual(try XCTUnwrap(tables.first?.rows[0][2].number), log(9), accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(tables.first?.rows[1][3].number), log(2), accuracy: 1e-12)
+        XCTAssertEqual(tables.last?.rows.count, 6)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: outcome.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.first?.minitabTables, tables)
+        XCTAssertEqual(reopened.runs.first?.minitabSourceColumns, ["C1", "C2"])
+    }
+
     func testPublishedFriedmanAndMoodReportsRoundTrip() throws {
         let advertising = try sample("AdvertisingEffectiveness")
         let advertisingColumns = try XCTUnwrap(advertising.sheets.first).columns

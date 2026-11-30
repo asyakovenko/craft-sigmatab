@@ -421,6 +421,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try run.nonparametricCapability?.validate()
             try run.nonnormalCapability?.validate()
             try run.normalCapability?.validate()
+            try run.moodMedian?.validate()
             try run.johnson?.validate()
             try run.distributionIdentification?.validate()
             try run.reliabilityDistributionID?.validate()

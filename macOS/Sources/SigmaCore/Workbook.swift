@@ -704,19 +704,24 @@ public enum WorkbookReading {
                         let gage = content.gageLinearity?.result
                         let timeSeries = content.stratifiedTimeSeries?.result
                         let capability = content.normalCapability?.result
+                        let mood = content.moodMedian?.result
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
-                            || content.normalCapability?.historical == true
+                            || content.normalCapability?.historical == true || content.moodMedian?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
                         let title = archivedTitle ?? group.Title ?? "Результаты Minitab"
+                        let moodInputs = mood == nil ? [] : sourceColumns.compactMap { id in
+                            source?.columns.first { $0.id == id }?.name
+                        }
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
-                                                ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? [],
-                                              parameters: line?.reportParameters ?? [], metrics: line?.reportMetrics ?? [],
+                                                ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? moodInputs,
+                                              parameters: line?.reportParameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
+                                              metrics: line?.reportMetrics ?? [], moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
                                               gageLinearity: gage, attributeAgreement: agreement)
                         run.fittedLine = line

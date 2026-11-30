@@ -1,0 +1,134 @@
+import Foundation
+
+public struct GroupedProbabilityPlot {
+    public enum Distribution: String, CaseIterable, Sendable {
+        case normal = "NORMAL", lognormal = "LNORMAL"
+
+        public var title: String { self == .normal ? "Нормальное" : "Логнормальное" }
+    }
+
+    public struct Group {
+        public let label: String
+        public let count: Int
+        public let fit: NormalProbabilityPlot
+    }
+
+    struct Options {
+        var distribution: Distribution = .normal
+        var scale: NormalityTest.Scale = .percent
+        var confidence: Double? = 0.95
+        var overlay = false
+        var title: String?
+        var windowTitle: String?
+    }
+
+    public let title: String
+    public let axis: String
+    public let distribution: Distribution
+    public let scale: NormalityTest.Scale
+    public let confidence: Double?
+    public let groups: [Group]
+
+    private static let summary = "PPLOT · Параметры"
+    private static let coordinates = "PPLOT · Точки"
+
+    public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
+        table.section == summary || table.section == coordinates
+    }
+
+    static func reports(in sheet: Worksheet, responses: [Column], by keys: [Column], options: Options,
+                        command: [String], cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        guard !responses.isEmpty, responses.allSatisfy({ $0.kind == .numeric }),
+              Set(responses.map(\.id)).count == responses.count, keys.count <= 3 else {
+            throw SigmaError.invalid("Выберите числовые измерения и до трёх столбцов группировки для PPLOT.")
+        }
+        let batches = options.overlay ? [responses] : responses.map { [$0] }
+        return try batches.map { columns in
+            var groups: [Group] = []
+            for column in columns {
+                for sample in try CapabilityCase.split([column], by: keys, cancellation: cancellation) {
+                    let values = try Statistics.observations(sample.column.sampleNumbers)
+                    if values.isEmpty { continue }
+                    let label = columns.count > 1 && !keys.isEmpty
+                        ? column.name + " · " + sample.column.name : sample.column.name
+                    guard values.count >= 2,
+                          options.distribution == .normal || values.allSatisfy({ $0 > 0 }) else {
+                        throw SigmaError.invalid("Для ряда «\(label)» нужны два измерения. Логнормальное распределение требует положительных значений.")
+                    }
+                    let input = options.distribution == .lognormal ? values.map(log) : values
+                    let plot = try NormalProbabilityPlot.fit(sorted: input.sorted(), adjustedScale: true, medianRank: true,
+                                                              cancellation: cancellation)
+                    groups.append(Group(label: label, count: values.count, fit: plot))
+                    guard groups.count <= 512 else { throw Statistics.rangeError }
+                }
+            }
+            let axis = columns.count == 1 ? columns[0].name : "Измерение"
+            let title = options.title ?? "Вероятностный график · " + axis
+            let settings: [Cell] = [.text(options.distribution.rawValue), .text(options.scale.rawValue),
+                                    options.confidence.map(Cell.number) ?? .missing]
+            let rows = groups.map { group -> [Cell] in
+                let fit = group.fit
+                return [.text(group.label), .number(Double(group.count)), .number(fit.mean), .number(fit.sigma),
+                        .number(fit.test.statistic), .number(fit.test.pValue)] + settings
+            }
+            let points = groups.enumerated().flatMap { index, group in
+                group.fit.points.map { point -> [Cell] in
+                    [.number(Double(index)), .number(Double(point.id)), .number(point.value), .number(point.quantile)]
+                }
+            }
+            let tables = [
+                MinitabProjectTable(section: summary, title: title,
+                    headers: ["Группа", "N", "Расположение", "Масштаб", "AD", "p", "Распределение", "Шкала", "Доверие"], rows: rows),
+                MinitabProjectTable(section: coordinates, title: nil,
+                    headers: ["Номер группы", "Ранг", axis, "Квантиль"], rows: points)
+            ]
+            guard Self(tables: tables) != nil else {
+                throw SigmaError.invalid("Для вероятностного графика нужны группы с ненулевым разбросом.")
+            }
+            var report = AnalysisRun(title: options.windowTitle ?? title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name),
+                                     parameters: keys.map(\.name), metrics: [])
+            report.minitabTables = tables
+            report.minitabSourceColumns = columns.map(\.id) + keys.map(\.id)
+            report.minitabCommandLines = command
+            return report
+        }
+    }
+
+    public init?(tables: [MinitabProjectTable]) {
+        guard let summary = tables.first(where: { $0.section == Self.summary }), summary.headers.count == 9,
+              let coordinates = tables.first(where: { $0.section == Self.coordinates }), coordinates.headers.count == 4,
+              (1...512).contains(summary.rows.count), coordinates.rows.count <= summary.rows.count * 600,
+              let first = summary.rows.first, first.count == 9,
+              let distribution = Distribution(rawValue: first[6].text),
+              let scale = NormalityTest.Scale(rawValue: first[7].text),
+              first[8] == .missing || first[8].number.map({ $0 > 0 && $0 < 1 }) == true else { return nil }
+        var points = Array(repeating: [NormalProbabilityPlot.Point](), count: summary.rows.count)
+        for row in coordinates.rows {
+            guard row.count == 4, let group = row[0].number.flatMap(Int.init(exactly:)), points.indices.contains(group),
+                  let rank = row[1].number.flatMap(Int.init(exactly:)), rank > (points[group].last?.id ?? -1),
+                  let x = row[2].number, x.isFinite, distribution == .normal || exp(x).isFinite,
+                  let y = row[3].number, y.isFinite, y > (points[group].last?.quantile ?? -.infinity) else { return nil }
+            points[group].append(.init(id: rank, quantile: y, value: x))
+        }
+        var groups: [Group] = []
+        for (i, row) in summary.rows.enumerated() {
+            guard row.count == 9, row[6...] == first[6...], case .text(let name) = row[0], !name.isEmpty,
+                  let count = row[1].number.flatMap(Int.init(exactly:)), (2...WorkbookReading.maxCells).contains(count),
+                  let mean = row[2].number, let sigma = row[3].number,
+                  let statistic = row[4].number, let p = row[5].number,
+                  points[i].first?.id == 0, points[i].last?.id == count - 1,
+                  points[i].count == min(600, count) else { return nil }
+            let fit = NormalProbabilityPlot(test: .init(statistic: statistic, pValue: p), mean: mean, sigma: sigma,
+                                            points: points[i])
+            guard fit.valid else { return nil }
+            groups.append(Group(label: name, count: count, fit: fit))
+        }
+        title = summary.title ?? "Вероятностный график"
+        axis = coordinates.headers[2]
+        self.distribution = distribution
+        self.scale = scale
+        confidence = first[8].number
+        self.groups = groups
+    }
+}

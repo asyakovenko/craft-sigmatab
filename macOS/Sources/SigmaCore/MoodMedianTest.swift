@@ -1,6 +1,11 @@
 import Foundation
 
 public enum MoodMedianTest {
+    public static let title = "Медианный тест Муда"
+    public static let hypotheses = ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"]
+
+    public static func isExportTable(_ table: MinitabProjectTable) -> Bool { table.section == title }
+
     public struct Group: Codable, Equatable, Sendable {
         public let name: String
         public let count: Int
@@ -21,6 +26,53 @@ public enum MoodMedianTest {
         public let difference: MedianInterval?
         public let missing: Int
         public let diagnostics: NonparametricFits
+
+        func validate() throws {
+            func validInterval(_ interval: MedianInterval) -> Bool {
+                interval.lower.isFinite && interval.upper.isFinite && interval.lower <= interval.upper
+                    && (0...1).contains(interval.confidence)
+            }
+            guard df > 0, df == groups.filter(\.included).count - 1, overallMedian.isFinite,
+                  test.statistic.isFinite, test.statistic >= 0, (0...1).contains(test.p), missing >= 0,
+                  groups.allSatisfy({ group in
+                      group.count > 0 && (0...group.count).contains(group.below)
+                          && group.above == group.count - group.below && group.median.isFinite
+                          && group.iqr.isFinite && group.iqr >= 0 && validInterval(group.interval)
+                  }), difference.map({ groups.count == 2 && validInterval($0)
+                      && (groups[0].median - groups[1].median).isFinite }) ?? true,
+                  diagnostics.fitted.count == diagnostics.residuals.count,
+                  diagnostics.fitted.allSatisfy({ $0?.isFinite ?? true }),
+                  diagnostics.residuals.allSatisfy({ $0?.isFinite ?? true }) else {
+                throw SigmaError.invalid("Повреждён сохранённый результат медианного теста Муда.")
+            }
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            var tables = [
+                MinitabProjectTable(section: MoodMedianTest.title, title: "Выборки",
+                                    headers: ["Группа", "N", "Медиана", tiesAbove ? "N <" : "N ≤",
+                                              tiesAbove ? "N ≥" : "N >", "Q₃ − Q₁", "Нижняя граница",
+                                              "Верхняя граница", "Доверие"],
+                                    rows: groups.map { group in
+                                        [.text(group.name), .number(Double(group.count)), .number(group.median),
+                                         .number(Double(group.below)), .number(Double(group.above)), .number(group.iqr),
+                                         .number(group.interval.lower), .number(group.interval.upper),
+                                         .number(group.interval.confidence)]
+                                    }),
+                MinitabProjectTable(section: MoodMedianTest.title, title: "Проверка гипотезы",
+                                    headers: ["Общая медиана", "DF", "χ²", "p-value", "Пропущено"],
+                                    rows: [[.number(overallMedian), .number(Double(df)), .number(test.statistic),
+                                            .number(test.p), .number(Double(missing))]])
+            ]
+            if let difference {
+                tables.append(MinitabProjectTable(section: MoodMedianTest.title, title: "Разность медиан",
+                                                  headers: ["Разность", "Нижняя граница", "Верхняя граница", "Доверие"],
+                                                  rows: [[.number(groups[0].median - groups[1].median),
+                                                          .number(difference.lower), .number(difference.upper),
+                                                          .number(difference.confidence)]]))
+            }
+            return tables
+        }
     }
 
     public static func fit(response: Column, factor: Column,

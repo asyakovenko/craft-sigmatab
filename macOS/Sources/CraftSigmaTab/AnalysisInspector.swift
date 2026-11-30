@@ -36,6 +36,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case stem = "Стебель и листья"
     case histogram = "Гистограмма"
     case empiricalCDF = "Эмпирическая функция распределения"
+    case probabilityPlot = "Вероятностный график"
     case distributionPlot = "График распределения вероятностей"
     case marginalPlot = "Рассеяние с распределениями"
     case pieChart = "Круговая диаграмма"
@@ -483,6 +484,12 @@ struct AnalysisInspector: View {
     @State private var transposeNames: String?
     @State private var transposeAppend = false
     @State private var ecdfInputs = Set<String>()
+    @State private var probabilityPlotInputs = Set<String>()
+    @State private var probabilityPlotGroups = Set<String>()
+    @State private var probabilityPlotDistribution = GroupedProbabilityPlot.Distribution.normal
+    @State private var probabilityPlotScale = NormalityTest.Scale.percent
+    @State private var probabilityPlotOverlay = false
+    @State private var probabilityPlotIntervals = true
     @State private var distributionPlot = DistributionPlotSettings()
     @State private var comparisonDistribution = DistributionPlotSettings(first: "2")
     @State private var comparesDistributions = false
@@ -929,7 +936,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -940,7 +947,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .distributionPlot])
+                methodItems([.matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1153,6 +1160,18 @@ struct AnalysisInspector: View {
             }
         } else if method == .empiricalCDF {
             ecdfFields
+        } else if method == .probabilityPlot {
+            selectVariables("Измерения", in: $probabilityPlotInputs, candidates: numeric)
+            selectVariables("Столбцы группировки", in: $probabilityPlotGroups,
+                            candidates: sheet.columns.filter { !probabilityPlotInputs.contains($0.id) })
+            Picker("Распределение", selection: $probabilityPlotDistribution) {
+                ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Picker("Шкала Y", selection: $probabilityPlotScale) {
+                ForEach(NormalityTest.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            if probabilityPlotInputs.count > 1 { Toggle("Совместить измерения", isOn: $probabilityPlotOverlay) }
+            Toggle("Доверительные границы 95%", isOn: $probabilityPlotIntervals)
         } else if method == .distributionPlot {
             distributionPlotFields
         } else if method == .marginalPlot {
@@ -3787,6 +3806,24 @@ struct AnalysisInspector: View {
             onWorksheetCommand(lines.joined(separator: ";\n") + ".", method.rawValue)
             return
         }
+        if method == .probabilityPlot {
+            let inputs = numeric.filter { probabilityPlotInputs.contains($0.id) }.map(\.id)
+            let groups = sheet.columns.filter { probabilityPlotGroups.contains($0.id) && !inputs.contains($0.id) }.map(\.id)
+            guard !inputs.isEmpty, groups.count <= 3 else {
+                error = "Выберите измерения и до трёх столбцов группировки."
+                return
+            }
+            var lines = ["PPLOT " + inputs.joined(separator: " "), probabilityPlotDistribution.rawValue,
+                         probabilityPlotScale.rawValue]
+            if !groups.isEmpty {
+                let columns = groups.joined(separator: " ")
+                lines += ["SYMBOL " + columns, "FITD " + columns]
+            }
+            if probabilityPlotOverlay && inputs.count > 1 { lines.append("OVERLAY") }
+            if !probabilityPlotIntervals { lines.append("NOCI") }
+            runAnalysisCommand(lines)
+            return
+        }
         if method == .empiricalCDF {
             let ids = numeric.filter { ecdfInputs.contains($0.id) }.map(\.id)
             let groups = sheet.columns.filter { ecdfGroups.contains($0.id) }.map(\.id)
@@ -5377,13 +5414,7 @@ struct AnalysisInspector: View {
                                    metrics: [], friedman: result)
             }
         } else {
-            startAnalysis {
-                let result = try MoodMedianTest.fit(response: response, factor: factor, cancellation: Task.checkCancellation)
-                return AnalysisRun(title: title, worksheet: source.name, worksheetID: source.id,
-                                   worksheetRevision: source.dataRevision, inputs: [response.name, "Группы по \(factor.name)"],
-                                   parameters: ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"],
-                                   metrics: [], moodMedian: result)
-            }
+            runAnalysisCommand(["MOOD \(response.id) \(factor.id)"])
         }
     }
 
@@ -5688,7 +5719,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

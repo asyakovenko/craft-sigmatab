@@ -784,6 +784,9 @@ REA и Ghidra подтвердили строку `REML` по смещению `
 |---|---|---:|---:|---:|
 | AdvertisingEffectiveness | Фридмана | 10,666667 | 2 | 0,004827950 |
 | FishWeights | Муда | 1,438492 | 3 | 0,696537297 |
+| Set-up time | Муда | 9,543796 | 4 | 0,048855080 |
+
+В упражнении Green Belt Set-up time общая медиана 100 наблюдений равна 36,5 минуты. Сверены медианы и интервалы пяти продуктов, частоты по обе стороны от общей медианы, все оценки и остатки. MPX сохраняет числовые таблицы и полный результат Craft со связью с исходным листом. [Численная сверка](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-setup-time/reference.log) · [Медианный тест в Craft](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-setup-time/mood-median.png)
 
 На AdvertisingEffectiveness суммы рангов составляют 16, 24 и 32. На FishWeights общая медиана равна 19, а интервал для первой температурной группы составляет от 17,466667 до 22,533333. В примере Фридмана с совпадающими значениями поправка меняет статистику с 2,375 на 3,8. [Пример AdvertisingEffectiveness](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/nonparametrics/how-to/friedman-test/before-you-start/example/) · [Пример FishWeights](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/nonparametrics/how-to/mood-s-median-test/before-you-start/example/) · [Численная сверка SciPy](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/block-and-median-tests/statistical-reference.json>) · [Код сверки](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/block-and-median-tests/verify_block_median.py>)
 
@@ -1115,6 +1118,14 @@ POWER;
 Вероятностный график показывает наблюдения и подогнанную нормальную прямую. Масштаб подписей задают `PERCENT`, `PROBABILITY` и `SCORES`. `PTILES` принимает значения или числовой столбец, `DVALUE` подписывает процентили на местах пересечения с осью X, `TITLE` и `WTITLE` задают заголовки графика и вывода. В `.sigmatab` и в MPX сохраняются сводка, координаты и оценки процентилей. Craft SigmaTab строит график из этих таблиц после повторного открытия. В MPX они доступны как таблицы результатов. Нативный вероятностный график Minitab и `GSAVE` остаются в работе.
 
 На опубликованном `FatContent.MWX` получены AD = 0,339322 и p = 0,463120 при N = 20. На упражнении Green Belt `Normality.mwx` получены AD = 0,336010 и p = 0,479577 для Data 1, RJ = 0,886996 и p < 0,01 для Data 2, KS = 0,169987 и p = 0,061754 для Data 4. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/normality-test/before-you-start/example/) · [Независимый расчёт с SciPy](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/reference.log) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/Normality-GB.mpx) · [График](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/normality-test/Normality-GB.png)
+
+### Вероятностный график
+
+В разделе «Графики» выберите «Вероятностный график», числовые столбцы и при необходимости до трёх столбцов группировки. График строится для каждой переменной или совмещает переменные на одной шкале. Для каждой группы показаны наблюдения, подогнанная прямая, размер выборки, параметры распределения, статистика Андерсона — Дарлинга и p. Доступны нормальное и логнормальное распределения и приближённые точечные доверительные границы. Для логнормального графика расчёт идёт по натуральным логарифмам, а подписи шкалы показывают исходные единицы. Повторяющиеся наблюдения получают отдельные медианные ранги Бенара. [Позиции точек Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/probability-plot/methods-and-formulas/method-of-obtaining-probability-plot-points/)
+
+Команда `PPLOT` поддерживает `NORMAL`, `LNORMAL`, `SYMBOL` и `FITD` для общей группировки, `CONFIDENCE`, `NOCI`, `OVERLAY`, `PERCENT`, `PROBABILITY`, `SCORES`, `TITLE` и `WTITLE`. В MPX параметры и координаты сохраняются таблицами, по которым Craft строит график снова. При наличии более 600 наблюдений в группе на графике остаются 600 равномерно выбранных рангов с включением обоих крайних. Распределение оценивается по всей выборке.
+
+В Set-up time воспроизведены все 100 координат точек. Для продуктов A–E значения p критерия Андерсона — Дарлинга после округления равны 0,243, 0,088, 0,933, 0,905 и 0,537 и совпадают со слайдом 164. [Проект Craft](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-setup-time/SetUpTime.sigmatab) · [Проект MPX](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-setup-time/SetUpTime.mpx) · [График Craft](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-setup-time/grouped-lognormal.png)
 
 ### Стебель и листья
 

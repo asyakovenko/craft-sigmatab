@@ -117,7 +117,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
-        case empiricalCDF = "ECDF", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
+        case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -1547,6 +1547,9 @@ public enum SessionCommands {
         if verb == .empiricalCDF {
             return (try empiricalCDF(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .probabilityPlot {
+            return (try probabilityPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .distributionPlot {
             return (try distributionPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
@@ -1647,7 +1650,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -1955,9 +1958,11 @@ public enum SessionCommands {
                 let result = try MoodMedianTest.fit(response: first, factor: second, cancellation: cancellation)
                 let ids = try storeDiagnostics(result.diagnostics, in: &sheet, at: destinations)
                 let revision = ids.contains(first.id) || ids.contains(second.id) ? original.dataRevision : sheet.dataRevision
-                return ([run("Медианный тест Муда", [first.name, "Группы по \(second.name)"],
-                             ["H₀ все медианы равны", "H₁ хотя бы одна медиана отличается"],
-                             revision: revision, mood: result)], ids.last)
+                var report = run(MoodMedianTest.title, [first.name, second.name], MoodMedianTest.hypotheses,
+                                 revision: revision, mood: result)
+                report.minitabSourceColumns = [first.id, second.id]
+                report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                return ([report], ids.last)
             }
             let block = try column(tokens[2], in: sheet)
             let result = try FriedmanTest.fit(response: first, treatment: second, block: block, cancellation: cancellation)
@@ -3118,6 +3123,54 @@ public enum SessionCommands {
         let ids = try destinations.map { try destination($0, in: &sheet) }
         try sheet.storeAnalysisColumns(output, replacing: ids)
         return ([run], ids.last)
+    }
+
+    private static func probabilityPlots(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                         cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let responses = try expandColumns(arguments).map { try column($0, in: sheet) }
+        let distributions = GroupedProbabilityPlot.Distribution.allCases.map(\.rawValue)
+        let scales = NormalityTest.Scale.allCases.map(\.rawValue)
+        let keys = distributions + scales + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE"]
+        var used = Set<String>()
+        var groups: [Column] = []
+        var options = GroupedProbabilityPlot.Options()
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            let error = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для PPLOT.")
+            guard !line.tokens[0].quoted, let keyword = keys.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
+                  used.insert(keyword).inserted else { throw error }
+            if let distribution = GroupedProbabilityPlot.Distribution(rawValue: keyword) {
+                guard args.isEmpty, used.intersection(distributions).count == 1 else { throw error }
+                options.distribution = distribution
+            } else if let scale = NormalityTest.Scale(rawValue: keyword) {
+                guard args.isEmpty, used.intersection(scales).count == 1 else { throw error }
+                options.scale = scale
+            } else {
+                switch keyword {
+                case "SYMBOL", "FITD":
+                    let selected = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard selected.count <= 3,
+                          selected.isEmpty || groups.isEmpty || selected.map(\.id) == groups.map(\.id) else { throw error }
+                    if !selected.isEmpty { groups = selected }
+                case "CONFIDENCE":
+                    guard args.count == 1, let level = try scalarArgument(args[0], sheet: sheet), level > 0, level < 100 else { throw error }
+                    options.confidence = level / 100
+                case "NOCI":
+                    guard args.isEmpty else { throw error }
+                case "OVERLAY":
+                    guard args.isEmpty else { throw error }
+                    options.overlay = true
+                case "TITLE", "WTITLE":
+                    guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw error }
+                    if keyword == "TITLE" { options.title = args[0].value } else { options.windowTitle = args[0].value }
+                default: throw error
+                }
+            }
+        }
+        if used.contains("NOCI") { options.confidence = nil }
+        return try GroupedProbabilityPlot.reports(in: sheet, responses: responses, by: groups, options: options,
+                                                  command: command.text.components(separatedBy: .newlines),
+                                                  cancellation: cancellation)
     }
 
     private static func normality(_ command: Command, arguments: [Token], sheet: inout Worksheet,
