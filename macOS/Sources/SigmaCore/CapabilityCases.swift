@@ -7,8 +7,13 @@ public struct CapabilityCase: Sendable {
     private let rows: [Int]?
 
     public func grouping(_ grouping: NormalCapability.Grouping) -> NormalCapability.Grouping {
-        guard let rows, case .identifiers(let identifiers) = grouping else { return grouping }
-        return .identifiers(Self.subset(identifiers, rows: rows, name: identifiers.name))
+        guard case .identifiers(let identifiers) = grouping else { return grouping }
+        return .identifiers(companion(identifiers))
+    }
+
+    func companion(_ column: Column) -> Column {
+        guard let rows else { return column }
+        return Self.subset(column, rows: rows, name: column.name)
     }
 
     public static func split(_ measurements: [Column], by keys: [Column] = [],

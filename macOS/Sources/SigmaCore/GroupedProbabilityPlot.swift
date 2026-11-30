@@ -56,12 +56,13 @@ public struct GroupedProbabilityPlot {
         table.section == summary || table.section == coordinates || table.section == labels || table.section == percentiles
     }
 
-    static func reports(in sheet: Worksheet, responses: [Column], by keys: [Column], options: Options,
+    static func reports(in sheet: Worksheet, responses: [Column], by keys: [Column], frequencies: [Column], options: Options,
                         command: [String], cancellation: () throws -> Void) throws -> [AnalysisRun] {
         guard !responses.isEmpty, responses.allSatisfy({ $0.kind == .numeric }),
               Set(responses.map(\.id)).count == responses.count, keys.count <= 3 else {
             throw SigmaError.invalid("Выберите числовые измерения и до трёх столбцов группировки для PPLOT.")
         }
+        guard frequencies.count <= 1 || frequencies.count == responses.count else { throw Statistics.rangeError }
         let lognormal = options.distribution == .lognormal
         if options.percentilesAreMeasurements {
             guard !lognormal || options.percentileValues.allSatisfy({ $0 > 0 }) else {
@@ -72,12 +73,16 @@ public struct GroupedProbabilityPlot {
                 throw SigmaError.invalid("Для PTILES укажите процентили строго между 0 и 100.")
             }
         }
-        let batches = options.overlay ? [responses] : responses.map { [$0] }
-        return try batches.map { columns in
+        let inputs = responses.enumerated().map { index, column in
+            (column: column, frequency: frequencies.count > 1 ? frequencies[index] : frequencies.first)
+        }
+        let batches = options.overlay ? [inputs] : inputs.map { [$0] }
+        return try batches.map { batch in
+            let columns = batch.map(\.column)
             var groups: [Group] = []
-            for column in columns {
+            for (column, frequency) in batch {
                 for sample in try CapabilityCase.split([column], by: keys, cancellation: cancellation) {
-                    let values = try Statistics.observations(sample.column.sampleNumbers)
+                    let values = try observations(sample, frequencies: frequency, cancellation: cancellation)
                     if values.isEmpty { continue }
                     let label = columns.count > 1 && !keys.isEmpty
                         ? column.name + " · " + sample.column.name : sample.column.name
@@ -106,12 +111,15 @@ public struct GroupedProbabilityPlot {
                     [.number(Double(index)), .number(Double(point.id)), .number(point.value), .number(point.quantile)]
                 }
             }
+            var seenFrequencies = Set<String>()
+            let frequencyColumns = batch.compactMap(\.frequency).filter { seenFrequencies.insert($0.id).inserted }
             var tables = [
                 MinitabProjectTable(section: summary, title: title,
                     headers: ["Группа", "N", "Расположение", "Масштаб", "AD", "p", "Распределение", "Шкала", "Доверие"], rows: rows),
                 MinitabProjectTable(section: labels, title: nil, headers: labelHeaders,
                     rows: columns.map { [.text("Измерение"), .text($0.name)] }
-                        + keys.map { [.text("Группировка"), .text($0.name)] }),
+                        + keys.map { [.text("Группировка"), .text($0.name)] }
+                        + frequencyColumns.map { [.text("Частота"), .text($0.name)] }),
                 MinitabProjectTable(section: coordinates, title: nil,
                     headers: ["Номер группы", "Ранг", axis, "Квантиль"], rows: points)
             ]
@@ -142,12 +150,33 @@ public struct GroupedProbabilityPlot {
             }
             var report = AnalysisRun(title: options.windowTitle ?? title, worksheet: sheet.name, worksheetID: sheet.id,
                                      worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name),
-                                     parameters: keys.map(\.name), metrics: [])
+                                     parameters: (keys + frequencyColumns).map(\.name), metrics: [])
             report.minitabTables = tables
-            report.minitabSourceColumns = columns.map(\.id) + keys.map(\.id)
+            var seenSources = Set<String>()
+            report.minitabSourceColumns = (columns + keys + frequencyColumns).map(\.id).filter { seenSources.insert($0).inserted }
             report.minitabCommandLines = command
             return report
         }
+    }
+
+    private static func observations(_ sample: CapabilityCase, frequencies: Column?,
+                                     cancellation: () throws -> Void) throws -> [Double] {
+        let measurements = sample.column.sampleNumbers
+        guard let frequencies else { return try Statistics.observations(measurements) }
+        let weights = sample.companion(frequencies).sampleNumbers
+        var values: [Double] = []
+        for (row, pair) in zip(measurements, weights).enumerated() {
+            if row.isMultiple(of: 8192) { try cancellation() }
+            guard let measurement = pair.0, let frequency = pair.1 else { continue }
+            guard measurement.isFinite, frequency.isFinite else { throw Statistics.rangeError }
+            // Minitab takes the absolute frequency before truncating it to an integer.
+            guard let count = Int(exactly: abs(frequency).rounded(.towardZero)),
+                  count <= WorkbookReading.maxCells - values.count else {
+                throw SigmaError.invalid("Сумма частот превышает лимит наблюдений для PPLOT.")
+            }
+            values.append(contentsOf: repeatElement(measurement, count: count))
+        }
+        return values
     }
 
     static func savedLabels(in tables: [MinitabProjectTable], lines: [String],
@@ -156,18 +185,19 @@ public struct GroupedProbabilityPlot {
               let coordinates = tables.first(where: { $0.section == Self.coordinates }),
               coordinates.headers.count == 4 else { return nil }
         if let labelTable = tables.first(where: { $0.section == labels && $0.headers == labelHeaders }) {
-            var inputs: [String] = [], parameters: [String] = []
+            var inputs: [String] = [], grouping: [String] = [], frequencies: [String] = []
             for row in labelTable.rows {
                 guard row.count == 2, case .text(let role) = row[0], case .text(let name) = row[1],
                       !name.isEmpty else { return nil }
                 switch role {
                 case "Измерение": inputs.append(name)
-                case "Группировка": parameters.append(name)
+                case "Группировка": grouping.append(name)
+                case "Частота": frequencies.append(name)
                 default: return nil
                 }
             }
-            guard (1...512).contains(inputs.count), parameters.count <= 3 else { return nil }
-            return (inputs, parameters)
+            guard (1...512).contains(inputs.count), grouping.count <= 3, frequencies.count <= inputs.count else { return nil }
+            return (inputs, grouping + frequencies)
         }
         let count = SessionCommands.archivedProbabilityPlotInputCount(lines) ?? 1
         let names = sourceColumns.compactMap { id in source?.columns.first(where: { $0.id == id })?.name }

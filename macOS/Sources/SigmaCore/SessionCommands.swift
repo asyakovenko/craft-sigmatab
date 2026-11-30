@@ -3198,9 +3198,10 @@ public enum SessionCommands {
         let distributions = GroupedProbabilityPlot.Distribution.allCases.map(\.rawValue)
         let scales = NormalityTest.Scale.allCases.map(\.rawValue)
         let keys = distributions + scales + ["SYMBOL", "FITD", "CONFIDENCE", "NOCI", "OVERLAY", "TITLE", "WTITLE",
-                                               "PTILES", "DVALUE", "PSHOW"]
+                                               "PTILES", "DVALUE", "PSHOW", "FREQUENCY"]
         var used = Set<String>()
         var groups: [Column] = []
+        var frequencies: [Column] = []
         var options = GroupedProbabilityPlot.Options()
         for line in command.subcommands where !line.tokens.isEmpty {
             let args = Array(line.tokens.dropFirst())
@@ -3242,6 +3243,10 @@ public enum SessionCommands {
                           let value = try scalarArgument(args[0], sheet: sheet), let style = Int(exactly: value),
                           let labels = GroupedProbabilityPlot.PercentileLabels(rawValue: style) else { throw error }
                     options.percentileLabels = labels
+                case "FREQUENCY":
+                    frequencies = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard !frequencies.isEmpty, frequencies.count == 1 || frequencies.count == responses.count,
+                          frequencies.allSatisfy({ $0.kind == .numeric }) else { throw error }
                 case "TITLE", "WTITLE":
                     guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw error }
                     if keyword == "TITLE" { options.title = args[0].value } else { options.windowTitle = args[0].value }
@@ -3250,7 +3255,7 @@ public enum SessionCommands {
             }
         }
         if used.contains("NOCI") { options.confidence = nil }
-        return try GroupedProbabilityPlot.reports(in: sheet, responses: responses, by: groups, options: options,
+        return try GroupedProbabilityPlot.reports(in: sheet, responses: responses, by: groups, frequencies: frequencies, options: options,
                                                   command: command.text.components(separatedBy: .newlines),
                                                   cancellation: cancellation)
     }

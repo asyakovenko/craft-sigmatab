@@ -95,6 +95,48 @@ final class BlockAndMedianTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
+    func testProbabilityPlotFrequenciesMatchExpandedGroupsAndRestoreSources() throws {
+        func textColumn(_ groups: [String]) -> Column {
+            Column(id: "C3", name: "Product", kind: .text, values: groups.map(Cell.text))
+        }
+        func numeric(_ id: String, _ name: String, _ values: [Double?]) -> Column {
+            Column(id: id, name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing })
+        }
+        let counts = Worksheet(id: 1, name: "Counts", rowCount: 6, columns: [
+            numeric("C1", "X", [2, 4, 999, 999, 3, 6]), numeric("C2", "Y", [10, 20, 999, 999, 30, 40]),
+            textColumn(["A", "A", "A", "A", "B", "B"]),
+            numeric("C4", "Count X", [-2.9, 1, 0, nil, 1, 2]), numeric("C5", "Count Y", [1, 2.8, 0, nil, 2, 1])
+        ])
+        let raw = Worksheet(id: 1, name: "Raw", rowCount: 6, columns: [
+            numeric("C1", "X", [2, 2, 4, 3, 6, 6]), numeric("C2", "Y", [10, 20, 20, 30, 30, 40]),
+            textColumn(["A", "A", "A", "B", "B", "B"])
+        ])
+        let base = "PPLOT C1-C2;\nLNORMAL;\nSYMBOL C3;\nFITD C3;\nOVERLAY"
+        let workbook = Workbook(name: counts.name, sheets: [counts])
+        let expected = try SessionCommands.execute(base + ".", workbook: Workbook(name: raw.name, sheets: [raw]), sheetID: raw.id)
+        let actual = try SessionCommands.execute(base + ";\nFREQUENCY C4 C5.", workbook: workbook, sheetID: counts.id)
+        XCTAssertNil(actual.issue)
+        let report = try XCTUnwrap(actual.reports.first)
+        let target = try XCTUnwrap(expected.reports.first?.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        let plot = try XCTUnwrap(report.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        XCTAssertEqual(plot.groups.map(\.fit), target.groups.map(\.fit))
+        XCTAssertEqual(plot.groups.map(\.count), [3, 3, 3, 3])
+
+        let shared = try SessionCommands.execute(base + ";\nFREQUENCY C4.", workbook: workbook, sheetID: counts.id)
+        XCTAssertNil(shared.issue)
+        let combined = try XCTUnwrap(shared.reports.first?.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        XCTAssertEqual(combined.groups[2].fit.points.map(\.value), [log(10), log(10), log(20)])
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: actual.reports)).write(to: url)
+        let reopened = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
+        XCTAssertEqual(reopened.minitabSourceColumns, ["C1", "C2", "C3", "C4", "C5"])
+        XCTAssertEqual(reopened.inputs, ["X", "Y"])
+        XCTAssertEqual(reopened.parameters, ["Product", "Count X", "Count Y"])
+        XCTAssertEqual(reopened.minitabTables, report.minitabTables)
+    }
+
     func testPublishedFriedmanAndMoodReportsRoundTrip() throws {
         let advertising = try sample("AdvertisingEffectiveness")
         let advertisingColumns = try XCTUnwrap(advertising.sheets.first).columns

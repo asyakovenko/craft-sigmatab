@@ -488,6 +488,8 @@ struct AnalysisInspector: View {
     @State private var ecdfInputs = Set<String>()
     @State private var probabilityPlotInputs = Set<String>()
     @State private var probabilityPlotGroups = Set<String>()
+    @State private var probabilityPlotFrequency: String?
+    @State private var probabilityPlotFrequencies: [String: String] = [:]
     @State private var probabilityPlotDistribution = GroupedProbabilityPlot.Distribution.normal
     @State private var probabilityPlotScale = NormalityTest.Scale.percent
     @State private var probabilityPlotOverlay = false
@@ -1188,6 +1190,18 @@ struct AnalysisInspector: View {
             selectVariables("Измерения", in: $probabilityPlotInputs, candidates: numeric)
             selectVariables("Столбцы группировки", in: $probabilityPlotGroups,
                             candidates: sheet.columns.filter { !probabilityPlotInputs.contains($0.id) })
+            DisclosureGroup("Частоты") {
+                columnPicker("Общий столбец частот", selection: $probabilityPlotFrequency, columns: numeric,
+                             emptyLabel: "Без общего столбца")
+                if probabilityPlotFrequency == nil, probabilityPlotInputs.count > 1 {
+                    ForEach(numeric.filter { probabilityPlotInputs.contains($0.id) }) { column in
+                        columnPicker("Частоты · " + column.name, selection: Binding(
+                            get: { probabilityPlotFrequencies[column.id] },
+                            set: { probabilityPlotFrequencies[column.id] = $0 }
+                        ), columns: numeric, emptyLabel: "Без частот")
+                    }
+                }
+            }
             Picker("Распределение", selection: $probabilityPlotDistribution) {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -3861,6 +3875,13 @@ struct AnalysisInspector: View {
             }
             var lines = ["PPLOT " + inputs.joined(separator: " "), probabilityPlotDistribution.rawValue,
                          probabilityPlotScale.rawValue]
+            let frequencies = probabilityPlotFrequency.map { [$0] }
+                ?? (inputs.count > 1 ? inputs.compactMap { probabilityPlotFrequencies[$0] } : [])
+            guard probabilityPlotFrequency != nil || frequencies.isEmpty || frequencies.count == inputs.count else {
+                error = "Выберите частоты для каждого измерения или укажите один общий столбец."
+                return
+            }
+            if !frequencies.isEmpty { lines.append("FREQUENCY " + frequencies.joined(separator: " ")) }
             if !groups.isEmpty {
                 let columns = groups.joined(separator: " ")
                 lines += ["SYMBOL " + columns, "FITD " + columns]
