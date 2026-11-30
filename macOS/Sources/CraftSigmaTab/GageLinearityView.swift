@@ -185,12 +185,17 @@ private struct GageLinearityReport: View {
 
     private var biasTable: some View {
         let percent = result.options.processVariation != nil
+        let intervals = result.regression?.atReferences ?? []
+        let byReference = Dictionary(uniqueKeysWithValues: intervals.map { ($0.id, $0) })
         let header = ["Эталон", "N", "Смещение"] + (percent ? ["% смещения"] : []) + ["p-значение"]
-        let values = [("В среднем", result.overall)] + result.references.map { (number($0.id), $0.bias) }
+            + (intervals.isEmpty ? [] : ["95% ДИ линии"])
+        let values: [(String, GageLinearity.Bias, GageLinearity.Band?)] = [("В среднем", result.overall, nil)]
+            + result.references.map { (number($0.id), $0.bias, byReference[$0.id]) }
         return VStack(alignment: .leading, spacing: 7) {
             Text("Смещение").font(.headline)
-            AnalysisResultsTable(header: header, rows: values.map { name, value in
-                [name, value.count.formatted(), number(value.estimate)] + (percent ? [number(value.percent)] : []) + [number(value.p)]
+            AnalysisResultsTable(header: header, rows: values.map { name, value, interval in
+                let row = [name, value.count.formatted(), number(value.estimate)] + (percent ? [number(value.percent)] : []) + [number(value.p)]
+                return intervals.isEmpty ? row : row + [interval.map { "\(number($0.lower)) – \(number($0.upper))" } ?? "—"]
             }, scrolls: !forExport)
         }
     }
@@ -198,7 +203,7 @@ private struct GageLinearityReport: View {
     private func variation(bias: Double, linearity: Double?) -> some View {
         let rows = [("Смещение", bias)] + (linearity.map { [("Линейность", $0)] } ?? [])
         return VStack(alignment: .leading, spacing: 7) {
-            Text("Доля вариации процесса").font(.headline)
+            Text(GageLinearity.variationTitle).font(.headline)
             Chart(rows, id: \.0) { label, value in
                 BarMark(x: .value("Доля", value), y: .value("Показатель", label)).foregroundStyle(accent)
             }

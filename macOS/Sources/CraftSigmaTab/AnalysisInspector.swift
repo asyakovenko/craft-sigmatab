@@ -4144,7 +4144,8 @@ struct AnalysisInspector: View {
                 let options = try gageLinearityForm.options()
                 startAnalysis {
                     try GageLinearity.fit(parts: parts, reference: reference, response: response, options: options,
-                                          cancellation: Task.checkCancellation).report(in: source)
+                                          cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumns: [parts.id, reference.id, response.id])
                 }
             } catch { self.error = error.localizedDescription }
             return

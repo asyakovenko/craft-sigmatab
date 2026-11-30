@@ -2,6 +2,13 @@ import Foundation
 
 public enum GageLinearity {
     public static let title = "Линейность и смещение прибора"
+    public static let variationTitle = "Доля вариации процесса"
+
+    public static func isExportTable(_ table: MinitabProjectTable) -> Bool { table.section == title }
+
+    public static func isExportGraph(_ graph: MinitabProjectGraph) -> Bool {
+        graph.title == variationTitle && graph.bars != nil
+    }
 
     public enum Method: String, CaseIterable, Codable, Sendable {
         case range = "Размах"
@@ -45,6 +52,10 @@ public enum GageLinearity {
         public let fit: Double
         public let lower: Double
         public let upper: Double
+
+        var valid: Bool {
+            id.isFinite && fit.isFinite && lower.isFinite && upper.isFinite && lower <= fit && fit <= upper
+        }
     }
 
     public struct Regression: Codable, Equatable, Sendable {
@@ -55,6 +66,7 @@ public enum GageLinearity {
         public let linearity: Double?
         public let linearityPercent: Double?
         public let band: [Band]
+        public internal(set) var atReferences: [Band]? = nil
     }
 
     public struct Result: Codable, Equatable, Sendable {
@@ -67,9 +79,11 @@ public enum GageLinearity {
         public let references: [Reference]
         public let regression: Regression?
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
-            AnalysisRun(title: GageLinearity.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        worksheetRevision: sheet.dataRevision, inputs: inputs, metrics: [], gageLinearity: self)
+        public func report(in sheet: Worksheet, sourceColumns: [String]? = nil) -> AnalysisRun {
+            var run = AnalysisRun(title: GageLinearity.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: inputs, metrics: [], gageLinearity: self)
+            run.minitabSourceColumns = sourceColumns
+            return run
         }
 
         func validate() throws {
@@ -85,10 +99,8 @@ public enum GageLinearity {
                           && entry.observations.allSatisfy(\.isFinite)
                   }),
                   regression.map({ line in
-                      line.band.count == 81 && line.band.allSatisfy {
-                          $0.id.isFinite && $0.fit.isFinite && $0.lower.isFinite && $0.upper.isFinite
-                              && $0.lower <= $0.fit && $0.fit <= $0.upper
-                      }
+                      line.band.count == 81 && line.band.allSatisfy(\.valid)
+                      && (line.atReferences.map { $0.map(\.id) == references.map(\.id) && $0.allSatisfy(\.valid) } ?? true)
                       && line.residualDeviation.isFinite && line.residualDeviation >= 0
                       && (0...1).contains(line.rSquared)
                       && [line.linearity, line.linearityPercent].allSatisfy { $0.map(\.isFinite) ?? true }
@@ -199,14 +211,60 @@ public enum GageLinearity {
         let model = try LinearRegression.fit(response: response, predictors: [predictor], cancellation: cancellation)
         guard model.coefficients.count == 2 else { throw Statistics.rangeError }
         let slope = model.coefficients[1]
-        let band = try (0...80).map { step in
-            let fraction = Double(step) / 80
-            let x = first.id * (1 - fraction) + last.id * fraction
+        func point(_ x: Double) throws -> Band {
             let prediction = try model.model.predict([.number(x)])
             return Band(id: x, fit: prediction.value, lower: prediction.meanLower, upper: prediction.meanUpper)
         }
+        let band = try (0...80).map { step in
+            let fraction = Double(step) / 80
+            let x = first.id * (1 - fraction) + last.id * fraction
+            return try point(x)
+        }
+        let atReferences = try references.enumerated().map { index, reference in
+            if index.isMultiple(of: 256) { try cancellation() }
+            return try point(reference.id)
+        }
         return Regression(intercept: model.coefficients[0], slope: slope, residualDeviation: model.s, rSquared: model.rSquared,
                           linearity: options.processVariation.map { abs(slope.estimate) * $0 },
-                          linearityPercent: options.processVariation.map { _ in 100 * abs(slope.estimate) }, band: band)
+                          linearityPercent: options.processVariation.map { _ in 100 * abs(slope.estimate) }, band: band,
+                          atReferences: atReferences)
+    }
+}
+
+extension GageLinearity.Result {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        func table(_ title: String, _ headers: [String], _ rows: [[Cell]]) -> MinitabProjectTable {
+            .init(section: GageLinearity.title, title: title, headers: headers, rows: rows)
+        }
+        let byReference = Dictionary(uniqueKeysWithValues: (regression?.atReferences ?? []).map { ($0.id, $0) })
+        let entries: [(Cell, GageLinearity.Bias, GageLinearity.Band?)] = [(.text("В среднем"), overall, nil)]
+            + references.map { (.text(Cell.number($0.id).text), $0.bias, byReference[$0.id]) }
+        var tables = [table("Смещение",
+            ["Эталон", "N", "Смещение", "% смещения", "p", "Линия", "Нижняя граница ДИ 95%", "Верхняя граница ДИ 95%"],
+            entries.map { label, bias, line in
+                [label, .number(Double(bias.count)), .number(bias.estimate), number(bias.percent), number(bias.p),
+                 number(line?.fit), number(line?.lower), number(line?.upper)]
+            })]
+        if let line = regression {
+            tables.append(table("Линейность", ["S", "R², %", "Линейность", "% линейности"],
+                                [[.number(line.residualDeviation), .number(100 * line.rSquared), number(line.linearity), number(line.linearityPercent)]]))
+            tables.append(table("Коэффициенты", ["Член", "Коэффициент", "Ст. ошибка", "p"],
+                [("Константа", line.intercept), ("Наклон", line.slope)].map { label, value in
+                    [.text(label), .number(value.estimate), .number(value.standardError), number(value.p)]
+                }))
+            tables.append(table("Доверительная полоса линии 95%", ["Эталон", "Линия", "Нижняя граница", "Верхняя граница"],
+                                line.band.map { [.number($0.id), .number($0.fit), .number($0.lower), .number($0.upper)] }))
+        }
+        return tables
+    }
+
+    var exportGraph: MinitabProjectGraph? {
+        guard let bias = overall.percent else { return nil }
+        let pairs = [("Смещение", bias)] + (regression?.linearityPercent.map { [("Линейность", $0)] } ?? [])
+        var graph = MinitabProjectGraph(title: GageLinearity.variationTitle)
+        graph.bars = .init(categories: pairs.map(\.0), labels: ["Доля"], values: [pairs.map { $0.1 }],
+                           categoryAxis: "Показатель", valueAxis: "% вариации процесса", stacked: false)
+        return graph
     }
 }

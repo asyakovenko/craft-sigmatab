@@ -28,7 +28,7 @@ public enum MinitabProjectWriting {
             let dependencies = (info["WorksheetDependencies"] as? [String] ?? [])
                 + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
             // A detached or stale table remains a historical result with its original output formatting.
-            if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil { continue }
+            if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil || run.gageLinearity != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -110,7 +110,7 @@ public enum MinitabProjectWriting {
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
                 continue
             }
-            var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? (run.metrics.isEmpty ? [] : [
+            var tables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables ?? (run.metrics.isEmpty ? [] : [
                 MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] })
             ])
@@ -128,7 +128,12 @@ public enum MinitabProjectWriting {
             let source = sheetID.flatMap { identifiers[$0] } ?? ""
             let function = run.minitabCommandLines?.first { $0.hasPrefix("FUNCTION ") }
             let responseID = function?.matches(of: #/\bC[0-9]+\b/#).first.flatMap { columnIDs[String($0.output)] }
-            var graphNodes = try (run.minitabGraphs ?? []).compactMap { graph -> [String: Any]? in
+            var graphs = run.minitabGraphs ?? []
+            if let graph = run.gageLinearity?.exportGraph {
+                graphs.removeAll(where: GageLinearity.isExportGraph)
+                graphs.append(graph)
+            }
+            var graphNodes = try graphs.compactMap { graph -> [String: Any]? in
                 if let bars = graph.bars {
                     guard bars.isValid, let bounds = bars.bounds else { throw WorkbookReading.archiveError }
                     return barChartNode(bars, title: graph.title, bounds: bounds, responseID: responseID)
@@ -278,6 +283,11 @@ public enum MinitabProjectWriting {
                 try agreement.validate()
                 snapshots[MinitabProjectOutput.ExtraKey.attributeAgreement.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: agreement, historical: outdated).encodedText()
+            }
+            if let study = run.gageLinearity {
+                try study.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.gageLinearity.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: study, historical: outdated).encodedText()
             }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,

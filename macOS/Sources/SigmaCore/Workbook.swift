@@ -701,15 +701,17 @@ public enum WorkbookReading {
                     if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty || content.hasSnapshot {
                         let line = content.fittedLine?.result
                         let agreement = content.attributeAgreement?.result
+                        let gage = content.gageLinearity?.result
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
+                            || content.gageLinearity?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
-                            ?? agreement.map { _ in AttributeAgreement.title }
+                            ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                         let title = archivedTitle ?? group.Title ?? "Результаты Minitab"
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
-                                              inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? [],
+                                              inputs: line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs ?? [],
                                               parameters: line?.reportParameters ?? [], metrics: line?.reportMetrics ?? [],
-                                              attributeAgreement: agreement)
+                                              gageLinearity: gage, attributeAgreement: agreement)
                         run.fittedLine = line
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }

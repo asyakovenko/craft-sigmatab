@@ -759,7 +759,7 @@ public enum SessionCommands {
                 return
             }
             if verb == .gageLinearity {
-                reports.append(try linearityStudy(command, sheet: sheet, cancellation: cancellation).report(in: sheet))
+                reports.append(try linearityStudy(command, sheet: sheet, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -4539,7 +4539,7 @@ public enum SessionCommands {
     }
 
     private static func linearityStudy(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
-        throws -> GageLinearity.Result {
+        throws -> AnalysisRun {
         guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Для LNGAGE задайте столбцы подкомандами.") }
         let keys = ["PARTS", "REFERENCE", "RESPONSE", "SIGMA", "STDEV", "GAGE", "DATE", "USER", "GTOL", "MISC", "TITLE"]
         var options = GageLinearity.Options()
@@ -4576,8 +4576,11 @@ public enum SessionCommands {
         guard let parts = columns["PARTS"], let reference = columns["REFERENCE"], let response = columns["RESPONSE"] else {
             throw SigmaError.invalid("Для LNGAGE нужны PARTS, REFERENCE и RESPONSE.")
         }
-        return try GageLinearity.fit(parts: parts, reference: reference, response: response,
-                                     options: options, cancellation: cancellation)
+        let result = try GageLinearity.fit(parts: parts, reference: reference, response: response,
+                                          options: options, cancellation: cancellation)
+        var report = result.report(in: sheet, sourceColumns: [parts.id, reference.id, response.id])
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return report
     }
 
     private static func typeOneStudy(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

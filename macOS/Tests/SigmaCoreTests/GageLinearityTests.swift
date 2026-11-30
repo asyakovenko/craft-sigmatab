@@ -34,8 +34,32 @@ final class GageLinearityTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(line.linearity), 2.1773453333333337, accuracy: 1e-13)
         XCTAssertEqual(try XCTUnwrap(line.band.first?.lower), 0.3661158900563271, accuracy: 1e-12)
         XCTAssertEqual(try XCTUnwrap(line.band.first?.upper), 0.5805507766103395, accuracy: 1e-12)
+        XCTAssertEqual(line.atReferences?.map(\.id), result.references.map(\.id))
+        XCTAssertEqual(try XCTUnwrap(line.atReferences?.first?.lower), 0.3661158900563271, accuracy: 1e-12)
         let project = SigmaProject(workbook: execution.workbook, runs: execution.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        try MinitabProjectWriting.encode(project).write(to: path, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let reopened = try WorkbookReading.openProject(path)
+        let saved = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(saved.gageLinearity, result)
+        XCTAssertEqual(saved.minitabTables?.first?.rows.first?[1], .number(60))
+        XCTAssertEqual(saved.minitabTables?.last?.rows.count, 81)
+        let bars = try XCTUnwrap(saved.minitabGraphs?.first?.bars)
+        XCTAssertEqual(bars.categories, ["Смещение", "Линейность"])
+        XCTAssertEqual(bars.values, [[result.overall.percent, line.linearityPercent]])
+
+        var edited = reopened
+        try edited.workbook.sheets[0].editCell(row: 0, columnID: "C3", text: "77")
+        let editedPath = path.deletingPathExtension().appendingPathExtension("edited.mpx")
+        try MinitabProjectWriting.encode(edited).write(to: editedPath, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: editedPath) }
+        let historical = try WorkbookReading.openProject(editedPath)
+        let old = try XCTUnwrap(historical.runs.first)
+        XCTAssertTrue(historical.isOutdated(old))
+        XCTAssertEqual(old.gageLinearity, result)
+        XCTAssertEqual(old.minitabGraphs?.count, 1)
 
         let stdev = try SessionCommands.execute("""
             LNGAGE;

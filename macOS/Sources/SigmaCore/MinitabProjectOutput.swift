@@ -379,6 +379,7 @@ struct MinitabProjectOutput: Decodable {
     enum ExtraKey: String, CodingKey {
         case fittedLine = "CraftSigmaTab.FittedLine.v1"
         case attributeAgreement = "CraftSigmaTab.AttributeAgreement.v1"
+        case gageLinearity = "CraftSigmaTab.GageLinearity.v1"
     }
 
     struct Snapshot<Value: Codable>: Codable {
@@ -766,7 +767,8 @@ struct MinitabProjectOutput: Decodable {
     private let Outputs: [Node]
     let fittedLine: Snapshot<FittedLine.Result>?
     let attributeAgreement: Snapshot<AttributeAgreement.Result>?
-    var hasSnapshot: Bool { fittedLine != nil || attributeAgreement != nil }
+    let gageLinearity: Snapshot<GageLinearity.Result>?
+    var hasSnapshot: Bool { fittedLine != nil || attributeAgreement != nil || gageLinearity != nil }
     private let damagedSnapshot: Bool
 
     private enum CodingKeys: CodingKey { case Outputs, ExtraInformation }
@@ -784,8 +786,10 @@ struct MinitabProjectOutput: Decodable {
         }
         fittedLine = decode(.fittedLine) { try $0.validate() }
         attributeAgreement = decode(.attributeAgreement) { try $0.validate() }
+        gageLinearity = decode(.gageLinearity) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
+            || extra?.contains(.gageLinearity) == true && gageLinearity == nil
     }
 
     var assistantActions: Set<AssistantAction> {
