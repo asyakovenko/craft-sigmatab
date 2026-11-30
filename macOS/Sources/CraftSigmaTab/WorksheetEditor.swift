@@ -202,6 +202,10 @@ struct WorksheetEditor: View {
         Menu {
             Button("Перейти к ячейке…", action: showDestination)
                 .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
+            Button("К первой ячейке") { revealCell = SheetTable.Boundary.first.destination(in: sheet) }
+                .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
+            Button("К последней заполненной ячейке") { revealCell = SheetTable.Boundary.lastUsed.destination(in: sheet) }
+                .disabled(sheet.rowCount == 0 || sheet.columns.isEmpty)
             Divider()
             Button("Добавить строку в конец") {
                 workspace.editSheet(sheet.id, action: "Добавить строку") {

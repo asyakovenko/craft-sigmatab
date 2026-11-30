@@ -10,6 +10,28 @@ struct SheetTable: NSViewRepresentable {
         let request = UUID()
     }
 
+    enum Boundary {
+        case first, lastUsed
+
+        func destination(in sheet: Worksheet) -> Destination? {
+            guard sheet.rowCount > 0, let first = sheet.columns.first else { return nil }
+            if self == .lastUsed {
+                var lastRow = -1
+                var lastColumn = first.id
+                for column in sheet.columns.reversed() {
+                    // Rightmost column wins when several values lie on the last occupied row.
+                    if let row = column.values.dropFirst(lastRow + 1).lastIndex(where: { $0 != .missing }) {
+                        lastRow = row
+                        lastColumn = column.id
+                        if row == sheet.rowCount - 1 { break }
+                    }
+                }
+                return Destination(sheetID: sheet.id, row: max(0, lastRow), columnID: lastColumn)
+            }
+            return Destination(sheetID: sheet.id, row: 0, columnID: first.id)
+        }
+    }
+
     let sheet: Worksheet
     let revealColumnID: String?
     var destination: Destination? = nil
@@ -41,7 +63,12 @@ struct SheetTable: NSViewRepresentable {
         table.setAccessibilityLabel("Лист данных")
         context.coordinator.installColumns(in: table)
         context.coordinator.table = table
-        let scroll = NSScrollView()
+        let scroll = WorksheetScrollView()
+        scroll.onBoundary = { [weak coordinator = context.coordinator] boundary in
+            guard let coordinator, let target = boundary.destination(in: coordinator.input.sheet) else { return false }
+            coordinator.go(to: target)
+            return true
+        }
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -93,6 +120,8 @@ struct SheetTable: NSViewRepresentable {
             menu.removeAllItems()
             if input.onGoTo != nil && input.sheet.rowCount > 0 && !input.sheet.columns.isEmpty {
                 menu.addItem(withTitle: "Перейти к ячейке…", action: #selector(chooseDestination), keyEquivalent: "").target = self
+                menu.addItem(withTitle: "К первой ячейке", action: #selector(goToFirstCell), keyEquivalent: "").target = self
+                menu.addItem(withTitle: "К последней заполненной ячейке", action: #selector(goToLastCell), keyEquivalent: "").target = self
                 menu.addItem(.separator())
             }
             let propertiesOfSheet = NSMenuItem(title: "Свойства листа", action: nil, keyEquivalent: "")
@@ -127,6 +156,14 @@ struct SheetTable: NSViewRepresentable {
         }
 
         @MainActor @objc private func chooseDestination() { input.onGoTo?() }
+
+        @MainActor @objc private func goToFirstCell() {
+            if let target = Boundary.first.destination(in: input.sheet) { go(to: target) }
+        }
+
+        @MainActor @objc private func goToLastCell() {
+            if let target = Boundary.lastUsed.destination(in: input.sheet) { go(to: target) }
+        }
 
         @MainActor func go(to destination: Destination) {
             guard destination.sheetID == input.sheet.id, let table,
@@ -332,6 +369,23 @@ struct SheetTable: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
+    }
+}
+
+private final class WorksheetScrollView: NSScrollView {
+    var onBoundary: ((SheetTable.Boundary) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.control, .command, .option, .shift])
+        if modifiers == .control, let responder = window?.firstResponder as? NSView,
+           responder.isDescendant(of: self) {
+            switch event.specialKey {
+            case .home: return onBoundary?(.first) == true
+            case .end: return onBoundary?(.lastUsed) == true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 
