@@ -5,6 +5,8 @@ public struct GroupedProbabilityPlot {
         case normal = "NORMAL", lognormal = "LNORMAL", weibull = "WEIBULL", exponential = "EXPONENTIAL"
         case smallestExtreme = "SEXTREMEVALUE", largestExtreme = "LEXTREMEVALUE"
         case logistic = "LOGISTIC", loglogistic = "LLOGISTIC"
+        case shiftedExponential = "TEXPONENTIAL", shiftedWeibull = "TWEIBULL"
+        case shiftedLognormal = "TLNORMAL", shiftedLoglogistic = "TLLOGISTIC"
 
         public var title: String {
             capabilityDistribution?.title ?? (self == .normal ? "Нормальное" : "Логнормальное")
@@ -12,17 +14,24 @@ public struct GroupedProbabilityPlot {
 
         public var logarithmic: Bool {
             switch self {
-            case .lognormal, .weibull, .exponential, .loglogistic: true
+            case .lognormal, .weibull, .exponential, .loglogistic,
+                 .shiftedExponential, .shiftedWeibull, .shiftedLognormal, .shiftedLoglogistic: true
             default: false
             }
         }
 
         public var parameterTitle: String? {
             switch self {
-            case .weibull: "Форма"
-            case .exponential: nil
+            case .weibull, .shiftedWeibull: "Форма"
+            case .exponential, .shiftedExponential: nil
             default: "Расположение"
             }
+        }
+
+        public var hasThreshold: Bool { capabilityDistribution?.shifted == true }
+
+        public var parameterHeaders: [String] {
+            [parameterTitle, "Масштаб", hasThreshold ? "Порог" : nil].compactMap { $0 }
         }
 
         fileprivate var capabilityDistribution: CapabilityDistribution? {
@@ -34,6 +43,10 @@ public struct GroupedProbabilityPlot {
             case .largestExtreme: .largestExtreme
             case .logistic: .logistic
             case .loglogistic: .loglogistic
+            case .shiftedExponential: .shiftedExponential
+            case .shiftedWeibull: .shiftedWeibull
+            case .shiftedLognormal: .shiftedLognormal
+            case .shiftedLoglogistic: .shiftedLoglogistic
             }
         }
 
@@ -41,25 +54,27 @@ public struct GroupedProbabilityPlot {
 
         public func score(_ probability: Double) -> Double {
             switch self {
-            case .weibull, .exponential, .smallestExtreme: NonnormalProbabilityPlot.smallestExtremeScore(probability)
+            case .weibull, .exponential, .shiftedWeibull, .shiftedExponential, .smallestExtreme:
+                NonnormalProbabilityPlot.smallestExtremeScore(probability)
             case .largestExtreme: NonnormalProbabilityPlot.largestExtremeScore(probability)
-            case .logistic, .loglogistic: NonnormalProbabilityPlot.logisticScore(probability)
-            case .normal, .lognormal: Statistics.normalQuantile(probability)
+            case .logistic, .loglogistic, .shiftedLoglogistic: NonnormalProbabilityPlot.logisticScore(probability)
+            case .normal, .lognormal, .shiftedLognormal: Statistics.normalQuantile(probability)
             }
         }
 
         public func probability(_ score: Double) -> Double {
             switch self {
-            case .weibull, .exponential, .smallestExtreme: -expm1(-exp(score))
+            case .weibull, .exponential, .shiftedWeibull, .shiftedExponential, .smallestExtreme: -expm1(-exp(score))
             case .largestExtreme: exp(-exp(-score))
-            case .logistic, .loglogistic: 1 / (1 + exp(-score))
-            case .normal, .lognormal: erfc(-score / sqrt(2)) / 2
+            case .logistic, .loglogistic, .shiftedLoglogistic: 1 / (1 + exp(-score))
+            case .normal, .lognormal, .shiftedLognormal: erfc(-score / sqrt(2)) / 2
             }
         }
 
         fileprivate func line(_ fit: Fit) -> (intercept: Double, slope: Double) {
             switch self {
-            case .weibull, .exponential: (log(fit.scale), 1 / (fit.firstParameter ?? 1))
+            case .weibull, .exponential, .shiftedWeibull, .shiftedExponential:
+                (log(fit.scale), 1 / (fit.firstParameter ?? 1))
             default: (fit.firstParameter ?? 0, fit.scale)
             }
         }
@@ -68,11 +83,14 @@ public struct GroupedProbabilityPlot {
     public struct Fit: Equatable {
         public let firstParameter: Double?
         public let scale: Double
+        public let threshold: Double?
         public let statistic: Double?
         public let pValue: Double?
         public let pBound: NonnormalProbabilityPlot.Bound?
         public let points: [NonnormalProbabilityPlot.Point]
         fileprivate let quantiles: [NonnormalProbabilityPlot.Quantile]
+
+        public var parameters: [Double] { [firstParameter, scale, threshold].compactMap { $0 } }
     }
 
     public struct Group {
@@ -136,8 +154,9 @@ public struct GroupedProbabilityPlot {
         guard frequencies.count <= 1 || frequencies.count == responses.count else { throw Statistics.rangeError }
         let distribution = options.distribution
         let logarithmic = distribution.logarithmic
+        let requiresPositive = logarithmic && !distribution.hasThreshold
         if options.percentilesAreMeasurements {
-            guard !logarithmic || options.percentileValues.allSatisfy({ $0 > 0 }) else {
+            guard !requiresPositive || options.percentileValues.allSatisfy({ $0 > 0 }) else {
                 throw SigmaError.invalid("Для DVALUE на логарифмической шкале укажите положительные значения.")
             }
         } else {
@@ -158,7 +177,7 @@ public struct GroupedProbabilityPlot {
                     if values.isEmpty { continue }
                     let label = columns.count > 1 && !keys.isEmpty
                         ? column.name + " · " + sample.column.name : sample.column.name
-                    guard values.count >= 2, !logarithmic || values.allSatisfy({ $0 > 0 }) else {
+                    guard values.count >= 2, !requiresPositive || values.allSatisfy({ $0 > 0 }) else {
                         throw SigmaError.invalid("Для ряда «\(label)» нужны два измерения. Логарифмическая шкала требует положительных значений.")
                     }
                     let fit: Fit
@@ -166,17 +185,23 @@ public struct GroupedProbabilityPlot {
                         let model = try family.fit(values, fixed: nil, threshold: nil, historical: nil,
                                                    cancellation: cancellation)
                         guard let scale = model[.scale] else { throw Statistics.rangeError }
-                        let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: .init(),
+                        var intervalOptions = NonnormalCapability.Options()
+                        if distribution == .shiftedLognormal { intervalOptions.threshold = model[.threshold] }
+                        let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: intervalOptions,
                             confidence: options.confidence ?? 0.95, plotIntervals: options.confidence != nil,
                             cancellation: cancellation)
+                        guard !logarithmic || plot.logOrigin != nil else {
+                            throw SigmaError.invalid("Для ряда «\(label)» измерения должны превышать порог распределения.")
+                        }
                         fit = Fit(firstParameter: model[.shape] ?? model[.location], scale: scale,
+                                  threshold: model[.threshold],
                                   statistic: plot.statistic, pValue: plot.pValue,
                                   pBound: plot.pBound, points: plot.points, quantiles: plot.quantiles)
                     } else {
                         let input = logarithmic ? values.map(log) : values
                         let plot = try NormalProbabilityPlot.fit(sorted: input.sorted(), adjustedScale: true,
                                                                  medianRank: true, cancellation: cancellation)
-                        fit = Fit(firstParameter: plot.mean, scale: plot.sigma, statistic: plot.test.statistic,
+                        fit = Fit(firstParameter: plot.mean, scale: plot.sigma, threshold: nil, statistic: plot.test.statistic,
                                   pValue: plot.test.pValue, pBound: nil, points: plot.points.map {
                                       .init(id: $0.id, value: $0.value, score: $0.quantile)
                                   }, quantiles: [])
@@ -192,7 +217,7 @@ public struct GroupedProbabilityPlot {
             let rows = groups.map { group -> [Cell] in
                 let fit = group.fit
                 let p = fit.pValue.map { value in fit.pBound.map { Cell.text($0.rawValue + String(value)) } ?? .number(value) }
-                let parameters = [fit.firstParameter, fit.scale].compactMap { $0 }.map(Cell.number)
+                let parameters = fit.parameters.map(Cell.number)
                 return [.text(group.label), .number(Double(group.count))] + parameters
                     + [fit.statistic.map(Cell.number) ?? .missing, p ?? .missing] + settings
             }
@@ -203,10 +228,9 @@ public struct GroupedProbabilityPlot {
             }
             var seenFrequencies = Set<String>()
             let frequencyColumns = batch.compactMap(\.frequency).filter { seenFrequencies.insert($0.id).inserted }
-            let parameterHeaders = [distribution.parameterTitle, "Масштаб"].compactMap { $0 }
             var tables = [
                 MinitabProjectTable(section: summary, title: title,
-                    headers: ["Группа", "N"] + parameterHeaders + ["AD", "p", "Распределение", "Шкала", "Доверие"],
+                    headers: ["Группа", "N"] + distribution.parameterHeaders + ["AD", "p", "Распределение", "Шкала", "Доверие"],
                     rows: rows),
                 MinitabProjectTable(section: labels, title: nil, headers: labelHeaders,
                     rows: columns.map { [.text("Измерение"), .text($0.name)] }
@@ -228,18 +252,22 @@ public struct GroupedProbabilityPlot {
                 let references = try groups.enumerated().flatMap { index, group in
                     try options.percentileValues.map { value -> [Cell] in
                         let line = distribution.line(group.fit)
+                        let threshold = group.fit.threshold ?? 0
                         let score: Double, measurement: Double
                         if options.percentilesAreMeasurements {
                             measurement = value
-                            score = ((logarithmic ? log(value) : value) - line.intercept) / line.slope
+                            guard !logarithmic || value > threshold else {
+                                throw SigmaError.invalid("Для DVALUE измерение должно превышать порог ряда «\(group.label)».")
+                            }
+                            score = ((logarithmic ? log(value - threshold) : value) - line.intercept) / line.slope
                         } else {
                             score = distribution.score(value / 100)
                             let estimate = line.intercept + score * line.slope
-                            measurement = logarithmic ? exp(estimate) : estimate
+                            measurement = logarithmic ? threshold + exp(estimate) : estimate
                         }
                         guard (score * score).isFinite, measurement.isFinite,
                               abs(measurement) != WorkbookReading.minitabMissingNumber,
-                              !logarithmic || measurement > 0 else { throw Statistics.rangeError }
+                              !logarithmic || measurement > threshold else { throw Statistics.rangeError }
                         return [.number(Double(index)), .number(score), .number(measurement),
                                 .number(Double(options.percentileLabels.rawValue))]
                     }
@@ -341,13 +369,13 @@ public struct GroupedProbabilityPlot {
         guard let summary = tables.first(where: { $0.section == Self.summary }),
               let coordinates = tables.first(where: { $0.section == Self.coordinates }), coordinates.headers.count == 4,
               (1...512).contains(summary.rows.count), coordinates.rows.count <= summary.rows.count * 600,
-              let first = summary.rows.first, (8...9).contains(first.count), summary.headers.count == first.count,
+              let first = summary.rows.first, (8...10).contains(first.count), summary.headers.count == first.count,
               let distribution = Distribution(rawValue: first[first.count - 3].text),
-              first.count == (distribution.parameterTitle == nil ? 8 : 9),
+              first.count == 7 + distribution.parameterHeaders.count,
               let scale = NormalityTest.Scale(rawValue: first[first.count - 2].text),
               let confidenceCell = first.last,
               confidenceCell == .missing || confidenceCell.number.map({ $0 > 0 && $0 < 1 }) == true else { return nil }
-        let scaleIndex = first.count - 6
+        let scaleIndex = distribution.parameterTitle == nil ? 2 : 3
         let hasNonnormalFit = distribution.hasNonnormalFit
         var points = Array(repeating: [NonnormalProbabilityPlot.Point](), count: summary.rows.count)
         for row in coordinates.rows {
@@ -382,16 +410,19 @@ public struct GroupedProbabilityPlot {
                   points[i].first?.id == 0, points[i].last?.id == count - 1,
                   points[i].count == min(600, count) else { return nil }
             let firstParameter = distribution.parameterTitle == nil ? nil : row[2].number
-            guard firstParameter.map({ $0.isFinite && (distribution != .weibull || ($0 > 0 && (1 / $0).isFinite)) })
+            let threshold = distribution.hasThreshold ? row[scaleIndex + 1].number : nil
+            let usesShape = distribution == .weibull || distribution == .shiftedWeibull
+            guard firstParameter.map({ $0.isFinite && (!usesShape || ($0 > 0 && (1 / $0).isFinite)) })
                     ?? (distribution.parameterTitle == nil) else { return nil }
-            let statisticCell = row[scaleIndex + 1], pCell = row[scaleIndex + 2]
+            guard threshold?.isFinite ?? !distribution.hasThreshold else { return nil }
+            let statisticCell = row[row.count - 5], pCell = row[row.count - 4]
             let statistic = statisticCell.number
             let bound = pCell.text.first.flatMap { NonnormalProbabilityPlot.Bound(rawValue: String($0)) }
             let p = pCell.number ?? (bound == nil ? nil : Double(pCell.text.dropFirst()))
             guard statistic.map({ $0.isFinite && $0 >= 0 }) ?? (hasNonnormalFit && statisticCell == .missing),
                   p.map({ (0...1).contains($0) && statistic != nil })
                     ?? (hasNonnormalFit && pCell == .missing) else { return nil }
-            let fit = Fit(firstParameter: firstParameter, scale: scaleParameter, statistic: statistic,
+            let fit = Fit(firstParameter: firstParameter, scale: scaleParameter, threshold: threshold, statistic: statistic,
                           pValue: p, pBound: bound, points: points[i], quantiles: curves[i])
             groups.append(Group(label: name, count: count, fit: fit))
         }
@@ -402,9 +433,11 @@ public struct GroupedProbabilityPlot {
                 guard row.count == 4, let group = row[0].number.flatMap(Int.init(exactly:)), groups.indices.contains(group),
                       let score = row[1].number, (score * score).isFinite,
                       let measurement = row[2].number, measurement.isFinite,
-                      abs(measurement) != WorkbookReading.minitabMissingNumber, !distribution.logarithmic || measurement > 0,
+                      abs(measurement) != WorkbookReading.minitabMissingNumber,
                       let style = row[3].number.flatMap(Int.init(exactly:)), let labels = PercentileLabels(rawValue: style)
                 else { return nil }
+                let distance = measurement - (groups[group].fit.threshold ?? 0)
+                guard !distribution.logarithmic || (distance.isFinite && distance > 0) else { return nil }
                 references.append(.init(group: group, score: score, measurement: measurement, labels: labels))
             }
         }

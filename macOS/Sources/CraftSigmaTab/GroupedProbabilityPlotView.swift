@@ -15,7 +15,6 @@ struct GroupedProbabilityPlotView: View {
         let curves = plot.groups.map { plot.curve(for: $0, scores: lower...upper) }
         let measurementLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .measurement }
         let probabilityLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .probability }
-        let parameterHeaders = [plot.distribution.parameterTitle, "Масштаб"].compactMap { $0 }
         VStack(alignment: .leading, spacing: 10) {
             Text(plot.title).font(.headline)
             let level = plot.confidence.map { " · " + $0.formatted(.percent) + " ДИ" } ?? ""
@@ -47,11 +46,11 @@ struct GroupedProbabilityPlotView: View {
             }
             .chartXScale(domain: .automatic(includesZero: false))
             .chartYScale(domain: lower...upper)
-            .chartXAxisLabel(plot.axis)
+            .chartXAxisLabel(plot.distribution.hasThreshold ? plot.axis + " − порог" : plot.axis)
             .chartYAxisLabel(plot.scale.label)
             .chartXAxis {
                 if plot.groups.count == 1, !measurementLines.isEmpty {
-                    AxisMarks(values: Set(measurementLines.map { axisPosition($0.measurement) }).sorted()) { value in
+                    AxisMarks(values: Set(measurementLines.map(axisPosition)).sorted()) { value in
                         measurementMark(value)
                     }
                 } else {
@@ -75,7 +74,7 @@ struct GroupedProbabilityPlotView: View {
             }
             .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
             .frame(height: 275)
-            AnalysisResultsTable(header: ["Группа", "N"] + parameterHeaders + ["AD", "p"],
+            AnalysisResultsTable(header: ["Группа", "N"] + plot.distribution.parameterHeaders + ["AD", "p"],
                                  rows: plot.groups.map { group in
                 let fit = group.fit
                 let pValue = fit.pValue.map { value in
@@ -83,7 +82,7 @@ struct GroupedProbabilityPlotView: View {
                     if !plot.distribution.hasNonnormalFit, value < 0.005 { return "< " + display(0.005) }
                     return display(value)
                 }
-                let parameters = [fit.firstParameter, fit.scale].compactMap { $0 }.map { display($0) }
+                let parameters = fit.parameters.map { display($0) }
                 return [group.label, String(group.count)] + parameters
                     + [fit.statistic.map { display($0) } ?? "—", pValue ?? "—"]
             })
@@ -113,14 +112,15 @@ struct GroupedProbabilityPlotView: View {
         }
     }
 
-    private func axisPosition(_ measurement: Double) -> Double {
-        plot.distribution.logarithmic ? log(measurement) : measurement
+    private func axisPosition(_ line: GroupedProbabilityPlot.PercentileLine) -> Double {
+        let threshold = plot.groups[line.group].fit.threshold ?? 0
+        return plot.distribution.logarithmic ? log(line.measurement - threshold) : line.measurement
     }
 
     @ChartContentBuilder
     private func percentileMarks(lower: Double, curves: [[NonnormalProbabilityPlot.Quantile]]) -> some ChartContent {
         if !plot.percentileLines.isEmpty {
-            let positions = plot.percentileLines.map { axisPosition($0.measurement) }
+            let positions = plot.percentileLines.map(axisPosition)
             let left = min(positions.min()!, plot.groups.compactMap { $0.fit.points.first?.value }.min()!,
                            curves.joined().map { $0.lower ?? $0.value }.min()!)
             ForEach(plot.percentileLines.indices, id: \.self) { index in

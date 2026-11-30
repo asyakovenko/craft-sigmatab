@@ -2,6 +2,83 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testShiftedProbabilityPlotsMatchPublishedCalciumFitsAndRestoreMPX() throws {
+        let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"
+        let sample = URL(fileURLWithPath: folder).appendingPathComponent("CalciumContent.MWX")
+        guard FileManager.default.fileExists(atPath: sample.path) else { throw XCTSkip("Provide CalciumContent.MWX.") }
+        let data = try WorkbookReading.read(sample).sheets[0].columns[0].values
+        let sheet = Worksheet(id: 1, name: "Calcium", rowCount: data.count, columns: [
+            Column(id: "C1", name: "Original", kind: .numeric, values: data),
+            Column(id: "C2", name: "Shifted", kind: .numeric, values: data.map { $0.number.map { .number($0 - 100) } ?? .missing })
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let reference: [(String, Double?, Double, Double, Double)] = [
+            ("TEXPONENTIAL", nil, 4.06326, 46.71873, 1.684),
+            ("TWEIBULL", 1.47605, 4.53647, 46.66579, 0.230),
+            ("TLNORMAL", 1.69295, 0.46849, 44.74011, 0.341),
+            ("TLLOGISTIC", 1.54860, 0.32763, 45.46180, 0.432)
+        ]
+        let commands = reference.map { "PPLOT C1 C2;\n\($0.0);\nOVERLAY;\nPTILES 50." }.joined(separator: "\n")
+        let outcome = try SessionCommands.execute(commands, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, reference.count)
+        for (report, expected) in zip(outcome.reports, reference) {
+            let tables = try XCTUnwrap(report.minitabTables)
+            let plot = try XCTUnwrap(GroupedProbabilityPlot(tables: tables))
+            let summary = try XCTUnwrap(tables.first { $0.section == "PPLOT · Параметры" })
+            let thresholdIndex = try XCTUnwrap(summary.headers.firstIndex(of: "Порог"))
+            let original = try XCTUnwrap(plot.groups.first?.fit)
+            let shifted = try XCTUnwrap(plot.groups.last?.fit)
+            let threshold = try XCTUnwrap(summary.rows.first?[thresholdIndex].number)
+            XCTAssertEqual(plot.groups.count, 2)
+            XCTAssertEqual(plot.distribution.rawValue, expected.0)
+            if let first = expected.1 {
+                XCTAssertEqual(try XCTUnwrap(original.firstParameter), first, accuracy: 1e-4)
+            } else {
+                XCTAssertNil(original.firstParameter)
+            }
+            XCTAssertEqual(original.scale, expected.2, accuracy: 1e-4)
+            XCTAssertEqual(threshold, expected.3, accuracy: 1e-4)
+            XCTAssertEqual(try XCTUnwrap(original.statistic), expected.4, accuracy: 0.001)
+            XCTAssertEqual(try XCTUnwrap(summary.rows.last?[thresholdIndex].number), threshold - 100, accuracy: 1e-4)
+            XCTAssertEqual(try XCTUnwrap(original.points.first?.value), log(46.8 - threshold), accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(shifted.points.first?.value), try XCTUnwrap(original.points.first?.value), accuracy: 1e-4)
+            XCTAssertEqual(try XCTUnwrap(plot.percentileLines.last?.measurement),
+                           try XCTUnwrap(plot.percentileLines.first?.measurement) - 100, accuracy: 1e-4)
+            let bounds = try XCTUnwrap(tables.first { $0.section == "PPLOT · Подгонка" })
+            XCTAssertEqual(bounds.rows.count, 82)
+            if expected.0 == "TEXPONENTIAL" || expected.0 == "TLNORMAL" {
+                for row in bounds.rows.prefix(41) {
+                    let score = try XCTUnwrap(row[1].number), center = try XCTUnwrap(row[2].number)
+                    let error = expected.0 == "TEXPONENTIAL" ? 1 / sqrt(50.0)
+                        : original.scale * sqrt((1 + score * score / 2) / 50)
+                    XCTAssertEqual(try XCTUnwrap(row[3].number), center - 1.95996398454 * error, accuracy: 1e-5)
+                    XCTAssertEqual(try XCTUnwrap(row[4].number), center + 1.95996398454 * error, accuracy: 1e-5)
+                }
+            }
+        }
+        let inverse = try SessionCommands.execute("PPLOT C2;\nTEXPONENTIAL;\nPTILES -50;\nDVALUE.",
+                                                  workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(inverse.issue)
+        let inversePlot = try XCTUnwrap(inverse.reports.first?.minitabTables.flatMap(GroupedProbabilityPlot.init))
+        let line = try XCTUnwrap(inversePlot.percentileLines.first)
+        XCTAssertEqual(line.measurement, -50)
+        XCTAssertEqual(inversePlot.distribution.probability(line.score), 0.55404800, accuracy: 1e-6)
+        let belowSupport = try SessionCommands.execute("PPLOT C2;\nTEXPONENTIAL;\nPTILES -54;\nDVALUE.",
+                                                       workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(belowSupport.issue)
+        XCTAssertTrue(belowSupport.reports.isEmpty)
+        let project = SigmaProject(workbook: workbook, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        XCTAssertEqual(restored.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
+        XCTAssertTrue(restored.runs.allSatisfy { $0.minitabTables.flatMap(GroupedProbabilityPlot.init) != nil })
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testLocationScaleProbabilityPlotsMatchIndependentFitsAndRestoreMPX() throws {
         let values: [Double] = [1, 2, 3, 4, 8, 13]
         let sheet = Worksheet(id: 1, name: "Measurements", rowCount: values.count, columns: [
