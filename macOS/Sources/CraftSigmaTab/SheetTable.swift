@@ -54,7 +54,10 @@ struct SheetTable: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
+        let table = WorksheetTableView()
+        table.selectionText = { [weak coordinator = context.coordinator] rows in
+            coordinator?.selectionText(rows)
+        }
         let header = WorksheetTableHeader(frame: NSRect(x: 0, y: 0, width: 0, height: 42))
         header.renameColumn = { [weak coordinator = context.coordinator] id in
             guard let input = coordinator?.input, let column = input.sheet.columns.first(where: { $0.id == id }) else { return }
@@ -134,8 +137,32 @@ struct SheetTable: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
         weak var table: NSTableView?
         var input: SheetTable
+        func selectionText(_ rows: IndexSet) -> String? {
+            let columns = input.sheet.visibleColumns
+            guard !columns.isEmpty, !rows.isEmpty else { return nil }
+            var result = ""
+            for row in rows {
+                guard row < input.sheet.rowCount else { return nil }
+                if row != rows.first { result += "\n" }
+                for (index, column) in columns.enumerated() {
+                    if index > 0 { result += "\t" }
+                    let cell = column.values[row]
+                    let value = cell == .missing ? (row < (storedEnds[column.id] ?? 0) ? "*" : "") : column.editingText(for: cell)
+                    if value.contains(where: { $0 == "\"" || $0 == "\t" || $0.isNewline }) {
+                        result += "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                    } else {
+                        result += value
+                    }
+                }
+            }
+            return result
+        }
+
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
+            if let table, !table.selectedRowIndexes.isEmpty, !input.sheet.visibleColumns.isEmpty {
+                menu.addItem(withTitle: "Скопировать выделенные строки", action: #selector(WorksheetTableView.copy(_:)), keyEquivalent: "").target = table
+            }
             if input.onGoTo != nil && input.sheet.rowCount > 0 && !input.sheet.visibleColumns.isEmpty {
                 menu.addItem(withTitle: "Перейти к ячейке…", action: #selector(chooseDestination), keyEquivalent: "").target = self
                 menu.addItem(withTitle: "К первой ячейке", action: #selector(goToFirstCell), keyEquivalent: "").target = self
@@ -404,6 +431,33 @@ struct SheetTable: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
+    }
+}
+
+final class WorksheetTableView: NSTableView {
+    var selectionText: ((IndexSet) -> String?)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           event.charactersIgnoringModifiers == "c" {
+            copy(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        copySelection(to: .general)
+    }
+
+    func copySelection(to pasteboard: NSPasteboard) {
+        guard let text = selectionText?(selectedRowIndexes) else { return }
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .tabularText)
+        item.setString(text, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
     }
 }
 
