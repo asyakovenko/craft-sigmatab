@@ -190,6 +190,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let id: String?
         let columns: [String: String]
         let columnOrder: [String]
+        var constantUUIDs: [Int: String]? = nil
     }
 
     struct StoredConstant: Codable, Equatable, Sendable {
@@ -221,6 +222,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let name: String
         let uuid: String?
     }
+    var unimportedConstantCount: Int?
     var unimportedModelCount: Int?
     var unimportedMatrixCount: Int?
     var matrixIdentities: [Int: MatrixIdentity]?
@@ -275,7 +277,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity
-        case matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
+        case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
 
@@ -531,15 +533,25 @@ public enum WorkbookReading {
             let constants = sheet.Data.Constants ?? []
             let constantIDs = constants.compactMap { $0.variable?.VarId?.number(for: 2, limit: 1_000) }
             let uniqueIDs = Dictionary(grouping: constantIDs, by: { $0 }).filter { $0.value.count == 1 }.keys
+            let constantUUIDs = constants.compactMap { $0.variable?.Id }.compactMap(UUID.init(uuidString:))
+            let uniqueUUIDs = Set(Dictionary(grouping: constantUUIDs, by: { $0 }).filter { $0.value.count == 1 }.keys)
+            var identities: [Int: String] = [:]
             var stored: [Int: Worksheet.StoredConstant] = [:]
             for (offset, record) in constants.enumerated() {
                 guard let variable = record.variable, let number = variable.VarId?.number(for: 2, limit: 1_000),
                       uniqueIDs.contains(number), let constant = try? convertConstant(variable.WorksheetVarBody, id: number, numericBlob: numericBlob) else { continue }
+                if let id = variable.Id, let uuid = UUID(uuidString: id), uniqueUUIDs.contains(uuid) {
+                    identities[number] = id
+                }
                 stored[number] = constant
                 references["/\(sheetURI)/Data/Constants/\(offset)"] = "K\(number)"
             }
             worksheet.constants = stored.isEmpty ? nil : stored
-            if stored.count != constants.count { unhandled.append("\(link.Name): константы без импорта (\(constants.count - stored.count))") }
+            worksheet.minitabIdentity?.constantUUIDs = identities.isEmpty ? nil : identities
+            if stored.count != constants.count {
+                worksheet.unimportedConstantCount = constants.count - stored.count
+                unhandled.append("\(link.Name): константы без импорта (\(constants.count - stored.count))")
+            }
             var modelObjects: [MinitabStoredModel.Entry] = []
             if let manager = sheet.Data.FormulaManager {
                 if let automatic = manager.UpdateAutomatically { formulaModes.insert(automatic) }

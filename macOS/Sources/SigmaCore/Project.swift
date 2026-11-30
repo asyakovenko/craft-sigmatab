@@ -321,8 +321,15 @@ public struct SigmaProject: Codable, Equatable, Sendable {
         var project = try JSONDecoder().decode(Self.self, from: data)
         guard project.version == 1 else { throw SigmaError.invalid("Эта версия проекта пока не поддерживается.") }
         try Workbook.checkDimensions(project.workbook.sheets)
-        // Earlier projects recorded missing models only in the workbook's import warnings.
+        // Earlier projects recorded missing worksheet objects only in the workbook's import warnings.
         for warning in project.workbook.unhandled {
+            if let match = warning.wholeMatch(of: #/(.+): константы без импорта \(([0-9]+)\)/#),
+               let count = Int(match.2), count > 0,
+               let index = project.workbook.sheets.firstIndex(where: { $0.name == match.1 && $0.minitabIdentity != nil }),
+               project.workbook.sheets[index].unimportedConstantCount == nil {
+                project.workbook.sheets[index].unimportedConstantCount = count
+                continue
+            }
             let sheetName: String
             let count: Int
             if let match = warning.wholeMatch(of: #/(.+): сохранённые модели без импорта \(([0-9]+)\)/#),

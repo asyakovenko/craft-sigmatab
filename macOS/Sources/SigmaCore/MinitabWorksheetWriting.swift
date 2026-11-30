@@ -15,6 +15,9 @@ public enum MinitabWorksheetWriting {
     }
 
     public static func validateExport(_ sheet: Worksheet) throws {
+        if let count = sheet.unimportedConstantCount, count > 0 {
+            throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» не удалось прочитать константы (\(count)).")
+        }
         if let count = sheet.unimportedModelCount, count > 0 {
             throw SigmaError.invalid("Экспорт остановлен. На листе «\(sheet.name)» не удалось прочитать сохранённые модели (как минимум \(count)).")
         }
@@ -56,7 +59,7 @@ public enum MinitabWorksheetWriting {
         let constants = try (sheet.constants ?? [:]).sorted { $0.key < $1.key }.map { number, constant in
             let column = Column(id: "K\(number)", name: constant.name ?? "K\(number)", kind: constant.kind,
                                 values: [constant.cell], storedRowCount: 1)
-            return try variable(column, number: number, type: 2, locked: sheet.formulas?[column.id] != nil)
+            return try variable(column, number: number, type: 2, identifier: sheet.minitabIdentity?.constantUUIDs?[number], locked: sheet.formulas?[column.id] != nil)
         }
         let matrices = try (sheet.matrices ?? [:]).sorted { $0.key < $1.key }.map { number, columns in
             let id = "M\(number)"

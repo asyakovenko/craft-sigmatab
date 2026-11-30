@@ -11958,8 +11958,10 @@ public enum SessionCommands {
             try cancellation()
             if id.first == "C" { try sheet.deleteColumn(id: id) }
             else if let index = Int(id.dropFirst()) {
-                if id.first == "K" { sheet.constants?.removeValue(forKey: index) }
-                else {
+                if id.first == "K" {
+                    sheet.constants?.removeValue(forKey: index)
+                    sheet.minitabIdentity?.constantUUIDs?.removeValue(forKey: index)
+                } else {
                     sheet.matrices?.removeValue(forKey: index)
                     sheet.matrixIdentities?.removeValue(forKey: index)
                 }

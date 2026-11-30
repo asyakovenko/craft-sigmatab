@@ -1662,6 +1662,15 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(book.sheets[0].columns[1].numbers, [9, 14])
         XCTAssertEqual(book.sheets[0].columns[2].values, [.text("A"), .text("B")])
         XCTAssertEqual(book.sheets[0].formulas?.keys.sorted(), ["K9"])
+        var legacy = SigmaProject(workbook: book)
+        legacy.workbook.sheets[0].unimportedConstantCount = nil
+        var restored = try SigmaProject.decode(legacy.encode())
+        XCTAssertEqual(restored.workbook.sheets[0].unimportedConstantCount, 1)
+        restored.workbook.sheets[0].name = "Смена"
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(restored))
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(restored.workbook.sheets[0])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Смена"))
+        }
         XCTAssertEqual(book.unhandled.count, 2)
         XCTAssertTrue(book.unhandled.contains(where: { $0.contains("формулы без пересчёта (2)") }))
         XCTAssertTrue(book.unhandled.contains(where: { $0.contains("константы без импорта (1)") }))
