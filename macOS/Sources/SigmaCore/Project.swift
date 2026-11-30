@@ -321,6 +321,18 @@ public struct SigmaProject: Codable, Equatable, Sendable {
         var project = try JSONDecoder().decode(Self.self, from: data)
         guard project.version == 1 else { throw SigmaError.invalid("Эта версия проекта пока не поддерживается.") }
         try Workbook.checkDimensions(project.workbook.sheets)
+        // Older duplicates inherited their source matrix UUID. Imported worksheets own their original IDs.
+        var matrixIDs = Set(project.workbook.sheets.filter { $0.minitabIdentity != nil }.flatMap { sheet in
+            sheet.matrixIdentities?.values.compactMap { $0.uuid?.lowercased() } ?? []
+        })
+        for index in project.workbook.sheets.indices where project.workbook.sheets[index].minitabIdentity == nil {
+            for (key, matrix) in project.workbook.sheets[index].matrixIdentities ?? [:] {
+                guard let uuid = matrix.uuid, !matrixIDs.insert(uuid.lowercased()).inserted else { continue }
+                let replacement = UUID().uuidString.lowercased()
+                project.workbook.sheets[index].matrixIdentities?[key] = .init(name: matrix.name, uuid: replacement)
+                matrixIDs.insert(replacement)
+            }
+        }
         // Earlier projects recorded missing worksheet objects only in the workbook's import warnings.
         for warning in project.workbook.unhandled {
             if let match = warning.wholeMatch(of: #/(.+): константы без импорта \(([0-9]+)\)/#),

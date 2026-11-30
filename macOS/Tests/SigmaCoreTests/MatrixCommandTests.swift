@@ -669,6 +669,33 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertThrowsError(try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [])))
     }
 
+    func testDuplicateImportedMatrixSheetKeepsIdentitiesAndFormulasIndependent() throws {
+        var source = try DelimitedWorkbook.read(Data("A,B\n1,4\n2,5\n".utf8), name: "Data")
+        source.sheets[0].setMatrix([[1, 2], [nil, 5]], id: 7)
+        source.sheets[0].matrixIdentities = [7: .init(name: "Loadings", uuid: "5542ed65-07d5-4cf1-92af-4f8245c1267a")]
+        let initial = try SessionCommands.execute("FORMULA C3 = C1 * 2", workbook: source, sheetID: source.sheets[0].id)
+        XCTAssertNil(initial.issue)
+        let bytes = try MinitabProjectWriting.encode(SigmaProject(workbook: initial.workbook))
+        var book = try WorkbookReading.readMinitab(bytes, isProject: true)
+        let sourceID = book.sheets[0].id
+        let copyID = try book.duplicateSheet(id: sourceID)
+        _ = try book.duplicateSheet(id: sourceID)
+        XCTAssertEqual(Set(book.sheets.map(\.name)).count, 3)
+        XCTAssertEqual(Set(book.sheets.compactMap { $0.matrixIdentities?[7]?.uuid }).count, 3)
+        // Reproduce a saved copy from before matrix IDs were renewed on duplication.
+        book.sheets[1].matrixIdentities = book.sheets[0].matrixIdentities
+        let restored = try SigmaProject.decode(SigmaProject(workbook: book).encode())
+        let edited = try SessionCommands.execute("LET C1[1] = 9", workbook: restored.workbook, sheetID: copyID)
+        XCTAssertNil(edited.issue)
+        let output = try MinitabProjectWriting.encode(SigmaProject(workbook: edited.workbook))
+        let sheets = try WorkbookReading.readMinitab(output, isProject: true).sheets
+        XCTAssertEqual(sheets.map { $0.columns[2].values[0] }, [2, 18, 2].map(Cell.number))
+        XCTAssertEqual(sheets.map { $0.matrixName(7) }, Array(repeating: "Loadings", count: 3))
+        XCTAssertTrue(sheets.allSatisfy { $0.matrices?[7] == source.sheets[0].matrices?[7] })
+        XCTAssertEqual(sheets[0].matrixIdentities, source.sheets[0].matrixIdentities)
+        XCTAssertEqual(Set(sheets.compactMap { $0.matrixIdentities?[7]?.uuid }).count, 3)
+    }
+
     func testEigenCommandStoresPublishedSpectrumAndRejectsAsymmetry() throws {
         let book = try DelimitedWorkbook.read(Data("X\n11\n22\n33\n44\n".utf8), name: "Eigen")
         let id = book.sheets[0].id

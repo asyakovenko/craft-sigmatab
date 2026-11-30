@@ -420,8 +420,18 @@ extension Workbook {
 
     public mutating func duplicateSheet(id: Int) throws -> Int {
         var sheet = sheets[try sheetIndex(id)]
-        sheet.name += " — копия"
+        let base = sheet.name + " — копия"
+        let names = Set(sheets.map { $0.name.lowercased() })
+        var suffix = 1
+        sheet.name = base
+        while names.contains(sheet.name.lowercased()) {
+            suffix += 1
+            sheet.name = base + " (\(suffix))"
+        }
         sheet.minitabIdentity = nil
+        sheet.matrixIdentities = sheet.matrixIdentities?.mapValues {
+            .init(name: $0.name, uuid: UUID().uuidString.lowercased())
+        }
         return try appendSheet(sheet)
     }
 
