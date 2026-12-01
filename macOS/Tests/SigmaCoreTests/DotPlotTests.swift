@@ -63,6 +63,19 @@ final class DotPlotTests: XCTestCase {
         }
     }
 
+    func testMillisecondDateTimeCountsNearAnInteriorBoundary() throws {
+        let day = 45_351.0
+        let values = [1001, 1002, 1005].map { day + Double($0) / 86_400_000 }
+        let edges = try DotPlot.boundaries(values, binning: .automatic, singlePanel: true, dateAxis: .dateTime, clockUnit: 17)
+        let table = try DotPlot.table(title: "Clock", axis: "Time", category: "", date: .dateTime,
+                                      groups: [("Time", values)], edges: edges, options: .init(), cancellation: {})
+        let bins = try XCTUnwrap(DotPlot(table: table)?.groups.first?.bins)
+        XCTAssertEqual(bins.map(\.count), [1, 1, 1])
+        for (bin, ms) in zip(bins, [1001.5, 1002.5, 1005.5]) {
+            XCTAssertEqual((bin.center - day) * 86_400_000, ms, accuracy: 0.002)
+        }
+    }
+
     func testGroupedDotCountsSurviveProjectExports() throws {
         let source = "Time,Team,Weight\n1,A,2\n1.5,A,1\n2,A,1\n2,B,3\n3,B,1\n4,B,2\n2,,5"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Complaint Resolution")

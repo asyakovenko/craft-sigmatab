@@ -111,12 +111,17 @@ enum CategoryPlots {
         func dateFormat(_ column: Column) -> Column.DateDisplay? {
             column.kind == .dateSerial ? column.dateDisplay ?? .dateTime : nil
         }
+        func clockUnit(_ column: Column) -> Int {
+            guard let display = dateFormat(column) else { return 0 }
+            let format = column.importedDateFormat ?? MinitabWorksheetWriting.dateFormat(display)
+            return Int(WorksheetDates.formatUnits(format.modern)?.max() ?? 13)
+        }
         let sharedDate = responses.compactMap(dateFormat).first.map { display in
             responses.allSatisfy { dateFormat($0) == display } ? display : .dateTime
         }
         let sharedDotEdges = kind == .dot && options.sameY
             ? try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins,
-                                     singlePanel: singlePanel, dateAxis: sharedDate) : nil
+                                     singlePanel: singlePanel, dateAxis: sharedDate, clockUnit: responses.map(clockUnit).max() ?? 13) : nil
         let graphKeys = samples.map {
             Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
         }
@@ -157,7 +162,7 @@ enum CategoryPlots {
             if kind == .dot {
                 let edges = try sharedDotEdges ?? DotPlot.boundaries(indices.flatMap { samples[$0].observations },
                                                                      binning: options.dot.bins, singlePanel: singlePanel,
-                                                                     dateAxis: date)
+                                                                     dateAxis: date, clockUnit: clockUnit(response))
                 for panel in orderedPanels {
                     guard let positions = groupsByPanel[panel], let first = positions.first else { continue }
                     let panelTitle = [options.title ?? (hasModelPanels ? samples[indices[first]].response.name : value),

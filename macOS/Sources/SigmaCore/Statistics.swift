@@ -257,13 +257,13 @@ public enum Statistics {
         return histogramBins(values, edges: limits)
     }
 
-    static func histogram(_ data: [Double?], cutpoints: [Double]) throws -> [HistogramBin] {
+    static func histogram(_ data: [Double?], cutpoints: [Double],
+                          matchingBoundary matchesBoundary: @escaping (Double, Double) -> Bool = HistogramAutomaticIntervals.matchesBoundary) throws -> [HistogramBin] {
         let values = try observations(data)
         guard let low = cutpoints.first, let high = cutpoints.last, (2...1_001).contains(cutpoints.count),
               (high - low).isFinite, zip(cutpoints, cutpoints.dropFirst()).allSatisfy({ $0 < $1 }) else {
             throw SigmaError.invalid("Укажите от 2 до 1001 конечной границы интервалов в возрастающем порядке.")
         }
-        let matchesBoundary = HistogramAutomaticIntervals.matchesBoundary
         guard !values.isEmpty, values.allSatisfy({
             ($0 >= low || matchesBoundary($0, low)) && ($0 <= high || matchesBoundary($0, high))
         }) else {

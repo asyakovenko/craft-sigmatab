@@ -45,7 +45,7 @@ enum WorksheetDates {
 
     static func timePart(_ serial: Double) -> Double { serial - floor(serial) }
 
-    static func importedDisplay(_ packed: [UInt32]?) -> Column.DateDisplay? {
+    static func formatUnits(_ packed: [UInt32]?) -> [UInt32]? {
         guard let packed, packed.count >= 5 else { return nil }
         let first = packed[0]
         let count = Int(first & 0xf)
@@ -54,6 +54,11 @@ enum WorksheetDates {
         // Minitab's UnpackFormat stores a field ID and width for each component.
         let units = parts.prefix(count).map { (packed[$0.word] >> $0.shift) & 0xff }
         guard units.allSatisfy({ $0 <= 17 }) else { return nil }
+        return units
+    }
+
+    static func importedDisplay(_ packed: [UInt32]?) -> Column.DateDisplay? {
+        guard let first = packed?.first, let units = formatUnits(packed) else { return nil }
         let hasDate = units.contains { $0 < 12 }
         let hasTime = units.contains { $0 >= 12 }
         if first & (1 << 30) == 0 { return hasDate || units.contains(12) ? .elapsedHours : .elapsedMinutes }

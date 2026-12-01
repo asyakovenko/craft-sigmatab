@@ -71,10 +71,12 @@ public struct DotPlot {
         var hideFootnote = false
     }
 
-    static func boundaries(_ input: [Double], binning: Binning, singlePanel: Bool, dateAxis: Column.DateDisplay?) throws -> [Double] {
+    static func boundaries(_ input: [Double], binning: Binning, singlePanel: Bool, dateAxis: Column.DateDisplay?, clockUnit: Int = 13) throws -> [Double] {
         guard let low = input.min(), let high = input.max(), low.isFinite, high.isFinite,
               (high - low).isFinite else { throw Statistics.rangeError }
         switch binning {
+        case .automatic where singlePanel && (dateAxis == .time || dateAxis == .dateTime):
+            if let edges = clockEdges(input, low: low, high: high, limit: 75, formatUnit: clockUnit) { return edges }
         case .automatic where singlePanel && dateAxis == .date:
             if let edges = calendarEdges(input, low: low, high: high, limit: 75) { return edges }
         case .automatic where singlePanel && dateAxis == nil && high > low:
@@ -90,6 +92,10 @@ public struct DotPlot {
             }) else { throw SigmaError.invalid("MIDPOINT требует равноотстоящие центры интервалов.") }
             return [first - width / 2] + values.map { $0 + width / 2 }
         case .intervals(let counts, let cutpointTicks):
+            if dateAxis == .time || dateAxis == .dateTime,
+               let edges = clockEdges(input, low: low, high: high, limit: counts.upperBound, formatUnit: clockUnit) {
+                return edges
+            }
             if dateAxis == .date, let edges = calendarEdges(input, low: low, high: high, limit: counts.upperBound) {
                 return edges
             }
@@ -128,19 +134,55 @@ public struct DotPlot {
         return [low, high]
     }
 
-    private static func calendarEdges(_ input: [Double], low: Double, high: Double, limit: Int) -> [Double]? {
+    private static func clockEdges(_ input: [Double], low: Double, high: Double, limit: Int, formatUnit: Int) -> [Double]? {
+        guard let first = input.first, WorksheetDates.contains(low), WorksheetDates.contains(high) else { return nil }
+        let day = WorksheetDates.dayMilliseconds
+        func ticks(_ value: Double) -> Int { Int((value * Double(day)).rounded()) }
+        let origin = ticks(first)
+        // FindUnitOfTime compares clock components, then limits precision to the worksheet mask.
+        let units = [(17, 1, [1, 2, 4, 5, 8, 10, 20, 25, 40, 50, 100, 125, 200, 250, 500]),
+                     (15, 10, [1, 2, 4, 5, 10, 20, 25, 50]),
+                     (14, 1_000, [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]),
+                     (13, 60_000, [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]),
+                     (12, 3_600_000, [1, 2, 3, 4, 6, 8, 12])]
+        let clock = input.map { ((ticks($0) % day) + day) % day }
+        let reference = ((origin % day) + day) % day
+        let component = [(17, 1, 1000), (14, 1000, 60), (13, 60_000, 60), (12, 3_600_000, 24)]
+        let varied = component.first { _, scale, period in
+            clock.contains { $0 / scale % period != reference / scale % period }
+        }?.0
+        if varied == nil && low != high {
+            let dates = input.map { floor($0) }
+            return calendarEdges(dates, low: floor(low), high: floor(high), limit: limit)
+        }
+        let finest = min(varied ?? formatUnit, formatUnit)
+        let lower = ticks(low), upper = ticks(high)
+        for (unit, scale, steps) in units where unit <= finest {
+            for step in steps {
+                let width = step * scale
+                guard (upper - lower) / width + 1 <= limit else { continue }
+                let start = lower - ((lower % scale + scale) % scale)
+                let count = (upper - start) / width + 1
+                guard count <= 1000 else { return nil }
+                return (0...count).map { Double(start + $0 * width) / Double(day) }
+            }
+        }
+        return calendarEdges(input, low: low, high: high, limit: limit, fromClock: true)
+    }
+
+    private static func calendarEdges(_ input: [Double], low: Double, high: Double, limit: Int, fromClock: Bool = false) -> [Double]? {
         guard let first = input.first, WorksheetDates.contains(low), WorksheetDates.contains(high),
-              input.allSatisfy({ $0 == floor($0) }) else { return nil }
+              fromClock || input.allSatisfy({ $0 == floor($0) }) else { return nil }
         let monthStart = WorksheetDates.firstDay(ofMonthIndex:)
         func parts(_ value: Double) -> (month: Int, day: Int, fromEnd: Int) {
-            let date = WorksheetDates.dateParts(Int(value))
+            let date = WorksheetDates.dateParts(Int(floor(value)))
             let month = date.year * 12 + date.month - 1
-            return (month, date.day, monthStart(month + 1) - 1 - Int(value))
+            return (month, date.day, monthStart(month + 1) - 1 - Int(floor(value)))
         }
         let firstDate = parts(first)
         let nearEnd = input.dropFirst().first.map { parts($0).fromEnd <= 2 } ?? false
         var monthly = false
-        var daily = low == high
+        var daily = fromClock || low == high
         for value in input.dropFirst() where !daily {
             let date = parts(value)
             daily = date.day != firstDate.day && !(nearEnd && date.fromEnd == firstDate.fromEnd)
@@ -149,7 +191,11 @@ public struct DotPlot {
         if daily {
             for step in [1.0, 2, 3, 5, 6, 10, 15] {
                 let count = floor((high - low) / step) + 1
-                if count <= Double(limit) { return (0...Int(count)).map { low + Double($0) * step } }
+                if count <= Double(limit) {
+                    let start = floor(low)
+                    let intervals = Int(floor((high - start) / step)) + 1
+                    return (0...intervals).map { start + Double($0) * step }
+                }
             }
         }
 
@@ -160,7 +206,7 @@ public struct DotPlot {
             let span = yearly ? (end.month / 12 - start.month / 12) * 12 : end.month - start.month
             let intervals = span / monthStep
             let lastTick = monthStart(start.month + intervals * monthStep) + start.day - 1
-            return intervals + (lastTick <= Int(high) ? 1 : 0)
+            return intervals + (Double(lastTick) + (low - floor(low)) <= high ? 1 : 0)
         }
         let yearly = !(daily || monthly) || tickCount(monthStep: 6, yearly: false) > limit
         let steps = yearly ? [12, 24, 60, 120, 300, 600, 1200] : [1, 2, 3, 4, 6]
@@ -185,7 +231,12 @@ public struct DotPlot {
         var rows: [[Cell]] = []
         for (index, group) in groups.enumerated() {
             try cancellation()
-            let bins = try Statistics.histogram(group.values.map(Optional.some), cutpoints: edges)
+            let bins = try Statistics.histogram(group.values.map(Optional.some), cutpoints: edges, matchingBoundary: { value, edge in
+                if date == .time || date == .dateTime {
+                    return abs(value - edge) <= 2 * max(value.ulp, edge.ulp)
+                }
+                return HistogramAutomaticIntervals.matchesBoundary(value, edge)
+            })
             for bin in bins where bin.count > 0 {
                 let center = bin.lower + (bin.upper - bin.lower) / 2
                 rows.append([.number(Double(index)), .text(group.label), .number(center), .number(Double(bin.count))] + suffix)
