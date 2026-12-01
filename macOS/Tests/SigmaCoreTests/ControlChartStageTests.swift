@@ -21,6 +21,21 @@ final class ControlChartStageTests: XCTestCase {
         XCTAssertEqual(try WorkbookReading.openProject(file).runs.first?.controlCharts, charts)
     }
 
+    func testCustomSensitivityForZoneRulesUsesKOfKPlusOne() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n3\n3\n0\n3\n1.5\n1.5\n1.5".utf8), name: "Measurements")
+        for command in ["ICHART C1", "XBARCHART C1 1"] {
+            let output = try SessionCommands.execute(command + ";\nMU 0;\nSIGMA 1;\nTEST 5 6;\nDEFTEST 5 3 6 3.", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            let points = try XCTUnwrap(output.reports.first?.controlCharts?.first?.points)
+            XCTAssertEqual(points.filter { $0.tests.contains(5) }.map(\.index), [4])
+            XCTAssertEqual(points.filter { $0.tests.contains(6) }.map(\.index), [4, 5, 6, 7])
+        }
+        for definition in ["5 1", "6 7", "2 8 2 9", "3", "7 11", "8 11"] {
+            let invalid = try SessionCommands.execute("ICHART C1;\nDEFTEST " + definition + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue)
+        }
+    }
+
     func testSpecialCauseRunsRestartAtEachStageChange() throws {
         let rows = (0..<12).map { i in "0.5," + (i < 4 || i >= 8 ? "A" : "B") }.joined(separator: "\n")
         let book = try DelimitedWorkbook.read(Data(("Value,Process\n" + rows).utf8), name: "Process")

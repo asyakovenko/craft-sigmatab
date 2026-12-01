@@ -732,6 +732,7 @@ struct AnalysisInspector: View {
     @State private var xbarSingletonEstimate = "AMR"
     @State private var xbarSpan = "2"
     @State private var chartTests: Set<Int> = [1]
+    @State private var measurementSensitivities: [Int: Int] = [:]
     @State private var limitWidth = "3"
     @State private var historicalMean = ""
     @State private var historicalSigma = ""
@@ -2681,7 +2682,8 @@ struct AnalysisInspector: View {
                     if method.isSubgroupChart {
                         Toggle("Поправка на смещение σ", isOn: $unbiasChartSigma)
                     }
-                    ruleToggles(1...(method.isDispersionOnly ? 4 : 8), selection: $chartTests)
+                    ruleToggles(1...(method.isDispersionOnly ? 4 : 8), selection: $chartTests,
+                                lengths: $measurementSensitivities, ranges: ControlCharts.measurementSensitivityRanges)
                     if !method.isDispersionOnly {
                         Text("Правила 5–8 применяются к I и X̄.")
                             .font(.caption)
@@ -2694,13 +2696,18 @@ struct AnalysisInspector: View {
     }
 
     private func ruleToggles(_ rules: ClosedRange<Int>, selection: Binding<Set<Int>>,
-                             lengths: Binding<[Int: Int]>? = nil) -> some View {
+                             lengths: Binding<[Int: Int]>? = nil, ranges: [Int: ClosedRange<Int>] = ControlCharts.attributeTestLengthRanges) -> some View {
         ForEach(rules, id: \.self) { rule in
-            let defaultLength = ControlCharts.defaultTestLengths[rule - 1]
+            let defaultLength = ControlCharts.defaultTestLengths[rule - 1] - ([5, 6].contains(rule) ? 1 : 0)
             let length = lengths?.wrappedValue[rule] ?? defaultLength
-            let range = ControlCharts.attributeTestLengthRanges[rule]
+            let range = ranges[rule]
             let name = chartRuleNames[rule - 1]
-            let description = range == nil ? name : "\(length) \(name)"
+            let description: String = switch rule {
+            case 5 where range != nil, 6 where range != nil: "\(length) из \(length + 1) дальше \(rule == 5 ? 2 : 1)σ по одну сторону"
+            case 7 where range != nil: "\(length) точек внутри ±1σ"
+            case 8 where range != nil: "\(length) точек за пределами ±1σ"
+            default: range == nil ? name : "\(length) \(name)"
+            }
             Toggle("\(rule). \(description)", isOn: Binding(
                 get: { selection.wrappedValue.contains(rule) },
                 set: { enabled in
@@ -5214,7 +5221,9 @@ struct AnalysisInspector: View {
             let activeTests = chartTests.filter { !method.isDispersionOnly || $0 <= 4 }
             let tests = activeTests.isEmpty ? "0" : activeTests.sorted().map(String.init).joined(separator: " ")
             lines.append("TEST " + tests)
-            lines.append("DEFTEST 1 \(try number(limitWidth, name: "Ширина границ"))")
+            let width = try number(limitWidth, name: "Ширина границ")
+            let sensitivities = activeTests.sorted().compactMap { rule in measurementSensitivities[rule].map { "\(rule) \($0)" } }
+            lines.append((["DEFTEST 1 \(width)"] + sensitivities).joined(separator: " "))
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }

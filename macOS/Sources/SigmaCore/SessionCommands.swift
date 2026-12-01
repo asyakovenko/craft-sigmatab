@@ -10628,8 +10628,22 @@ public enum SessionCommands {
                 guard !dispersionOnly || rules.allSatisfy({ $0 <= 4 }) else { throw invalid }
                 settings.tests = rules.subtracting([0])
             case "DEFTEST":
-                guard tokens.count == 2, try number(tokens[0]) == 1 else { throw invalid }
-                settings.width = try number(tokens[1])
+                guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else { throw invalid }
+                var defined = Set<Int>()
+                for index in stride(from: 0, to: tokens.count, by: 2) {
+                    guard let rule = Int(exactly: try number(tokens[index])),
+                          (1...(dispersionOnly || method == .movingRange ? 4 : 8)).contains(rule),
+                          defined.insert(rule).inserted else { throw invalid }
+                    let value = try number(tokens[index + 1])
+                    if rule == 1 {
+                        guard (1...6).contains(value) else { throw invalid }
+                        settings.width = value
+                    } else {
+                        guard let count = Int(exactly: value),
+                              ControlCharts.measurementSensitivityRanges[rule]?.contains(count) == true else { throw invalid }
+                        settings.testLengths[rule] = (rule == 5 || rule == 6) ? count + 1 : count
+                    }
+                }
             case "TITLE":
                 guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
                 title = tokens[0].value

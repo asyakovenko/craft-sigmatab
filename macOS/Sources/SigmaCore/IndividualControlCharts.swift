@@ -51,6 +51,7 @@ extension ControlCharts {
         var means: [Double?] = []
         var sigmas: [Double?] = []
         var tests: Set<Int> = [1]
+        var testLengths: [Int: Int] = [:]
         var width = 3.0
     }
 
@@ -82,8 +83,9 @@ extension ControlCharts {
             try cancellation()
             let mean = settings.means.count > 1 ? settings.means[index] : (settings.means.first ?? nil)
             let deviation = settings.sigmas.count > 1 ? settings.sigmas[index] : (settings.sigmas.first ?? nil)
-            let options = ControlChartOptions(tests: settings.tests, limitWidth: settings.width,
+            var options = ControlChartOptions(tests: settings.tests, limitWidth: settings.width,
                                               historicalMean: mean, historicalSigma: deviation)
+            options.testLengths = settings.testLengths
             let result: ControlChartResult
             do { result = try individuals(Array(data[stage.range]), span: settings.span, options: options) }
             catch {

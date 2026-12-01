@@ -53,6 +53,7 @@ public struct ControlChartResult: Sendable {
 
 public struct ControlChartOptions: Sendable {
     public let tests: Set<Int>
+    var testLengths: [Int: Int] = [:]
     public let limitWidth: Double
     public let historicalMean: Double?
     public let historicalSigma: Double?
@@ -111,8 +112,8 @@ public enum ControlCharts {
         let movingLimits = try limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
         let individuals = data.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
         let movingRanges = ranges.map { Sample(value: $0, size: $0 == nil ? 0 : span, limits: movingLimits, sd: rangeSD) }
-        return ControlChartResult(series: [series(.individuals, individuals, tests: options.tests),
-                                           series(.movingRange, movingRanges, tests: options.tests)],
+        return ControlChartResult(series: [series(.individuals, individuals, tests: options.tests, testLengths: options.testLengths),
+                                           series(.movingRange, movingRanges, tests: options.tests, testLengths: options.testLengths)],
                                   observations: values.count, missing: data.count - values.count, sigma: sigma)
     }
 
@@ -184,8 +185,8 @@ public enum ControlCharts {
                           limits: try limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true), sd: sd)
         }
         let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
-        return ControlChartResult(series: [series(.mean, means, tests: options.tests),
-                                           series(kind, dispersionPoints, tests: options.tests)],
+        return ControlChartResult(series: [series(.mean, means, tests: options.tests, testLengths: options.testLengths),
+                                           series(kind, dispersionPoints, tests: options.tests, testLengths: options.testLengths)],
                                   observations: values.count, missing: cells - values.count, sigma: sigma)
     }
 
@@ -271,6 +272,9 @@ public enum ControlCharts {
 
     public static let defaultTestLengths = [1, 9, 6, 14, 3, 5, 15, 8]
     public static let attributeTestLengthRanges = [2: 7...11, 3: 5...8, 4: 12...14]
+    public static let measurementSensitivityRanges = attributeTestLengthRanges.merging(
+        [5: 2...4, 6: 3...6, 7: 12...15, 8: 6...10], uniquingKeysWith: { _, new in new })
+
 
     static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: Set<Int>, unit: RareEventUnit? = nil,
                        zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
@@ -320,7 +324,7 @@ public enum ControlCharts {
                 let values = window.compactMap(\.value)
                 switch test {
                 case 5, 6:
-                    let required = test == 5 ? 2 : 4
+                    let required = window.count - 1
                     return values.count(where: { $0 < limits.lower }) >= required ||
                         values.count(where: { $0 > limits.upper }) >= required
                 case 7: return values.allSatisfy { $0 > limits.lower && $0 < limits.upper }
@@ -333,8 +337,8 @@ public enum ControlCharts {
             }
             guard distances.count == window.count else { return false }
             switch test {
-            case 5: return distances.count(where: { $0 > 2 }) >= 2 || distances.count(where: { $0 < -2 }) >= 2
-            case 6: return distances.count(where: { $0 > 1 }) >= 4 || distances.count(where: { $0 < -1 }) >= 4
+            case 5: return distances.count(where: { $0 > 2 }) >= window.count - 1 || distances.count(where: { $0 < -2 }) >= window.count - 1
+            case 6: return distances.count(where: { $0 > 1 }) >= window.count - 1 || distances.count(where: { $0 < -1 }) >= window.count - 1
             case 7: return distances.allSatisfy { abs($0) < 1 }
             default: return distances.allSatisfy { abs($0) > 1 }
             }
