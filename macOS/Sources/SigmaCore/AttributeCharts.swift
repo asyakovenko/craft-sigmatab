@@ -9,18 +9,32 @@ public struct AttributeChartResult: Sendable {
 }
 
 extension ControlChartKind {
+    static let attributeKinds: [Self] = [.c, .p, .np, .u, .laneyP, .laneyU]
+
+    var isLaney: Bool { self == .laneyP || self == .laneyU }
+
+    public var attributeSymbol: String? {
+        switch self {
+        case .laneyP: "P′"
+        case .laneyU: "U′"
+        default: attributeCommand.map { _ in rawValue.uppercased() }
+        }
+    }
+
     public var attributeCommand: String? {
         switch self {
         case .c: "CCHART"
         case .p: "PCHART"
         case .np: "NPCHART"
         case .u: "UCHART"
+        case .laneyP: "PPRIMECHART"
+        case .laneyU: "UPRIMECHART"
         default: nil
         }
     }
 
     static func attributeKind(command: String) -> Self? {
-        [Self.c, .p, .np, .u].first { kind in
+        attributeKinds.first { kind in
             guard let verb = kind.attributeCommand else { return false }
             return command == verb || command.count >= 4 && verb.hasPrefix(command)
         }
@@ -43,6 +57,7 @@ extension ControlCharts {
             case "OMIT": return "Оценка без выборок " + arguments
             case "ESTIMATE", "ESTI": return "Оценка по выборкам " + arguments
             case "SUBGROUP", "SUBG": return "Расчётный размер выборки " + arguments
+            case "ZSIGMA", "ZSIG": return "Историческое σZ " + arguments
             default: return nil
             }
         }
@@ -61,14 +76,14 @@ extension ControlCharts {
                            estimation: AttributeEstimation? = nil,
                            assumedSize: Double? = nil) throws -> AttributeChartResult {
         try options.validate()
-        guard [.p, .np, .c, .u, .laneyP, .laneyU].contains(kind) else {
+        guard kind.attributeCommand != nil else {
             throw SigmaError.invalid("Выберите контрольную карту для данных о дефектах.")
         }
         guard kind == .c ? sizes == nil : sizes?.count == counts.count else {
             throw SigmaError.invalid("Проверьте размер выборки и длину столбца размеров.")
         }
         let binomial = kind == .p || kind == .np || kind == .laneyP
-        let laney = kind == .laneyP || kind == .laneyU
+        let laney = kind.isLaney
         if let rate = options.historicalMean, rate < 0 || (binomial && rate > 1) {
             throw SigmaError.invalid(binomial ? "Историческая доля должна быть от 0 до 1."
                 : "Историческая частота должна быть неотрицательной.")
@@ -79,9 +94,10 @@ extension ControlCharts {
         let rows = try attributeRows(counts: counts, sizes: sizes, binomial: binomial)
         let valid = rows.compactMap { $0 }
         guard !valid.isEmpty else { throw SigmaError.invalid("В данных нет заполненных выборок.") }
-        let fitting = estimation.map { selection in
-            rows.enumerated().compactMap { index, row in selection.uses(firstRow + index + 1) ? row : nil }
-        } ?? valid
+        let estimationRows = estimation.map { selection in
+            rows.enumerated().map { index, row in selection.uses(firstRow + index + 1) ? row : nil }
+        } ?? rows
+        let fitting = estimation == nil ? valid : estimationRows.compactMap { $0 }
         guard options.historicalMean != nil || !fitting.isEmpty else {
             throw SigmaError.invalid("Для оценки границ требуется хотя бы одна заполненная выборка.")
         }
@@ -91,7 +107,7 @@ extension ControlCharts {
         guard totalCount.isFinite, totalExposure.isFinite, center.isFinite else { throw Statistics.rangeError }
         let variance = binomial ? center * (1 - center) : center
         let base = sqrt(variance)
-        let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(rows, center: center, base: base) : 1
+        let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(estimationRows, center: center, base: base) : 1
         let points = try rows.enumerated().map { index, row -> Sample in
             let label = stampLabel(stamps, row: firstRow + index)
             guard let row else { return Sample(label: label, size: 0) }

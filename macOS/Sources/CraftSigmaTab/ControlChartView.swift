@@ -21,7 +21,8 @@ struct ControlChartView: View {
     private var attributeChart: Bool { series.kind.attributeCommand != nil }
     private var borderLabels: [Double: String] {
         guard attributeChart, let limits = points.last(where: { $0.limits != nil })?.limits else { return [:] }
-        let lines = [("LCL", limits.lower), (series.kind.rawValue.uppercased(), limits.center), ("UCL", limits.upper)]
+        let centerLabel = series.kind.attributeSymbol ?? series.kind.rawValue.uppercased()
+        let lines = [("LCL", limits.lower), (centerLabel, limits.center), ("UCL", limits.upper)]
         return Dictionary(grouping: lines, by: { $0.1 }).mapValues { lines in
             lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1)
         }

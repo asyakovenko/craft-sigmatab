@@ -396,7 +396,7 @@ PONE	command	153	22	session_command_subset
 PONE	subcommand	996	22	unverified
 POWER	command	997	22	session_command_subset
 PPLOT	command	1036	22	session_command_subset
-PPRIMECHART	command	549	22	ui_subset_no_session_command
+PPRIMECHART	command	549	22	session_command_subset
 PREDICT	command	1183	22	session_command_subset
 PRINT	command	42	22	session_command_subset
 PROBIT	command	820	22	session_command_subset
@@ -539,7 +539,7 @@ TWOVARIANCES	command	159	26	session_command_subset
 UCHART	command	565	26	session_command_subset
 UDIAGNOSTIC	command	570	26	ui_subset_no_session_command
 UNSTACK	command	128	26	session_command_subset
-UPRIMECHART	command	559	26	ui_subset_no_session_command
+UPRIMECHART	command	559	26	session_command_subset
 VARTEST	command	250	27	session_command_subset
 VASAMPLING	command	753	27	session_command_subset
 VASPECT	subcommand	1164	27	unverified

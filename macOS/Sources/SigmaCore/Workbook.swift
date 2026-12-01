@@ -744,12 +744,19 @@ public enum WorkbookReading {
                         if controlCharts?.contains(where: { $0.kind.attributeCommand != nil }) == true {
                             reportParameters += ControlCharts.attributeControlNotes(lines: lines)
                         }
+                        let laneyMetrics: [AnalysisMetric]
+                        if controlCharts?.contains(where: { $0.kind.isLaney }) == true,
+                           let sigmaZ = selection.tables.lazy.compactMap(ControlChartTables.laneySigma(in:)).first {
+                            laneyMetrics = [.init(ControlChartTables.laneySigmaTitle, sigmaZ)]
+                        } else {
+                            laneyMetrics = []
+                        }
                         let inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: inputs,
                                               parameters: reportParameters,
-                                              metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? [],
+                                              metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
                                               oneWayANOVA: anova, moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
                                               gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial)

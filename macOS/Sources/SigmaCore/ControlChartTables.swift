@@ -34,6 +34,18 @@ public enum ControlChartTables {
     private static let individualKinds: Set<ControlChartKind> = [.individuals, .movingRange]
     private static let subgroupKinds: Set<ControlChartKind> = [.mean, .range, .standardDeviation]
     private static let headers = ["Индекс", "Метка", "Размер", "Значение", "НКГ", "Центр", "ВКГ", "Сигнал"]
+    static let laneySigmaTitle = "Поправка Лейни (σZ)"
+
+    static func laneySigmaTable(_ value: Double) -> MinitabProjectTable {
+        .init(section: nil, title: laneySigmaTitle, headers: ["σZ"], rows: [[.number(value)]])
+    }
+
+    static func laneySigma(in table: MinitabProjectTable) -> Double? {
+        guard table.title == laneySigmaTitle, table.headers == ["σZ"], table.rows.count == 1,
+              let row = table.rows.first, row.count == 1, let value = row.first?.number,
+              value.isFinite, value >= 0 else { return nil }
+        return value
+    }
 
     private static func pointHeaders(_ kind: ControlChartKind, stagedAttribute: Bool = false) -> [String] {
         if kind == .zone { return headers + ["Накопленный балл"] }
@@ -59,7 +71,7 @@ public enum ControlChartTables {
         case .mean: "X̄ · точки карты"
         case .range: "R · точки карты"
         case .standardDeviation: "S · точки карты"
-        case .c, .p, .np, .u: "\(kind.rawValue.uppercased()) · точки карты"
+        case .c, .p, .np, .u, .laneyP, .laneyU: "\(kind.attributeSymbol ?? kind.rawValue.uppercased()) · точки карты"
         case .cusumUpper: "CUSUM · верхняя сумма"
         case .cusumLower: "CUSUM · нижняя сумма"
         case .vMask: "CUSUM с V-маской · точки карты"
@@ -73,7 +85,7 @@ public enum ControlChartTables {
     }
 
     public static func isMeasurementPointTable(_ table: MinitabProjectTable) -> Bool {
-        individualKinds.union(subgroupKinds).union([.c, .p, .np, .u])
+        laneySigma(in: table) != nil || individualKinds.union(subgroupKinds).union(ControlChartKind.attributeKinds)
             .contains { matches(table, kind: $0) }
     }
 

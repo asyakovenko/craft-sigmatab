@@ -283,6 +283,62 @@ final class AttributeChartTests: XCTestCase {
                        [["Расчётный размер выборки 90"], ["Расчётный размер выборки 90"], ["Расчётный размер выборки 90.5"]])
     }
 
+    func testLaneySessionSelectionStagesAndProjectRoundTrip() throws {
+        let csv = """
+            Count,Size,Stage,Historical
+            2,100,A,1.5
+            4,100,A,2.0
+            70,100,A,
+            8,100,B,
+            10,100,B,
+            """
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Laney charts")
+        let id = book.sheets[0].id
+        let result = try SessionCommands.execute("""
+            UPRI C1 C2;
+              OMIT 3;
+              SUBGROUP 80.
+            PPRI C1 C2;
+              HPROCESS C3;
+              P 0.03 *;
+              ZSIGMA C4;
+              OMIT 3.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(result.issue)
+        let chart = try XCTUnwrap(result.reports.first?.controlCharts?.first)
+        XCTAssertEqual(chart.kind, .laneyU)
+        XCTAssertEqual(chart.points.compactMap(\.exposure), Array(repeating: 100, count: 5))
+        XCTAssertEqual(chart.points[2].value, 0.7)
+        let sigmaZ = (0.02 / sqrt(0.06 / 100)) / 1.128
+        let coefficient = try XCTUnwrap(result.reports.first?.metrics.last)
+        XCTAssertEqual(coefficient.name, "Поправка Лейни (σZ)")
+        XCTAssertEqual(coefficient.value, sigmaZ, accuracy: 1e-12)
+        let limits = try XCTUnwrap(chart.points[0].limits)
+        XCTAssertEqual(limits.center, 0.06, accuracy: 1e-12)
+        XCTAssertEqual(limits.upper, 0.06 + 3 * sqrt(0.06 / 80) * sigmaZ, accuracy: 1e-12)
+        XCTAssertEqual(chart.points[4].limits, limits)
+        XCTAssertEqual(chart.signals.map(\.index), [3])
+
+        let staged = try XCTUnwrap(result.reports.last?.controlCharts?.first)
+        XCTAssertEqual(staged.kind, .laneyP)
+        XCTAssertEqual(staged.points.filter { $0.startsStage == true }.map(\.index), [1, 4])
+        XCTAssertEqual(try XCTUnwrap(staged.points[0].limits?.center), 0.03, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(staged.points[3].limits?.center), 0.09, accuracy: 1e-12)
+        let summary = try XCTUnwrap(result.reports.last?.minitabTables?.last)
+        XCTAssertEqual(summary.headers.last, "σZ")
+        XCTAssertEqual(summary.rows.first?.last?.number, 1.5)
+        XCTAssertEqual(summary.rows.last?.last?.number, 2.0)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: book, runs: result.reports)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.map(\.controlCharts), result.reports.map(\.controlCharts))
+        XCTAssertEqual(reopened.runs.first?.metrics.first?.value, coefficient.value)
+        XCTAssertEqual(reopened.runs.last?.minitabTables?.last, summary)
+    }
+
     private func fixture(_ name: String) throws -> Worksheet {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_ATTRIBUTE_SAMPLES"] else {
             throw XCTSkip("MINITAB_ATTRIBUTE_SAMPLES is not set")

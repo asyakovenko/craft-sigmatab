@@ -5042,6 +5042,9 @@ struct AnalysisInspector: View {
             if let rate = try optionalNumber(historicalRate, name: rateLabel) {
                 lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")
             }
+            if method.usesSigmaZ, let sigmaZ = try optionalNumber(historicalSigmaZ, name: "Историческое σZ") {
+                lines.append("ZSIGMA \(sigmaZ)")
+            }
             let tests = attributeTests.sorted()
             lines.append("TEST " + (tests.isEmpty ? "0" : tests.map(String.init).joined(separator: " ")))
             let width = try number(attributeWidth, name: "Ширина границ")
@@ -5975,7 +5978,7 @@ struct AnalysisInspector: View {
             metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
-        case .individuals, .range, .deviation, .p, .np, .c, .u:
+        case .individuals, .range, .deviation, .p, .np, .c, .u, .laneyP, .laneyU:
             throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
         case .g:
             let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))
@@ -6014,25 +6017,6 @@ struct AnalysisInspector: View {
             metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
                        AnalysisMetric("Пропущено интервалов", Double(result.missing)),
                        AnalysisMetric("Форма", result.shape), AnalysisMetric("Масштаб", result.scale)]
-        case .laneyP, .laneyU:
-            guard let kind = method.attributeKind else { throw SigmaError.invalid("Выберите тип карты.") }
-            let width = try number(attributeWidth, name: "Ширина границ")
-            let target = try optionalNumber(historicalRate, name: rateLabel)
-            let sigmaZ = try method.usesSigmaZ ? optionalNumber(historicalSigmaZ, name: "Историческое σZ") : nil
-            let options = ControlChartOptions(tests: attributeTests, limitWidth: width,
-                                              historicalMean: target, historicalSigma: sigmaZ)
-            parameters = chartParameters(options)
-            if let target { parameters.append("\(rateLabel) \(target.formatted())") }
-            if let sigmaZ { parameters.append("Историческое σZ \(sigmaZ.formatted())") }
-            let data = first.numbers
-            let sizes = try attributeSizes(count: data.count)
-            if let label = sizes.label { parameters.append(label) }
-            let result = try ControlCharts.attributes(kind, counts: data, sizes: sizes.values, options: options)
-            controlCharts = [result.series]
-            let label = method.usesBinomialInputs ? "Доля дефектных изделий" : "Дефекты на единицу"
-            metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
-                       AnalysisMetric("Пропущено выборок", Double(result.missing)), AnalysisMetric(label, result.center)]
-            if let sigmaZ = result.sigmaZ { metrics.append(AnalysisMetric("Поправка Лейни (σZ)", sigmaZ)) }
         case .pDiagnostic, .uDiagnostic:
             let data = first.numbers
             let sizes = try attributeSizes(count: data.count)

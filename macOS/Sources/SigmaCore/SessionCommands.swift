@@ -130,6 +130,7 @@ public enum SessionCommands {
         case imrChart = "IMRCHART", individualsChart = "ICHART", movingRangeChart = "MRCHART"
         case xbarRangeChart = "XRCHART", xbarDeviationChart = "XSCHART"
         case cChart = "CCHART", pChart = "PCHART", npChart = "NPCHART", uChart = "UCHART"
+        case pPrimeChart = "PPRIMECHART", uPrimeChart = "UPRIMECHART"
         case cusum = "CUSUM"
         case vMask = "VMASK"
         case ewma = "EWMACHART"
@@ -1684,7 +1685,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cChart, .pChart, .npChart, .uChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -10273,9 +10274,9 @@ public enum SessionCommands {
             }
         }
 
-        let binomial = kind == .p || kind == .np
+        let binomial = kind == .p || kind == .np || kind == .laneyP
         let historical = binomial ? "P" : "MU"
-        let keys = ["STAMP", "HPROCESS", "VALUES", "OMIT", "ESTIMATE", "SUBGROUP", "TEST", "DEFTEST", "TITLE", historical]
+        let keys = ["STAMP", "HPROCESS", "VALUES", "OMIT", "ESTIMATE", "SUBGROUP", "TEST", "DEFTEST", "TITLE", "ZSIGMA", historical]
         var seen = Set<String>()
         var stamps: [Column] = []
         var stageColumn: Column?
@@ -10286,6 +10287,7 @@ public enum SessionCommands {
         var width = 3.0
         var lengths: [Int: Int] = [:]
         var means: [Double?] = []
+        var sigmas: [Double?] = []
         var title: String?
         for line in command.subcommands where !line.tokens.isEmpty {
             let tokens = Array(line.tokens.dropFirst())
@@ -10379,6 +10381,12 @@ public enum SessionCommands {
             case "TITLE":
                 guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
                 title = tokens[0].value
+            case "ZSIGMA":
+                guard kind.isLaney else { throw invalid }
+                let historical = try chartHistoricalValues(tokens, sheet: sheet, invalid: invalid)
+                guard historical.values.compactMap({ $0 }).allSatisfy({ $0 > 0 }) else { throw invalid }
+                sigmas = historical.values
+                if let source = historical.source { sources.append(source) }
             default:
                 let historical = try chartHistoricalValues(tokens, sheet: sheet, invalid: invalid)
                 means = historical.values
@@ -10391,6 +10399,9 @@ public enum SessionCommands {
         let stages = try ControlCharts.stageRanges(data, column: stageColumn, starts: startValues, cancellation: cancellation)
         guard means.count <= 1 || means.count == stages.count else {
             throw SigmaError.invalid("Задайте один исторический параметр или по одному значению для каждой стадии.")
+        }
+        guard sigmas.count <= 1 || sigmas.count == stages.count else {
+            throw SigmaError.invalid("Задайте одно историческое σZ или по одному значению для каждой стадии.")
         }
         let rateLabel = binomial ? "Доля дефектных изделий" : kind == .c ? "Среднее число дефектов" : "Дефекты на единицу"
         if means.count == 1, let mean = means[0] {
@@ -10408,15 +10419,17 @@ public enum SessionCommands {
         var summaries: [[Cell]] = []
         var observed = 0
         var center = 0.0
+        var sigmaZ: Double?
         var axisLabel: String?
         for (index, stage) in stages.enumerated() {
             try cancellation()
             let mean = means.count > 1 ? means[index] : (means.first ?? nil)
+            let sigma = sigmas.count > 1 ? sigmas[index] : (sigmas.first ?? nil)
             let result: AttributeChartResult
             do {
                 result = try ControlCharts.attributes(kind, counts: Array(data[stage.range]),
                     sizes: sizes.map { Array($0[stage.range]) },
-                    options: .init(tests: tests, limitWidth: width, historicalMean: mean),
+                    options: .init(tests: tests, limitWidth: width, historicalMean: mean, historicalSigma: sigma),
                     stamps: stamps, testLengths: lengths, firstRow: stage.range.lowerBound, stage: stage.label,
                     estimation: estimation, assumedSize: assumedSize)
             } catch {
@@ -10427,16 +10440,22 @@ public enum SessionCommands {
             axisLabel = result.series.axisLabel
             observed += result.subgroups
             center = result.center
+            sigmaZ = result.sigmaZ
             if let label = stage.label {
-                summaries.append([.text(label), .number(Double(stage.range.lowerBound + 1)),
-                                  .number(Double(stage.range.upperBound)), .number(Double(result.subgroups)), .number(center)])
+                var summary: [Cell] = [.text(label), .number(Double(stage.range.lowerBound + 1)),
+                                       .number(Double(stage.range.upperBound)), .number(Double(result.subgroups)), .number(center)]
+                if let sigmaZ { summary.append(.number(sigmaZ)) }
+                summaries.append(summary)
             }
         }
         let chart = ControlChartSeries(kind: kind, points: points, unit: nil, axisLabel: axisLabel)
         var metrics = [AnalysisMetric("Выборок", Double(observed)),
                        AnalysisMetric("Пропущено выборок", Double(data.count - observed))]
         if stages.count == 1 { metrics.append(.init(rateLabel, center)) }
-        var run = AnalysisRun(title: title ?? "Контрольная карта \(kind.rawValue.uppercased())", worksheet: sheet.name,
+        if summaries.isEmpty, let sigmaZ { metrics.append(.init(ControlChartTables.laneySigmaTitle, sigmaZ)) }
+        let symbol = kind.attributeSymbol ?? kind.rawValue.uppercased()
+        let chartTitle = kind.isLaney ? "Карта Лейни \(symbol)" : "Контрольная карта \(symbol)"
+        var run = AnalysisRun(title: title ?? chartTitle, worksheet: sheet.name,
                               worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs,
                               parameters: parameters, metrics: metrics, controlCharts: [chart])
         run.minitabCommandLines = commandLines
@@ -10445,7 +10464,10 @@ public enum SessionCommands {
         run.minitabTables = [ControlChartTables.table(chart)]
         if !summaries.isEmpty {
             run.minitabTables?.append(.init(section: nil, title: "Стадии процесса",
-                headers: ["Стадия", "Первая строка", "Последняя строка", "Выборок", rateLabel], rows: summaries))
+                headers: ["Стадия", "Первая строка", "Последняя строка", "Выборок", rateLabel] + (kind.isLaney ? ["σZ"] : []),
+                rows: summaries))
+        } else if let sigmaZ {
+            run.minitabTables?.append(ControlChartTables.laneySigmaTable(sigmaZ))
         }
         return run
     }
