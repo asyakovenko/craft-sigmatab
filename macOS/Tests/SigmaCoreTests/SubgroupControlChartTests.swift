@@ -81,6 +81,36 @@ final class SubgroupControlChartTests: XCTestCase {
         XCTAssertNotNil(bad.issue)
     }
 
+    func testUncorrectedPooledSigmaAndSChartLimitsForUnequalGroups() throws {
+        let book = try DelimitedWorkbook.read(Data("X,G\n1,A\n3,A\n4,B\n8,B\n12,B".utf8), name: "Groups")
+        let output = try SessionCommands.execute("""
+            XBARCHART C1 C2;
+              BIASED.
+            SCHART C1 C2;
+              BIAS.
+            SCHART C1 C2;
+              UNBIASED;
+              POOLED.
+            """, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.count, 3)
+        guard output.reports.count == 3 else { return }
+        let pooled = sqrt(34.0 / 3)
+        let sbar = (sqrt(2.0) + 4) / 2
+        XCTAssertEqual(try XCTUnwrap(output.reports[0].metrics.last?.value), pooled, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(output.reports[1].metrics.last?.value), sbar, accuracy: 1e-12)
+        let points = try XCTUnwrap(output.reports[1].controlCharts?.first?.points)
+        XCTAssertEqual(points.count, 2)
+        for (point, c4) in zip(points, [sqrt(2 / Double.pi), sqrt(Double.pi) / 2]) {
+            let limits = try XCTUnwrap(point.limits)
+            XCTAssertEqual(limits.center, sbar, accuracy: 1e-12)
+            XCTAssertEqual(limits.upper, sbar * (1 + 3 * sqrt(1 - c4 * c4) / c4), accuracy: 1e-12)
+        }
+        XCTAssertEqual(try XCTUnwrap(output.reports[2].metrics.last?.value), pooled / sqrt(8 / (3 * Double.pi)), accuracy: 1e-12)
+        let conflict = try SessionCommands.execute("XBARCHART C1 C2;\nBIASED;\nUNBIASED.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(conflict.issue)
+    }
+
     func testXRChartUsesFirstRowTimeAndSurvivesMPX() throws {
         let data = try DelimitedWorkbook.read(Data("Thickness,Batch\n0.2,A\n0.3,A\n0.4,B\n0.6,B\n0.7,B".utf8), name: "Paint")
         var book = data

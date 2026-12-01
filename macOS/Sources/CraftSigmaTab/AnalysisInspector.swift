@@ -718,6 +718,7 @@ struct AnalysisInspector: View {
     @State private var subgroupResponseIDs = Set<String>()
     @State private var extraSubgroupResponseIDs = Set<String>()
     @State private var pooledChartSigma = false
+    @State private var unbiasChartSigma = true
     @State private var xbarSigmaEstimate = "POOLED"
     @State private var xbarSingletonEstimate = "AMR"
     @State private var xbarSpan = "2"
@@ -2667,6 +2668,9 @@ struct AnalysisInspector: View {
                     } else if method.isSubgroupChart {
                         Toggle("Объединённая оценка σ", isOn: $pooledChartSigma)
                             .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if method.isSubgroupChart {
+                        Toggle("Поправка на смещение σ", isOn: $unbiasChartSigma)
                     }
                     ruleToggles(1...(method.isDispersionOnly ? 4 : 8), selection: $chartTests)
                     if !method.isDispersionOnly {
@@ -5172,6 +5176,7 @@ struct AnalysisInspector: View {
                 }
             }
             else if method.isSubgroupChart && pooledChartSigma { lines.append("POOLED") }
+            if method.isSubgroupChart && !unbiasChartSigma { lines.append("BIASED") }
             let activeTests = chartTests.filter { !method.isDispersionOnly || $0 <= 4 }
             let tests = activeTests.isEmpty ? "0" : activeTests.sorted().map(String.init).joined(separator: " ")
             lines.append("TEST " + tests)

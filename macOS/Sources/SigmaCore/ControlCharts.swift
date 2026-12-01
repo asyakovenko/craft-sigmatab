@@ -122,7 +122,7 @@ public enum ControlCharts {
     }
 
     static func subgroups(_ groups: [Group], cells: Int, dispersion: Dispersion, options: ControlChartOptions,
-                          pooled: Bool = false) throws -> ControlChartResult {
+                          pooled: Bool = false, unbiasSigma: Bool = true) throws -> ControlChartResult {
         try options.validate()
         let values = groups.flatMap(\.values)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
@@ -147,7 +147,7 @@ public enum ControlCharts {
                 let c4 = Statistics.c4(degreesOfFreedom: Double(size - 1))
                 let stdev = sqrt(try Statistics.sampleVariance(group.values, center: mean))
                 return GroupSummary(size: size, label: group.label, mean: mean, spread: stdev,
-                                    correction: c4, spreadSD: sqrt(1 - c4 * c4))
+                                    correction: unbiasSigma ? c4 : 1, spreadSD: sqrt(1 - c4 * c4) / (unbiasSigma ? 1 : c4))
             }
         }
         let spreads = summary.filter { $0.spread != nil }
@@ -164,7 +164,9 @@ public enum ControlCharts {
                 let variance = try Statistics.sampleVariance(group.values, center: mean)
                 return sum + variance * (Double(group.values.count - 1) / Double(df))
             }
-            sigma = sqrt(pooledVariance) / Statistics.c4(degreesOfFreedom: Double(df))
+            sigma = sqrt(pooledVariance) / (unbiasSigma ? Statistics.c4(degreesOfFreedom: Double(df)) : 1)
+        } else if dispersion == .standardDeviation && !unbiasSigma {
+            sigma = try Statistics.center(spreads.compactMap(\.spread))
         } else {
             sigma = try estimateSigma(spreads)
         }

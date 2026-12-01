@@ -69,7 +69,7 @@ extension ControlCharts {
             guard !observed.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
             let center = try options.historicalMean ?? Statistics.center(observed)
             let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(data,
-                method: settings.singletonEstimate, span: settings.span, correction: true, cancellation: cancellation).sigma
+                method: settings.singletonEstimate, span: settings.span, correction: settings.unbiasSigma, cancellation: cancellation).sigma
             let bounds = try limits(center, sigma, settings.width)
             let samples = subgroups.map { group in
                 Sample(value: group.values.first, label: group.label, size: group.values.count,
@@ -79,7 +79,7 @@ extension ControlCharts {
                                         observations: observed.count, missing: count - observed.count, sigma: sigma)
         } else {
             result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,
-                                       options: options, pooled: pooled)
+                                       options: options, pooled: pooled, unbiasSigma: settings.unbiasSigma)
         }
         try cancellation()
         let charts = result.series.filter { method.kinds.contains($0.kind) }.map { series in
@@ -96,6 +96,7 @@ extension ControlCharts {
             if settings.singletonEstimate.usesMovingRange { parameters.append("Длина окна: " + String(settings.span)) }
         }
         else if pooled { parameters.append("Объединённая оценка σ") }
+        if !settings.unbiasSigma { parameters.append("Без поправки на смещение σ") }
         var run = AnalysisRun(title: title ?? method.title, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), parameters: parameters,
                               metrics: [.init("Наблюдения (N)", Double(result.observations)), .init("Пропуски", Double(result.missing)),

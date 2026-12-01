@@ -10524,7 +10524,7 @@ public enum SessionCommands {
         let dispersionOnly = method == .rangeOnly || method == .deviationOnly
         var options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"]
         if !dispersionOnly { options.append("MU") }
-        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED"]
+        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
         if method == .xbar { options += ["AMR", "MMR", "SRMSSD", "RSPAN"] }
         if method == .xbar || dispersion == .range { options.append("RBAR") }
         if method == .xbar || dispersion == .standardDeviation { options.append("SBAR") }
@@ -10549,6 +10549,9 @@ public enum SessionCommands {
             case "RSUB":
                 guard args.isEmpty, !tokens.isEmpty else { throw invalid }
                 rowColumns = tokens
+            case "BIASED", "UNBIASED":
+                guard tokens.isEmpty, seen.intersection(["BIASED", "UNBIASED"]).count == 1 else { throw invalid }
+                settings.unbiasSigma = key == "UNBIASED"
             case "AMR", "MMR", "SRMSSD":
                 guard tokens.isEmpty, seen.intersection(["AMR", "MMR", "SRMSSD"]).count == 1,
                       let estimate = NormalCapability.Estimator(rawValue: key) else { throw invalid }
@@ -10597,6 +10600,9 @@ public enum SessionCommands {
             }
         }
         let lines = command.text.components(separatedBy: .newlines)
+        if seen.contains("UNBIASED"), !pooled {
+            throw SigmaError.invalid("UNBIASED применяется с объединённой оценкой σ.")
+        }
         let inputs: [Token]
         let layout: ControlCharts.SubgroupLayout?
         if let rowColumns {
