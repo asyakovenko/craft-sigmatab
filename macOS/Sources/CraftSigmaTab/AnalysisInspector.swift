@@ -728,6 +728,8 @@ struct AnalysisInspector: View {
     @State private var lower = ""
     @State private var upper = ""
     @State private var movingSpan = "2"
+    @State private var individualEstimator = "AMR"
+    @State private var correctIndividualSigma = true
     @State private var processStageID: String?
     @State private var measurementStampID: String?
     @State private var chartSubgroup = "5"
@@ -1622,6 +1624,7 @@ struct AnalysisInspector: View {
         .onChange(of: firstID) { _, _ in logisticEvent = nil; updateColumns() }
         .onChange(of: labelID) { _, _ in updateGroups() }
         .onChange(of: method) { _, value in
+            if value != .individualsOnly && individualEstimator == "SRMSSD" { individualEstimator = "AMR" }
             error = nil
             updateColumns()
             applyDesignDefaults(for: value)
@@ -2655,7 +2658,18 @@ struct AnalysisInspector: View {
                     EmptyView()
                 }
             } else {
-                field("Длина скользящего окна", text: $movingSpan, hint: "2")
+                Picker("Оценка σ", selection: $individualEstimator) {
+                    Text("Средний скользящий размах").tag("AMR")
+                    Text("Медиана скользящих размахов").tag("MMR")
+                    if method == .individualsOnly { Text("Корень из среднего квадрата последовательных разностей").tag("SRMSSD") }
+                }
+                .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                if individualEstimator == "SRMSSD" {
+                    Toggle("Поправка на смещение σ", isOn: $correctIndividualSigma)
+                        .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                } else {
+                    field("Длина скользящего окна", text: $movingSpan, hint: "2–99")
+                }
                 columnPicker("Стадии по столбцу", selection: $processStageID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Одна стадия")
             }
             let isRowLayout = method.isSubgroupChart && measurementLayout == .rows
@@ -5208,7 +5222,14 @@ struct AnalysisInspector: View {
                     lines = ["\(verb) \(inputs) \(id)"]
                 }
             } else if let verb = method.individualCommand {
-                lines = ["\(verb) \(responses[0].id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
+                lines = ["\(verb) \(responses[0].id)"]
+                if individualEstimator != "SRMSSD" {
+                    lines.append("RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))")
+                }
+                if historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty {
+                    lines.append(individualEstimator)
+                    if individualEstimator == "SRMSSD" && !correctIndividualSigma { lines.append("BIASED") }
+                }
                 if let id = processStageID, id != responses[0].id, sheet.columns.contains(where: { $0.id == id }) {
                     lines.append("HPROCESS " + id)
                 }

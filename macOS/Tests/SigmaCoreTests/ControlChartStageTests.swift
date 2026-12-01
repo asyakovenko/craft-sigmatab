@@ -2,6 +2,35 @@ import XCTest
 @testable import SigmaCore
 
 final class ControlChartStageTests: XCTestCase {
+    func testIndividualDispersionMethodsAndRangeSpan() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n3\n9\n11".utf8), name: "Measurements")
+        for verb in ["IMRCHART", "ICHART", "MRCHART"] {
+            let output = try SessionCommands.execute(verb + " C1;\nMMR.", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            let charts = try XCTUnwrap(output.reports.first?.controlCharts)
+            for chart in charts {
+                let limits = try XCTUnwrap(chart.points.last?.limits)
+                if chart.kind == .individuals {
+                    XCTAssertEqual(limits.upper, 6 + 3 * 2 / 0.954, accuracy: 1e-9)
+                } else {
+                    XCTAssertEqual(chart.points.map(\.value), [nil, 2, 6, 2])
+                    XCTAssertEqual(limits.center, 2 * ControlCharts.rangeConstants[0].d2 / 0.954, accuracy: 1e-9)
+                }
+            }
+        }
+        for (option, correction) in [("BIASED", 1.0), ("UNBIASED", 0.905763)] {
+            let output = try SessionCommands.execute("ICHART C1;\nSRMSSD;\n" + option + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            let sigma = try XCTUnwrap(output.reports.first?.metrics.last?.value)
+            XCTAssertEqual(sigma, sqrt(44.0 / 6) / correction, accuracy: 1e-5)
+        }
+        let long = try ControlCharts.individuals((1...99).map { Double($0) }, span: 99)
+        XCTAssertEqual(long.series[1].points.compactMap(\.value), [98])
+        XCTAssertThrowsError(try ControlCharts.individuals([1, 2], span: 100))
+        let invalid = try SessionCommands.execute("MRCHART C1;\nSRMSSD.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+    }
+
     func testStageLimitsAndBoundarySurviveMPX() throws {
         let book = try DelimitedWorkbook.read(Data("Value,Process,Week\n1,old,32\n2,old,33\n4,old,34\n10,new,35\n14,new,36\n15,new,37".utf8), name: "Process")
         let result = try SessionCommands.execute("IMRCHART C1;\nHPROCESS C2;\nSTAMP C3.", workbook: book, sheetID: 0)

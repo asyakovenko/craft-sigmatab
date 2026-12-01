@@ -89,16 +89,21 @@ enum NormalCapabilityDispersion {
         let span = method == .successive ? 2 : requestedSpan
         let error = SigmaError.invalid("Проверьте метод, длину окна и число соседних наблюдений для оценки σ.")
         guard method == .successive || method.usesMovingRange, (2...100).contains(span), values.count >= span else { throw error }
-        var ranges = try movingRanges(values, span: span, cancellation: cancellation).compactMap { $0 }
-        guard !ranges.isEmpty else { throw error }
+        let ranges = try movingRanges(values, span: span, cancellation: cancellation).compactMap { $0 }
+        return try movingEstimate(ranges: ranges, method: method, span: span, correction: correction)
+    }
+
+    static func movingEstimate(ranges: [Double], method: NormalCapability.Estimator, span: Int,
+                               correction: Bool) throws -> (sigma: Double, df: Double) {
+        guard !ranges.isEmpty else { throw SigmaError.invalid("Нет соседних наблюдений для оценки σ.") }
         let df = Double(ranges.count)
         if method == .successive {
             let rms = sqrt(ranges.reduce(0) { $0 + pow($1 / sqrt(2 * df), 2) })
             return (correction ? rms / successiveCorrection(ranges.count + 1) : rms, df)
         }
         if method == .medianMovingRange {
-            ranges.sort()
-            let median = ranges[(ranges.count - 1) / 2] / 2 + ranges[ranges.count / 2] / 2
+            let sorted = ranges.sorted()
+            let median = sorted[(sorted.count - 1) / 2] / 2 + sorted[sorted.count / 2] / 2
             return (median / medianConstant(span), df)
         }
         return (try Statistics.center(ranges) / rangeConstants(span).0, df)

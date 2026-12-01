@@ -87,8 +87,10 @@ extension ControlCharts {
             var options = ControlChartOptions(orderedTests: settings.tests, limitWidth: settings.width,
                                               historicalMean: mean, historicalSigma: deviation)
             options.testLengths = settings.testLengths
+            options.movingEstimator = settings.singletonEstimate
+            options.correctMovingSigma = settings.unbiasSigma
             let result: ControlChartResult
-            do { result = try individuals(Array(data[stage.range]), span: settings.span, options: options) }
+            do { result = try individuals(Array(data[stage.range]), span: settings.singletonEstimate == .successive ? 2 : settings.span, options: options) }
             catch {
                 guard let label = stage.label else { throw error }
                 throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")
@@ -123,8 +125,13 @@ extension ControlCharts {
         if ranges.count == 1 { stats.append(.init("Стандартное отклонение процесса (σ)", sigma)) }
         let stages = settings.stage.map { ["Стадии по \($0.name)"] } ?? []
         let stamp = settings.stamps.isEmpty ? [] : ["Метки по " + settings.stamps.map(\.name).joined(separator: ", ")]
+        var parameters = ["Длина окна \(settings.singletonEstimate == .successive ? 2 : settings.span)", "Границы \(settings.width.formatted())σ"] + stages + stamp
+        if settings.sigmas.isEmpty || settings.sigmas.contains(nil) {
+            parameters.append("Оценка σ: " + settings.singletonEstimate.rawValue)
+            if settings.singletonEstimate == .successive && !settings.unbiasSigma { parameters.append("Без поправки на смещение σ") }
+        }
         var run = AnalysisRun(title: title ?? method.title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
-                              inputs: [column.name], parameters: ["Длина окна \(settings.span)", "Границы \(settings.width.formatted())σ"] + stages + stamp,
+                              inputs: [column.name], parameters: parameters,
                               metrics: stats, controlCharts: charts)
         run.minitabCommandLines = command
         var sources = Set<String>()

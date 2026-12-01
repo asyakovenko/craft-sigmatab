@@ -54,6 +54,8 @@ public struct ControlChartResult: Sendable {
 public struct ControlChartOptions: Sendable {
     public var tests: Set<Int> { Set(orderedTests) }
     let orderedTests: [Int]
+    var movingEstimator = NormalCapability.Estimator.averageMovingRange
+    var correctMovingSigma = true
     var testLengths: [Int: Int] = [:]
     public let limitWidth: Double
     public let historicalMean: Double?
@@ -93,24 +95,17 @@ public enum ControlCharts {
     public static func individuals(_ data: [Double?], span: Int = 2,
                                    options: ControlChartOptions = .init()) throws -> ControlChartResult {
         try options.validate()
-        guard (2...25).contains(span) else {
-            throw SigmaError.invalid("Длина скользящего размаха должна быть целым числом от 2 до 25.")
+        guard (2...99).contains(span) else {
+            throw SigmaError.invalid("Длина скользящего размаха должна быть целым числом от 2 до 99.")
         }
         let values = try Statistics.observations(data)
         let center = try options.historicalMean ?? Statistics.center(values)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
-        let constants = rangeConstants[span - 2]
-        let ranges: [Double?] = data.indices.map { i in
-            guard i + 1 >= span else { return nil }
-            let window = data[(i + 1 - span)...i].compactMap { $0 }
-            guard window.count == span, let min = window.min(), let max = window.max() else { return nil }
-            return max - min
-        }
-        let validRanges = try Statistics.observations(ranges)
-        guard options.historicalSigma != nil || !validRanges.isEmpty else {
-            throw SigmaError.invalid("Нет соседних наблюдений для оценки разброса. Проверьте пропуски и длину окна.")
-        }
-        let sigma = try options.historicalSigma ?? (Statistics.center(validRanges) / constants.d2)
+        let constants = NormalCapabilityDispersion.rangeConstants(span)
+        let ranges = try NormalCapabilityDispersion.movingRanges(data, span: span, cancellation: {})
+        let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(
+            ranges: Statistics.observations(ranges), method: options.movingEstimator, span: span,
+            correction: options.correctMovingSigma).sigma
         let individualLimits = try limits(center, sigma, options.limitWidth)
         let rangeCenter = constants.d2 * sigma
         let rangeSD = constants.d3 * sigma

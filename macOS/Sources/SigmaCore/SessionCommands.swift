@@ -10572,7 +10572,8 @@ public enum SessionCommands {
         let dispersionOnly = method == .rangeOnly || method == .deviationOnly
         var options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"]
         if !dispersionOnly { options.append("MU") }
-        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
+        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN", "AMR", "MMR"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
+        if method == .individuals { options += ["SRMSSD", "BIASED", "UNBIASED"] }
         if method == .xbar { options += ["AMR", "MMR", "SRMSSD", "RSPAN"] }
         if method == .xbar || dispersion == .range { options.append("RBAR") }
         if method == .xbar || dispersion == .standardDeviation { options.append("SBAR") }
@@ -10620,7 +10621,7 @@ public enum SessionCommands {
                     settings.sigmas = values
                 }
             case "RSPAN":
-                guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...(method == .xbar ? 99 : 25)).contains(span) else { throw invalid }
+                guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...99).contains(span) else { throw invalid }
                 settings.span = span
             case "TEST":
                 let selection = try chartTests(tokens, maximum: dispersionOnly || method == .movingRange ? 4 : 8,
@@ -10651,8 +10652,8 @@ public enum SessionCommands {
             }
         }
         let lines = command.text.components(separatedBy: .newlines)
-        if seen.contains("UNBIASED"), !pooled {
-            throw SigmaError.invalid("UNBIASED применяется с объединённой оценкой σ.")
+        if seen.contains("UNBIASED"), !pooled, settings.singletonEstimate != .successive {
+            throw SigmaError.invalid("UNBIASED применяется с объединённой оценкой σ или SRMSSD.")
         }
         let inputs: [Token]
         let layout: ControlCharts.SubgroupLayout?
