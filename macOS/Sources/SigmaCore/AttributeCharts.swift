@@ -126,7 +126,7 @@ extension ControlCharts {
             let sampleSize = exposure.flatMap(Int.init(exactly:)) ?? 0
             return Sample(value: value, label: label, size: sampleSize, exposure: exposure, limits: limits, sd: sd)
         }
-        var chart = series(kind, points, tests: options.tests, testLengths: testLengths)
+        var chart = series(kind, points, tests: options.orderedTests, testLengths: testLengths)
         if let stage {
             chart = ControlChartSeries(kind: kind, points: chart.points.map { point in
                 ControlChartPoint(index: firstRow + point.index, label: point.label, size: point.size,

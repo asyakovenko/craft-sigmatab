@@ -53,7 +53,7 @@ extension ControlCharts {
                 subgroups[index].label = stampLabel(settings.stamps, row: subgroups[index].firstRow)
             }
         }
-        var options = ControlChartOptions(tests: settings.tests, limitWidth: settings.width,
+        var options = ControlChartOptions(orderedTests: settings.tests, limitWidth: settings.width,
                                           historicalMean: settings.means.first ?? nil, historicalSigma: settings.sigmas.first ?? nil)
         options.testLengths = settings.testLengths
         let singletons: Bool
@@ -104,7 +104,7 @@ extension ControlCharts {
                                         .init("Стандартное отклонение процесса (σ)", result.sigma)], controlCharts: charts)
         run.minitabCommandLines = command
         var seen = Set<String>()
-        run.minitabSourceColumns = (sources + settings.stamps.map(\.id)).filter { seen.insert($0).inserted }
+        run.minitabSourceColumns = (sources + settings.stamps.map(\.id) + [settings.testColumnID].compactMap { $0 }).filter { seen.insert($0).inserted }
         run.minitabTables = charts.map(ControlChartTables.table)
         return run
     }

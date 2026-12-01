@@ -50,7 +50,8 @@ extension ControlCharts {
         var singletonEstimate = NormalCapability.Estimator.averageMovingRange
         var means: [Double?] = []
         var sigmas: [Double?] = []
-        var tests: Set<Int> = [1]
+        var tests: [Int] = [1]
+        var testColumnID: String?
         var testLengths: [Int: Int] = [:]
         var width = 3.0
     }
@@ -83,7 +84,7 @@ extension ControlCharts {
             try cancellation()
             let mean = settings.means.count > 1 ? settings.means[index] : (settings.means.first ?? nil)
             let deviation = settings.sigmas.count > 1 ? settings.sigmas[index] : (settings.sigmas.first ?? nil)
-            var options = ControlChartOptions(tests: settings.tests, limitWidth: settings.width,
+            var options = ControlChartOptions(orderedTests: settings.tests, limitWidth: settings.width,
                                               historicalMean: mean, historicalSigma: deviation)
             options.testLengths = settings.testLengths
             let result: ControlChartResult
@@ -127,7 +128,7 @@ extension ControlCharts {
                               metrics: stats, controlCharts: charts)
         run.minitabCommandLines = command
         var sources = Set<String>()
-        run.minitabSourceColumns = ([column.id] + [settings.stage?.id].compactMap { $0 } + settings.stamps.map(\.id))
+        run.minitabSourceColumns = ([column.id] + [settings.stage?.id, settings.testColumnID].compactMap { $0 } + settings.stamps.map(\.id))
             .filter { sources.insert($0).inserted }
         run.minitabTables = charts.map(ControlChartTables.table)
         if !summary.isEmpty {

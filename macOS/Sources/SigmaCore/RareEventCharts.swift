@@ -72,7 +72,7 @@ extension ControlCharts {
         guard limits.upper.isFinite else { throw Statistics.rangeError }
         let length = benneyan ? ceil(log(tail) / log(rate)) : nil
         let samples = values.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: limits) }
-        let chart = series(.g, samples, tests: options.tests, unit: input == .dates ? .days : .opportunities,
+        let chart = series(.g, samples, tests: options.orderedTests, unit: input == .dates ? .days : .opportunities,
                            benneyanLength: length.flatMap(Int.init(exactly:)))
         return GeometricChartResult(series: chart, intervals: actual.count,
                                     missing: values.count - actual.count - (input == .dates ? 1 : 0),
@@ -107,7 +107,7 @@ extension ControlCharts {
         let limits = try percentiles(options.limitWidth)
         let zones = try (one: percentiles(1), two: percentiles(2))
         let samples = values.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: limits) }
-        let chart = series(.t, samples, tests: options.tests, unit: input == .hours ? .hours : .days, zoneLimits: zones)
+        let chart = series(.t, samples, tests: options.orderedTests, unit: input == .hours ? .hours : .days, zoneLimits: zones)
         return EventTimeChartResult(series: chart, intervals: actual.count,
                                     missing: values.count - actual.count - (input == .dates ? 1 : 0),
                                     shape: fitted.shape, scale: fitted.scale)

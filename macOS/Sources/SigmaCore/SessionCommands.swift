@@ -10285,6 +10285,40 @@ public enum SessionCommands {
         var used = Set<String>()
     }
 
+    private static func chartTests(_ tokens: [Token], maximum: Int, sheet: Worksheet, invalid: AtLine)
+        throws -> (rules: [Int], columnID: String?) {
+        guard let first = tokens.first else { throw invalid }
+        var rules: [Int] = []
+        func append(_ value: Double) throws {
+            guard let rule = Int(exactly: value), (0...maximum).contains(rule) else { throw invalid }
+            if !rules.contains(rule) { rules.append(rule) }
+        }
+        var columnID: String?
+        if tokens.count == 1, first.quoted || !first.value.contains(":"), try scalarArgument(first, sheet: sheet) == nil {
+            let source = try column(first, in: sheet)
+            guard source.kind == .numeric else { throw invalid }
+            for cell in source.values {
+                if let value = cell.number { try append(value) }
+            }
+            guard !rules.isEmpty else { throw invalid }
+            columnID = source.id
+        } else {
+            for token in tokens {
+                if !token.quoted, token.value.contains(":") {
+                    let range = token.value.split(separator: ":", omittingEmptySubsequences: false)
+                    guard range.count == 2, let start = Int(range[0]), let end = Int(range[1]),
+                          (1...maximum).contains(start), (start...maximum).contains(end) else { throw invalid }
+                    for value in start...end { try append(Double(value)) }
+                } else {
+                    guard let value = try scalarArgument(token, sheet: sheet) else { throw invalid }
+                    try append(value)
+                }
+            }
+        }
+        guard !rules.contains(0) || rules == [0] else { throw invalid }
+        return (rules == [0] ? [] : rules, columnID)
+    }
+
     private static func attributeControlChart(_ command: Command, kind: ControlChartKind,
                                               in sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
         let args = Array(command.main.tokens.dropFirst())
@@ -10321,7 +10355,7 @@ public enum SessionCommands {
         var startValues: Set<Cell>?
         var estimation: ControlCharts.AttributeEstimation?
         var assumedSize: Double?
-        var tests: Set<Int> = [1]
+        var tests: [Int] = [1]
         var width = 3.0
         var lengths: [Int: Int] = [:]
         var means: [Double?] = []
@@ -10374,32 +10408,9 @@ public enum SessionCommands {
                 guard size.isFinite, size > 0, !binomial || size.rounded(.towardZero) == size else { throw invalid }
                 assumedSize = size
             case "TEST":
-                guard !tokens.isEmpty else { throw invalid }
-                var selection = Set<Int>()
-                if tokens.count == 1, !tokens[0].value.contains(":"), try scalarArgument(tokens[0], sheet: sheet) == nil {
-                    let source = try column(tokens[0], in: sheet)
-                    let rules = source.values.compactMap(\.number)
-                    guard source.kind == .numeric, !rules.isEmpty else { throw invalid }
-                    for rule in rules {
-                        guard let value = Int(exactly: rule), (0...4).contains(value) else { throw invalid }
-                        selection.insert(value)
-                    }
-                    sources.append(source.id)
-                } else {
-                    for token in tokens {
-                        let range = token.quoted ? [] : token.value.split(separator: ":", omittingEmptySubsequences: false)
-                        if range.count == 2 {
-                            guard let first = Int(range[0]), let last = Int(range[1]),
-                                  (1...4).contains(first), (first...4).contains(last) else { throw invalid }
-                            selection.formUnion(first...last)
-                        } else {
-                            guard let rule = Int(exactly: try number(token)), (0...4).contains(rule) else { throw invalid }
-                            selection.insert(rule)
-                        }
-                    }
-                }
-                guard !selection.contains(0) || selection.count == 1 else { throw invalid }
-                tests = selection.subtracting([0])
+                let selection = try chartTests(tokens, maximum: 4, sheet: sheet, invalid: invalid)
+                tests = selection.rules
+                if let id = selection.columnID { sources.append(id) }
             case "DEFTEST":
                 guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else { throw invalid }
                 var defined = Set<Int>()
@@ -10451,7 +10462,7 @@ public enum SessionCommands {
         if !stamps.isEmpty { parameters.append("Метки по " + stamps.map(\.name).joined(separator: ", ")) }
         let commandLines = command.text.components(separatedBy: .newlines)
         parameters += ControlCharts.attributeControlNotes(lines: commandLines)
-        let rules = tests.sorted().map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
+        let rules = tests.map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
         parameters += ["Границы \(width.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила " + rules.joined(separator: ", ")]
         var points: [ControlChartPoint] = []
         var summaries: [[Cell]] = []
@@ -10467,7 +10478,7 @@ public enum SessionCommands {
             do {
                 result = try ControlCharts.attributes(kind, counts: Array(data[stage.range]),
                     sizes: sizes.map { Array($0[stage.range]) },
-                    options: .init(tests: tests, limitWidth: width, historicalMean: mean, historicalSigma: sigma),
+                    options: .init(orderedTests: tests, limitWidth: width, historicalMean: mean, historicalSigma: sigma),
                     stamps: stamps, testLengths: lengths, firstRow: stage.range.lowerBound, stage: stage.label,
                     estimation: estimation, assumedSize: assumedSize)
             } catch {
@@ -10612,21 +10623,10 @@ public enum SessionCommands {
                 guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...(method == .xbar ? 99 : 25)).contains(span) else { throw invalid }
                 settings.span = span
             case "TEST":
-                guard !tokens.isEmpty else { throw invalid }
-                var rules = Set<Int>()
-                for token in tokens {
-                    let range = token.quoted ? [] : token.value.split(separator: ":", omittingEmptySubsequences: false)
-                    if range.count == 2 {
-                        guard let a = Int(range[0]), let b = Int(range[1]), (1...8).contains(a), (a...8).contains(b) else { throw invalid }
-                        rules.formUnion(a...b)
-                    } else {
-                        guard let rule = Int(exactly: try number(token)), (0...8).contains(rule) else { throw invalid }
-                        rules.insert(rule)
-                    }
-                }
-                guard !rules.contains(0) || rules.count == 1 else { throw invalid }
-                guard !dispersionOnly || rules.allSatisfy({ $0 <= 4 }) else { throw invalid }
-                settings.tests = rules.subtracting([0])
+                let selection = try chartTests(tokens, maximum: dispersionOnly || method == .movingRange ? 4 : 8,
+                                               sheet: sheet, invalid: invalid)
+                settings.tests = selection.rules
+                settings.testColumnID = selection.columnID
             case "DEFTEST":
                 guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else { throw invalid }
                 var defined = Set<Int>()

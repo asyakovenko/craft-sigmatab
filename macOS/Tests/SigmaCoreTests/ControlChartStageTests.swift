@@ -21,6 +21,31 @@ final class ControlChartStageTests: XCTestCase {
         XCTAssertEqual(try WorkbookReading.openProject(file).runs.first?.controlCharts, charts)
     }
 
+    func testRuleColumnOrderDeterminesFirstDisplayedFailure() throws {
+        let sheet = Worksheet(id: 0, name: "Production", rowCount: 9, columns: [
+            Column(id: "C1", name: "Count", kind: .numeric, values: Array(repeating: .number(6), count: 9)),
+            Column(id: "C2", name: "Rule: order", kind: .numeric, values: [.number(2), .missing, .number(1), .number(2)])
+        ])
+        let book = Workbook(name: "Chart", sheets: [sheet])
+        for command in ["ICHART C1;\nMU 0;\nSIGMA 1", "XBARCHART C1 1;\nMU 0;\nSIGMA 1", "CCHART C1;\nMU 1"] {
+            for selection in ["'Rule: order'", "2 1:2"] {
+                let result = try SessionCommands.execute(command + ";\nTEST " + selection + ".", workbook: book, sheetID: 0)
+                XCTAssertNil(result.issue)
+                let report = try XCTUnwrap(result.reports.first)
+                let series = try XCTUnwrap(report.controlCharts?.first)
+                XCTAssertEqual(series.points.last?.tests, [2, 1])
+                let restored = ControlChartTables.restore(tables: try XCTUnwrap(report.minitabTables),
+                                                          lines: try XCTUnwrap(report.minitabCommandLines))
+                XCTAssertEqual(restored?.first, series)
+                if selection.hasPrefix("'") { XCTAssertTrue(report.minitabSourceColumns?.contains("C2") == true) }
+            }
+        }
+        for selection in ["0 2", "1:9", "1:3:4", "8:1"] {
+            let invalid = try SessionCommands.execute("ICHART C1;\nTEST " + selection + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue)
+        }
+    }
+
     func testCustomSensitivityForZoneRulesUsesKOfKPlusOne() throws {
         let book = try DelimitedWorkbook.read(Data("Value\n3\n3\n0\n3\n1.5\n1.5\n1.5".utf8), name: "Measurements")
         for command in ["ICHART C1", "XBARCHART C1 1"] {

@@ -120,7 +120,7 @@ public enum CapabilitySixpack {
             }
             let moving = try movingSeries(values, layout: layout, span: capability.span, sigma: sigma,
                                           tests: tests, cancellation: cancellation)
-            return [ControlCharts.series(.individuals, samples, tests: tests), moving]
+            return [ControlCharts.series(.individuals, samples, tests: tests.sorted()), moving]
         }
         let maxSize = groups.map(\.count).max() ?? 0
         let useRange = options.dispersion.map { $0 == .range } ?? (maxSize <= 8)
@@ -142,7 +142,7 @@ public enum CapabilitySixpack {
         }
         let spread = try subgroupSpread(groups, labels: layout.labels, useRange: useRange, sigma: sigma,
                                         tests: tests, cancellation: cancellation)
-        return [ControlCharts.series(.mean, means, tests: tests), spread]
+        return [ControlCharts.series(.mean, means, tests: tests.sorted()), spread]
     }
 
     private static func betweenWithinCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]],
@@ -183,7 +183,7 @@ public enum CapabilitySixpack {
                                       tests: tests, cancellation: cancellation)
         let spread = try subgroupSpread(groups, labels: layout.labels, useRange: useRange, sigma: withinSigma,
                                         tests: tests, cancellation: cancellation)
-        return [ControlCharts.series(.individuals, individuals, tests: tests), moving, spread]
+        return [ControlCharts.series(.individuals, individuals, tests: tests.sorted()), moving, spread]
     }
 
     private static func movingSeries(_ values: [Double?], layout: NormalCapabilityDispersion.Layout,
@@ -197,7 +197,7 @@ public enum CapabilitySixpack {
             ControlCharts.Sample(value: observedRanges[index], label: layout.labels[index], size: layout.groups[index].count,
                                  limits: movingLimits, sd: spreadSD)
         }
-        return ControlCharts.series(.movingRange, moving, tests: tests)
+        return ControlCharts.series(.movingRange, moving, tests: tests.sorted())
     }
 
     private static func subgroupSpread(_ groups: [[Double]], labels: [String?], useRange: Bool, sigma: Double,
@@ -222,6 +222,6 @@ public enum CapabilitySixpack {
             return ControlCharts.Sample(value: value, label: label, size: size,
                                         limits: try ControlCharts.limits(correction * sigma, sd, 3, nonnegative: true), sd: sd)
         }
-        return ControlCharts.series(useRange ? .range : .standardDeviation, within, tests: tests)
+        return ControlCharts.series(useRange ? .range : .standardDeviation, within, tests: tests.sorted())
     }
 }

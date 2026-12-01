@@ -271,7 +271,8 @@ struct ControlChartView: View {
                             if let score = point.zoneScore {
                                 Text(score.formatted(.number.precision(.fractionLength(0))))
                                     .font(.caption2.monospacedDigit())
-                            } else if attributeChart, let test = point.tests.first {
+                            } else if attributeChart || [.mean, .individuals, .movingRange, .range, .standardDeviation].contains(series.kind),
+                                      let test = point.tests.first {
                                 Text(test.formatted(.number.grouping(.never)))
                                     .font(.caption2.monospacedDigit().weight(.semibold))
                             }

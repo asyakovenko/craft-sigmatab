@@ -154,7 +154,7 @@ public enum ControlChartTables {
                     let tokens = field == .missing ? [] : field.text.split(separator: " ")
                     rules = tokens.compactMap { Int($0) }
                     let maximum = kind == .individuals || kind == .mean ? 8 : 4
-                    guard rules.count == tokens.count, rules == Set(rules).sorted(),
+                    guard rules.count == tokens.count, Set(rules).count == rules.count,
                           rules.allSatisfy({ (1...maximum).contains($0) }),
                           rules.isEmpty == (signal == 0) else { return nil }
                 }

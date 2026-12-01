@@ -52,7 +52,8 @@ public struct ControlChartResult: Sendable {
 }
 
 public struct ControlChartOptions: Sendable {
-    public let tests: Set<Int>
+    public var tests: Set<Int> { Set(orderedTests) }
+    let orderedTests: [Int]
     var testLengths: [Int: Int] = [:]
     public let limitWidth: Double
     public let historicalMean: Double?
@@ -60,7 +61,11 @@ public struct ControlChartOptions: Sendable {
 
     public init(tests: Set<Int> = [1], limitWidth: Double = 3, historicalMean: Double? = nil,
                 historicalSigma: Double? = nil) {
-        self.tests = tests
+        self.init(orderedTests: tests.sorted(), limitWidth: limitWidth, historicalMean: historicalMean, historicalSigma: historicalSigma)
+    }
+
+    init(orderedTests: [Int], limitWidth: Double, historicalMean: Double?, historicalSigma: Double?) {
+        self.orderedTests = orderedTests
         self.limitWidth = limitWidth
         self.historicalMean = historicalMean
         self.historicalSigma = historicalSigma
@@ -112,8 +117,8 @@ public enum ControlCharts {
         let movingLimits = try limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
         let individuals = data.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
         let movingRanges = ranges.map { Sample(value: $0, size: $0 == nil ? 0 : span, limits: movingLimits, sd: rangeSD) }
-        return ControlChartResult(series: [series(.individuals, individuals, tests: options.tests, testLengths: options.testLengths),
-                                           series(.movingRange, movingRanges, tests: options.tests, testLengths: options.testLengths)],
+        return ControlChartResult(series: [series(.individuals, individuals, tests: options.orderedTests, testLengths: options.testLengths),
+                                           series(.movingRange, movingRanges, tests: options.orderedTests, testLengths: options.testLengths)],
                                   observations: values.count, missing: data.count - values.count, sigma: sigma)
     }
 
@@ -185,8 +190,8 @@ public enum ControlCharts {
                           limits: try limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true), sd: sd)
         }
         let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
-        return ControlChartResult(series: [series(.mean, means, tests: options.tests, testLengths: options.testLengths),
-                                           series(kind, dispersionPoints, tests: options.tests, testLengths: options.testLengths)],
+        return ControlChartResult(series: [series(.mean, means, tests: options.orderedTests, testLengths: options.testLengths),
+                                           series(kind, dispersionPoints, tests: options.orderedTests, testLengths: options.testLengths)],
                                   observations: values.count, missing: cells - values.count, sigma: sigma)
     }
 
@@ -276,11 +281,11 @@ public enum ControlCharts {
         [5: 2...4, 6: 3...6, 7: 12...15, 8: 6...10], uniquingKeysWith: { _, new in new })
 
 
-    static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: Set<Int>, unit: RareEventUnit? = nil,
+    static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: [Int], unit: RareEventUnit? = nil,
                        zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
                        benneyanLength: Int? = nil, testLengths: [Int: Int] = [:]) -> ControlChartSeries {
         let allTests = kind == .individuals || kind == .mean || kind == .t
-        let selected = (allTests ? tests : tests.intersection(1...4)).sorted()
+        let selected = allTests ? tests : tests.filter { $0 <= 4 }
         let lengths = defaultTestLengths.enumerated().map { testLengths[$0.offset + 1] ?? $0.element }
         let maxLength = selected.map { lengths[$0 - 1] }.max() ?? 0
         var recent: [Sample] = []
