@@ -107,7 +107,6 @@ enum CategoryPlots {
         } else {
             range = nil
         }
-        let singlePanel = responses.count == 1 && factors.isEmpty && by.isEmpty
         func dateFormat(_ column: Column) -> Column.DateDisplay? {
             column.kind == .dateSerial ? column.dateDisplay ?? .dateTime : nil
         }
@@ -116,16 +115,30 @@ enum CategoryPlots {
             let format = column.importedDateFormat ?? MinitabWorksheetWriting.dateFormat(display)
             return Int(WorksheetDates.formatUnits(format.modern)?.max() ?? 13)
         }
-        let sharedDate = responses.compactMap(dateFormat).first.map { display in
-            responses.allSatisfy { dateFormat($0) == display } ? display : .dateTime
-        }
-        let sharedDotEdges = kind == .dot && options.sameY
-            ? try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins,
-                                     singlePanel: singlePanel, dateAxis: sharedDate, clockUnit: responses.map(clockUnit).max() ?? 13) : nil
         let graphKeys = samples.map {
             Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
         }
         let groupsByGraph = Dictionary(grouping: samples.indices, by: { graphKeys[$0] })
+        func panelKey(_ index: Int) -> Key {
+            Key(response: options.layout == .panels ? samples[index].response.id : nil,
+                by: options.splitBy ? [] : samples[index].by)
+        }
+        func intervalLimit(_ panels: Int) -> Int {
+            let columns = options.panelLayout.columns ?? Int(ceil(sqrt(Double(panels))))
+            // Standard landscape figure. The grouped reference graph uses two thirds of its width.
+            let widthLimit = factors.isEmpty ? 75.0 : 50.0
+            return max(1, Int((widthLimit / Double(max(1, columns))).rounded()))
+        }
+        var sharedDotEdges: [Double]?
+        if kind == .dot && options.sameY {
+            let mostPanels = groupsByGraph.values.map { Set($0.map(panelKey)).count }.max() ?? 1
+            let sharedDate = responses.compactMap(dateFormat).first.map { display in
+                responses.allSatisfy { dateFormat($0) == display } ? display : .dateTime
+            }
+            sharedDotEdges = try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins,
+                                                     intervalLimit: intervalLimit(mostPanels), dateAxis: sharedDate,
+                                                     clockUnit: responses.map(clockUnit).max() ?? 13)
+        }
         var seenGraphs = Set<Key>()
         var graphs: [MinitabProjectGraph] = [], tables: [MinitabProjectTable] = []
         for key in graphKeys where seenGraphs.insert(key).inserted {
@@ -137,9 +150,7 @@ enum CategoryPlots {
             }
             let multiple = Set(indices.map { samples[$0].response.id }).count > 1
             let hasModelPanels = options.layout == .panels && multiple
-            let panelKeys = indices.map { index in
-                Key(response: hasModelPanels ? samples[index].response.id : nil, by: options.splitBy ? [] : samples[index].by)
-            }
+            let panelKeys = indices.map(panelKey)
             let groupsByPanel = Dictionary(grouping: panelKeys.indices, by: { panelKeys[$0] })
             var seenPanels = Set<Key>()
             var boxPanels: [MinitabProjectGraph.Boxplot.Panel] = []
@@ -161,9 +172,14 @@ enum CategoryPlots {
             let value = options.valueAxis ?? (multiple ? "Значение" : response.name)
             if kind == .dot {
                 let edges = try sharedDotEdges ?? DotPlot.boundaries(indices.flatMap { samples[$0].observations },
-                                                                     binning: options.dot.bins, singlePanel: singlePanel,
+                                                                     binning: options.dot.bins, intervalLimit: intervalLimit(orderedPanels.count),
                                                                      dateAxis: date, clockUnit: clockUnit(response))
-                for panel in orderedPanels {
+                var grid = options.panelLayout
+                let columns = grid.columns ?? Int(ceil(sqrt(Double(orderedPanels.count))))
+                grid.columns = columns
+                grid.rows = grid.rows ?? (orderedPanels.count + columns - 1) / columns
+                let showGrid = (orderedPanels.count > 1 || layout != nil) && grid.isValid(for: orderedPanels.count)
+                for (panelIndex, panel) in orderedPanels.enumerated() {
                     guard let positions = groupsByPanel[panel], let first = positions.first else { continue }
                     let panelTitle = [options.title ?? (hasModelPanels ? samples[indices[first]].response.name : value),
                                       label(options.splitBy ? key.by : panel.by, by)]
@@ -175,7 +191,8 @@ enum CategoryPlots {
                         return (label: name, values: sample.observations)
                     }
                     tables.append(try DotPlot.table(title: panelTitle, axis: value, category: category, date: date,
-                                                    groups: groups, edges: edges, options: options.dot, cancellation: cancellation))
+                                                    groups: groups, edges: edges, options: options.dot, panelIndex: panelIndex,
+                                                    panelLayout: showGrid ? grid : nil, cancellation: cancellation))
                 }
                 continue
             }

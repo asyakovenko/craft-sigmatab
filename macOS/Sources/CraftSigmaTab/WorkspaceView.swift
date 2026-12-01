@@ -978,7 +978,14 @@ private struct ResultView: View {
                 DotPlot(table: tables[index]).map { (index: index, plot: $0) }
             }
             let dotIndices = Set(dots.map(\.index))
-            ForEach(dots, id: \.index) { DotPlotView(plot: $0.plot, accent: accent) }
+            let dotFigures = Dictionary(grouping: dots) { $0.index - $0.plot.panelIndex }
+            ForEach(dotFigures.keys.sorted(), id: \.self) { key in
+                if let panels = dotFigures[key] {
+                    panelGrid(count: panels.count, layout: panels.first?.plot.panelLayout) { index in
+                        DotPlotView(plot: panels[index].plot, accent: accent)
+                    }
+                }
+            }
             let fittedHistograms = tables.indices.compactMap { index in
                 FittedHistogram(table: tables[index]).map { (index: index, plot: $0) }
             }

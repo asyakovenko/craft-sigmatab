@@ -11023,7 +11023,6 @@ public enum SessionCommands {
             if flags.contains(key), !args.isEmpty { throw error }
             switch key {
             case "VFIRST", "VLAST", "RC", "MARGIN":
-                guard !dots || key == "VFIRST" || key == "VLAST" else { throw error }
                 try setPanelLayout(&options.panelLayout, key: key, args: args, sheet: sheet, error: error)
             case "JITTER", "NOJITTER":
                 guard verb == .individualPlot else { throw error }

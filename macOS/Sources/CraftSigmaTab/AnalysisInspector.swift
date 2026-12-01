@@ -3825,7 +3825,7 @@ struct AnalysisInspector: View {
             if !intervalPlot.by.isEmpty {
                 Toggle("Отдельный график на категорию", isOn: $intervalPlot.splitBy)
             }
-            if method != .dotPlot { categoryPanelArrangementFields }
+            categoryPanelArrangementFields
             if method == .dotPlot || sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
                intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
                 Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
@@ -5003,8 +5003,8 @@ struct AnalysisInspector: View {
             }
             let byVariable = responses.count > 1 && input.layout == .panels
             let byCategory = !by.isEmpty && !input.splitBy
-            if method != .dotPlot, byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
-            if method != .dotPlot, byVariable || byCategory {
+            if byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
+            if byVariable || byCategory {
                 if !input.panelRows.isEmpty || !input.panelColumns.isEmpty {
                     let rows = try integer(input.panelRows, name: "Строки панелей")
                     let columns = try integer(input.panelColumns, name: "Столбцы панелей")

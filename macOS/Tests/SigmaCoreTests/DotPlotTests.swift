@@ -56,9 +56,9 @@ final class DotPlotTests: XCTestCase {
             ([44_927, 45_292], [44_927, 45_292, 45_658])      // Jan 1 in 2023 and 2024
         ] {
             let edges = try DotPlot.boundaries(values, binning: .intervals(2...7, cutpointTicks: false),
-                                               singlePanel: false, dateAxis: .date)
+                                               intervalLimit: 75, dateAxis: .date)
             XCTAssertEqual(edges, expected)
-            let auto = try DotPlot.boundaries(values, binning: .automatic, singlePanel: true, dateAxis: .date)
+            let auto = try DotPlot.boundaries(values, binning: .automatic, intervalLimit: 75, dateAxis: .date)
             XCTAssertEqual(auto, expected)
         }
     }
@@ -66,7 +66,7 @@ final class DotPlotTests: XCTestCase {
     func testMillisecondDateTimeCountsNearAnInteriorBoundary() throws {
         let day = 45_351.0
         let values = [1001, 1002, 1005].map { day + Double($0) / 86_400_000 }
-        let edges = try DotPlot.boundaries(values, binning: .automatic, singlePanel: true, dateAxis: .dateTime, clockUnit: 17)
+        let edges = try DotPlot.boundaries(values, binning: .automatic, intervalLimit: 75, dateAxis: .dateTime, clockUnit: 17)
         let table = try DotPlot.table(title: "Clock", axis: "Time", category: "", date: .dateTime,
                                       groups: [("Time", values)], edges: edges, options: .init(), cancellation: {})
         let bins = try XCTUnwrap(DotPlot(table: table)?.groups.first?.bins)
@@ -74,6 +74,19 @@ final class DotPlotTests: XCTestCase {
         for (bin, ms) in zip(bins, [1001.5, 1002.5, 1005.5]) {
             XCTAssertEqual((bin.center - day) * 86_400_000, ms, accuracy: 0.002)
         }
+    }
+
+    func testPanelGridSurvivesProjectExport() throws {
+        let book = try DelimitedWorkbook.read(Data("Time,Team\n3.1,A\n10.4,A\n15.1,B".utf8), name: "Times")
+        let run = try SessionCommands.execute("DOTPLOT C1;\nPANEL C2;\nRC 1 2;\nMARGIN 0.05.", workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
+        let plots = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabTables?.compactMap(DotPlot.init(table:)))
+        XCTAssertEqual(plots.map(\.panelIndex), [0, 1])
+        XCTAssertTrue(plots.allSatisfy { $0.panelLayout == .init(rows: 1, columns: 2, margin: 0.05) })
+        XCTAssertEqual(plots.map { $0.groups[0].bins.map(\.count).reduce(0, +) }, [2, 1])
     }
 
     func testGroupedDotCountsSurviveProjectExports() throws {
