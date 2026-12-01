@@ -567,6 +567,27 @@ final class Workspace {
         selection = .result(run.id)
     }
 
+    func editFishbone(_ run: AnalysisRun, commands: [String], source: Worksheet) throws {
+        guard !loading, commitEditing(),
+              project?.workbook.sheets.first(where: { $0.id == source.id }) == source,
+              project?.runs.first(where: { $0.id == run.id }) == run else {
+            throw SigmaError.invalid("Лист или отчёт изменился. Откройте параметры графика ещё раз.")
+        }
+        let amended = try Fishbone.edit(run, commands: commands, in: source)
+        replaceFishbone(amended, replacing: run)
+    }
+
+    private func replaceFishbone(_ amended: AnalysisRun, replacing previous: AnalysisRun) {
+        guard amended != previous, let index = project?.runs.firstIndex(where: { $0.id == previous.id }),
+              project?.runs[index] == previous else { return }
+        workbookUndo.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.replaceFishbone(previous, replacing: amended) }
+        }
+        workbookUndo.setActionName("Изменить диаграмму Исикавы")
+        project?.runs[index] = amended
+        dirty = true
+    }
+
     func addBoxCoxTimeSeries(_ run: AnalysisRun, storage: TimeSeriesBoxCoxFields.Storage) {
         guard storage != .none, let result = run.boxCoxTimeSeries, let output = result.transformed else { addResult(run); return }
         guard !loading, var workbook = project?.workbook else { return }

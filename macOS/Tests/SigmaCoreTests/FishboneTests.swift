@@ -49,6 +49,45 @@ final class FishboneTests: XCTestCase {
         XCTAssertEqual(restored.minitabCommandLines, run.minitabCommandLines)
     }
 
+    func testEditingTheSavedDiagramKeepsWorksheetBindingsAndReportID() throws {
+        let causes = Column(id: "C1", name: "Findings", kind: .text, values: [.text("Manual entry"), .text("Old software")])
+        let details = Column(id: "C2", name: "Details", kind: .text, values: [.text("Wrong field"), .missing])
+        let sheet = Worksheet(id: 0, name: "Review", rowCount: 2, columns: [causes, details])
+        let workbook = Workbook(name: "Review", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            FISHBONE;
+                BRANCH 1 'Findings';
+                SUBBRANCH 1 C2;
+                NOEMPTY;
+                EFFECT "Invoice errors";
+                WTITLE "Investigate";
+                GSAVE "original.png".
+            """, workbook: workbook, sheetID: 0)
+        let original = try XCTUnwrap(result.reports.first)
+        let settings = try Fishbone.options(for: original, in: sheet)
+        XCTAssertEqual(settings.branches[1]?.input, .column("C1"))
+        XCTAssertEqual(settings.branches[1]?.children[1], .column("C2"))
+        XCTAssertEqual(settings.windowTitle, "Investigate")
+        XCTAssertTrue(settings.hideEmpty)
+        let renamed = Column(id: "C1", name: "Causes", kind: .text, values: causes.values)
+        let changedSheet = Worksheet(id: 0, name: sheet.name, rowCount: 2, columns: [renamed, details])
+        XCTAssertEqual(try Fishbone.options(for: original, in: changedSheet).branches[1]?.input, .column("C1"))
+        let amended = try Fishbone.edit(original, commands: [
+            "FISHBONE", "BRANCH 1 C1", "SUBBRANCH 1 C2", "BRANCH 2 \"Rejected invoice\"",
+            "EFFECT \"Incorrect totals\"", "WTITLE \"Investigate\"", "NOEMPTY"
+        ], in: sheet)
+        XCTAssertEqual(amended.id, original.id)
+        XCTAssertEqual(amended.inputs, original.inputs)
+        XCTAssertFalse(amended.minitabCommandLines?.contains(where: { $0.contains("GSAVE") }) ?? true)
+        let graph = try XCTUnwrap((amended.minitabTables?.first).flatMap(Fishbone.init(table:)))
+        XCTAssertEqual(graph.effect, "Incorrect totals")
+        XCTAssertEqual(graph.branches.map(\.number), [1, 2])
+        XCTAssertEqual(graph.branches[0].causes.first?.subcauses, ["Wrong field"])
+        let project = SigmaProject(workbook: workbook, runs: [amended])
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        XCTAssertThrowsError(try Fishbone.edit(original, commands: ["FISHBONE", "GSAVE \"other.png\""], in: sheet))
+    }
+
     func testGSAVEUsesTheGraphTitleAndValidatesRasterOptions() throws {
         let sheet = Worksheet(id: 0, name: "Workshop", rowCount: 0, columns: [])
         let workbook = Workbook(name: "Workshop", sheets: [sheet])

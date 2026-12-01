@@ -12,6 +12,26 @@ public struct Fishbone: Sendable {
         public fileprivate(set) var subcauses: [String] = []
     }
 
+    public struct Options: Sendable {
+        public enum Input: Equatable, Sendable {
+            case column(String)
+            case literals([String])
+        }
+
+        public struct Branch: Sendable {
+            public fileprivate(set) var name: String?
+            public fileprivate(set) var input: Input?
+            public fileprivate(set) var children: [Int: Input] = [:]
+        }
+
+        public fileprivate(set) var branches: [Int: Branch] = [:]
+        public fileprivate(set) var effect = ""
+        public fileprivate(set) var title: String?
+        public fileprivate(set) var windowTitle: String?
+        public fileprivate(set) var hideLabels = false
+        public fileprivate(set) var hideEmpty = false
+    }
+
     public let effect: String
     public let branches: [Branch]
     public static let defaultLabels = ["Personnel", "Machines", "Materials", "Methods", "Measures", "Environment"]
@@ -45,18 +65,56 @@ public struct Fishbone: Sendable {
         self.branches = branches
     }
 
-    static func report(_ command: SessionSyntax.Command, in sheet: Worksheet, cancellation: () throws -> Void)
-        throws -> (AnalysisRun, SessionCommands.GraphExport?) {
-        typealias GraphExport = SessionCommands.GraphExport
+    public static func options(for run: AnalysisRun, in sheet: Worksheet) throws -> Options {
+        guard run.worksheetID == sheet.id,
+              run.minitabTables?.contains(where: { $0.title == Self.title && $0.headers == Self.headers }) == true,
+              let lines = run.minitabCommandLines else { throw WorkbookReading.archiveError }
+        let command = try readCommand(lines)
+        let subcommands = command.subcommands.filter {
+            !["GSAVE", "GSAV", "RESOLUTION", "RESO"].contains($0.verb)
+                && SessionCommands.GraphExport.RasterFormat(rawValue: $0.verb) == nil
+        }
+        let aliases = Dictionary(zip(run.inputs.map { $0.lowercased() }, run.minitabSourceColumns ?? []), uniquingKeysWith: { first, _ in first })
+        return try parse(.init(main: command.main, subcommands: subcommands),
+                         in: sheet, sourceAliases: aliases, cancellation: {}).options
+    }
+
+    public static func edit(_ run: AnalysisRun, commands: [String], in sheet: Worksheet,
+                            cancellation: () throws -> Void = {}) throws -> AnalysisRun {
+        guard run.worksheetID == sheet.id,
+              run.minitabTables?.contains(where: { $0.title == Self.title && $0.headers == Self.headers }) == true else {
+            throw WorkbookReading.archiveError
+        }
+        guard let last = commands.last, commands.allSatisfy({ !$0.contains(where: \.isNewline) }) else {
+            throw SigmaError.invalid("Используйте однострочные подписи диаграммы.")
+        }
+        let lines = commands.dropLast().map { $0 + ";" } + [last + "."]
+        let command = try readCommand(lines)
+        let parsed = try parse(command, in: sheet, cancellation: cancellation)
+        guard parsed.file == nil else { throw SigmaError.invalid("GSAVE выполняется из команд сессии.") }
+        var amended = try makeReport(parsed.options, command: command, in: sheet, cancellation: cancellation)
+        amended.id = run.id
+        return amended
+    }
+
+    private static func readCommand(_ texts: [String]) throws -> SessionSyntax.Command {
+        let lines = try texts.enumerated().map { index, text in
+            try SessionSyntax.read(Substring(text.trimmingCharacters(in: .whitespacesAndNewlines)), number: index + 1)
+        }.filter { !$0.tokens.isEmpty }
+        guard let main = lines.first, main.verb.count >= 4, "FISHBONE".hasPrefix(main.verb) else {
+            throw WorkbookReading.archiveError
+        }
+        return SessionSyntax.Command(main: main, subcommands: Array(lines.dropFirst()))
+    }
+
+    private static func parse(_ command: SessionSyntax.Command, in sheet: Worksheet, sourceAliases: [String: String] = [:],
+                              cancellation: () throws -> Void)
+        throws -> (options: Options, file: String?, format: SessionCommands.GraphExport.RasterFormat?, dpi: Double?) {
+        typealias Format = SessionCommands.GraphExport.RasterFormat
         guard command.main.tokens.count == 1 else { throw SigmaError.invalid("FISHBONE принимает только подкоманды.") }
-        var branches: [Int: [Cause]] = [:]
-        var labels: [Int: String] = [:]
+        var options = Options()
         var lastBranch: Int?
-        var effect = "", title = Self.title
-        var windowTitle: String?
-        var hideLabels = false, hideEmpty = false
-        var columns: [Column] = []
-        var file: String?, format: GraphExport.RasterFormat?, dpi: Double?
+        var file: String?, format: Format?, dpi: Double?
 
         func text(_ token: SessionSyntax.Token) throws -> String {
             if token.quoted { return token.value }
@@ -74,27 +132,22 @@ public struct Fishbone: Sendable {
             return number
         }
 
-        func causes(_ args: ArraySlice<SessionSyntax.Token>) throws -> [String] {
+        func input(_ args: ArraySlice<SessionSyntax.Token>) throws -> Options.Input {
             if args.count == 1, let token = args.first, !token.quotedTextValue,
                try SessionCalculator.constantID(token) == nil {
-                let source = try SessionCommands.column(token, in: sheet)
-                guard source.kind == .text else { throw SigmaError.invalid("Для причин нужен текстовый столбец.") }
-                if !columns.contains(where: { $0.id == source.id }) { columns.append(source) }
-                var values: [String] = []
-                for (row, cell) in source.values.prefix(source.dataRowCount).enumerated() {
-                    if row.isMultiple(of: 256) { try cancellation() }
-                    if case .text(let label) = cell, !label.isEmpty { values.append(label) }
-                }
-                return values
+                let reference = token.quoted ? sourceAliases[token.value.lowercased()].map { SessionSyntax.Token(value: $0) } : nil
+                let column = try SessionCommands.column(reference ?? token, in: sheet)
+                guard column.kind == .text else { throw SigmaError.invalid("Для причин нужен текстовый столбец.") }
+                return .column(column.id)
             }
-            return try args.map(text).filter { !$0.isEmpty }
+            return .literals(try args.map(text).filter { !$0.isEmpty })
         }
 
         for line in command.subcommands {
             try cancellation()
             let args = line.tokens.dropFirst()
             let invalid = SigmaError.invalid("Проверьте параметры FISHBONE / \(line.verb).")
-            if let raster = GraphExport.RasterFormat(rawValue: line.verb) {
+            if let raster = Format(rawValue: line.verb) {
                 guard args.isEmpty, format == nil else { throw invalid }
                 format = raster
                 continue
@@ -115,29 +168,28 @@ public struct Fishbone: Sendable {
             case "BRANCH":
                 guard args.count >= 2, let position = args.first else { throw invalid }
                 let number = try index(position, maximum: 10)
-                branches[number] = try causes(args.dropFirst()).map { Cause(label: $0) }
+                options.branches[number, default: .init()].input = try input(args.dropFirst())
+                options.branches[number]?.children = [:]
                 lastBranch = number
             case "SUBBRANCH":
-                guard args.count >= 2, let position = args.first, let lastBranch,
-                      let count = branches[lastBranch]?.count, count > 0 else { throw invalid }
-                let number = try index(position, maximum: count)
-                let children = try causes(args.dropFirst())
-                branches[lastBranch]?[number - 1].subcauses = children
+                guard args.count >= 2, let position = args.first, let lastBranch else { throw invalid }
+                let number = try index(position, maximum: WorkbookReading.maxCells)
+                options.branches[lastBranch]?.children[number] = try input(args.dropFirst())
             case "NAME":
                 guard args.count == 2, let position = args.first, let label = args.last else { throw invalid }
-                labels[try index(position, maximum: 10)] = try text(label)
+                options.branches[try index(position, maximum: 10), default: .init()].name = try text(label)
             case "EFFECT", "TITLE", "WTITLE":
                 guard args.count == 1, let label = args.first else { throw invalid }
                 let value = try text(label)
                 switch line.verb {
-                case "EFFECT": effect = value
-                case "TITLE": title = value
-                default: windowTitle = value
+                case "EFFECT": options.effect = value
+                case "TITLE": options.title = value
+                default: options.windowTitle = value
                 }
             case "NOEMPTY", "NOLABELS":
                 guard args.isEmpty else { throw invalid }
-                if line.verb == "NOEMPTY" { hideEmpty = true }
-                else { hideLabels = true }
+                if line.verb == "NOEMPTY" { options.hideEmpty = true }
+                else { options.hideLabels = true }
             default: throw invalid
             }
         }
@@ -145,7 +197,7 @@ public struct Fishbone: Sendable {
         if let file {
             let suffix = (file as NSString).pathExtension.lowercased()
             if format == nil, !suffix.isEmpty {
-                format = GraphExport.RasterFormat.allCases.first { $0.matches(suffix) }
+                format = Format.allCases.first { $0.matches(suffix) }
             }
             guard suffix.isEmpty || format?.matches(suffix) == true else {
                 throw SigmaError.invalid("Согласуйте расширение файла GSAVE с форматом графика.")
@@ -154,33 +206,71 @@ public struct Fishbone: Sendable {
             throw SigmaError.invalid("Для формата или разрешения графика укажите GSAVE.")
         }
 
+        return (options, file, format, dpi)
+    }
+
+    static func report(_ command: SessionSyntax.Command, in sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (AnalysisRun, SessionCommands.GraphExport?) {
+        let parsed = try parse(command, in: sheet, cancellation: cancellation)
+        let run = try makeReport(parsed.options, command: command, in: sheet, cancellation: cancellation)
+        guard let file = parsed.file else { return (run, nil) }
+        guard let table = run.minitabTables?.first, let chart = Fishbone(table: table) else { throw WorkbookReading.archiveError }
+        return (run, .init(path: file, plot: .fishbone(chart, title: parsed.options.title ?? Self.title,
+                                                     format: parsed.format ?? .png, dpi: parsed.dpi)))
+    }
+
+    private static func makeReport(_ options: Options, command: SessionSyntax.Command, in sheet: Worksheet,
+                                   cancellation: () throws -> Void) throws -> AnalysisRun {
+        var columns: [Column] = []
+        func values(_ input: Options.Input?) throws -> [String] {
+            switch input {
+            case nil: return []
+            case .literals(let values): return values
+            case .column(let id):
+                guard let source = sheet.columns.first(where: { $0.id == id && $0.kind == .text }) else {
+                    throw SigmaError.invalid("Текстовый столбец \(id) отсутствует на листе.")
+                }
+                if !columns.contains(where: { $0.id == id }) { columns.append(source) }
+                var values: [String] = []
+                for (row, cell) in source.values.prefix(source.dataRowCount).enumerated() {
+                    if row.isMultiple(of: 256) { try cancellation() }
+                    if case .text(let label) = cell, !label.isEmpty { values.append(label) }
+                }
+                return values
+            }
+        }
+
         func labelCell(_ value: String) -> Cell { value.isEmpty ? .missing : .text(value) }
-        var rows: [[Cell]] = [[.number(0), .number(0), labelCell(effect), .missing]]
-        let count = max(Self.defaultLabels.count, branches.keys.max() ?? 0, labels.keys.max() ?? 0)
+        var rows: [[Cell]] = [[.number(0), .number(0), labelCell(options.effect), .missing]]
+        let count = max(Self.defaultLabels.count, options.branches.keys.max() ?? 0)
         for number in 1...count {
-            let causes = branches[number] ?? []
-            if hideEmpty && causes.isEmpty { continue }
-            if number > Self.defaultLabels.count && branches[number] == nil && labels[number] == nil { continue }
-            let fallback = hideLabels || number > Self.defaultLabels.count ? "" : Self.defaultLabels[number - 1]
+            let branch = options.branches[number]
+            if number > Self.defaultLabels.count && branch == nil { continue }
+            let causes = try values(branch?.input)
+            if let children = branch?.children, children.keys.contains(where: { $0 > causes.count }) {
+                throw SigmaError.invalid("Для подпричины укажите существующую причину на ветви \(number).")
+            }
+            if options.hideEmpty && causes.isEmpty { continue }
+            let fallback = options.hideLabels || number > Self.defaultLabels.count ? "" : Self.defaultLabels[number - 1]
             let id = Cell.number(Double(number))
-            rows.append([id, .number(0), labelCell(labels[number] ?? fallback), .missing])
-            for (position, cause) in causes.enumerated() {
-                if position.isMultiple(of: 256) { try cancellation() }
-                let key = Cell.number(Double(position + 1))
-                rows.append([id, key, .text(cause.label), .missing])
-                rows.append(contentsOf: cause.subcauses.map { [id, key, .missing, .text($0)] })
+            rows.append([id, .number(0), labelCell(branch?.name ?? fallback), .missing])
+            for (offset, cause) in causes.enumerated() {
+                if offset.isMultiple(of: 256) { try cancellation() }
+                let position = offset + 1
+                let key = Cell.number(Double(position))
+                rows.append([id, key, .text(cause), .missing])
+                rows.append(contentsOf: try values(branch?.children[position]).map { [id, key, .missing, .text($0)] })
                 guard rows.count <= WorkbookReading.maxCells / headers.count else { throw Statistics.rangeError }
             }
         }
+        let title = options.title ?? Self.title
+        let windowTitle = options.windowTitle
         var run = AnalysisRun(title: windowTitle ?? title, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name),
                               parameters: windowTitle == nil || windowTitle == title ? [] : [title], metrics: [])
-        let table = MinitabProjectTable(section: nil, title: Self.title, headers: Self.headers, rows: rows)
-        run.minitabTables = [table]
+        run.minitabTables = [MinitabProjectTable(section: nil, title: Self.title, headers: Self.headers, rows: rows)]
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id)
-        guard let file else { return (run, nil) }
-        guard let chart = Fishbone(table: table) else { throw WorkbookReading.archiveError }
-        return (run, GraphExport(path: file, plot: .fishbone(chart, title: title, format: format ?? .png, dpi: dpi)))
+        return run
     }
 }

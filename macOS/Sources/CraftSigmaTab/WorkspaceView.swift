@@ -249,12 +249,19 @@ struct WorkspaceView: View {
             let optimizerModels = project.runs.reversed().filter {
                 $0.worksheetID == run.worksheetID && !project.isOutdated($0)
             }.compactMap(optimizationModel)
+            let projectID = workspace.projectID
             let report = ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
                        optimizerModels: optimizerModels, addResult: workspace.addResult,
                        addSheet: saveResultSheet, storePrediction: storePrediction,
                        storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
                        storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
                        chooseARIMA: { choice in chooseARIMA(choice, from: run) },
+                       editFishbone: { commands, snapshot, sheet in
+                           guard workspace.projectID == projectID else {
+                               throw SigmaError.invalid("Проект диаграммы изменился.")
+                           }
+                           try workspace.editFishbone(snapshot, commands: commands, source: sheet)
+                       },
                        fitScreeningModel: {
                            guard let source, workspace.commitEditing() else { return }
                            workspace.activeSheetID = source.id
@@ -388,6 +395,15 @@ struct WorkspaceView: View {
 
 private struct ResultView: View {
     @State private var showsExperimentChecklist = false
+    private struct FishboneEdit: Identifiable {
+        let id = UUID()
+        let options: Fishbone.Options
+        let report: AnalysisRun
+        let source: Worksheet
+    }
+
+    @State private var fishboneEdit: FishboneEdit?
+    @State private var fishboneIssue: String?
     @State private var printError: String?
     let run: AnalysisRun
     let source: Worksheet?
@@ -400,6 +416,7 @@ private struct ResultView: View {
     let storeAnalysisColumns: ([Column]) -> Void
     let storeAnalysisMatrix: ([Column], Int) -> Void
     let chooseARIMA: (AutomaticARIMA.Outcome) -> Void
+    let editFishbone: ([String], AnalysisRun, Worksheet) throws -> Void
     let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
 
@@ -419,13 +436,21 @@ private struct ResultView: View {
                 storedGraphsAndTables
                 metrics
             }
-            .frame(maxWidth: !isFishbone && run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
+            .frame(maxWidth: isFishbone ? .infinity : (run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
                    run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
-                   run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840, alignment: .leading)
+                   run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840), alignment: .leading)
             .padding(26)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func openFishboneOptions(in sheet: Worksheet) {
+        do {
+            fishboneEdit = FishboneEdit(options: try Fishbone.options(for: run, in: sheet), report: run, source: sheet)
+        } catch {
+            fishboneIssue = error.localizedDescription
+        }
     }
 
     @ViewBuilder
@@ -914,7 +939,32 @@ private struct ResultView: View {
             let fishbone = tables.indices.lazy.compactMap { index in
                 Fishbone(table: tables[index]).map { (index, $0) }
             }.first
-            if let fishbone { FishboneView(chart: fishbone.1).id(run.id) }
+            if let fishbone {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let source {
+                        Button("Параметры графика…") { openFishboneOptions(in: source) }
+                            .buttonStyle(.bordered)
+                    }
+                    FishboneView(chart: fishbone.1)
+                        .contextMenu {
+                            if let source {
+                                Button("Параметры графика…") { openFishboneOptions(in: source) }
+                            }
+                        }
+                }
+                .sheet(item: $fishboneEdit) { edit in
+                    FishboneOptionsDialog(options: edit.options, source: edit.source) {
+                        try editFishbone($0, edit.report, edit.source)
+                    }
+                }
+                .alert("Параметры графика", isPresented: Binding(
+                    get: { fishboneIssue != nil }, set: { if !$0 { fishboneIssue = nil } }
+                )) {
+                    Button("Закрыть", role: .cancel) { fishboneIssue = nil }
+                } message: {
+                    Text(fishboneIssue ?? "")
+                }
+            }
             let pie = tables.lazy.compactMap(PieChart.init(table:)).first
             if let pie { PieChartView(chart: pie, accent: accent).id(run.id) }
             let dots = tables.indices.compactMap { index in

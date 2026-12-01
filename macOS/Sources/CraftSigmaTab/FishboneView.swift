@@ -35,9 +35,41 @@ struct FishboneForm {
 
     var effect = ""
     var title = ""
+    var windowTitle = ""
     var noLabels = false
     var noEmpty = false
     var branches = Fishbone.defaultLabels.map { Branch(name: $0) }
+
+    init() {}
+
+    init(options: Fishbone.Options) {
+        func input(_ source: Fishbone.Options.Input?) -> Input {
+            switch source {
+            case nil: return Input()
+            case .column(let id): return Input(column: id)
+            case .literals(let values): return Input(text: values.joined(separator: "\n"))
+            }
+        }
+
+        effect = options.effect
+        title = options.title ?? ""
+        windowTitle = options.windowTitle ?? ""
+        noLabels = options.hideLabels
+        noEmpty = options.hideEmpty
+        let count = max(Fishbone.defaultLabels.count, options.branches.keys.max() ?? 0)
+        branches = (1...count).map { number in
+            let branch = options.branches[number]
+            let fallback = Self.defaultLabel(at: number - 1)
+            let children = (branch?.children ?? [:]).reduce(into: [Int: Input]()) { result, item in
+                result[item.key - 1] = input(item.value)
+            }
+            return Branch(name: branch?.name ?? fallback, input: input(branch?.input), children: children)
+        }
+    }
+
+    static func defaultLabel(at index: Int) -> String {
+        Fishbone.defaultLabels.indices.contains(index) ? Fishbone.defaultLabels[index] : ""
+    }
 
     private static func quote(_ value: String) -> String {
         "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
@@ -47,12 +79,13 @@ struct FishboneForm {
         var commands = ["FISHBONE"]
         if !effect.isEmpty { commands.append("EFFECT " + Self.quote(effect)) }
         if !title.isEmpty { commands.append("TITLE " + Self.quote(title)) }
+        if !windowTitle.isEmpty { commands.append("WTITLE " + Self.quote(windowTitle)) }
         if noLabels { commands.append("NOLABELS") }
         if noEmpty { commands.append("NOEMPTY") }
         for (index, branch) in branches.enumerated() {
             let number = index + 1
-            let defaultName = index < Fishbone.defaultLabels.count ? Fishbone.defaultLabels[index] : ""
-            if !noLabels, branch.name != defaultName {
+            let defaultName = Self.defaultLabel(at: index)
+            if branch.name != defaultName {
                 commands.append("NAME \(number) " + Self.quote(branch.name))
             }
             let arguments = branch.input.arguments
@@ -72,18 +105,28 @@ struct FishboneFields: View {
     @Binding var form: FishboneForm
 
     var body: some View {
-        TextField("Следствие", text: $form.effect)
-        TextField("Заголовок", text: $form.title)
-        Toggle("Скрыть метки ветвей", isOn: $form.noLabels)
+        LabeledContent("Следствие") { TextField("Следствие", text: $form.effect).labelsHidden() }
+        LabeledContent("Заголовок") { TextField("Заголовок", text: $form.title).labelsHidden() }
+        Toggle("Скрыть стандартные метки", isOn: $form.noLabels)
         Toggle("Скрыть пустые ветви", isOn: $form.noEmpty)
         ForEach(form.branches.indices, id: \.self) { index in
             let name = form.branches[index].name
             let input = form.branches[index].input
             let causes = input.labels(in: columns)
-            DisclosureGroup(name.isEmpty || form.noLabels ? "Ветвь \(index + 1)" : name) {
-                if !form.noLabels { TextField("Метка ветви", text: $form.branches[index].name) }
+            let hideLabel = name.isEmpty || (form.noLabels && name == FishboneForm.defaultLabel(at: index))
+            DisclosureGroup(hideLabel ? "Ветвь \(index + 1)" : name) {
+                LabeledContent("Метка ветви") {
+                    TextField("Метка ветви", text: $form.branches[index].name).labelsHidden()
+                }
                 causeInput($form.branches[index].input)
-                    .onChange(of: input) { form.branches[index].children.removeAll() }
+                    .onChange(of: input) { previous, next in
+                        if previous.column != next.column {
+                            form.branches[index].children.removeAll()
+                        } else {
+                            let count = next.labels(in: columns).count
+                            form.branches[index].children = form.branches[index].children.filter { $0.key < count }
+                        }
+                    }
                 if !causes.isEmpty {
                     DisclosureGroup("Подпричины") {
                         ForEach(causes.indices, id: \.self) { position in
@@ -114,6 +157,54 @@ struct FishboneFields: View {
             }
         }
         .padding(.vertical, 5)
+    }
+}
+
+struct FishboneOptionsDialog: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var form: FishboneForm
+    @State private var issue: String?
+    let columns: [Column]
+    let apply: ([String]) throws -> Void
+
+    init(options: Fishbone.Options, source: Worksheet, apply: @escaping ([String]) throws -> Void) {
+        _form = State(initialValue: FishboneForm(options: options))
+        columns = source.columns.filter { $0.kind == .text }
+        self.apply = apply
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Параметры диаграммы Исикавы").font(.title2.weight(.semibold))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    FishboneFields(columns: columns, form: $form)
+                    LabeledContent("Название отчёта") {
+                        TextField("Название отчёта", text: $form.windowTitle).labelsHidden()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 2)
+            }
+            .frame(maxHeight: 440)
+            if let issue { Text(issue).foregroundStyle(.red).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button("Отмена", role: .cancel) { dismiss() }
+                Button("Применить") {
+                    do {
+                        try apply(form.commands)
+                        dismiss()
+                    } catch {
+                        issue = error.localizedDescription
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 490)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
