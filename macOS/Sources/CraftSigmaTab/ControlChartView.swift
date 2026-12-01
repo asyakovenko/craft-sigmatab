@@ -166,7 +166,7 @@ struct ControlChartView: View {
                     AxisTick()
                     if let index = value.as(Int.self), series.points.indices.contains(index - 1) {
                         let anchor: UnitPoint = index == start + 1 ? .topLeading : index == end ? .topTrailing : .top
-                        AxisValueLabel(anchor: anchor) {
+                        AxisValueLabel(anchor: anchor, collisionResolution: .greedy) {
                             Text(series.points[index - 1].label ?? index.formatted(.number.grouping(.never))).lineLimit(1)
                         }
                     }

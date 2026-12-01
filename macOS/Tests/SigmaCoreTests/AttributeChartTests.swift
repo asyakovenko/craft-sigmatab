@@ -123,6 +123,52 @@ final class AttributeChartTests: XCTestCase {
         XCTAssertEqual(fixed.series.points, ordinary.series.points)
     }
 
+    func testAttributeStagesResetRulesAndReopenWithOriginalRows() throws {
+        let rows = (1...12).map { row in "1,\(row <= 6 ? 10 : 20),\(row <= 6 ? "Before" : "After"),Day \(row)" }
+        let book = try DelimitedWorkbook.read(Data((["Count,Size,Stage,Stamp"] + rows).joined(separator: "\n").utf8), name: "Stages")
+        let id = book.sheets[0].id
+        let output = try SessionCommands.execute("""
+            CCHART C1;
+              HPROCESS C3;
+              STAMP C4;
+              MU 0;
+              TEST 2;
+              DEFTEST 2 7.
+            PCHART C1 C2;
+              HPROCESS C3;
+              VALUES "After";
+              P 0.2 *.
+            NPCHART C1 C2;
+              HPROCESS C3.
+            UCHART C1 C2;
+              HPROCESS C3;
+              MU 0.2 0.3.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(output.issue)
+        let charts = output.reports.compactMap { $0.controlCharts?.first }
+        XCTAssertEqual(charts.map(\.kind), [.c, .p, .np, .u])
+        for chart in charts {
+            XCTAssertEqual(chart.points.map(\.index), Array(1...12))
+            XCTAssertEqual(chart.points.filter { $0.startsStage == true }.map(\.index), [1, 7])
+            XCTAssertEqual(chart.points.map(\.stage), Array(repeating: "Before", count: 6) + Array(repeating: "After", count: 6))
+        }
+        let c = try XCTUnwrap(charts.first)
+        XCTAssertEqual(c.points[6].label, "Day 7")
+        XCTAssertTrue(c.signals.isEmpty)
+        XCTAssertEqual(charts.map { $0.points[0].limits?.center }, [0, 0.2, 1, 0.2])
+        XCTAssertEqual(charts.map { $0.points[6].limits?.center }, [0, 0.05, 1, 0.3])
+        XCTAssertEqual(charts.last?.points[6].exposure, 20)
+        XCTAssertEqual(output.reports.first?.minitabSourceColumns, ["C1", "C3", "C4"])
+
+        let project = SigmaProject(workbook: book, runs: output.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        XCTAssertEqual(try WorkbookReading.openProject(url).runs.map(\.controlCharts), output.reports.map(\.controlCharts))
+        XCTAssertNotNil(try SessionCommands.execute("CCHART C1; HPROCESS C3; MU 1 2 3.", workbook: book, sheetID: id).issue)
+    }
+
     private func fixture(_ name: String) throws -> Worksheet {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_ATTRIBUTE_SAMPLES"] else {
             throw XCTSkip("MINITAB_ATTRIBUTE_SAMPLES is not set")

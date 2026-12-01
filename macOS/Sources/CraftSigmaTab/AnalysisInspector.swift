@@ -712,6 +712,7 @@ struct AnalysisInspector: View {
     @State private var attributeTests: Set<Int> = [1]
     @State private var attributeWidth = "3"
     @State private var attributeStampID: String?
+    @State private var attributeStageID: String?
     @State private var historicalRate = ""
     @State private var historicalSigmaZ = ""
     @State private var geometricInput: ControlCharts.GeometricInput = .dates
@@ -2542,6 +2543,7 @@ struct AnalysisInspector: View {
             }
             if method.attributeKind?.attributeCommand != nil {
                 columnPicker("Метки выборок", selection: $attributeStampID, columns: sheet.columns, emptyLabel: "По номеру")
+                columnPicker("Стадии по столбцу", selection: $attributeStageID, columns: sheet.columns, emptyLabel: "Одна стадия")
             }
             if method.diagnosticModel == nil {
                 if let model = method.capabilityModel {
@@ -4983,6 +4985,9 @@ struct AnalysisInspector: View {
             var lines = [line]
             if let stamp = sheet.columns.first(where: { $0.id == attributeStampID }) {
                 lines.append("STAMP \(stamp.id)")
+            }
+            if let stage = sheet.columns.first(where: { $0.id == attributeStageID }) {
+                lines.append("HPROCESS \(stage.id)")
             }
             if let rate = try optionalNumber(historicalRate, name: rateLabel) {
                 lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")

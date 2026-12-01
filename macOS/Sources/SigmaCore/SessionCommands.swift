@@ -10275,13 +10275,15 @@ public enum SessionCommands {
 
         let binomial = kind == .p || kind == .np
         let historical = binomial ? "P" : "MU"
-        let keys = ["STAMP", "TEST", "DEFTEST", "TITLE", historical]
+        let keys = ["STAMP", "HPROCESS", "VALUES", "TEST", "DEFTEST", "TITLE", historical]
         var seen = Set<String>()
         var stamps: [Column] = []
+        var stageColumn: Column?
+        var startValues: Set<Cell>?
         var tests: Set<Int> = [1]
         var width = 3.0
         var lengths: [Int: Int] = [:]
-        var mean: Double?
+        var means: [Double?] = []
         var title: String?
         for line in command.subcommands where !line.tokens.isEmpty {
             let tokens = Array(line.tokens.dropFirst())
@@ -10298,6 +10300,16 @@ public enum SessionCommands {
                 guard (1...3).contains(selected.count) else { throw invalid }
                 stamps = try selected.map { try column($0, in: sheet) }
                 sources += stamps.map(\.id)
+            case "HPROCESS":
+                guard tokens.count == 1 else { throw invalid }
+                let source = try column(tokens[0], in: sheet)
+                stageColumn = source
+                sources.append(source.id)
+            case "VALUES":
+                guard let stageColumn else { throw invalid }
+                let values = try chartStageStartValues(tokens, stage: stageColumn, sheet: sheet, invalid: invalid)
+                startValues = values.values
+                if let source = values.source { sources.append(source) }
             case "TEST":
                 guard !tokens.isEmpty else { throw invalid }
                 var selection = Set<Int>()
@@ -10345,29 +10357,111 @@ public enum SessionCommands {
                 guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
                 title = tokens[0].value
             default:
-                guard tokens.count == 1 else { throw invalid }
-                mean = try number(tokens[0])
+                let historical = try chartHistoricalValues(tokens, sheet: sheet, invalid: invalid)
+                means = historical.values
+                if let source = historical.source { sources.append(source) }
             }
         }
+        guard sizes == nil || sizes?.count == data.count else {
+            throw SigmaError.invalid("Проверьте размер выборки и длину столбца размеров.")
+        }
+        let stages = try ControlCharts.stageRanges(data, column: stageColumn, starts: startValues, cancellation: cancellation)
+        guard means.count <= 1 || means.count == stages.count else {
+            throw SigmaError.invalid("Задайте один исторический параметр или по одному значению для каждой стадии.")
+        }
         let rateLabel = binomial ? "Доля дефектных изделий" : kind == .c ? "Среднее число дефектов" : "Дефекты на единицу"
-        if let mean { parameters.append("Историческое значение \(mean.formatted())") }
+        if means.count == 1, let mean = means[0] {
+            parameters.append("Историческое значение \(mean.formatted())")
+        } else if means.contains(where: { $0 != nil }) {
+            parameters.append("Исторические значения " + means.map { $0?.formatted() ?? "*" }.joined(separator: " · "))
+        }
+        if let stageColumn { parameters.append("Стадии по \(stageColumn.name)") }
         if !stamps.isEmpty { parameters.append("Метки по " + stamps.map(\.name).joined(separator: ", ")) }
         let rules = tests.sorted().map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
         parameters += ["Границы \(width.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила " + rules.joined(separator: ", ")]
-        try cancellation()
-        let result = try ControlCharts.attributes(kind, counts: data, sizes: sizes,
-            options: .init(tests: tests, limitWidth: width, historicalMean: mean),
-            stamps: stamps, testLengths: lengths)
-        let metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
-                       AnalysisMetric("Пропущено выборок", Double(result.missing)), AnalysisMetric(rateLabel, result.center)]
+        var points: [ControlChartPoint] = []
+        var summaries: [[Cell]] = []
+        var observed = 0
+        var center = 0.0
+        var axisLabel: String?
+        for (index, stage) in stages.enumerated() {
+            try cancellation()
+            let mean = means.count > 1 ? means[index] : (means.first ?? nil)
+            let result: AttributeChartResult
+            do {
+                result = try ControlCharts.attributes(kind, counts: Array(data[stage.range]),
+                    sizes: sizes.map { Array($0[stage.range]) },
+                    options: .init(tests: tests, limitWidth: width, historicalMean: mean),
+                    stamps: stamps, testLengths: lengths, firstRow: stage.range.lowerBound, stage: stage.label)
+            } catch {
+                guard let label = stage.label else { throw error }
+                throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")
+            }
+            points += result.series.points
+            axisLabel = result.series.axisLabel
+            observed += result.subgroups
+            center = result.center
+            if let label = stage.label {
+                summaries.append([.text(label), .number(Double(stage.range.lowerBound + 1)),
+                                  .number(Double(stage.range.upperBound)), .number(Double(result.subgroups)), .number(center)])
+            }
+        }
+        let chart = ControlChartSeries(kind: kind, points: points, unit: nil, axisLabel: axisLabel)
+        var metrics = [AnalysisMetric("Выборок", Double(observed)),
+                       AnalysisMetric("Пропущено выборок", Double(data.count - observed))]
+        if stages.count == 1 { metrics.append(.init(rateLabel, center)) }
         var run = AnalysisRun(title: title ?? "Контрольная карта \(kind.rawValue.uppercased())", worksheet: sheet.name,
                               worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs,
-                              parameters: parameters, metrics: metrics, controlCharts: [result.series])
+                              parameters: parameters, metrics: metrics, controlCharts: [chart])
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         var uniqueSources = Set<String>()
         run.minitabSourceColumns = sources.filter { uniqueSources.insert($0).inserted }
-        run.minitabTables = [ControlChartTables.table(result.series)]
+        run.minitabTables = [ControlChartTables.table(chart)]
+        if !summaries.isEmpty {
+            run.minitabTables?.append(.init(section: nil, title: "Стадии процесса",
+                headers: ["Стадия", "Первая строка", "Последняя строка", "Выборок", rateLabel], rows: summaries))
+        }
         return run
+    }
+
+    private static func chartStageStartValues(_ tokens: [Token], stage: Column, sheet: Worksheet, invalid: AtLine)
+        throws -> (values: Set<Cell>, source: String?) {
+        guard !tokens.isEmpty else { throw invalid }
+        if tokens.count == 1, !tokens[0].quoted, tokens[0].value.uppercased().wholeMatch(of: #/C[0-9]+/#) != nil {
+            let source = try column(tokens[0], in: sheet)
+            let values = Set(source.values.filter { $0 != .missing })
+            guard !values.isEmpty else { throw invalid }
+            return (values, source.id)
+        }
+        let values = try tokens.map { token -> Cell in
+            switch stage.kind {
+            case .text: return .text(token.value)
+            case .numeric:
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return .number(value)
+            case .dateSerial:
+                guard let value = WorksheetDates.editedSerial(token.value, display: stage.dateDisplay ?? .dateTime) else { throw invalid }
+                return .number(value)
+            }
+        }
+        return (Set(values), nil)
+    }
+
+    private static func chartHistoricalValues(_ tokens: [Token], sheet: Worksheet, invalid: AtLine)
+        throws -> (values: [Double?], source: String?) {
+        guard !tokens.isEmpty else { throw invalid }
+        if tokens.count == 1, tokens[0].value != "*", try scalarArgument(tokens[0], sheet: sheet) == nil {
+            let source = try column(tokens[0], in: sheet)
+            let values = source.sampleNumbers
+            guard source.kind == .numeric, !values.isEmpty, values.compactMap({ $0 }).allSatisfy(\.isFinite) else { throw invalid }
+            return (values, source.id)
+        }
+        let values = try tokens.map { token -> Double? in
+            if !token.quoted && token.value == "*" { return nil }
+            guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+            return value
+        }
+        return (values, nil)
     }
 
     private static func measurementControlCharts(_ command: Command, method: ControlCharts.MeasurementMethod,
@@ -10405,34 +10499,15 @@ public enum SessionCommands {
                 guard tokens.isEmpty else { throw invalid }
                 pooled = true
             case "VALUES":
-                guard let stage = settings.stage, !tokens.isEmpty else { throw invalid }
-                if tokens.count == 1, !tokens[0].quoted, tokens[0].value.uppercased().wholeMatch(of: #/C[0-9]+/#) != nil {
-                    settings.startValues = Set(try column(tokens[0], in: sheet).values.filter { $0 != .missing })
-                } else {
-                    settings.startValues = Set(try tokens.map { token -> Cell in
-                        switch stage.kind {
-                        case .text: return .text(token.value)
-                        case .numeric: return .number(try number(token))
-                        case .dateSerial:
-                            guard let value = WorksheetDates.editedSerial(token.value, display: stage.dateDisplay ?? .dateTime) else { throw invalid }
-                            return .number(value)
-                        }
-                    })
-                }
-                guard settings.startValues?.isEmpty == false else { throw invalid }
+                guard let stage = settings.stage else { throw invalid }
+                settings.startValues = try chartStageStartValues(tokens, stage: stage, sheet: sheet, invalid: invalid).values
             case "MU", "SIGMA":
-                guard !tokens.isEmpty else { throw invalid }
-                let values: [Double?]
-                if tokens.count == 1, tokens[0].value != "*", try scalarArgument(tokens[0], sheet: sheet) == nil {
-                    let source = try column(tokens[0], in: sheet)
-                    guard source.kind == .numeric else { throw invalid }
-                    values = source.sampleNumbers
-                } else {
-                    values = try tokens.map { !$0.quoted && $0.value == "*" ? nil : try number($0) }
+                let values = try chartHistoricalValues(tokens, sheet: sheet, invalid: invalid).values
+                if key == "MU" { settings.means = values }
+                else {
+                    guard values.compactMap({ $0 }).allSatisfy({ $0 > 0 }) else { throw invalid }
+                    settings.sigmas = values
                 }
-                guard !values.isEmpty,
-                      values.compactMap({ $0 }).allSatisfy({ $0.isFinite && (key == "MU" || $0 > 0) }) else { throw invalid }
-                if key == "MU" { settings.means = values } else { settings.sigmas = values }
             case "RSPAN":
                 guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...25).contains(span) else { throw invalid }
                 settings.span = span

@@ -36,7 +36,8 @@ extension ControlCharts {
     }
 
     static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]?,
-                           options: ControlChartOptions, stamps: [Column], testLengths: [Int: Int]) throws -> AttributeChartResult {
+                           options: ControlChartOptions, stamps: [Column], testLengths: [Int: Int],
+                           firstRow: Int = 0, stage: String? = nil) throws -> AttributeChartResult {
         try options.validate()
         guard [.p, .np, .c, .u, .laneyP, .laneyU].contains(kind) else {
             throw SigmaError.invalid("Выберите контрольную карту для данных о дефектах.")
@@ -64,7 +65,7 @@ extension ControlCharts {
         let base = sqrt(variance)
         let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(rows, center: center, base: base) : 1
         let points = try rows.enumerated().map { index, row -> Sample in
-            let label = stampLabel(stamps, row: index)
+            let label = stampLabel(stamps, row: firstRow + index)
             guard let row else { return Sample(label: label, size: 0) }
             var sd = (base / sqrt(row.exposure)) * adjusted
             var plottedCenter = center
@@ -81,6 +82,13 @@ extension ControlCharts {
             return Sample(value: value, label: label, size: sampleSize, exposure: exposure, limits: limits, sd: sd)
         }
         var chart = series(kind, points, tests: options.tests, testLengths: testLengths)
+        if let stage {
+            chart = ControlChartSeries(kind: kind, points: chart.points.map { point in
+                ControlChartPoint(index: firstRow + point.index, label: point.label, size: point.size,
+                                  exposure: point.exposure, value: point.value, limits: point.limits,
+                                  tests: point.tests, benneyan: nil, stage: stage, startsStage: point.index == 1)
+            }, unit: nil)
+        }
         if !stamps.isEmpty { chart.axisLabel = stamps.map(\.name).joined(separator: " · ") }
         return AttributeChartResult(series: chart, subgroups: valid.count,
                                     missing: counts.count - valid.count, center: center, sigmaZ: laney ? adjusted : nil)

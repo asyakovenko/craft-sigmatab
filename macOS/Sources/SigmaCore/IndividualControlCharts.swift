@@ -60,7 +60,7 @@ extension ControlCharts {
         guard column.kind == .numeric else { throw SigmaError.invalid("Для контрольной карты выберите числовой столбец.") }
         let data = column.sampleNumbers
         guard !data.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
-        let ranges = try individualStages(data, column: settings.stage, starts: settings.startValues, cancellation: cancellation)
+        let ranges = try stageRanges(data, column: settings.stage, starts: settings.startValues, cancellation: cancellation)
         guard settings.means.count <= 1 || settings.means.count == ranges.count,
               settings.sigmas.count <= 1 || settings.sigmas.count == ranges.count else {
             throw SigmaError.invalid("Задайте один исторический параметр или по одному значению для каждой стадии.")
@@ -130,8 +130,8 @@ extension ControlCharts {
         return run
     }
 
-    private static func individualStages(_ data: [Double?], column: Column?, starts: Set<Cell>?,
-                                         cancellation: () throws -> Void) throws -> [(range: Range<Int>, label: String?)] {
+    static func stageRanges(_ data: [Double?], column: Column?, starts: Set<Cell>?,
+                            cancellation: () throws -> Void) throws -> [(range: Range<Int>, label: String?)] {
         guard let column else { return [(data.indices, nil)] }
         func value(_ row: Int) -> Cell {
             guard column.values.indices.contains(row), column.values[row] != .text("") else { return .missing }
