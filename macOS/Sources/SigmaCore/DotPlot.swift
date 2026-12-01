@@ -71,10 +71,13 @@ public struct DotPlot {
         var hideFootnote = false
     }
 
-    static func boundaries(_ input: [Double], binning: Binning) throws -> [Double] {
+    static func boundaries(_ input: [Double], binning: Binning, singleNumericPanel: Bool) throws -> [Double] {
         guard let low = input.min(), let high = input.max(), low.isFinite, high.isFinite,
               (high - low).isFinite else { throw Statistics.rangeError }
         switch binning {
+        case .automatic where singleNumericPanel && high > low:
+            // Full-width landscape figure, one panel column, default marker size 0.5.
+            if let edges = HistogramAutomaticIntervals.cutpoints(for: input, dotIntervalLimit: 75) { return edges }
         case .cutpoints(let values):
             return values
         case .midpoints(let values):
@@ -96,7 +99,7 @@ public struct DotPlot {
             let radius = max(0.5, low.ulp * 2)
             return [low - radius, low + radius]
         }
-        // shortcut: automatic widths use a decimal grid; replace when native interval selection is verified.
+        // shortcut: grouped and date layouts use a decimal grid until their native axis settings are reconstructed.
         let target = (high - low) / 32
         let decade = pow(10, floor(log10(target)))
         if decade.isFinite, decade > 0,

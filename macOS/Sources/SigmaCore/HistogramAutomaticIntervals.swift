@@ -7,7 +7,7 @@ enum HistogramAutomaticIntervals {
     ]
     private static let digitCosts: [Double] = [1, 7, 5, 7, 5, 2, 5, 7, 5, 7]
 
-    static func cutpoints(for values: [Double]) -> [Double]? {
+    static func cutpoints(for values: [Double], dotIntervalLimit: Int? = nil) -> [Double]? {
         guard let minimum = values.min(), let maximum = values.max(), (maximum - minimum).isFinite,
               let precision = measurementPrecision(values, magnitude: max(abs(minimum), abs(maximum))) else {
             return nil
@@ -16,14 +16,21 @@ enum HistogramAutomaticIntervals {
         let span = maximum - minimum
         let seedCount = (span / precision.scale + 1).rounded()
         // Short decimal grids keep one midpoint at each observed measurement increment.
-        if seedCount <= 10 {
+        if seedCount <= Double(dotIntervalLimit ?? 10) {
             return boundaries(count: Int(seedCount), first: (minimum / precision.scale).rounded(), width: 1,
                               exponent: precision.exponent, covering: range)
         }
 
-        let target = Int((pow(16 * Double(values.count), 1.0 / 3) + 0.5).rounded())
-        let maxBins = Int(min(seedCount, Double(target + Int((0.5 * Double(target)).rounded()))))
-        let minBins = min(target, maxBins)
+        let minBins: Int
+        let maxBins: Int
+        if let dotIntervalLimit {
+            maxBins = dotIntervalLimit
+            minBins = Int((0.5 * Double(maxBins) + 0.5).rounded())
+        } else {
+            let target = Int((pow(16 * Double(values.count), 1.0 / 3) + 0.5).rounded())
+            maxBins = Int(min(seedCount, Double(target + Int((0.5 * Double(target)).rounded()))))
+            minBins = min(target, maxBins)
+        }
         guard let (exponent, scale) = decimalScale(minimumWidth: span / Double(maxBins)) else {
             return nil
         }

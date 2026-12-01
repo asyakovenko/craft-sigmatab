@@ -310,6 +310,12 @@ private enum Method: String, CaseIterable, Identifiable {
     var usesSigmaZ: Bool { self == .laneyP || self == .laneyU }
 }
 
+private enum DotIntervalInput: String, CaseIterable {
+    case count = "Число интервалов"
+    case boundaries = "Границы интервалов"
+    case centers = "Центры интервалов"
+}
+
 private enum HistogramIntervals: String, CaseIterable {
     case automatic = "Автоматически"
     case boundaries = "Ввести границы"
@@ -525,7 +531,10 @@ struct AnalysisInspector: View {
     @State private var marginalStyle = MarginalPlot.Style.histogram
     @State private var marginalAxes = MarginalPlot.Margins.both
     @State private var pieChartForm = PieChartForm()
+    @State private var dotIntervalInput = DotIntervalInput.count
     @State private var dotIntervals = ""
+    @State private var dotBoundaries = ""
+    @State private var dotCenters = ""
     @State private var dotStack = false
     @State private var ecdfGroups = Set<String>()
     @State private var ecdfFrequency: String?
@@ -3837,7 +3846,17 @@ struct AnalysisInspector: View {
             if method == .intervalPlot {
                 intervalBarFields
             } else if method == .dotPlot {
-                field("Число интервалов", text: $dotIntervals, hint: "Автоматически")
+                Picker("Задать интервалы", selection: $dotIntervalInput) {
+                    ForEach(DotIntervalInput.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                switch dotIntervalInput {
+                case .count:
+                    field(dotIntervalInput.rawValue, text: $dotIntervals, hint: "Автоматически")
+                case .boundaries:
+                    field(dotIntervalInput.rawValue, text: $dotBoundaries, hint: "3,1:15,1/0,2")
+                case .centers:
+                    field(dotIntervalInput.rawValue, text: $dotCenters, hint: "3,2:15/0,2")
+                }
                 if !intervalPlot.groups.isEmpty {
                     Toggle("Наложить группы", isOn: $dotStack)
                 }
@@ -4922,10 +4941,21 @@ struct AnalysisInspector: View {
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
             } else if method == .dotPlot {
-                if !dotIntervals.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let count = try integer(dotIntervals, name: "Число интервалов")
-                    guard (2...1000).contains(count) else { throw SigmaError.invalid("Укажите от 2 до 1000 интервалов.") }
-                    lines.append("NINTERVAL \(count)")
+                switch dotIntervalInput {
+                case .count:
+                    if !dotIntervals.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let count = try integer(dotIntervals, name: "Число интервалов")
+                        guard (2...1000).contains(count) else { throw SigmaError.invalid("Укажите от 2 до 1000 интервалов.") }
+                        lines.append("NINTERVAL \(count)")
+                    }
+                case .boundaries, .centers:
+                    let boundaries = dotIntervalInput == .boundaries
+                    let input = boundaries ? dotBoundaries : dotCenters
+                    let tokens = input.replacingOccurrences(of: ",", with: ".").split { $0.isWhitespace || $0 == ";" }
+                    guard !tokens.isEmpty, tokens.allSatisfy({ token in
+                        token.contains(where: { $0.isNumber }) && token.allSatisfy { "0123456789+-.eE:/".contains($0) }
+                    }) else { throw SigmaError.invalid("Введите числа через пробел или диапазон в формате начало:конец/шаг.") }
+                    lines.append((boundaries ? "CUTPOINT " : "MIDPOINT ") + tokens.joined(separator: " "))
                 }
                 if dotStack, !groups.isEmpty { lines.append("STACK 1") }
             } else {

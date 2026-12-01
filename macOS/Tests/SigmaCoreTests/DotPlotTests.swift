@@ -2,6 +2,21 @@ import XCTest
 @testable import SigmaCore
 
 final class DotPlotTests: XCTestCase {
+    func testAutomaticNumericAxisForOnePanel() throws {
+        let worksheet = try DelimitedWorkbook.read(Data("Seconds\n3.1\n10.4\n15.1".utf8), name: "Time")
+        let result = try SessionCommands.execute("DOTPLOT C1.", workbook: worksheet, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.domain.lowerBound, 3.1, accuracy: 1e-12)
+        XCTAssertEqual(plot.domain.upperBound, 15.3, accuracy: 1e-12)
+        let bins = try XCTUnwrap(plot.groups.first?.bins)
+        XCTAssertEqual(bins.map(\.count), [1, 1, 1])
+        for (bin, expected) in zip(bins, [3.2, 10.4, 15.2]) {
+            XCTAssertEqual(bin.center, expected, accuracy: 1e-12)
+        }
+    }
+
     func testGroupedDotCountsSurviveProjectExports() throws {
         let source = "Time,Team,Weight\n1,A,2\n1.5,A,1\n2,A,1\n2,B,3\n3,B,1\n4,B,2\n2,,5"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Complaint Resolution")
