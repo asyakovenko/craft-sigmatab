@@ -719,6 +719,8 @@ struct AnalysisInspector: View {
     @State private var extraSubgroupResponseIDs = Set<String>()
     @State private var pooledChartSigma = false
     @State private var xbarSigmaEstimate = "POOLED"
+    @State private var xbarSingletonEstimate = "AMR"
+    @State private var xbarSpan = "2"
     @State private var chartTests: Set<Int> = [1]
     @State private var limitWidth = "3"
     @State private var historicalMean = ""
@@ -2646,12 +2648,22 @@ struct AnalysisInspector: View {
                     if !method.isDispersionOnly { field("Историческое среднее", text: $historicalMean, hint: "По данным") }
                     field("Историческое σ", text: $historicalSigma, hint: "По данным")
                     if method == .xbarOnly {
-                        Picker("Оценка σ", selection: $xbarSigmaEstimate) {
+                        Picker("Оценка σ для подгрупп больше одного", selection: $xbarSigmaEstimate) {
                             Text("Объединённая").tag("POOLED")
                             Text("По среднему размаху").tag("RBAR")
                             Text("По среднему стандартному отклонению").tag("SBAR")
                         }
                         .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Picker("Оценка σ для подгрупп размера один", selection: $xbarSingletonEstimate) {
+                            Text("Средний скользящий размах").tag("AMR")
+                            Text("Медиана скользящих размахов").tag("MMR")
+                            Text("Корень из среднего квадрата последовательных разностей").tag("SRMSSD")
+                        }
+                        .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                        if xbarSingletonEstimate != "SRMSSD" {
+                            field("Длина скользящего размаха", text: $xbarSpan, hint: "2–99")
+                                .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
                     } else if method.isSubgroupChart {
                         Toggle("Объединённая оценка σ", isOn: $pooledChartSigma)
                             .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -5151,7 +5163,14 @@ struct AnalysisInspector: View {
             }
             if !method.isDispersionOnly, let mean = try optionalNumber(historicalMean, name: "Историческое среднее") { lines.append("MU \(mean)") }
             if let sigma = try optionalNumber(historicalSigma, name: "Историческое σ") { lines.append("SIGMA \(sigma)") }
-            else if method == .xbarOnly { lines.append(xbarSigmaEstimate) }
+            else if method == .xbarOnly {
+                lines.append(xbarSigmaEstimate)
+                lines.append(xbarSingletonEstimate)
+                if xbarSingletonEstimate != "SRMSSD" {
+                    let span = try integer(xbarSpan, name: "Длина скользящего размаха")
+                    lines.append("RSPAN " + String(span))
+                }
+            }
             else if method.isSubgroupChart && pooledChartSigma { lines.append("POOLED") }
             let activeTests = chartTests.filter { !method.isDispersionOnly || $0 <= 4 }
             let tests = activeTests.isEmpty ? "0" : activeTests.sorted().map(String.init).joined(separator: " ")

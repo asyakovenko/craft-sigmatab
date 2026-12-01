@@ -10522,10 +10522,12 @@ public enum SessionCommands {
         var settings = ControlCharts.MeasurementSettings()
         var seen = Set<String>()
         let dispersionOnly = method == .rangeOnly || method == .deviationOnly
-        let options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"] + (dispersionOnly ? [] : ["MU"])
-            + (dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED"])
-            + (method == .xbar || dispersion == .range ? ["RBAR"] : [])
-            + (method == .xbar || dispersion == .standardDeviation ? ["SBAR"] : [])
+        var options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"]
+        if !dispersionOnly { options.append("MU") }
+        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED"]
+        if method == .xbar { options += ["AMR", "MMR", "SRMSSD", "RSPAN"] }
+        if method == .xbar || dispersion == .range { options.append("RBAR") }
+        if method == .xbar || dispersion == .standardDeviation { options.append("SBAR") }
         var title: String?
         for line in command.subcommands where !line.tokens.isEmpty {
             let tokens = Array(line.tokens.dropFirst())
@@ -10547,6 +10549,10 @@ public enum SessionCommands {
             case "RSUB":
                 guard args.isEmpty, !tokens.isEmpty else { throw invalid }
                 rowColumns = tokens
+            case "AMR", "MMR", "SRMSSD":
+                guard tokens.isEmpty, seen.intersection(["AMR", "MMR", "SRMSSD"]).count == 1,
+                      let estimate = NormalCapability.Estimator(rawValue: key) else { throw invalid }
+                settings.singletonEstimate = estimate
             case "POOLED", "RBAR", "SBAR":
                 guard tokens.isEmpty, seen.intersection(["POOLED", "RBAR", "SBAR"]).count == 1 else { throw invalid }
                 pooled = key == "POOLED"
@@ -10563,7 +10569,7 @@ public enum SessionCommands {
                     settings.sigmas = values
                 }
             case "RSPAN":
-                guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...25).contains(span) else { throw invalid }
+                guard tokens.count == 1, let span = Int(exactly: try number(tokens[0])), (2...(method == .xbar ? 99 : 25)).contains(span) else { throw invalid }
                 settings.span = span
             case "TEST":
                 guard !tokens.isEmpty else { throw invalid }

@@ -51,6 +51,36 @@ final class SubgroupControlChartTests: XCTestCase {
         XCTAssertNotNil(invalid.issue)
     }
 
+    func testXbarSingletonsRespectGapsSpanAndHistoricalSigma() throws {
+        let csv = "Time,X\nA,1\nB,3\nC,\nD,8\nE,10\nF,16"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Individuals")
+        let output = try SessionCommands.execute("""
+            XBARCHART C2 1;
+              STAMP C1.
+            XBARCHART C2 C1;
+              MMR.
+            XBARCHART C2 1;
+              RSPAN 3.
+            XBARCHART C2 1;
+              SIGMA 2.
+            XBARCHART C2 1;
+              SRMSSD.
+            """, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.count, 5)
+        let expected = [10.0/3/1.1283791671, 2/0.954, 8/1.69256875, 2, sqrt(44.0/6)/0.905763]
+        for (run, sigma) in zip(output.reports, expected) {
+            let chart = try XCTUnwrap(run.controlCharts?.first)
+            XCTAssertEqual(chart.kind, .mean)
+            XCTAssertEqual(chart.points.map(\.value), [1, 3, nil, 8, 10, 16])
+            XCTAssertEqual(try XCTUnwrap(run.metrics.last?.value), sigma, accuracy: 0.002)
+            XCTAssertEqual(try XCTUnwrap(chart.points.last?.limits?.center), 7.6, accuracy: 1e-10)
+        }
+        XCTAssertEqual(output.reports.first?.controlCharts?.first?.points.last?.label, "F")
+        let bad = try SessionCommands.execute("XBARCHART C2 1;\nRSPAN 100.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+    }
+
     func testXRChartUsesFirstRowTimeAndSurvivesMPX() throws {
         let data = try DelimitedWorkbook.read(Data("Thickness,Batch\n0.2,A\n0.3,A\n0.4,B\n0.6,B\n0.7,B".utf8), name: "Paint")
         var book = data

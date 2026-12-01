@@ -46,6 +46,7 @@ extension ControlCharts {
         var startValues: Set<Cell>?
         var stamps: [Column] = []
         var span = 2
+        var singletonEstimate = NormalCapability.Estimator.averageMovingRange
         var means: [Double?] = []
         var sigmas: [Double?] = []
         var tests: Set<Int> = [1]

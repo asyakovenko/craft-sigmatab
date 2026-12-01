@@ -31,6 +31,11 @@ extension ControlCharts {
                 return Group(values: values, firstRow: row)
             }
             description = "Подгруппы по строкам"
+        case .size(1) where method == .xbar:
+            subgroups = columns[0].sampleNumbers.enumerated().map { row, value in
+                Group(values: value.map { [$0] } ?? [], firstRow: row)
+            }
+            description = "По одному наблюдению в подгруппе"
         case .size(let size):
             subgroups = try groups(columns[0].sampleNumbers, by: .size(size))
             description = "До \(size) строк в подгруппе"
@@ -50,8 +55,32 @@ extension ControlCharts {
         }
         let options = ControlChartOptions(tests: settings.tests, limitWidth: settings.width,
                                           historicalMean: settings.means.first ?? nil, historicalSigma: settings.sigmas.first ?? nil)
-        let result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,
-                                        options: options, pooled: pooled)
+        let singletons: Bool
+        switch layout {
+        case .size(let size): singletons = size == 1
+        case .identifiers: singletons = subgroups.allSatisfy { $0.values.count <= 1 }
+        case .rows: singletons = false
+        }
+        let result: ControlChartResult
+        if method == .xbar && singletons {
+            try options.validate()
+            let data = subgroups.map { $0.values.first }
+            let observed = try Statistics.observations(data)
+            guard !observed.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
+            let center = try options.historicalMean ?? Statistics.center(observed)
+            let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(data,
+                method: settings.singletonEstimate, span: settings.span, correction: true, cancellation: cancellation).sigma
+            let bounds = try limits(center, sigma, settings.width)
+            let samples = subgroups.map { group in
+                Sample(value: group.values.first, label: group.label, size: group.values.count,
+                       limits: group.values.isEmpty ? nil : bounds, sd: sigma)
+            }
+            result = ControlChartResult(series: [series(.mean, samples, tests: settings.tests)],
+                                        observations: observed.count, missing: count - observed.count, sigma: sigma)
+        } else {
+            result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,
+                                       options: options, pooled: pooled)
+        }
         try cancellation()
         let charts = result.series.filter { method.kinds.contains($0.kind) }.map { series in
             var chart = series
@@ -62,6 +91,10 @@ extension ControlCharts {
         if let axisLabel { parameters.append("Метки по \(axisLabel)") }
         if let mean = options.historicalMean { parameters.append("Историческое среднее \(mean.formatted())") }
         if let sigma = options.historicalSigma { parameters.append("Историческое σ \(sigma.formatted())") }
+        else if method == .xbar && singletons {
+            parameters.append("Оценка σ: " + settings.singletonEstimate.rawValue)
+            if settings.singletonEstimate.usesMovingRange { parameters.append("Длина окна: " + String(settings.span)) }
+        }
         else if pooled { parameters.append("Объединённая оценка σ") }
         var run = AnalysisRun(title: title ?? method.title, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), parameters: parameters,
