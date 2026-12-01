@@ -156,6 +156,8 @@ private enum Method: String, CaseIterable, Identifiable {
     case binomialCapability = "Биномиальная пригодность"
     case poissonCapability = "Пуассоновская пригодность"
     case individuals = "Контрольная карта I–MR"
+    case individualsOnly = "Контрольная карта I"
+    case movingRangeOnly = "Контрольная карта MR"
     case range = "Контрольная карта X̄–R"
     case deviation = "Контрольная карта X̄–S"
     case xbarOnly = "Контрольная карта X̄"
@@ -257,8 +259,17 @@ private enum Method: String, CaseIterable, Identifiable {
         }
     }
 
+    var individualCommand: String? {
+        switch self {
+        case .individuals: "IMRCHART"
+        case .individualsOnly: "ICHART"
+        case .movingRangeOnly: "MRCHART"
+        default: nil
+        }
+    }
+
     var isSubgroupChart: Bool { subgroupCommand != nil }
-    var isDispersionOnly: Bool { self == .rangeOnly || self == .deviationOnly }
+    var isDispersionOnly: Bool { self == .rangeOnly || self == .deviationOnly || self == .movingRangeOnly }
     var isRareEventChart: Bool { self == .g || self == .t }
     var timeWeighted: TimeWeightedCharts.Method? {
         switch self {
@@ -279,7 +290,7 @@ private enum Method: String, CaseIterable, Identifiable {
         default: nil
         }
     }
-    var isMeasurementChart: Bool { self == .individuals || isSubgroupChart }
+    var isMeasurementChart: Bool { individualCommand != nil || isSubgroupChart }
     var attributeKind: ControlChartKind? {
         switch self {
         case .p: .p
@@ -2645,9 +2656,7 @@ struct AnalysisInspector: View {
                 }
             } else {
                 field("Длина скользящего окна", text: $movingSpan, hint: "2")
-                if method == .individuals {
-                    columnPicker("Стадии по столбцу", selection: $processStageID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Одна стадия")
-                }
+                columnPicker("Стадии по столбцу", selection: $processStageID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Одна стадия")
             }
             let isRowLayout = method.isSubgroupChart && measurementLayout == .rows
             columnPicker(method.isSubgroupChart ? "Метки подгрупп" : "Метки наблюдений", selection: $measurementStampID,
@@ -5198,12 +5207,12 @@ struct AnalysisInspector: View {
                     }
                     lines = ["\(verb) \(inputs) \(id)"]
                 }
-            } else {
-                lines = ["IMRCHART \(responses[0].id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
+            } else if let verb = method.individualCommand {
+                lines = ["\(verb) \(responses[0].id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
                 if let id = processStageID, id != responses[0].id, sheet.columns.contains(where: { $0.id == id }) {
                     lines.append("HPROCESS " + id)
                 }
-            }
+            } else { throw SigmaError.invalid("Выберите измерительную контрольную карту.") }
             if let id = measurementStampID, !responses.contains(where: { $0.id == id }), sheet.columns.contains(where: { $0.id == id }) {
                 lines.append("STAMP " + id)
             }
@@ -6113,7 +6122,7 @@ struct AnalysisInspector: View {
             metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
-        case .individuals, .range, .deviation, .xbarOnly, .rangeOnly, .deviationOnly, .p, .np, .c, .u, .laneyP, .laneyU:
+        case .individuals, .individualsOnly, .movingRangeOnly, .range, .deviation, .xbarOnly, .rangeOnly, .deviationOnly, .p, .np, .c, .u, .laneyP, .laneyU:
             throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
         case .g:
             let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))
