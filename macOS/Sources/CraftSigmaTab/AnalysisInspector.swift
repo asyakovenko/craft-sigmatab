@@ -718,6 +718,7 @@ struct AnalysisInspector: View {
     @State private var attributeEstimateRows = ""
     @State private var attributeAssumedSize = ""
     @State private var historicalRate = ""
+    @State private var historicalRateColumnID: String?
     @State private var historicalSigmaZ = ""
     @State private var historicalSigmaZColumnID: String?
     @State private var geometricInput: ControlCharts.GeometricInput = .dates
@@ -2576,7 +2577,15 @@ struct AnalysisInspector: View {
                         if method != .c, method.attributeKind?.attributeCommand != nil {
                             field("Размер для расчёта границ", text: $attributeAssumedSize, hint: "По фактическому размеру")
                         }
-                        field(rateLabel, text: $historicalRate, hint: method.usesBinomialInputs ? "От 0 до 1 или по данным" : "По данным")
+                        if method.attributeKind?.attributeCommand != nil {
+                            columnPicker(rateLabel + " по столбцу", selection: $historicalRateColumnID,
+                                         columns: numeric, emptyLabel: "По данным или ввод значений")
+                            if historicalRateColumnID == nil {
+                                field(rateLabel, text: $historicalRate, hint: "Одно значение или по одному на стадию")
+                            }
+                        } else {
+                            field(rateLabel, text: $historicalRate, hint: method.usesBinomialInputs ? "От 0 до 1 или по данным" : "По данным")
+                        }
                         if method.usesSigmaZ {
                             columnPicker("Источник исторического σZ", selection: $historicalSigmaZColumnID,
                                          columns: numeric, emptyLabel: "Оценка по данным или одно значение")
@@ -5044,8 +5053,17 @@ struct AnalysisInspector: View {
             if method != .c, let size = try optionalNumber(attributeAssumedSize, name: "Размер для расчёта границ") {
                 lines.append("SUBGROUP \(size)")
             }
-            if let rate = try optionalNumber(historicalRate, name: rateLabel) {
-                lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")
+            let rateCommand = method.usesBinomialInputs ? "P" : "MU"
+            if let id = historicalRateColumnID {
+                guard numeric.contains(where: { $0.id == id }) else {
+                    throw SigmaError.invalid("Выберите числовой столбец исторических параметров.")
+                }
+                lines.append("\(rateCommand) \(id)")
+            } else {
+                let values = try historicalRate.split(whereSeparator: \.isWhitespace).map { token in
+                    token == "*" ? "*" : String(try number(String(token), name: rateLabel))
+                }
+                if !values.isEmpty { lines.append(([rateCommand] + values).joined(separator: " ")) }
             }
             if method.usesSigmaZ {
                 if let id = historicalSigmaZColumnID {
