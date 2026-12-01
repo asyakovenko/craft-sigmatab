@@ -27,18 +27,16 @@ struct DotPlotView: View {
                     }
                 }
                 Chart {
-                    RuleMark(x: .value("Ось X", plot.domain.lowerBound)).foregroundStyle(.clear)
+                    RuleMark(x: .value("Ось X", plot.displayedDomain.lowerBound)).foregroundStyle(.clear)
                 }
-                .chartXScale(domain: plot.domain)
+                .chartXScale(domain: plot.displayedDomain)
                 .chartYScale(domain: 0...1)
                 .chartYAxis(.hidden)
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 6)) { value in
-                        AxisGridLine().foregroundStyle(.secondary.opacity(0.17))
-                        AxisTick()
-                        AxisValueLabel {
-                            if let tick = value.as(Double.self) { Text(axisLabel(tick)) }
-                        }
+                    if let ticks = plot.axisTicks {
+                        AxisMarks(values: ticks) { value in axisMark(value) }
+                    } else {
+                        AxisMarks(values: .automatic(desiredCount: 6)) { value in axisMark(value) }
                     }
                 }
                 .chartXAxisLabel(plot.axis, alignment: .center)
@@ -116,7 +114,7 @@ struct DotPlotView: View {
                 let baseline = frame.minY + CGFloat(plot.stacked ? 1 : index + 1) * laneHeight
                 var path = Path()
                 for bin in group.bins {
-                    let location = (bin.center - plot.domain.lowerBound) / (plot.domain.upperBound - plot.domain.lowerBound)
+                    let location = (bin.center - plot.displayedDomain.lowerBound) / (plot.displayedDomain.upperBound - plot.displayedDomain.lowerBound)
                     let x = frame.minX + frame.width * CGFloat(location)
                     let start = plot.stacked ? stackHeights[bin.center, default: 0] : 0
                     let end = start + markerCount(bin, weight)
@@ -134,6 +132,17 @@ struct DotPlotView: View {
 
     private func markerCount(_ bin: DotPlot.Bin, _ weight: Int) -> Int {
         (bin.count + weight - 1) / weight
+    }
+
+    @AxisMarkBuilder private func axisMark(_ value: AxisValue) -> some AxisMark {
+        AxisGridLine().foregroundStyle(.secondary.opacity(0.17))
+        AxisTick()
+        if let tick = value.as(Double.self) {
+            let relative = (tick - plot.displayedDomain.lowerBound) / (plot.displayedDomain.upperBound - plot.displayedDomain.lowerBound)
+            AxisValueLabel(centered: false, anchor: relative < 0.03 ? .topLeading : relative > 0.97 ? .topTrailing : .top) {
+                Text(axisLabel(tick)).fixedSize()
+            }
+        }
     }
 
     private func axisLabel(_ value: Double) -> String {

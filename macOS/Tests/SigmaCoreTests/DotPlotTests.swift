@@ -89,6 +89,16 @@ final class DotPlotTests: XCTestCase {
         XCTAssertEqual(plots.map { $0.groups[0].bins.map(\.count).reduce(0, +) }, [2, 1])
     }
 
+    func testDisplayedScaleIncludesUnoccupiedTickInBilliardsExample() throws {
+        let edges = stride(from: 33.0, through: 91, by: 2).map { $0 }
+        let table = try DotPlot.table(title: "Elastic", axis: "Elastic", category: "", date: nil,
+                                      groups: [("", [34, 89])], edges: edges, options: .init(), cancellation: {})
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.domain, 33...91)
+        XCTAssertEqual(plot.displayedDomain, 31.84...92.16)
+        XCTAssertEqual(plot.axisTicks, [32, 40, 48, 56, 64, 72, 80, 88])
+    }
+
     func testGroupedDotCountsSurviveProjectExports() throws {
         let source = "Time,Team,Weight\n1,A,2\n1.5,A,1\n2,A,1\n2,B,3\n3,B,1\n4,B,2\n2,,5"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Complaint Resolution")

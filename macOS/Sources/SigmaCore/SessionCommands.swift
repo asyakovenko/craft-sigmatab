@@ -11060,6 +11060,7 @@ public enum SessionCommands {
                 options.dot.hideFootnote = true
             case "CUTPOINT", "MIDPOINT":
                 guard !seen.contains(key == "CUTPOINT" ? "MIDPOINT" : "CUTPOINT") else { throw error }
+                options.dot.cutpointLabels = key == "CUTPOINT"
                 if args.isEmpty {
                     if case .intervals(let counts, _) = options.dot.bins {
                         options.dot.bins = .intervals(counts, cutpointTicks: key == "CUTPOINT")

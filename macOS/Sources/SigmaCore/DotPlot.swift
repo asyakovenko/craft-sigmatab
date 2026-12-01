@@ -11,6 +11,14 @@ public struct DotPlot {
         public let bins: [Bin]
     }
 
+    private struct Axis: Codable {
+        let lower: Double
+        let upper: Double
+        let ticks: [Double]
+    }
+
+    public let displayedDomain: ClosedRange<Double>
+    public let axisTicks: [Double]?
     public let title: String
     public let axis: String
     public let category: String
@@ -28,13 +36,27 @@ public struct DotPlot {
     public static func isDotTable(_ table: MinitabProjectTable) -> Bool { table.section == section }
 
     public init?(table: MinitabProjectTable) {
-        guard Self.isDotTable(table), [10, 14].contains(table.headers.count), let first = table.rows.first,
+        guard Self.isDotTable(table), [10, 11, 14, 15].contains(table.headers.count), let first = table.rows.first,
               first.count == table.headers.count, let low = first[4].number, let high = first[5].number,
               low.isFinite, high.isFinite, high > low, (high - low).isFinite,
               let mode = first[7].number, [0, 1, 2].contains(mode),
               let footnote = first[8].number, [0, 1].contains(footnote),
               (1...WorkbookReading.maxCells / first.count).contains(table.rows.count) else { return nil }
-        if first.count == 14 {
+        let hasAxis = first.count == 11 || first.count == 15
+        let commonFields = first.count - (hasAxis ? 1 : 0)
+        if hasAxis {
+            guard case .text(let json) = first[commonFields], json.utf8.count < 1024,
+                  let axis = try? JSONDecoder().decode(Axis.self, from: Data(json.utf8)),
+                  axis.lower <= low, axis.upper >= high, (axis.upper - axis.lower).isFinite,
+                  (1...8).contains(axis.ticks.count), zip(axis.ticks, axis.ticks.dropFirst()).allSatisfy(<),
+                  axis.ticks.allSatisfy({ (axis.lower...axis.upper).contains($0) }) else { return nil }
+            displayedDomain = axis.lower...axis.upper
+            axisTicks = axis.ticks
+        } else {
+            displayedDomain = low...high
+            axisTicks = nil
+        }
+        if commonFields == 14 {
             guard let index = first[10].number.flatMap(Int.init(exactly:)),
                   let rows = first[11].number.flatMap(Int.init(exactly:)),
                   let columns = first[12].number.flatMap(Int.init(exactly:)),
@@ -51,12 +73,13 @@ public struct DotPlot {
         guard code == "numeric" || date != nil else { return nil }
         var bins: [[Bin]] = [], labels: [String] = []
         var total = 0
-        for row in table.rows {
+        for (position, row) in table.rows.enumerated() {
             guard row.count == first.count, let n = row[0].number, let index = Int(exactly: n), (0..<512).contains(index),
                   index <= bins.count, index >= bins.count - 1, case .text(let label) = row[1],
                   let x = row[2].number, (low...high).contains(x), let c = row[3].number,
                   let count = Int(exactly: c), count > 0, count <= WorkbookReading.maxCells - total,
-                  row.dropFirst(4).elementsEqual(first.dropFirst(4)) else { return nil }
+                  row[4..<commonFields].elementsEqual(first[4..<commonFields]),
+                  !hasAxis || position == 0 || row.last == .missing else { return nil }
             total += count
             if index == bins.count {
                 bins.append([])
@@ -84,6 +107,7 @@ public struct DotPlot {
         var bins = Binning.automatic
         var stack = 0
         var hideFootnote = false
+        var cutpointLabels = false
     }
 
     static func boundaries(_ input: [Double], binning: Binning, intervalLimit: Int, dateAxis: Column.DateDisplay?, clockUnit: Int = 13) throws -> [Double] {
@@ -232,6 +256,44 @@ public struct DotPlot {
         return (0...count).map { Double(monthStart(anchor + $0 * step)) }
     }
 
+    private static func axis(for edges: [Double], cutpoints: Bool) -> Axis? {
+        let first = edges[0], last = edges[edges.count - 1]
+        let leftStep = edges[1] - first, rightStep = last - edges[edges.count - 2]
+        func threeDigits(_ x: Double) -> Double {
+            guard x > 0 else { return 0 }
+            let scale = pow(10, floor(log10(x)) - 2)
+            return scale > 0 ? (x / scale).rounded() * scale : x
+        }
+        let pad = threeDigits((last - first) / 50)
+        let lower = first - max(pad, threeDigits(leftStep / 3))
+        let upper = last + max(pad, threeDigits(rightStep / 3))
+        guard (upper - lower).isFinite else { return nil }
+        let ticks = cutpoints ? edges : zip(edges, edges.dropFirst()).map { $0 + ($1 - $0) / 2 }
+        let leftCount = Int(min(1000, (ticks[0] - lower) / leftStep))
+        let rightCount = Int(min(1000, (upper - ticks[ticks.count - 1]) / rightStep))
+        let before = (0..<leftCount).reversed().map { ticks[0] - Double($0 + 1) * leftStep }
+        let after = (0..<rightCount).map { ticks[ticks.count - 1] + Double($0 + 1) * rightStep }
+        let candidates = (before + ticks + after).filter { (lower...upper).contains($0) }
+        guard !candidates.isEmpty, zip(candidates, candidates.dropFirst()).allSatisfy(<) else { return nil }
+        if candidates.count <= 8 { return Axis(lower: lower, upper: upper, ticks: candidates) }
+        let step = (candidates.count + 7) / 8
+        let increment = Double(step) * (candidates[1] - candidates[0])
+        let magnitude = max(abs(candidates[0]), abs(candidates[candidates.count - 1]))
+        let tolerance = magnitude == 0 ? 1e-30 : magnitude * 1e-14
+        let start: Int
+        if candidates[0] <= 0, candidates[candidates.count - 1] >= 0,
+           let zero = candidates.firstIndex(where: { abs($0) <= abs($0) * 1e-12 + tolerance }) {
+            start = zero % step
+        } else {
+            start = (0..<step).first { index in
+                let ratio = candidates[index] / increment
+                return abs(ratio - ratio.rounded()) <= max(abs(ratio), abs(ratio.rounded())) * 1e-12 + tolerance
+            } ?? 0
+        }
+        return Axis(lower: lower, upper: upper,
+                    ticks: stride(from: start, to: candidates.count, by: step).map { candidates[$0] })
+    }
+
     static func table(title: String, axis: String, category: String, date: Column.DateDisplay?,
                       groups: [(label: String, values: [Double])], edges: [Double], options: Options,
                       panelIndex: Int = 0, panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? = nil,
@@ -263,6 +325,11 @@ public struct DotPlot {
         var headers = ["Номер группы", "Группа", axis, "Частота", "Нижняя граница", "Верхняя граница",
                        "Тип оси", "Расположение", "Скрыть пояснение", "Категории"]
         if suffix.count == 10 { headers += ["Номер панели", "Строк панели", "Столбцов панели", "Отступ"] }
+        if let axis = Self.axis(for: edges, cutpoints: options.cutpointLabels), !rows.isEmpty {
+            let json = String(decoding: try JSONEncoder().encode(axis), as: UTF8.self)
+            headers.append("Шкала оси")
+            for index in rows.indices { rows[index].append(index == 0 ? .text(json) : .missing) }
+        }
         let result = MinitabProjectTable(section: Self.section, title: title, headers: headers, rows: rows)
         guard Self(table: result) != nil else { throw Statistics.rangeError }
         return result
