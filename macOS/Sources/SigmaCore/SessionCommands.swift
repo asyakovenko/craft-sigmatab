@@ -6894,7 +6894,8 @@ public enum SessionCommands {
             written.append(Column(id: count, name: count, kind: .numeric, values: value.counts, storedRowCount: value.usedRows))
             if let mean { written.append(Column(id: mean, name: mean, kind: .numeric, values: value.means, storedRowCount: value.usedRows)) }
             if sheet.variabilityInputs == nil { sheet.variabilityInputs = [:] }
-            sheet.variabilityInputs?[sd] = .init(counts: .column(count), location: mean, archiveType: repeats ? 0 : nil)
+            sheet.variabilityInputs?[sd] = .init(counts: .column(count), location: mean, archiveType: repeats ? 0 : nil,
+                                                 replicated: repeats ? nil : true)
         }
         try sheet.storeAnalysisColumns(written, replacing: written.map(\.id))
         return written.last?.id
@@ -6917,6 +6918,10 @@ public enum SessionCommands {
             .filter { !$0.isVariabilityOnly }.map { ($0.rawValue, $0.title) })
         var storage = variability ? variabilityOutputs.mapValues(\.title) : binary ? binaryOutputs : linearOutputs
         if general { storage.removeValue(forKey: FactorialAnalysis.Output.effects.rawValue) }
+        if variability {
+            storage["SWEIGHTS"] = "Веса по оценённому разбросу"
+            storage["SADJUSTED"] = "Скорректированные веса для среднего отклика"
+        }
         let links = Dictionary(uniqueKeysWithValues: BinaryLogistic.Link.allCases.map { ($0.rawValue.uppercased(), $0) })
         var keys: Set<String> = ["RESPONSE", "FACTOR", "COVARIATES", "BLOCKS", "TERMS", "LEVELS", "MEANS", "TMEANS",
                                  "CONFIDENCE", "ITYPE", "TOLERANCE", "GFOURPACK", "RTYPE", "GMODEL", "XMATRIX"]
@@ -6936,7 +6941,7 @@ public enum SessionCommands {
             }
         } else if variability {
             keys.formUnion(["COUNT", "MLE", "NODEFAULT", "TSIMPLE", "TMETHOD", "TANOVA", "TSUMMARY",
-                            "TCOEFFICIENT", "NOFULL", "TEQUATION", "TDIAGNOSTICS", "TALIAS"])
+                            "TCOEFFICIENT", "NOFULL", "TEQUATION", "TDIAGNOSTICS", "TALIAS", "RMEANS", "ACOVARIATES"])
         } else {
             keys.formUnion(general ? ["WEIGHTS", "WEIGHT", "TOLER"] : ["WEIGHTS"])
         }
@@ -6957,7 +6962,8 @@ public enum SessionCommands {
                                           "ATEND", "SINGLE", "MULTIPLE"]
         var responses: [Column] = []
         var trials: Column?, block: Column?, center: Column?, weight: Column?, order: Column?
-        var counts: Column?, fixedCount: Double?
+        var counts: Column?, fixedCount: Double?, location: Column?
+        var adjustedCovariates: [Column] = []
         var variabilityMethod = FactorialAnalysis.VariabilityMethod.leastSquares
         var factors: [Column] = [], covariates: [Column] = [], levels: [Cell]?
         var levelCounts: [Int]?
@@ -7018,6 +7024,10 @@ public enum SessionCommands {
                     guard args.isEmpty else { throw error }
                 case "TDIAGNOSTICS":
                     guard args.isEmpty || (try? integer()) == 0 else { throw error }
+                case "RMEANS": location = try column(one(), in: sheet)
+                case "ACOVARIATES":
+                    guard !args.isEmpty else { throw error }
+                    adjustedCovariates = try expandColumns(args).map { try column($0, in: sheet) }
                 case "FACTOR": factors = try expandColumns(args).map { try column($0, in: sheet) }
                 case "COVARIATES": covariates = try expandColumns(args).map { try column($0, in: sheet) }
                 case "BLOCKS": block = try column(one(), in: sheet)
@@ -7152,6 +7162,11 @@ public enum SessionCommands {
             case .constant(let count): fixedCount = Double(count)
             }
         }
+        guard seen.contains("SADJUSTED") || (location == nil && adjustedCovariates.isEmpty) else { throw syntax }
+        if seen.contains("SADJUSTED"), location == nil,
+           let id = responses.first.flatMap({ sheet.variabilityInputs?[$0.id]?.location }) {
+            location = sheet.columns.first { $0.id == id }
+        }
         if !graphs.isEmpty || (variability && seen.contains("NODEFAULT")) { options.graphs = graphs }
         if variabilityMethod == .maximumLikelihood, !seen.isDisjoint(with: ["COOK", "DFITS"]) {
             throw SigmaError.invalid("Для MLE доступны логарифмические и относительные остатки, а также рычаги.")
@@ -7182,19 +7197,35 @@ public enum SessionCommands {
                 }
                 var report = outcome.result.report(in: sheet)
                 report.minitabCommandLines = command.text.components(separatedBy: .newlines)
-                report.minitabSourceColumns = ([response] + factors + covariates + [block, center, weight, order, counts].compactMap { $0 }).map(\.id)
+                report.minitabSourceColumns = ([response] + factors + covariates + adjustedCovariates
+                    + [block, center, weight, order, counts, location].compactMap { $0 }).map(\.id)
                 reports.append(report)
                 matrix = outcome.matrix
-                requested += output.map { key, tokens in
-                    let field = variabilityOutputs[key] ?? FactorialAnalysis.Output(rawValue: key)!
-                    return (key, tokens[index], outcome.result.values(for: field))
+                requested += try output.map { key, tokens in
+                    let values: [Cell]
+                    switch key {
+                    case "SWEIGHTS":
+                        values = try outcome.result.fittedVarianceWeights(in: sheet, cancellation: cancellation)
+                    case "SADJUSTED":
+                        let grouping = sheet.factorialLayout == nil ? factors + [block, center].compactMap { $0 } : nil
+                        values = try outcome.result.adjustedVarianceWeights(in: sheet, rowMeans: location,
+                            covariates: adjustedCovariates, grouping: grouping, cancellation: cancellation)
+                    default:
+                        let field = variabilityOutputs[key] ?? FactorialAnalysis.Output(rawValue: key)!
+                        values = outcome.result.values(for: field)
+                    }
+                    return (key, tokens[index], values)
                 }
             }
         }
         var destinations: [String] = []
         if !requested.isEmpty {
             destinations = try requested.map { try destination($0.1, in: &sheet) }
-            let sourceIDs = Set((responses + factors + covariates + [trials, block, center, weight, order, counts].compactMap { $0 }).map(\.id))
+            var sourceIDs = Set((responses + factors + covariates + adjustedCovariates
+                + [trials, block, center, weight, order, counts, location].compactMap { $0 }).map(\.id))
+            if seen.contains("SWEIGHTS") || seen.contains("SADJUSTED"), let layout = sheet.factorialLayout {
+                sourceIDs.formUnion(layout.factors + [layout.block, layout.center, layout.standardOrder, layout.runOrder].compactMap { $0 })
+            }
             guard Set(destinations).count == destinations.count, sourceIDs.isDisjoint(with: destinations) else {
                 throw SigmaError.invalid("Выберите отдельные выходные столбцы для факторного анализа.")
             }

@@ -10,6 +10,7 @@ public enum VariabilityPreprocessing {
         public let counts: Counts
         let location: String?
         let archiveType: Int?
+        var replicated: Bool? = nil
     }
 
     struct Archive: Decodable {
@@ -100,13 +101,7 @@ public enum VariabilityPreprocessing {
     static func replicated(_ columns: [Column], by design: [Column], covariates: [Column], rowCount: Int,
                            cancellation: () throws -> Void) throws -> [Values] {
         let used = design.map(\.dataRowCount).max() ?? 0
-        var groups: [[Cell]: [Int]] = [:]
-        for row in 0..<used {
-            if row.isMultiple(of: 256) { try cancellation() }
-            let settings = design.map { $0.values[row] }
-            if !settings.contains(.missing) { groups[settings, default: []].append(row) }
-        }
-        let combinations = groups.values.sorted { $0[0] < $1[0] }
+        let combinations = try groups(by: design, rowCount: used, cancellation: cancellation)
         return try columns.map { column in
             var deviations = Array(repeating: Cell.missing, count: rowCount), counts = deviations
             let included = combinations.map { rows in rows.filter { row in
@@ -131,13 +126,31 @@ public enum VariabilityPreprocessing {
                                  cancellation: () throws -> Void) throws -> [Double?] {
         let active = groups.filter { $0.count > 1 }
         let rows = active.flatMap { $0 }
-        guard rows.count - active.count > covariates.count else {
+        let fit = try withinGroupFit(response, in: active, covariates: covariates, cancellation: cancellation)
+        var output = response.numbers
+        for row in fit.observations { output[rows[row.row - 1]] = row.residual }
+        return output
+    }
+
+    static func groups(by design: [Column], rowCount: Int, cancellation: () throws -> Void) throws -> [[Int]] {
+        var groups: [[Cell]: [Int]] = [:]
+        for row in 0..<rowCount {
+            if row.isMultiple(of: 256) { try cancellation() }
+            let settings = design.map { $0.values[row] }
+            if !settings.contains(.missing) { groups[settings, default: []].append(row) }
+        }
+        return groups.values.sorted { $0[0] < $1[0] }
+    }
+
+    static func withinGroupFit(_ response: Column, in groups: [[Int]], covariates: [Column],
+                               cancellation: () throws -> Void) throws -> LinearRegressionResult {
+        guard groups.reduce(0, { $0 + $1.count - 1 }) > covariates.count else {
             throw SigmaError.invalid("Недостаточно полных повторных опытов для поправки на ковариаты.")
         }
         let centered = try ([response] + covariates).map { source in
             var column = source
             column.storedRowCount = nil
-            column.values = try active.flatMap { group -> [Cell] in
+            column.values = try groups.flatMap { group -> [Cell] in
                 try cancellation()
                 let values = group.compactMap { source.values[$0].number }
                 let mean = try Statistics.center(values)
@@ -146,10 +159,7 @@ public enum VariabilityPreprocessing {
             return column
         }
         // The factor-setting and block means are nuisance intercepts. Estimate slopes from within-group contrasts.
-        let fit = try LinearRegression.fit(response: centered[0], predictors: Array(centered.dropFirst()),
-                                           includeConstant: false, cancellation: cancellation)
-        var output = response.numbers
-        for row in fit.observations { output[rows[row.row - 1]] = row.residual }
-        return output
+        return try LinearRegression.fit(response: centered[0], predictors: Array(centered.dropFirst()),
+                                        includeConstant: false, cancellation: cancellation)
     }
 }

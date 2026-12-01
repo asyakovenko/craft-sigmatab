@@ -162,6 +162,7 @@ public enum FactorialAnalysis {
         }
 
         var zeroDeviationRows: [Int: ZeroDeviationRow]? = nil
+        var variabilityFixedCount: Int? = nil
 
         public var usesMaximumLikelihood: Bool { fit.model.variabilityUsesMLE == true }
         public var isVariabilityAnalysis: Bool { fit.model.variabilityCountsColumnID != nil }
@@ -902,6 +903,7 @@ public enum FactorialAnalysis {
         var result = fitted.result
         // An empty ID denotes a fixed repeat count. Both forms are confidence-only fits.
         result.fit.model.variabilityCountsColumnID = counts?.id ?? ""
+        result.variabilityFixedCount = count.flatMap(Int.init(exactly:))
         result.predictionModel?.variabilityCountsColumnID = counts?.id ?? ""
         result.predictionModel?.responsePower = 0
         return Outcome(result: result, matrix: fitted.matrix)

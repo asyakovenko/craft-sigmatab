@@ -852,6 +852,111 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testNativeDispersionWeightsFeedFactorialLocationModel() throws {
+        struct Reference: Decodable {
+            let weights: [Double]
+            let coefficients: [Double]
+            let fitted: [Double]
+            let MSE: Double
+        }
+        let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
+        let project = try WorkbookReading.openProject(source)
+        let reference = try JSONDecoder().decode(Reference.self, from: Data(contentsOf:
+            source.deletingLastPathComponent().appendingPathComponent("Portion_M-VFACTORIAL-Weights-Reference.json")))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let execution = try SessionCommands.execute("""
+            VFACTORIAL;
+              RESPONSE C30;
+              FACTORS C5 C6 C7 C8 C9;
+              TERMS C6 C7 C8 C9 C7*C8;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4;
+              SWEIGHTS C34.
+            FFACTORIAL;
+              RESPONSE C32;
+              FACTOR C5 C6 C7 C8 C9;
+              TERMS C5 C7 C9 C7*C9;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4;
+              WEIGHTS C34;
+              FITS C35.
+            """, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue)
+        XCTAssertEqual(execution.reports.count, 2)
+        let output = execution.workbook.sheets[0]
+        for (id, expected) in [("C34", reference.weights), ("C35", reference.fitted)] {
+            let column = try XCTUnwrap(output.columns.first { $0.id == id })
+            XCTAssertEqual(column.values.count, expected.count)
+            for (stored, value) in zip(column.numbers, expected) {
+                XCTAssertEqual(try XCTUnwrap(stored), value, accuracy: 1e-10)
+            }
+        }
+        let fit = try XCTUnwrap(execution.reports.last?.factorialAnalysis?.fit)
+        XCTAssertEqual(fit.s * fit.s, reference.MSE, accuracy: 1e-12)
+        XCTAssertEqual(fit.coefficients.count, reference.coefficients.count)
+        for (coefficient, expected) in zip(fit.coefficients, reference.coefficients) {
+            XCTAssertEqual(coefficient.estimate, expected, accuracy: 1e-10)
+        }
+    }
+
+    func testVariabilityWeightsCoverReplicatesAndAdjustedRepeatMeans() throws {
+        let a = [-1.0, -1, 1, 1], b = [-1.0, 1, -1, 1], deviations = [1.0, 2, 3, 4]
+        let means = [10.0, 20, 30, 40]
+        let shifted = [12.0, 24, 36, 48]
+        let scale = sqrt(2.0)
+        let low: [Double] = zip(means, deviations).map { $0.0 - $0.1 / scale }
+        let high: [Double] = zip(means, deviations).map { $0.0 + $0.1 / scale }
+        let observations = low + high
+        let arrays: [[Double]] = [a + a, b + b, deviations + deviations, [4.0, 4, 4, 4, 8, 8, 8, 8], means + shifted, observations]
+        var columns = arrays.enumerated().map { index, values in
+            Column(id: "C\(index + 1)", name: "C\(index + 1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let covariate = [0.0, 0, 0, 0, 1, -1, 1, -1]
+        columns.append(.init(id: "C13", name: "Temp", kind: .numeric, values: covariate.map(Cell.number)))
+        var sheet = Worksheet(id: 0, name: "Replicated repeats", rowCount: 8, columns: columns)
+        sheet.factorialLayout = .init(factors: ["C1", "C2"], coded: false, levels: [:])
+        let workbook = Workbook(name: "Replicated repeats", sheets: [sheet])
+        let run = try SessionCommands.execute("""
+            VPREPROCESS;
+              REPLICATES;
+              RESPONSE C6;
+              STDEV C7;
+              COUNT C8.
+            VFACTORIAL;
+              RESPONSE C7;
+              FACTOR C1 C2;
+              TERMS C1 C2 C1*C2;
+              SWEIGHTS C9.
+            VFACTORIAL;
+              RESPONSE C3;
+              COUNT C4;
+              FACTOR C1 C2;
+              TERMS C1 C2 C1*C2;
+              SADJUSTED C10;
+              RMEANS C5.
+            VFACTORIAL;
+              RESPONSE C3;
+              COUNT C4;
+              FACTOR C1 C2;
+              TERMS C1 C2 C1*C2;
+              SADJUSTED C11;
+              RMEANS C5;
+              ACOVARIATES C13.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(run.issue)
+        let output = run.workbook.sheets[0]
+        let replicateWeights = try XCTUnwrap(output.columns.first { $0.id == "C9" })
+        let adjustedWeights = try XCTUnwrap(output.columns.first { $0.id == "C10" })
+        let covariateWeights = try XCTUnwrap(output.columns.first { $0.id == "C11" })
+        let adjustedBetween = (58.0 - 4.21875) / 3
+        for index in 0..<8 {
+            let sd = deviations[index % 4]
+            let n = index < 4 ? 4.0 : 8.0
+            XCTAssertEqual(try XCTUnwrap(replicateWeights.numbers[index]), 1 / (sd * sd), accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(adjustedWeights.numbers[index]), 1 / (13.59375 + sd * sd / n), accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(covariateWeights.numbers[index]), 1 / (adjustedBetween + sd * sd / n), accuracy: 1e-12)
+        }
+    }
+
     func testNativeVariabilityPreprocessingReplaysMinitabWorksheets() throws {
         let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }

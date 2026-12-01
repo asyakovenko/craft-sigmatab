@@ -7,7 +7,11 @@ struct FactorialAnalysisView: View {
     let result: FactorialAnalysis.Result
     let tint: Color
     let store: (([Column]) -> Void)?
+    var worksheet: Worksheet? = nil
     @State private var error: String?
+    @State private var adjustsWeights = false
+    @State private var locationResponse: String?
+    @State private var adjustmentColumns: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -24,12 +28,72 @@ struct FactorialAnalysisView: View {
                                 store([Column(id: output.rawValue, name: output.title, kind: .numeric, values: result.values(for: output))])
                             }
                         }
+                        if result.isVariabilityAnalysis, let worksheet {
+                            Divider()
+                            Button("Веса по оценённому разбросу") {
+                                do {
+                                    let values = try result.fittedVarianceWeights(in: worksheet)
+                                    store([Column(id: "WGTS", name: "WGTS", kind: .numeric, values: values)])
+                                    error = nil
+                                } catch { self.error = error.localizedDescription }
+                            }
+                            Button("Скорректированные веса…") { adjustsWeights = true }
+                        }
                     }
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
             FactorialAnalysisReport(result: result, tint: tint)
         }
+        .sheet(isPresented: $adjustsWeights) {
+            if let worksheet, let store {
+                adjustedWeightOptions(worksheet: worksheet, store: store)
+            }
+        }
+    }
+
+    private func adjustedWeightOptions(worksheet: Worksheet, store: @escaping ([Column]) -> Void) -> some View {
+        let numeric = worksheet.columns.filter { $0.kind == .numeric }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("Скорректированные веса для среднего отклика").font(.headline)
+            Picker("Средние по повторам", selection: $locationResponse) {
+                Text("Из подготовки откликов").tag(String?.none)
+                ForEach(numeric) { Text($0.name).tag(Optional($0.id)) }
+            }
+            DisclosureGroup("Ковариаты") {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(numeric.filter { $0.id != locationResponse }) { column in
+                            Toggle(column.name, isOn: Binding(
+                                get: { adjustmentColumns.contains(column.id) },
+                                set: { selected in
+                                    if selected { adjustmentColumns.insert(column.id) }
+                                    else { adjustmentColumns.remove(column.id) }
+                                }))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 180)
+            }
+            HStack {
+                Spacer()
+                Button("Отмена") { adjustsWeights = false }.keyboardShortcut(.cancelAction)
+                Button("Записать на лист") {
+                    do {
+                        let location = numeric.first { $0.id == locationResponse }
+                        let covariates = numeric.filter { adjustmentColumns.contains($0.id) && $0.id != locationResponse }
+                        let values = try result.adjustedVarianceWeights(in: worksheet, rowMeans: location, covariates: covariates)
+                        store([Column(id: "WGTS_ADJ", name: "WGTS_ADJ", kind: .numeric, values: values)])
+                        error = nil
+                    } catch { self.error = error.localizedDescription }
+                    adjustsWeights = false
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
     }
 
     @MainActor private func save() {

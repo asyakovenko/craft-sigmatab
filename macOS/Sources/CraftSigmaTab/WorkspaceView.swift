@@ -539,7 +539,7 @@ private struct ResultView: View {
             TwoLevelFactorialResultView(run: run, report: result, stored: outdated ? nil : columns).id(run.id)
         }
         if let result = run.factorialAnalysis {
-            FactorialAnalysisView(result: result, tint: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            FactorialAnalysisView(result: result, tint: accent, store: outdated ? nil : storeAnalysisColumns, worksheet: source).id(run.id)
         }
         if let result = run.binaryFactorialAnalysis {
             BinaryFactorialAnalysisView(result: result, tint: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)

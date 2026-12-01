@@ -148,7 +148,8 @@ extension Worksheet {
         variabilityInputs = variabilityInputs?.filter { deviation, binding in
             deviation != id && binding.counts != .column(id)
         }.mapValues { binding in
-            binding.location == id ? .init(counts: binding.counts, location: nil, archiveType: binding.archiveType) : binding
+            binding.location == id ? .init(counts: binding.counts, location: nil, archiveType: binding.archiveType,
+                                           replicated: binding.replicated) : binding
         }
         if variabilityInputs?.isEmpty == true { variabilityInputs = nil }
         if factorialLayout?.factors.contains(id) == true { factorialLayout = nil; variabilityInputs = nil }
