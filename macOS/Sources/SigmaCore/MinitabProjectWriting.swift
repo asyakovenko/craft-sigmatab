@@ -64,10 +64,10 @@ public enum MinitabProjectWriting {
         try Workbook.checkDimensions(sheets)
 
         var documents: [(String, [String: Any])] = []
-        let modelMembers = project.workbook.minitabDOEModelRegistry?.members ?? [:]
-        var members: [(String, Data)] = modelMembers.keys.sorted().compactMap { path in
-            modelMembers[path].map { ("/" + path, $0) }
-        }
+        var modelMembers = project.workbook.minitabDOEModelRegistry?.members ?? [:]
+        var listing = savedMetadata.registry?.listing ?? ["Items": modelPlaceholders]
+        var variability: [UUID: [String: Any]] = [:]
+        var members: [(String, Data)] = []
         var links: [[String: Any]] = []
         var identifiers: [Int: String] = [:]
         var sourceColumnIDs: [Int: [String: String]] = [:]
@@ -106,7 +106,9 @@ public enum MinitabProjectWriting {
             links.append(MinitabWorksheetWriting.metadataLink(sheet, uri: uri, identifier: identifier))
             documents.append((uri + ".json", try MinitabWorksheetWriting.document(sheet, identifier: identifier, uri: uri,
                                                                                    runs: project.runs,
-                                                                                   columnIDs: columns, manualFormulas: project.workbook.usesManualFormulas)))
+                                                                                   columnIDs: columns, manualFormulas: project.workbook.usesManualFormulas) { id, record in
+                variability[id] = record
+            }))
         }
         var commands: [[String: Any]] = []
         var remaining = WorkbookReading.maxCells
@@ -300,6 +302,10 @@ public enum MinitabProjectWriting {
                 .filter { seenDependencies.insert($0).inserted }
             commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
+            if let model = variability[run.id] {
+                try MinitabDOEModelRegistry.writeVariability(model, run: run, worksheetID: source, columnIDs: columnIDs,
+                                                            listing: &listing, members: &modelMembers)
+            }
             documents.append((command + ".json", ["Cmnds": graphDocuments.flatMap(\.commandLinks)]))
             var output = try outputGroup(tables, graphNodes: graphNodes)
             // Keep the statistical snapshots alongside the standard Minitab output.
@@ -368,9 +374,10 @@ public enum MinitabProjectWriting {
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
             "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
-            "ExtraInformation": [:], "Models": savedMetadata.registry?.listing ?? ["Items": modelPlaceholders],
+            "ExtraInformation": [:], "Models": listing,
             "Reports": ["Items": []], "Class_Version": [3]
         ]
+        members += modelMembers.keys.sorted().compactMap { path in modelMembers[path].map { ("/" + path, $0) } }
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
     }
 

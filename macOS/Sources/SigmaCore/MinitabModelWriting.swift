@@ -4,6 +4,8 @@ enum MinitabModelWriting {
     private static func leastSquaresRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
         let fitted = run.regression ?? run.factorialAnalysis?.fit
         let factorial = run.factorialPredictionModel != nil
+        let counts = run.factorialPredictionModel?.variabilityCountsColumnID
+        let variability = counts != nil
         let screening = run.definitiveScreening == true
         let screeningPlan = sheet.responseSurfacePlan
         if screening, screeningPlan?.kind != .definitiveScreening || screeningPlan?.columns.coded != false { return nil }
@@ -16,11 +18,21 @@ enum MinitabModelWriting {
         let coded = surface || factorial
         let family = screening ? 11 : factorial ? 1 : surface ? 2 : glm ? 8 : 5
         let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        var countsID = -1
+        if variability {
+            guard let counts, let column = columns[counts], column.kind == .numeric,
+                  let number = Int(counts.dropFirst()), number > 0,
+                  column.values.allSatisfy({ $0.number.map { $0 >= 2 && Int(exactly: $0) != nil } == true })
+            else { return nil }
+            countsID = number
+        }
         guard let model = run.storedResponseSurface ?? run.storedLinearRegression ?? run.factorialPredictionModel ?? fitted?.model,
               let coding = coded ? model.surfaceCoding : [:],
-              model.weightColumn == nil, model.factorialProjection == nil, model.intervalKind == .twoSided, !model.predictors.isEmpty,
+              variability || model.weightColumn == nil,
+              model.factorialProjection == nil, model.intervalKind == .twoSided, !model.predictors.isEmpty,
               model.predictors.allSatisfy({ !$0.isCategorical || ((glm || factorial) && $0.nested == nil) }),
-              surface ? model.predictors.count <= (screening ? 48 : 15) : model.responsePower == nil,
+              surface ? model.predictors.count <= (screening ? 48 : 15)
+                  : (variability ? model.responsePower == 0 : model.responsePower == nil),
               let parameters = model.leastSquaresExportParameters(),
               let design = try? RegressionDesign(predictors: model.predictors, terms: model.additionalTerms ?? [],
                                                  limit: LikelihoodRegression.maxParameters, limitError: Statistics.rangeError,
@@ -58,7 +70,15 @@ enum MinitabModelWriting {
         let offset = predictors.count - 1
         let screeningOrder = screening ? screeningPlan?.columns.factors ?? [] : []
         let screeningIDs = Dictionary(uniqueKeysWithValues: screeningOrder.enumerated().map { ($0.element, $0.offset) })
-        let predictorIDs = model.predictors.enumerated().map { screeningIDs[$0.element.id] ?? ($0.offset + offset) }
+        let factorOrder = variability ? layout?.factors ?? [] : []
+        let layoutIDs = Dictionary(uniqueKeysWithValues: factorOrder.enumerated().map { ($0.element, $0.offset + offset) })
+        var nextID = factorOrder.count + offset
+        let predictorIDs = model.predictors.enumerated().map { index, field in
+            if let id = screeningIDs[field.id] ?? layoutIDs[field.id] { return id }
+            if !variability { return index + offset }
+            defer { nextID += 1 }
+            return nextID
+        }
         for (index, field) in model.predictors.enumerated() {
             guard let column = columns[field.id], let number = Int(field.id.dropFirst()) else { return nil }
             let letter = layout?.factors.firstIndex(of: field.id).map { factorLetters[$0] }
@@ -68,7 +88,7 @@ enum MinitabModelWriting {
             if field.isCategorical {
                 let levels = Set(field.levels)
                 guard column.values.count == sheet.rowCount, column.values.allSatisfy(levels.contains) else { return nil }
-                var record = category(field, id: index + offset, column: number, kind: column.kind,
+                var record = category(field, id: predictorIDs[index], column: number, kind: column.kind,
                                       binaryCoding: binaryCoding, letter: letter ?? factorLetters[factorIndex])
                 if factorial {
                     guard letter != nil, column.kind == .text, field.levels.count == 2, field.coding == .effects else { return nil }
@@ -94,6 +114,26 @@ enum MinitabModelWriting {
             if glm || (factorial && codedLevels.isEmpty) { record["PredictorType"] = 3 }
             if let letter { record["FactorLetter"] = letter }
             predictors.append(record)
+        }
+        if variability, let layout {
+            let fittedIDs = Set(model.predictors.map(\.id))
+            for (index, id) in factorOrder.enumerated() where !fittedIDs.contains(id) {
+                guard let column = columns[id], let number = Int(id.dropFirst()), let levels = layout.levels[id],
+                      let predictorID = layoutIDs[id], levels.count == 2 else { return nil }
+                let low = levels[0].number ?? missing, high = levels[1].number ?? missing
+                var record = predictor(id: predictorID, column: number, name: column.name,
+                                       values: levels.compactMap(\.number), range: (low, high),
+                                       average: column.kind == .text ? missing : low / 2 + high / 2)
+                if column.kind == .text {
+                    record["DataType"] = 2
+                    record["TextLevels"] = levels.map(\.text)
+                    record["Format"] = textPredictorFormat
+                }
+                record["FactorLetter"] = factorLetters[index]
+                record["PredictorWasFit"] = false
+                predictors.append(record)
+            }
+            predictors.sort { ($0["PredictorID"] as? Int ?? -1) < ($1["PredictorID"] as? Int ?? -1) }
         }
         if screening {
             let fittedIDs = Set(model.predictors.map(\.id))
@@ -185,16 +225,16 @@ enum MinitabModelWriting {
                         uncodedErrors: coded ? [sqrt(naturalCovariance[index, index] * parameters.variance)] : [])
         }
         let lambda = model.responsePower ?? 1
-        let geom = lambda == 1 || responseMinimum <= 0 ? missing : exp(responseValues.reduce(0) { $0 + log($1) / Double(responseValues.count) })
+        let geom = variability || lambda == 1 || responseMinimum <= 0 ? missing : exp(responseValues.reduce(0) { $0 + log($1) / Double(responseValues.count) })
         var record: [String: Any] = [
-            "ClassId": 1314, "ModelType": family, "ModelAnalysisType": screening ? 11 : factorial ? 1 : surface ? 4 : glm ? 6 : 5, "AnalysisUnit": coded ? 0 : 1, "DisplayUnit": 0,
+            "ClassId": 1314, "ModelType": family, "ModelAnalysisType": screening ? 11 : factorial ? (variability ? 2 : 1) : surface ? 4 : glm ? 6 : 5, "AnalysisUnit": coded ? 0 : 1, "DisplayUnit": 0,
             "ResponseLabel": response.name, "ResponseVarId": responseID, "MeanSquareError": parameters.variance,
             "CovarianceMatrix": matrix(parameters.covariance), "UncodedCovarianceMatrix": surface ? matrix(naturalCovariance) : [],
             "R": qr, "Z": projected,
             "Rho": coded || glm ? sqrt(Double(errorDF) * parameters.variance) : missing, "Lambda": lambda, "Mean": responseMean, "GeoMean": geom,
             "ErrorDF": errorDF, "ResponseMin": responseMinimum, "ResponseMax": responseMaximum, "Confidence": model.confidence,
             "IntervalType": 0, "LinkFunctionType": 0, "Dispersion": missing, "IsHierarchical": !(glm || factorial) || isHierarchical(groups), "Goal": -1, "Target": missing,
-            "EventSubscript": -1, "CountsVarId": -1, "ModelTerms": labels.dropFirst().joined(separator: " "),
+            "EventSubscript": -1, "CountsVarId": countsID, "ModelTerms": labels.dropFirst().joined(separator: " "),
             "RowsToUse": ["ClassId": 433, "UseAllRows": true, "RowCt": sheet.rowCount, "Rows": [],
                           "BlockSize": 0, "Blocks": [], "Class_Version": [2]],
             "ModelTermList": ["ClassId": 1315, "ModelPredictors": predictors, "ModelTerms": records, "Class_Version": [1, 1]],
@@ -202,6 +242,7 @@ enum MinitabModelWriting {
         ]
         setDefaults(in: &record)
         record["IsPlackettBurman"] = plackettBurman
+        record["HasWeights"] = variability
         record["BinaryCoding"] = binaryCoding
         record["LevelsRotateSlowToFast"] = !coded
         if glm, !model.comparisonTerms.isEmpty {
@@ -415,11 +456,15 @@ enum MinitabModelWriting {
         if kind == .text {
             record["DataType"] = 2
             record["TextLevels"] = field.levels.map(\.text)
-            record["Format"] = ["Key": 3, "Value": ["ClassId": 18, "AutoFormat": true, "MissingValueLabel": "",
-                                                    "PrevMissingValueLabel": "", "StrToStr": [], "DataToStr": [],
-                                                    "CharCt": 80, "Class_Version": [1, 1]]]
+            record["Format"] = textPredictorFormat
         }
         return record
+    }
+
+    private static var textPredictorFormat: [String: Any] {
+        ["Key": 3, "Value": ["ClassId": 18, "AutoFormat": true, "MissingValueLabel": "",
+                             "PrevMissingValueLabel": "", "StrToStr": [], "DataToStr": [],
+                             "CharCt": 80, "Class_Version": [1, 1]]]
     }
 
     private static func predictor(id: Int, column: Int, name: String, values: [Double],
@@ -435,7 +480,8 @@ enum MinitabModelWriting {
          "NestingLevels": [], "Class_Version": [1, 2]]
     }
 
-    static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
+    static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String,
+                      onVariability: ((UUID, [String: Any]) -> Void)? = nil) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
                                                                            screenings: [String], screeningResponses: [Int]) {
         let columnOffsets = Dictionary(uniqueKeysWithValues: sheet.columns.enumerated().compactMap { index, column in
             Int(column.id.dropFirst()).map { ($0, index) }
@@ -444,6 +490,8 @@ enum MinitabModelWriting {
         var parents: [Int: [Int]] = [:]
         var responses: [Int] = []
         for run in runs.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
+            // An imported command snapshot describes a report, and its active model is read from the worksheet graph.
+            if run.minitabGraphCommand != nil && run.factorialAnalysis?.isVariabilityAnalysis == true { continue }
             guard responses.count < 128,
                   let record = MinitabStoredModel.retainedRecord(run, sheet: sheet)
                     ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet),
@@ -452,13 +500,16 @@ enum MinitabModelWriting {
                   let predictors = termList["ModelPredictors"] as? [[String: Any]] else { continue }
             var dependencies = predictors.filter { $0["PredictorWasFit"] as? Bool == true }
                 .compactMap { $0["ColumnID"] as? Int }.filter { $0 != 0 }
-            if let counts = run.factorialPredictionModel?.variabilityCountsColumnID, let number = Int(counts.dropFirst()),
-               !dependencies.contains(number) { dependencies.append(number) }
+            if record["ModelAnalysisType"] as? Int == 2, let counts = record["CountsVarId"] as? Int,
+               counts > 0, !dependencies.contains(counts) { dependencies.append(counts) }
             guard !dependencies.isEmpty, !dependencies.contains(response), Set(dependencies).count == dependencies.count,
                   dependencies.allSatisfy({ columnOffsets[$0] != nil }) else { continue }
             responses.append(response)
             records[response] = record
             parents[response] = dependencies
+            if run.factorialAnalysis?.isVariabilityAnalysis == true {
+                onVariability?(run.id, record)
+            }
         }
         responses.reverse()
         let formulas = sheet.formulas ?? [:]

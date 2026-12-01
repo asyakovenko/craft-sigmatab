@@ -925,6 +925,58 @@ final class NativeWorkflowTests: XCTestCase {
                                value, accuracy: 1e-12)
             }
         }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let exchange = scratch.appendingPathComponent("Portion_M-Refitted.mpx")
+        let full = SigmaProject(workbook: execution.workbook, runs: original.runs + [report])
+        let bytes = try MinitabProjectWriting.encode(full)
+        try bytes.write(to: exchange, options: .atomic)
+        let archive = try WorkbookReading.Zip(bytes, malformed: WorkbookReading.archiveError)
+        let metadata = try JSONSerialization.jsonObject(with: archive.contents(at: "project_metadata_20.json")) as? [String: Any]
+        let registry = try XCTUnwrap(metadata?["Models"] as? [String: Any])
+        let families = try XCTUnwrap(registry["Items"] as? [[String: Any]])
+        let variability = try XCTUnwrap(families.first { $0["Type"] as? String == "VariabilityFactorial" }?["Items"] as? [[String: Any]])
+        XCTAssertEqual(variability.count, 1)
+        let member = try XCTUnwrap(variability.first?["Data"] as? String)
+        let json = try JSONSerialization.jsonObject(with: archive.contents(at: WorkbookReading.archiveKey(member + ".json"))) as? [String: Any]
+        let contents = try XCTUnwrap(json?["Model"] as? [String: Any])
+        let modelMetadata = try XCTUnwrap(contents["metadata"] as? [String: Any])
+        XCTAssertEqual(modelMetadata["command_id"] as? String, report.id.uuidString.lowercased())
+        let reopened = try WorkbookReading.openProject(exchange)
+        XCTAssertNil(reopened.workbook.sheets[0].unimportedModelCount)
+        XCTAssertNotNil(reopened.workbook.minitabDOEModelRegistry)
+        let preservedMean = "models/25/FractionalFactorial9/26/.json"
+        XCTAssertEqual(reopened.workbook.minitabDOEModelRegistry?.members[preservedMean],
+                       original.workbook.minitabDOEModelRegistry?.members[preservedMean])
+        XCTAssertTrue(reopened.runs.contains { $0.title == report.title && $0.factorialAnalysis == result })
+        let importedFit = try XCTUnwrap(reopened.runs.first { $0.storedFactorialRegression?.response == "StdDev" }?.predictionFit)
+        let predictions = try importedFit.predict(in: reopened.workbook.sheets[0], columns: importedFit.predictors.map(\.id))
+        XCTAssertFalse(predictions.hasPredictionIntervals)
+        XCTAssertEqual(predictions.fittedCount, 16)
+        for (new, prior) in zip(predictions.rows, actual.rows) {
+            let a = try XCTUnwrap(new.estimate)
+            let b = try XCTUnwrap(prior.estimate)
+            XCTAssertEqual(a.fit, b.fit, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(a.lower), try XCTUnwrap(b.lower), accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(a.upper), try XCTUnwrap(b.upper), accuracy: 1e-10)
+        }
+
+        XCTAssertEqual(reopened.workbook.sheets[0].columns.map(\.values), output.columns.map(\.values))
+        let again = scratch.appendingPathComponent("Portion_M-Refitted-Again.mpx")
+        try MinitabProjectWriting.encode(reopened).write(to: again, options: .atomic)
+        let secondOpen = try WorkbookReading.openProject(again)
+        XCTAssertEqual(secondOpen.workbook.minitabDOEModelRegistry, reopened.workbook.minitabDOEModelRegistry)
+        XCTAssertEqual(secondOpen.runs.map(\.title).sorted(), reopened.runs.map(\.title).sorted())
+
+        var standalone = project
+        standalone.workbook.minitabDOEModelRegistry = nil
+        let standaloneURL = scratch.appendingPathComponent("Portion_M-Standalone.mpx")
+        try MinitabProjectWriting.encode(standalone).write(to: standaloneURL, options: .atomic)
+        let standaloneOpen = try WorkbookReading.openProject(standaloneURL)
+        XCTAssertEqual(standaloneOpen.workbook.minitabDOEModelRegistry?.members.count, 1)
+        XCTAssertNotNil(standaloneOpen.runs.first { $0.storedFactorialRegression?.response == "StdDev" })
+
         let scalarCommand = command.replacingOccurrences(of: "COUNT 'Count'", with: "COUNT 20")
             .replacingOccurrences(of: "ITYPE 0", with: "ITYPE -1")
         let scalar = try SessionCommands.execute(scalarCommand, workbook: original.workbook, sheetID: sheet.id)
