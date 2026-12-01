@@ -269,10 +269,10 @@ public enum ControlCharts {
 
     static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: Set<Int>, unit: RareEventUnit? = nil,
                        zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
-                       benneyanLength: Int? = nil) -> ControlChartSeries {
+                       benneyanLength: Int? = nil, testLengths: [Int: Int] = [:]) -> ControlChartSeries {
         let allTests = kind == .individuals || kind == .mean || kind == .t
         let selected = (allTests ? tests : tests.intersection(1...4)).sorted()
-        let lengths = [1, 9, 6, 14, 3, 5, 15, 8]
+        let lengths = [1, 9, 6, 14, 3, 5, 15, 8].enumerated().map { testLengths[$0.offset + 1] ?? $0.element }
         let maxLength = selected.map { lengths[$0 - 1] }.max() ?? 0
         var recent: [Sample] = []
         var zeroRun = 0

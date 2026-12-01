@@ -8,11 +8,35 @@ public struct AttributeChartResult: Sendable {
     public let sigmaZ: Double?
 }
 
+extension ControlChartKind {
+    public var attributeCommand: String? {
+        switch self {
+        case .c: "CCHART"
+        case .p: "PCHART"
+        case .np: "NPCHART"
+        case .u: "UCHART"
+        default: nil
+        }
+    }
+
+    static func attributeKind(command: String) -> Self? {
+        [Self.c, .p, .np, .u].first { kind in
+            guard let verb = kind.attributeCommand else { return false }
+            return command == verb || command.count >= 4 && verb.hasPrefix(command)
+        }
+    }
+}
+
 extension ControlCharts {
     /// One count per row. Sizes are required for P, NP, U and the Laney variants.
     /// For attribute charts, `historicalMean` is the baseline rate and `historicalSigma` is only used as Laney σZ.
     public static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]? = nil,
                                   options: ControlChartOptions = .init()) throws -> AttributeChartResult {
+        try attributes(kind, counts: counts, sizes: sizes, options: options, stamps: [], testLengths: [:])
+    }
+
+    static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]?,
+                           options: ControlChartOptions, stamps: [Column], testLengths: [Int: Int]) throws -> AttributeChartResult {
         try options.validate()
         guard [.p, .np, .c, .u, .laneyP, .laneyU].contains(kind) else {
             throw SigmaError.invalid("Выберите контрольную карту для данных о дефектах.")
@@ -39,8 +63,9 @@ extension ControlCharts {
         let variance = binomial ? center * (1 - center) : center
         let base = sqrt(variance)
         let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(rows, center: center, base: base) : 1
-        let points = try rows.map { row -> Sample in
-            guard let row else { return Sample(size: 0) }
+        let points = try rows.enumerated().map { index, row -> Sample in
+            let label = stampLabel(stamps, row: index)
+            guard let row else { return Sample(label: label, size: 0) }
             var sd = (base / sqrt(row.exposure)) * adjusted
             var plottedCenter = center
             var maximum: Double? = binomial ? 1 : nil
@@ -53,9 +78,11 @@ extension ControlCharts {
             let value = kind == .np ? row.count : row.rate
             let exposure = kind == .c ? nil : row.exposure
             let sampleSize = exposure.flatMap(Int.init(exactly:)) ?? 0
-            return Sample(value: value, size: sampleSize, exposure: exposure, limits: limits, sd: sd)
+            return Sample(value: value, label: label, size: sampleSize, exposure: exposure, limits: limits, sd: sd)
         }
-        return AttributeChartResult(series: series(kind, points, tests: options.tests), subgroups: valid.count,
+        var chart = series(kind, points, tests: options.tests, testLengths: testLengths)
+        if !stamps.isEmpty { chart.axisLabel = stamps.map(\.name).joined(separator: " · ") }
+        return AttributeChartResult(series: chart, subgroups: valid.count,
                                     missing: counts.count - valid.count, center: center, sigmaZ: laney ? adjusted : nil)
     }
 

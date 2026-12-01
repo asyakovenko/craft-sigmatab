@@ -28,6 +28,17 @@ final class AttributeChartTests: XCTestCase {
             XCTAssertEqual(result.series.signals.map(\.tests), signals.map { _ in [1] }, name)
             if kind == .laneyP { XCTAssertEqual(try XCTUnwrap(result.sigmaZ), 1.71121, accuracy: 0.000005) }
             if kind == .laneyU { XCTAssertEqual(try XCTUnwrap(result.sigmaZ), 5.53622, accuracy: 0.000005) }
+            if let verb = kind.attributeCommand {
+                let ids = [counts, denominator].compactMap { $0 }.compactMap { input in
+                    sheet.columns.first { $0.name == input }?.id
+                }
+                let arguments = ids + (fixedSize.map { [String($0)] } ?? [])
+                let book = Workbook(name: name, sheets: [sheet])
+                let output = try SessionCommands.execute("\(verb) \(arguments.joined(separator: " "));\nTEST 1 2.",
+                                                         workbook: book, sheetID: sheet.id)
+                XCTAssertNil(output.issue, name)
+                XCTAssertEqual(output.reports.first?.controlCharts?.first, result.series, name)
+            }
         }
     }
 
@@ -50,6 +61,48 @@ final class AttributeChartTests: XCTestCase {
                               controlCharts: [historical.series])
         let project = SigmaProject(workbook: Workbook(name: "Process", sheets: []), runs: [run])
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testAttributeCommandsPreserveDateStampsRulesAndExposureInProjects() throws {
+        var book = try DelimitedWorkbook.read(Data("Defects,Area\n5,0.5\n6,2\n7,2\n8,2\n9,2\n10,2\n11,2\n,2\n4,2".utf8), name: "Deliveries")
+        let times = (0..<9).map { Cell.number(0.25 + Double($0) / 24) }
+        book.sheets[0].columns.append(Column(id: "C3", name: "Time", kind: .dateSerial, values: times, dateDisplay: .time))
+        let output = try SessionCommands.execute("""
+            CCHA C1;
+              MU 2;
+              TEST 1:4;
+              DEFTEST 2 7 3 5;
+              STAMP C3.
+            PCHART C1 25;
+              P 0.25.
+            NPCHART C1 25;
+              TEST 0.
+            UCHART C1 C2;
+              STAMP C3.
+            """, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.compactMap { $0.controlCharts?.first?.kind }, [.c, .p, .np, .u])
+        let chart = try XCTUnwrap(output.reports.first?.controlCharts?.first)
+        XCTAssertEqual(chart.axisLabel, "Time")
+        XCTAssertEqual(chart.points[0].label?.prefix(5), "06:00")
+        XCTAssertEqual(chart.points[7].label?.prefix(5), "13:00")
+        XCTAssertNil(chart.points[7].value)
+        XCTAssertEqual(chart.points[6].tests, [1, 2, 3])
+        XCTAssertTrue(try XCTUnwrap(output.reports[2].controlCharts?.first?.signals).isEmpty)
+        XCTAssertEqual(output.reports.last?.controlCharts?.first?.points.first?.exposure, 0.5)
+        XCTAssertEqual(output.reports.first?.minitabSourceColumns, ["C1", "C3"])
+
+        let project = SigmaProject(workbook: book, runs: output.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.runs.map(\.controlCharts), output.reports.map(\.controlCharts))
+
+        for command in ["CCHART C1; TEST 5.", "CCHART C1; DEFTEST 2 6.", "PCHART C1 0.5.", "UCHART C1 C3."] {
+            XCTAssertNotNil(try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id).issue, command)
+        }
     }
 
     func testInvalidCountsSizesAndLaneyInputs() throws {

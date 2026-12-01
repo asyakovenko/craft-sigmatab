@@ -129,6 +129,7 @@ public enum SessionCommands {
         case processRunChart = "RUNCHART"
         case imrChart = "IMRCHART", individualsChart = "ICHART", movingRangeChart = "MRCHART"
         case xbarRangeChart = "XRCHART", xbarDeviationChart = "XSCHART"
+        case cChart = "CCHART", pChart = "PCHART", npChart = "NPCHART", uChart = "UCHART"
         case cusum = "CUSUM"
         case vMask = "VMASK"
         case ewma = "EWMACHART"
@@ -1553,6 +1554,9 @@ public enum SessionCommands {
         if let method = ControlCharts.MeasurementMethod(rawValue: verb.rawValue) {
             return (try measurementControlCharts(command, method: method, in: sheet, cancellation: cancellation), nil)
         }
+        if let kind = ControlChartKind.attributeKind(command: verb.rawValue) {
+            return ([try attributeControlChart(command, kind: kind, in: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .oneZ {
             return try oneSampleZ(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1680,7 +1684,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cChart, .pChart, .npChart, .uChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -10240,6 +10244,130 @@ public enum SessionCommands {
         var options = Lowess.Options()
         var writes: [(TimeSeriesPlot.SmoothOutput, [Token])] = []
         var used = Set<String>()
+    }
+
+    private static func attributeControlChart(_ command: Command, kind: ControlChartKind,
+                                              in sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        let args = Array(command.main.tokens.dropFirst())
+        guard args.count == (kind == .c ? 1 : 2) else {
+            throw SigmaError.invalid(kind == .c ? "Укажите столбец числа дефектов."
+                : "Укажите столбец счётчиков и размер выборки или столбец размеров.")
+        }
+        let counts = try column(args[0], in: sheet)
+        guard counts.kind == .numeric else { throw SigmaError.invalid("Укажите числовой столбец счётчиков.") }
+        let data = counts.numbers
+        var sizes: [Double?]?
+        var inputs = [counts.name]
+        var sources = [counts.id]
+        var parameters: [String] = []
+        if kind != .c {
+            if let size = try scalarArgument(args[1], sheet: sheet) {
+                sizes = Array(repeating: size, count: data.count)
+                parameters.append("Размер каждой выборки \(size.formatted())")
+            } else {
+                let source = try column(args[1], in: sheet)
+                guard source.kind == .numeric else { throw SigmaError.invalid("Укажите числовой столбец размеров.") }
+                sizes = source.numbers
+                inputs.append(source.name)
+                sources.append(source.id)
+            }
+        }
+
+        let binomial = kind == .p || kind == .np
+        let historical = binomial ? "P" : "MU"
+        let keys = ["STAMP", "TEST", "DEFTEST", "TITLE", historical]
+        var seen = Set<String>()
+        var stamps: [Column] = []
+        var tests: Set<Int> = [1]
+        var width = 3.0
+        var lengths: [Int: Int] = [:]
+        var mean: Double?
+        var title: String?
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let tokens = Array(line.tokens.dropFirst())
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) карты \(command.main.verb).")
+            guard !line.tokens[0].quoted, let key = keys.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
+                  seen.insert(key).inserted else { throw invalid }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet) else { throw invalid }
+                return value
+            }
+            switch key {
+            case "STAMP":
+                let selected = try expandColumns(tokens)
+                guard (1...3).contains(selected.count) else { throw invalid }
+                stamps = try selected.map { try column($0, in: sheet) }
+                sources += stamps.map(\.id)
+            case "TEST":
+                guard !tokens.isEmpty else { throw invalid }
+                var selection = Set<Int>()
+                if tokens.count == 1, !tokens[0].value.contains(":"), try scalarArgument(tokens[0], sheet: sheet) == nil {
+                    let source = try column(tokens[0], in: sheet)
+                    let rules = source.values.compactMap(\.number)
+                    guard source.kind == .numeric, !rules.isEmpty else { throw invalid }
+                    for rule in rules {
+                        guard let value = Int(exactly: rule), (0...4).contains(value) else { throw invalid }
+                        selection.insert(value)
+                    }
+                    sources.append(source.id)
+                } else {
+                    for token in tokens {
+                        let range = token.quoted ? [] : token.value.split(separator: ":", omittingEmptySubsequences: false)
+                        if range.count == 2 {
+                            guard let first = Int(range[0]), let last = Int(range[1]),
+                                  (1...4).contains(first), (first...4).contains(last) else { throw invalid }
+                            selection.formUnion(first...last)
+                        } else {
+                            guard let rule = Int(exactly: try number(token)), (0...4).contains(rule) else { throw invalid }
+                            selection.insert(rule)
+                        }
+                    }
+                }
+                guard !selection.contains(0) || selection.count == 1 else { throw invalid }
+                tests = selection.subtracting([0])
+            case "DEFTEST":
+                guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else { throw invalid }
+                var defined = Set<Int>()
+                for index in stride(from: 0, to: tokens.count, by: 2) {
+                    guard let rule = Int(exactly: try number(tokens[index])), (1...4).contains(rule),
+                          defined.insert(rule).inserted else { throw invalid }
+                    let value = try number(tokens[index + 1])
+                    if rule == 1 {
+                        guard value > 0 else { throw invalid }
+                        width = value
+                    } else {
+                        let ranges = [7...11, 5...8, 12...14]
+                        guard let length = Int(exactly: value), ranges[rule - 2].contains(length) else { throw invalid }
+                        lengths[rule] = length
+                    }
+                }
+            case "TITLE":
+                guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
+                title = tokens[0].value
+            default:
+                guard tokens.count == 1 else { throw invalid }
+                mean = try number(tokens[0])
+            }
+        }
+        let rateLabel = binomial ? "Доля дефектных изделий" : kind == .c ? "Среднее число дефектов" : "Дефекты на единицу"
+        if let mean { parameters.append("Историческое значение \(mean.formatted())") }
+        if !stamps.isEmpty { parameters.append("Метки по " + stamps.map(\.name).joined(separator: ", ")) }
+        let rules = tests.sorted().map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
+        parameters += ["Границы \(width.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила " + rules.joined(separator: ", ")]
+        try cancellation()
+        let result = try ControlCharts.attributes(kind, counts: data, sizes: sizes,
+            options: .init(tests: tests, limitWidth: width, historicalMean: mean),
+            stamps: stamps, testLengths: lengths)
+        let metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
+                       AnalysisMetric("Пропущено выборок", Double(result.missing)), AnalysisMetric(rateLabel, result.center)]
+        var run = AnalysisRun(title: title ?? "Контрольная карта \(kind.rawValue.uppercased())", worksheet: sheet.name,
+                              worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs,
+                              parameters: parameters, metrics: metrics, controlCharts: [result.series])
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        var uniqueSources = Set<String>()
+        run.minitabSourceColumns = sources.filter { uniqueSources.insert($0).inserted }
+        run.minitabTables = [ControlChartTables.table(result.series)]
+        return run
     }
 
     private static func measurementControlCharts(_ command: Command, method: ControlCharts.MeasurementMethod,

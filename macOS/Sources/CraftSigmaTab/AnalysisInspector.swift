@@ -711,6 +711,7 @@ struct AnalysisInspector: View {
     @State private var sampleSize = ""
     @State private var attributeTests: Set<Int> = [1]
     @State private var attributeWidth = "3"
+    @State private var attributeStampID: String?
     @State private var historicalRate = ""
     @State private var historicalSigmaZ = ""
     @State private var geometricInput: ControlCharts.GeometricInput = .dates
@@ -2539,6 +2540,9 @@ struct AnalysisInspector: View {
                     columnPicker("Столбец размеров выборки", selection: $sampleSizeID, columns: otherNumeric)
                 }
             }
+            if method.attributeKind?.attributeCommand != nil {
+                columnPicker("Метки выборок", selection: $attributeStampID, columns: sheet.columns, emptyLabel: "По номеру")
+            }
             if method.diagnosticModel == nil {
                 if let model = method.capabilityModel {
                     field("Цель · \(model.rateLabel)", text: $capabilityTarget, hint: "0")
@@ -4089,6 +4093,7 @@ struct AnalysisInspector: View {
         if method == .histogram { runHistogram(); return }
         if let verb = categoryPlotVerb { runCategoryPlot(verb); return }
         if method.isMeasurementChart { runMeasurementChart(); return }
+        if let verb = method.attributeKind?.attributeCommand { runAttributeChart(verb); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
         if method == .fishbone { runAnalysisCommand(fishbone.commands); return }
@@ -4957,6 +4962,36 @@ struct AnalysisInspector: View {
         if inputs.layout == .stacked { lines.append("STACKED") }
         if inputs.pooled { lines.append("POOLED") }
         return lines
+    }
+
+    private func runAttributeChart(_ verb: String) {
+        do {
+            guard let first = inputColumns.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите входной столбец.")
+            }
+            var line = "\(verb) \(first.id)"
+            if method != .c {
+                if constantSampleSize {
+                    line += " \(try number(sampleSize, name: "Размер каждой выборки"))"
+                } else {
+                    guard let size = otherNumeric.first(where: { $0.id == sampleSizeID }) else {
+                        throw SigmaError.invalid("Укажите размер выборки или числовой столбец размеров.")
+                    }
+                    line += " \(size.id)"
+                }
+            }
+            var lines = [line]
+            if let stamp = sheet.columns.first(where: { $0.id == attributeStampID }) {
+                lines.append("STAMP \(stamp.id)")
+            }
+            if let rate = try optionalNumber(historicalRate, name: rateLabel) {
+                lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")
+            }
+            let tests = attributeTests.isEmpty ? "0" : attributeTests.sorted().map(String.init).joined(separator: " ")
+            lines.append("TEST " + tests)
+            lines.append("DEFTEST 1 \(try number(attributeWidth, name: "Ширина границ"))")
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
     }
 
     private func runMeasurementChart() {
@@ -5883,7 +5918,7 @@ struct AnalysisInspector: View {
             metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
-        case .individuals, .range, .deviation:
+        case .individuals, .range, .deviation, .p, .np, .c, .u:
             throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
         case .g:
             let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))
@@ -5922,7 +5957,7 @@ struct AnalysisInspector: View {
             metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
                        AnalysisMetric("Пропущено интервалов", Double(result.missing)),
                        AnalysisMetric("Форма", result.shape), AnalysisMetric("Масштаб", result.scale)]
-        case .p, .np, .c, .u, .laneyP, .laneyU:
+        case .laneyP, .laneyU:
             guard let kind = method.attributeKind else { throw SigmaError.invalid("Выберите тип карты.") }
             let width = try number(attributeWidth, name: "Ширина границ")
             let target = try optionalNumber(historicalRate, name: rateLabel)
@@ -5937,8 +5972,7 @@ struct AnalysisInspector: View {
             if let label = sizes.label { parameters.append(label) }
             let result = try ControlCharts.attributes(kind, counts: data, sizes: sizes.values, options: options)
             controlCharts = [result.series]
-            let label = method.usesBinomialInputs ? "Доля дефектных изделий" :
-                (method == .c ? "Среднее число дефектов" : "Дефекты на единицу")
+            let label = method.usesBinomialInputs ? "Доля дефектных изделий" : "Дефекты на единицу"
             metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
                        AnalysisMetric("Пропущено выборок", Double(result.missing)), AnalysisMetric(label, result.center)]
             if let sigmaZ = result.sigmaZ { metrics.append(AnalysisMetric("Поправка Лейни (σZ)", sigmaZ)) }

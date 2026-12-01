@@ -58,7 +58,7 @@ CALL	command	1202	23	unverified
 CAPA	command	648	13	session_command_subset
 CCDESIGN	command	345	13	unverified
 CCF	command	941	13	session_command_subset
-CCHART	command	571	13	ui_subset_no_session_command
+CCHART	command	571	13	session_command_subset
 CD	command	1204	13	unverified
 CDF	command	92	13	session_command_subset
 CENTER	command	81	13	session_command_subset
@@ -349,7 +349,7 @@ NOTE	command	1211	21	unverified
 NOTRANSPOSE	subcommand	1164	21	unverified
 NOTRANSPOSE	subcommand	1164	26	unverified
 NPCAPA	command	668	21	session_command_subset
-NPCHART	command	554	21	ui_subset_no_session_command
+NPCHART	command	554	21	session_command_subset
 NTGAGE	command	742	21	session_command_subset
 NUMERIC	command	124	21	unverified
 OADESIGN	command	414	21	unverified
@@ -382,7 +382,7 @@ PBDESIGN	command	259	22	unverified
 PBDESIGN	subcommand	995	22	unverified
 PCA	command	911	22	session_command_subset
 PCAPA	command	719	22	session_command_subset
-PCHART	command	544	22	ui_subset_no_session_command
+PCHART	command	544	22	session_command_subset
 PDF	command	90	22	session_command_subset
 PDIAGNOSTIC	command	543	22	ui_subset_no_session_command
 PGOODNESS	command	167	22	unverified
@@ -536,7 +536,7 @@ TWOSAMPLE	command	151	26	session_command_subset
 TWOT	command	150	26	session_command_subset
 TWOVARIANCE	subcommand	1009	26	unverified
 TWOVARIANCES	command	159	26	session_command_subset
-UCHART	command	565	26	ui_subset_no_session_command
+UCHART	command	565	26	session_command_subset
 UDIAGNOSTIC	command	570	26	ui_subset_no_session_command
 UNSTACK	command	128	26	session_command_subset
 UPRIMECHART	command	559	26	ui_subset_no_session_command
