@@ -758,6 +758,8 @@ struct AnalysisInspector: View {
     @State private var attributeStampID: String?
     @State private var attributeStageID: String?
     @State private var attributeEstimateClause = ""
+    @State private var individualEstimateClause = ""
+    @State private var individualEstimateRows = ""
     @State private var attributeEstimateRows = ""
     @State private var attributeAssumedSize = ""
     @State private var historicalRate = ""
@@ -2575,6 +2577,24 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func estimationFields(clause: Binding<String>, rows: Binding<String>) -> some View {
+        DisclosureGroup("Оценка параметров") {
+            VStack(alignment: .leading, spacing: 9) {
+                Picker("Выборки для оценки", selection: clause) {
+                    Text("Все выборки").tag("")
+                    Text("Исключить указанные").tag("OMIT")
+                    Text("Использовать указанные").tag("ESTIMATE")
+                }
+                .labelsHidden()
+                .accessibilityLabel("Выборки для оценки")
+                if !clause.wrappedValue.isEmpty {
+                    field("Номера выборок", text: rows, hint: "3 12:15")
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+
     private var attributeFields: some View {
         Group {
             if method != .c {
@@ -2594,21 +2614,7 @@ struct AnalysisInspector: View {
             if method.attributeKind?.attributeCommand != nil {
                 columnPicker("Метки выборок", selection: $attributeStampID, columns: sheet.columns, emptyLabel: "По номеру")
                 columnPicker("Стадии по столбцу", selection: $attributeStageID, columns: sheet.columns, emptyLabel: "Одна стадия")
-                DisclosureGroup("Оценка параметров") {
-                    VStack(alignment: .leading, spacing: 9) {
-                        Picker("Выборки для оценки", selection: $attributeEstimateClause) {
-                            Text("Все выборки").tag("")
-                            Text("Исключить указанные").tag("OMIT")
-                            Text("Использовать указанные").tag("ESTIMATE")
-                        }
-                        .labelsHidden()
-                        .accessibilityLabel("Выборки для оценки")
-                        if !attributeEstimateClause.isEmpty {
-                            field("Номера выборок", text: $attributeEstimateRows, hint: "3 12:15")
-                        }
-                    }
-                    .padding(.top, 8)
-                }
+                estimationFields(clause: $attributeEstimateClause, rows: $attributeEstimateRows)
             }
             if method.diagnosticModel == nil {
                 if let model = method.capabilityModel {
@@ -2658,6 +2664,7 @@ struct AnalysisInspector: View {
                     EmptyView()
                 }
             } else {
+                estimationFields(clause: $individualEstimateClause, rows: $individualEstimateRows)
                 Picker("Оценка σ", selection: $individualEstimator) {
                     Text("Средний скользящий размах").tag("AMR")
                     Text("Медиана скользящих размахов").tag("MMR")
@@ -5156,13 +5163,7 @@ struct AnalysisInspector: View {
             if let stage = sheet.columns.first(where: { $0.id == attributeStageID }) {
                 lines.append("HPROCESS \(stage.id)")
             }
-            if !attributeEstimateClause.isEmpty {
-                let rows = attributeEstimateRows.split(whereSeparator: \.isWhitespace)
-                guard !rows.isEmpty, rows.allSatisfy({ $0.wholeMatch(of: #/[0-9]+(?::[0-9]+)?/#) != nil }) else {
-                    throw SigmaError.invalid("Введите номера выборок или диапазоны вида 12:15 через пробел.")
-                }
-                lines.append(attributeEstimateClause + " " + rows.joined(separator: " "))
-            }
+            if let selection = try estimationClause(attributeEstimateClause, rows: attributeEstimateRows) { lines.append(selection) }
             if method != .c, let size = try optionalNumber(attributeAssumedSize, name: "Размер для расчёта границ") {
                 lines.append("SUBGROUP \(size)")
             }
@@ -5197,6 +5198,15 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func estimationClause(_ clause: String, rows input: String) throws -> String? {
+        guard !clause.isEmpty else { return nil }
+        let rows = input.split(whereSeparator: \.isWhitespace)
+        guard !rows.isEmpty, rows.allSatisfy({ $0.wholeMatch(of: #/[0-9]+(?::[0-9]+)?/#) != nil }) else {
+            throw SigmaError.invalid("Введите номера выборок или диапазоны вида 12:15 через пробел.")
+        }
+        return clause + " " + rows.joined(separator: " ")
+    }
+
     private func runMeasurementChart() {
         do {
             let isRows = method.isSubgroupChart && measurementLayout == .rows
@@ -5223,6 +5233,7 @@ struct AnalysisInspector: View {
                 }
             } else if let verb = method.individualCommand {
                 lines = ["\(verb) \(responses[0].id)"]
+                if let selection = try estimationClause(individualEstimateClause, rows: individualEstimateRows) { lines.append(selection) }
                 if individualEstimator != "SRMSSD" {
                     lines.append("RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))")
                 }

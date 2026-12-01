@@ -54,6 +54,7 @@ public struct ControlChartResult: Sendable {
 public struct ControlChartOptions: Sendable {
     public var tests: Set<Int> { Set(orderedTests) }
     let orderedTests: [Int]
+    var estimationData: [Double?]?
     var movingEstimator = NormalCapability.Estimator.averageMovingRange
     var correctMovingSigma = true
     var testLengths: [Int: Int] = [:]
@@ -99,12 +100,14 @@ public enum ControlCharts {
             throw SigmaError.invalid("Длина скользящего размаха должна быть целым числом от 2 до 99.")
         }
         let values = try Statistics.observations(data)
-        let center = try options.historicalMean ?? Statistics.center(values)
+        let baseline = try options.estimationData.map(Statistics.observations) ?? values
+        let center = try options.historicalMean ?? Statistics.center(baseline)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
         let constants = NormalCapabilityDispersion.rangeConstants(span)
         let ranges = try NormalCapabilityDispersion.movingRanges(data, span: span, cancellation: {})
+        let estimationRanges = try options.estimationData.map { try NormalCapabilityDispersion.movingRanges($0, span: span, cancellation: {}) } ?? ranges
         let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(
-            ranges: Statistics.observations(ranges), method: options.movingEstimator, span: span,
+            ranges: Statistics.observations(estimationRanges), method: options.movingEstimator, span: span,
             correction: options.correctMovingSigma).sigma
         let individualLimits = try limits(center, sigma, options.limitWidth)
         let rangeCenter = constants.d2 * sigma

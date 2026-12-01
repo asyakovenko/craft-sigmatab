@@ -2,6 +2,28 @@ import XCTest
 @testable import SigmaCore
 
 final class ControlChartStageTests: XCTestCase {
+    func testEstimationExcludesWholeWindowsAndPreservesDisplayedRows() throws {
+        let data = "Value,Omit\n2,4\n3,\n5,\n100,\n8,\n11,\n15,"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Measurements")
+        for selection in ["OMIT C2", "ESTIMATE 1:3 5:7"] {
+            let command = "IMRCHART C1;\nRSPAN 3;\n" + selection + "."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let report = try XCTUnwrap(result.reports.first)
+            let charts = try XCTUnwrap(report.controlCharts)
+            XCTAssertEqual(charts[0].points.map(\.value), [2, 3, 5, 100, 8, 11, 15])
+            XCTAssertEqual(charts[1].points.map(\.value), [nil, nil, 3, 97, 95, 92, 7])
+            XCTAssertEqual(try XCTUnwrap(charts[0].points[3].limits?.center), 44.0 / 6, accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(charts[1].points[3].limits?.center), 5, accuracy: 1e-10)
+            XCTAssertTrue(charts[0].points[3].isSignal)
+            if selection == "OMIT C2" { XCTAssertTrue(report.minitabSourceColumns?.contains("C2") == true) }
+        }
+        for option in ["OMIT 2;\nESTIMATE 1", "OMIT 8", "ESTIMATE 1 3 5"] {
+            let result = try SessionCommands.execute("IMRCHART C1;\n" + option + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(result.issue)
+        }
+    }
+
     func testIndividualDispersionMethodsAndRangeSpan() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1\n3\n9\n11".utf8), name: "Measurements")
         for verb in ["IMRCHART", "ICHART", "MRCHART"] {

@@ -42,14 +42,14 @@ extension ControlChartKind {
 }
 
 extension ControlCharts {
-    struct AttributeEstimation {
+    struct EstimationSelection {
         let rows: Set<Int>
         let omits: Bool
 
         func uses(_ row: Int) -> Bool { rows.contains(row) != omits }
     }
 
-    static func attributeControlNotes(lines: [String]) -> [String] {
+    static func controlChartNotes(lines: [String]) -> [String] {
         lines.dropFirst().compactMap { text in
             guard let line = try? SessionSyntax.read(text[...], number: 0), line.tokens.count > 1 else { return nil }
             let arguments = line.tokens.dropFirst().map(\.text).joined(separator: " ")
@@ -73,7 +73,7 @@ extension ControlCharts {
     static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]?,
                            options: ControlChartOptions, stamps: [Column], testLengths: [Int: Int],
                            firstRow: Int = 0, stage: String? = nil,
-                           estimation: AttributeEstimation? = nil,
+                           estimation: EstimationSelection? = nil,
                            assumedSize: Double? = nil) throws -> AttributeChartResult {
         try options.validate()
         guard kind.attributeCommand != nil else {

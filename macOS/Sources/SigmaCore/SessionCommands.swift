@@ -10285,6 +10285,26 @@ public enum SessionCommands {
         var used = Set<String>()
     }
 
+    private static func chartEstimation(_ tokens: [Token], omits: Bool, length: Int, sheet: Worksheet, invalid: AtLine)
+        throws -> (selection: ControlCharts.EstimationSelection, columnID: String?) {
+        guard !tokens.isEmpty else { throw invalid }
+        var columnID: String?
+        let rows: Set<Int>
+        if tokens.count == 1, try scalarArgument(tokens[0], sheet: sheet) == nil,
+           let source = try find(tokens[0], in: sheet) {
+            guard source.kind == .numeric else { throw invalid }
+            rows = try Set(source.sampleNumbers.compactMap { $0 }.map { value in
+                guard let row = Int(exactly: value), row >= 1, row <= length else { throw invalid }
+                return row
+            })
+            columnID = source.id
+        } else {
+            rows = try plotRows(tokens, length: length, in: sheet, invalid: invalid)
+        }
+        guard !rows.isEmpty else { throw invalid }
+        return (.init(rows: rows, omits: omits), columnID)
+    }
+
     private static func chartTests(_ tokens: [Token], maximum: Int, sheet: Worksheet, invalid: AtLine)
         throws -> (rules: [Int], columnID: String?) {
         guard let first = tokens.first else { throw invalid }
@@ -10353,7 +10373,7 @@ public enum SessionCommands {
         var stamps: [Column] = []
         var stageColumn: Column?
         var startValues: Set<Cell>?
-        var estimation: ControlCharts.AttributeEstimation?
+        var estimation: ControlCharts.EstimationSelection?
         var assumedSize: Double?
         var tests: [Int] = [1]
         var width = 3.0
@@ -10387,21 +10407,10 @@ public enum SessionCommands {
                 startValues = values.values
                 if let source = values.source { sources.append(source) }
             case "OMIT", "ESTIMATE":
-                guard estimation == nil, !tokens.isEmpty else { throw invalid }
-                let rows: Set<Int>
-                if tokens.count == 1, try scalarArgument(tokens[0], sheet: sheet) == nil,
-                   let source = try find(tokens[0], in: sheet) {
-                    guard source.kind == .numeric else { throw invalid }
-                    rows = try Set(source.sampleNumbers.compactMap { $0 }.map { value in
-                        guard let row = Int(exactly: value), row >= 1, row <= data.count else { throw invalid }
-                        return row
-                    })
-                    sources.append(source.id)
-                } else {
-                    rows = try plotRows(tokens, length: data.count, in: sheet, invalid: invalid)
-                }
-                guard !rows.isEmpty else { throw invalid }
-                estimation = .init(rows: rows, omits: key == "OMIT")
+                guard estimation == nil else { throw invalid }
+                let selected = try chartEstimation(tokens, omits: key == "OMIT", length: data.count, sheet: sheet, invalid: invalid)
+                estimation = selected.selection
+                if let id = selected.columnID { sources.append(id) }
             case "SUBGROUP":
                 guard kind != .c, tokens.count == 1 else { throw invalid }
                 let size = try number(tokens[0])
@@ -10461,7 +10470,7 @@ public enum SessionCommands {
         if let stageColumn { parameters.append("Стадии по \(stageColumn.name)") }
         if !stamps.isEmpty { parameters.append("Метки по " + stamps.map(\.name).joined(separator: ", ")) }
         let commandLines = command.text.components(separatedBy: .newlines)
-        parameters += ControlCharts.attributeControlNotes(lines: commandLines)
+        parameters += ControlCharts.controlChartNotes(lines: commandLines)
         let rules = tests.map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
         parameters += ["Границы \(width.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила " + rules.joined(separator: ", ")]
         var points: [ControlChartPoint] = []
@@ -10572,7 +10581,7 @@ public enum SessionCommands {
         let dispersionOnly = method == .rangeOnly || method == .deviationOnly
         var options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"]
         if !dispersionOnly { options.append("MU") }
-        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN", "AMR", "MMR"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
+        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN", "AMR", "MMR", "OMIT", "ESTIMATE"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
         if method == .individuals { options += ["SRMSSD", "BIASED", "UNBIASED"] }
         if method == .xbar { options += ["AMR", "MMR", "SRMSSD", "RSPAN"] }
         if method == .xbar || dispersion == .range { options.append("RBAR") }
@@ -10588,6 +10597,11 @@ public enum SessionCommands {
                 return value
             }
             switch key {
+            case "OMIT", "ESTIMATE":
+                guard settings.estimation == nil else { throw invalid }
+                let selected = try chartEstimation(tokens, omits: key == "OMIT", length: sheet.rowCount, sheet: sheet, invalid: invalid)
+                settings.estimation = selected.selection
+                settings.estimationColumnID = selected.columnID
             case "HPROCESS":
                 guard tokens.count == 1 else { throw invalid }
                 settings.stage = try column(tokens[0], in: sheet)

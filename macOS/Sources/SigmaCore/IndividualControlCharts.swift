@@ -45,6 +45,8 @@ extension ControlCharts {
         var stage: Column?
         var startValues: Set<Cell>?
         var stamps: [Column] = []
+        var estimation: EstimationSelection?
+        var estimationColumnID: String?
         var span = 2
         var unbiasSigma = true
         var singletonEstimate = NormalCapability.Estimator.averageMovingRange
@@ -71,6 +73,9 @@ extension ControlCharts {
         guard column.kind == .numeric else { throw SigmaError.invalid("Для контрольной карты выберите числовой столбец.") }
         let data = column.sampleNumbers
         guard !data.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
+        if let last = settings.estimation?.rows.max(), last > data.count {
+            throw SigmaError.invalid("Номер выборки для оценки превышает число строк измерений.")
+        }
         let ranges = try stageRanges(data, column: settings.stage, starts: settings.startValues, cancellation: cancellation)
         guard settings.means.count <= 1 || settings.means.count == ranges.count,
               settings.sigmas.count <= 1 || settings.sigmas.count == ranges.count else {
@@ -87,6 +92,9 @@ extension ControlCharts {
             var options = ControlChartOptions(orderedTests: settings.tests, limitWidth: settings.width,
                                               historicalMean: mean, historicalSigma: deviation)
             options.testLengths = settings.testLengths
+            if let estimation = settings.estimation {
+                options.estimationData = stage.range.map { estimation.uses($0 + 1) ? data[$0] : nil }
+            }
             options.movingEstimator = settings.singletonEstimate
             options.correctMovingSigma = settings.unbiasSigma
             let result: ControlChartResult
@@ -126,6 +134,7 @@ extension ControlCharts {
         let stages = settings.stage.map { ["Стадии по \($0.name)"] } ?? []
         let stamp = settings.stamps.isEmpty ? [] : ["Метки по " + settings.stamps.map(\.name).joined(separator: ", ")]
         var parameters = ["Длина окна \(settings.singletonEstimate == .successive ? 2 : settings.span)", "Границы \(settings.width.formatted())σ"] + stages + stamp
+        parameters += controlChartNotes(lines: command)
         if settings.sigmas.isEmpty || settings.sigmas.contains(nil) {
             parameters.append("Оценка σ: " + settings.singletonEstimate.rawValue)
             if settings.singletonEstimate == .successive && !settings.unbiasSigma { parameters.append("Без поправки на смещение σ") }
@@ -135,7 +144,7 @@ extension ControlCharts {
                               metrics: stats, controlCharts: charts)
         run.minitabCommandLines = command
         var sources = Set<String>()
-        run.minitabSourceColumns = ([column.id] + [settings.stage?.id, settings.testColumnID].compactMap { $0 } + settings.stamps.map(\.id))
+        run.minitabSourceColumns = ([column.id] + [settings.stage?.id, settings.testColumnID, settings.estimationColumnID].compactMap { $0 } + settings.stamps.map(\.id))
             .filter { sources.insert($0).inserted }
         run.minitabTables = charts.map(ControlChartTables.table)
         if !summary.isEmpty {
