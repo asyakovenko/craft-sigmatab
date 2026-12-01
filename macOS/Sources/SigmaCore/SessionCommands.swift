@@ -10275,12 +10275,13 @@ public enum SessionCommands {
 
         let binomial = kind == .p || kind == .np
         let historical = binomial ? "P" : "MU"
-        let keys = ["STAMP", "HPROCESS", "VALUES", "OMIT", "ESTIMATE", "TEST", "DEFTEST", "TITLE", historical]
+        let keys = ["STAMP", "HPROCESS", "VALUES", "OMIT", "ESTIMATE", "SUBGROUP", "TEST", "DEFTEST", "TITLE", historical]
         var seen = Set<String>()
         var stamps: [Column] = []
         var stageColumn: Column?
         var startValues: Set<Cell>?
         var estimation: ControlCharts.AttributeEstimation?
+        var assumedSize: Double?
         var tests: Set<Int> = [1]
         var width = 3.0
         var lengths: [Int: Int] = [:]
@@ -10327,6 +10328,11 @@ public enum SessionCommands {
                 }
                 guard !rows.isEmpty else { throw invalid }
                 estimation = .init(rows: rows, omits: key == "OMIT")
+            case "SUBGROUP":
+                guard kind != .c, tokens.count == 1 else { throw invalid }
+                let size = try number(tokens[0])
+                guard size.isFinite, size > 0, !binomial || size.rounded(.towardZero) == size else { throw invalid }
+                assumedSize = size
             case "TEST":
                 guard !tokens.isEmpty else { throw invalid }
                 var selection = Set<Int>()
@@ -10395,7 +10401,7 @@ public enum SessionCommands {
         if let stageColumn { parameters.append("Стадии по \(stageColumn.name)") }
         if !stamps.isEmpty { parameters.append("Метки по " + stamps.map(\.name).joined(separator: ", ")) }
         let commandLines = command.text.components(separatedBy: .newlines)
-        if let note = ControlCharts.attributeEstimationNote(lines: commandLines) { parameters.append(note) }
+        parameters += ControlCharts.attributeControlNotes(lines: commandLines)
         let rules = tests.sorted().map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
         parameters += ["Границы \(width.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила " + rules.joined(separator: ", ")]
         var points: [ControlChartPoint] = []
@@ -10412,7 +10418,7 @@ public enum SessionCommands {
                     sizes: sizes.map { Array($0[stage.range]) },
                     options: .init(tests: tests, limitWidth: width, historicalMean: mean),
                     stamps: stamps, testLengths: lengths, firstRow: stage.range.lowerBound, stage: stage.label,
-                    estimation: estimation)
+                    estimation: estimation, assumedSize: assumedSize)
             } catch {
                 guard let label = stage.label else { throw error }
                 throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")

@@ -741,9 +741,8 @@ public enum WorkbookReading {
                             ?? tTest?.parameters ?? probabilityLabels?.parameters
                         let controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
                         var reportParameters = parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses)
-                        if controlCharts?.contains(where: { $0.kind.attributeCommand != nil }) == true,
-                           let note = ControlCharts.attributeEstimationNote(lines: lines) {
-                            reportParameters.append(note)
+                        if controlCharts?.contains(where: { $0.kind.attributeCommand != nil }) == true {
+                            reportParameters += ControlCharts.attributeControlNotes(lines: lines)
                         }
                         let inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,

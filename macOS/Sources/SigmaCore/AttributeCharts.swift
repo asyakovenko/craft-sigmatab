@@ -35,17 +35,17 @@ extension ControlCharts {
         func uses(_ row: Int) -> Bool { rows.contains(row) != omits }
     }
 
-    static func attributeEstimationNote(lines: [String]) -> String? {
-        for text in lines.dropFirst() {
-            guard let line = try? SessionSyntax.read(text[...], number: 0), line.tokens.count > 1 else { continue }
-            let rows = line.tokens.dropFirst().map(\.text).joined(separator: " ")
+    static func attributeControlNotes(lines: [String]) -> [String] {
+        lines.dropFirst().compactMap { text in
+            guard let line = try? SessionSyntax.read(text[...], number: 0), line.tokens.count > 1 else { return nil }
+            let arguments = line.tokens.dropFirst().map(\.text).joined(separator: " ")
             switch line.verb {
-            case "OMIT": return "Оценка без выборок " + rows
-            case "ESTIMATE", "ESTI": return "Оценка по выборкам " + rows
-            default: continue
+            case "OMIT": return "Оценка без выборок " + arguments
+            case "ESTIMATE", "ESTI": return "Оценка по выборкам " + arguments
+            case "SUBGROUP", "SUBG": return "Расчётный размер выборки " + arguments
+            default: return nil
             }
         }
-        return nil
     }
 
     /// One count per row. Sizes are required for P, NP, U and the Laney variants.
@@ -58,7 +58,8 @@ extension ControlCharts {
     static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]?,
                            options: ControlChartOptions, stamps: [Column], testLengths: [Int: Int],
                            firstRow: Int = 0, stage: String? = nil,
-                           estimation: AttributeEstimation? = nil) throws -> AttributeChartResult {
+                           estimation: AttributeEstimation? = nil,
+                           assumedSize: Double? = nil) throws -> AttributeChartResult {
         try options.validate()
         guard [.p, .np, .c, .u, .laneyP, .laneyU].contains(kind) else {
             throw SigmaError.invalid("Выберите контрольную карту для данных о дефектах.")
@@ -94,13 +95,14 @@ extension ControlCharts {
         let points = try rows.enumerated().map { index, row -> Sample in
             let label = stampLabel(stamps, row: firstRow + index)
             guard let row else { return Sample(label: label, size: 0) }
-            var sd = (base / sqrt(row.exposure)) * adjusted
+            let limitSize = assumedSize ?? row.exposure
+            var sd = (base / sqrt(limitSize)) * adjusted
             var plottedCenter = center
             var maximum: Double? = binomial ? 1 : nil
             if kind == .np {
-                sd = (base * sqrt(row.exposure)) * adjusted
-                plottedCenter = center * row.exposure
-                maximum = row.exposure
+                sd = (base * sqrt(limitSize)) * adjusted
+                plottedCenter = center * limitSize
+                maximum = limitSize
             }
             let limits = try limits(plottedCenter, sd, options.limitWidth, nonnegative: true, maximum: maximum)
             let value = kind == .np ? row.count : row.rate

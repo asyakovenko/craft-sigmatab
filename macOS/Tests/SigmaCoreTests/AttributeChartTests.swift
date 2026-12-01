@@ -230,6 +230,59 @@ final class AttributeChartTests: XCTestCase {
             ["Оценка по выборкам 1:3 5:7"], ["Оценка по выборкам 1:3 5:7"]])
     }
 
+    func testAssumedSizeChangesLimitsWithoutChangingObservations() throws {
+        let csv = """
+            Count,Size,Stage
+            1,80,A
+            19,100,A
+            2,60,B
+            4,90,B
+            """
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Variable sizes")
+        let id = book.sheets[0].id
+        let output = try SessionCommands.execute("""
+            PCHART C1 C2;
+              HPROCESS C3;
+              SUBG 90.
+            NPCHART C1 C2;
+              HPROCESS C3;
+              SUBGROUP 90.
+            UCHART C1 C2;
+              HPROCESS C3;
+              SUBGROUP 90.5.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(output.issue)
+        let charts = output.reports.compactMap { $0.controlCharts?.first }
+        XCTAssertEqual(charts.map(\.kind), [.p, .np, .u])
+        for chart in charts {
+            XCTAssertEqual(chart.points.compactMap(\.exposure), [80, 100, 60, 90])
+            XCTAssertEqual(chart.points[0].limits, chart.points[1].limits)
+            XCTAssertEqual(chart.points[2].limits, chart.points[3].limits)
+            XCTAssertNotEqual(chart.points[1].limits, chart.points[2].limits)
+            XCTAssertEqual(chart.points[1].value, chart.kind == .np ? 19 : 0.19)
+        }
+        let rate = 20.0 / 180
+        let pUpper = rate + 3 * sqrt(rate * (1 - rate) / 90)
+        let expected: [(Double, Double)] = [(rate, pUpper), (90 * rate, 90 * pUpper),
+            (rate, rate + 3 * sqrt(rate / 90.5))]
+        for (chart, limits) in zip(charts, expected) {
+            let first = try XCTUnwrap(chart.points.first?.limits)
+            XCTAssertEqual(first.center, limits.0, accuracy: 1e-12)
+            XCTAssertEqual(first.upper, limits.1, accuracy: 1e-12)
+        }
+        for script in ["CCHART C1;\nSUBGROUP 90.", "PCHART C1 C2;\nSUBGROUP 0.", "NPCHART C1 C2;\nSUBGROUP 90.5."] {
+            let issue = try XCTUnwrap(SessionCommands.execute(script, workbook: book, sheetID: id).issue)
+            XCTAssertTrue(issue.contains("SUBGROUP"), issue)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: output.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.map(\.controlCharts), output.reports.map(\.controlCharts))
+        XCTAssertEqual(reopened.runs.map(\.parameters),
+                       [["Расчётный размер выборки 90"], ["Расчётный размер выборки 90"], ["Расчётный размер выборки 90.5"]])
+    }
+
     private func fixture(_ name: String) throws -> Worksheet {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_ATTRIBUTE_SAMPLES"] else {
             throw XCTSkip("MINITAB_ATTRIBUTE_SAMPLES is not set")

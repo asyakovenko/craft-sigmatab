@@ -715,6 +715,7 @@ struct AnalysisInspector: View {
     @State private var attributeStageID: String?
     @State private var attributeEstimateClause = ""
     @State private var attributeEstimateRows = ""
+    @State private var attributeAssumedSize = ""
     @State private var historicalRate = ""
     @State private var historicalSigmaZ = ""
     @State private var geometricInput: ControlCharts.GeometricInput = .dates
@@ -2570,6 +2571,9 @@ struct AnalysisInspector: View {
                 DisclosureGroup("Границы и сигналы") {
                     VStack(alignment: .leading, spacing: 9) {
                         if method.capabilityModel == nil { field("Ширина границ, σ", text: $attributeWidth, hint: "3") }
+                        if method != .c, method.attributeKind?.attributeCommand != nil {
+                            field("Размер для расчёта границ", text: $attributeAssumedSize, hint: "По фактическому размеру")
+                        }
                         field(rateLabel, text: $historicalRate, hint: method.usesBinomialInputs ? "От 0 до 1 или по данным" : "По данным")
                         if method.usesSigmaZ {
                             field("Историческое σZ", text: $historicalSigmaZ, hint: "По данным")
@@ -5012,6 +5016,9 @@ struct AnalysisInspector: View {
                     throw SigmaError.invalid("Введите номера выборок или диапазоны вида 12:15 через пробел.")
                 }
                 lines.append(attributeEstimateClause + " " + rows.joined(separator: " "))
+            }
+            if method != .c, let size = try optionalNumber(attributeAssumedSize, name: "Размер для расчёта границ") {
+                lines.append("SUBGROUP \(size)")
             }
             if let rate = try optionalNumber(historicalRate, name: rateLabel) {
                 lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")
