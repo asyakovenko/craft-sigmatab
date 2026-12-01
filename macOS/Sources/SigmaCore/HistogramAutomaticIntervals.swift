@@ -31,7 +31,19 @@ enum HistogramAutomaticIntervals {
             maxBins = Int(min(seedCount, Double(target + Int((0.5 * Double(target)).rounded()))))
             minBins = min(target, maxBins)
         }
-        guard let (exponent, scale) = decimalScale(minimumWidth: span / Double(maxBins)) else {
+        return scaledCutpoints(covering: range, counts: minBins...maxBins, cutpointTicks: false, requested: false)
+    }
+
+    static func scaledCutpoints(covering range: ClosedRange<Double>, counts: ClosedRange<Int>,
+                                cutpointTicks: Bool, requested: Bool = true) -> [Double]? {
+        let center = range.lowerBound
+        let radius = requested && center == range.upperBound
+            ? (center == 0 ? 0.5 : 0.5 * pow(10, floor(log10(abs(center))))) : 0
+        let minimum = range.lowerBound - radius, maximum = range.upperBound + radius
+        let span = maximum - minimum
+        let extra = cutpointTicks ? 1 : 0
+        let minBins = counts.lowerBound + extra, maxBins = counts.upperBound + extra
+        guard let (exponent, scale) = decimalScale(minimumWidth: span / Double(counts.upperBound)) else {
             return nil
         }
         let mirrored = abs(minimum) > abs(maximum)
@@ -39,11 +51,25 @@ enum HistogramAutomaticIntervals {
         let upper = (mirrored ? -minimum : maximum) / scale
         guard lower.isFinite, upper.isFinite, abs(lower) <= 1e13, abs(upper) <= 1e13, upper > lower else { return nil }
 
-        guard let axis = midpointAxis(lower: lower, upper: upper, minBins: minBins, maxBins: maxBins) else {
+        guard let axis = midpointAxis(lower: lower, upper: upper, minBins: minBins, maxBins: maxBins,
+                                      inset: cutpointTicks ? 0 : 0.5) else {
             return nil
         }
-        var count = axis.count
-        var first = mirrored ? -(axis.first + Double(count - 1) * axis.width) : axis.first
+        var count = axis.count - extra
+        var first = mirrored ? -(axis.first + Double(axis.count - 1) * axis.width) : axis.first
+        if cutpointTicks { first += 0.5 * axis.width }
+        if requested {
+            guard let edges = boundaries(count: count, first: first, width: axis.width,
+                                         exponent: exponent, covering: range) else { return nil }
+            var left = 0, right = edges.count - 1
+            while left + 1 < right, range.lowerBound >= edges[left + 1] || matchesBoundary(range.lowerBound, edges[left + 1]) {
+                left += 1
+            }
+            while right > left + 1, range.upperBound < edges[right - 1], !matchesBoundary(range.upperBound, edges[right - 1]) {
+                right -= 1
+            }
+            return Array(edges[left...right])
+        }
         // The scale routine restores observation units before testing the extreme midpoints.
         let magnitude = max(abs(minimum), abs(maximum))
         let nearer = min(abs(minimum), abs(maximum))
@@ -53,7 +79,7 @@ enum HistogramAutomaticIntervals {
         let restore = pow(10.0, Double(normalization))
         let normalizedFirst = axis.first * normalizedScale
         let normalizedWidth = axis.width * normalizedScale
-        let normalizedLast = normalizedFirst + Double(count - 1) * normalizedWidth
+        let normalizedLast = normalizedFirst + Double(axis.count - 1) * normalizedWidth
         let width = simplifiedTick(normalizedWidth * restore)
         var lowerCenter = simplifiedTick((mirrored ? -normalizedLast : normalizedFirst) * restore)
         var upperCenter = simplifiedTick((mirrored ? -normalizedFirst : normalizedLast) * restore)
@@ -124,41 +150,55 @@ enum HistogramAutomaticIntervals {
         return minimumWidth > power * 8 * (1 + 1e-12) ? (magnitude + 1, power * 10) : (magnitude, power)
     }
 
-    private static func midpointAxis(lower: Double, upper: Double, minBins: Int, maxBins: Int)
+    private static func midpointAxis(lower: Double, upper: Double, minBins: Int, maxBins: Int, inset: Double)
         -> (count: Int, first: Double, width: Double)? {
         let span = upper - lower
         let padding = 0.15 * span
-        let minWidth = span / Double(maxBins)
+        let minWidth = span / (Double(maxBins - 1) + 2 * inset)
         let maxWidth = (span + 2 * padding) / Double(minBins - 1)
         let firstAllowed = Int(ceil(lower - padding - 1e-10))
         var bestScore = Double.infinity
         var axis: (Int, Double, Double)?
-        for decade in [1.0, 10.0] {
+        var choices: [(width: Double, cost: Double)] = []
+        var decade = 1.0
+        while decade <= maxWidth * (1 + 1e-12) {
             for choice in steps {
                 let width = choice.width * decade
-                guard width >= minWidth * (1 - 1e-12), width <= maxWidth * (1 + 1e-12) else { continue }
-                let lastAllowed = Int(floor(lower + 0.5 * width + 1e-10))
-                guard lastAllowed >= firstAllowed else { continue }
-                for tick in firstAllowed...lastAllowed {
-                    let first = Double(tick)
-                    let bottom = max(minBins, Int(ceil((upper - first) / width + 0.5 - 1e-9)))
-                    let top = min(maxBins, Int(floor((upper + padding - first) / width + 1 + 1e-9)))
-                    guard bottom <= top else { continue }
-                    let digitCost = tick == 0 ? 0 : digitCosts[abs(tick) % 10]
-                    let multiple = first / width
-                    let aligned = abs(multiple - multiple.rounded()) <= 1e-10
-                    for count in stride(from: top, through: bottom, by: -1) {
-                        let last = first + Double(count - 1) * width
-                        let excess = (max(lower - first, 0) + max(last - upper, 0)) / padding
-                        let uncovered = (max(first - lower, 0) + max(upper - last, 0)) / (0.5 * width)
-                        let countCost = count > 11 ? 1.0 : count == 11 ? 0.5 : 0
-                        let noZero = !(aligned && first <= 0 && last >= 0 && lower <= 0 && upper >= 0)
-                        let score = 0.25 * (excess + uncovered) + (10_000.0 / 3) * ((choice.cost + digitCost) / 7 + countCost)
-                            + (aligned ? 0 : 1e6) + (noZero ? 1e8 : 0)
-                        if score < bestScore {
-                            bestScore = score
-                            axis = (count, first, width)
-                        }
+                if width >= minWidth * (1 - 1e-12), width <= maxWidth * (1 + 1e-12) {
+                    choices.append((width, choice.cost))
+                }
+            }
+            decade *= 10
+        }
+        if choices.isEmpty {
+            // With no preferred width the native scale tries the next decimal tenth.
+            let width = ceil(minWidth * 10) / 10
+            if width <= maxWidth { choices.append((width, 7)) }
+        }
+        for choice in choices {
+            let width = choice.width
+            let lastAllowed = Int(floor(lower + inset * width + 1e-10))
+            guard lastAllowed >= firstAllowed else { continue }
+            for tick in firstAllowed...lastAllowed {
+                let first = Double(tick)
+                let bottom = max(minBins, Int(ceil((upper - first) / width + 1 - inset - 1e-9)))
+                let rightLimit = choices.count == 1 ? max(padding, width) : padding
+                let top = min(maxBins, Int(floor((upper + rightLimit - first) / width + 1 + 1e-9)))
+                guard bottom <= top else { continue }
+                let digitCost = tick == 0 ? 0 : digitCosts[abs(tick) % 10]
+                let multiple = first / width
+                let aligned = abs(multiple - multiple.rounded()) <= 1e-10
+                for count in stride(from: top, through: bottom, by: -1) {
+                    let last = first + Double(count - 1) * width
+                    let excess = (max(lower - first, 0) + max(last - upper, 0)) / padding
+                    let uncovered = inset == 0 ? 0 : (max(first - lower, 0) + max(upper - last, 0)) / (inset * width)
+                    let countCost = count < 4 || count > 11 ? 1.0 : count == 4 || count == 11 ? 0.5 : 0
+                    let noZero = !(aligned && first <= 0 && last >= 0 && lower <= 0 && upper >= 0)
+                    let score = 0.25 * (excess + uncovered) + (10_000.0 / 3) * ((choice.cost + digitCost) / 7 + countCost)
+                        + (aligned ? 0 : 1e6) + (noZero ? 1e8 : 0)
+                    if score < bestScore {
+                        bestScore = score
+                        axis = (count, first, width)
                     }
                 }
             }

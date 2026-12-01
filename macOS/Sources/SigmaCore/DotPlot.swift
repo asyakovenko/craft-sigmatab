@@ -62,7 +62,7 @@ public struct DotPlot {
     }
 
     enum Binning {
-        case automatic, cutpoints([Double]), midpoints([Double]), intervals(ClosedRange<Int>)
+        case automatic, cutpoints([Double]), midpoints([Double]), intervals(ClosedRange<Int>, cutpointTicks: Bool)
     }
 
     struct Options {
@@ -71,7 +71,7 @@ public struct DotPlot {
         var hideFootnote = false
     }
 
-    static func boundaries(_ input: [Double], binning: Binning, singleNumericPanel: Bool) throws -> [Double] {
+    static func boundaries(_ input: [Double], binning: Binning, singleNumericPanel: Bool, dateAxis: Bool) throws -> [Double] {
         guard let low = input.min(), let high = input.max(), low.isFinite, high.isFinite,
               (high - low).isFinite else { throw Statistics.rangeError }
         switch binning {
@@ -87,8 +87,14 @@ public struct DotPlot {
                 HistogramAutomaticIntervals.matchesBoundary($1 - $0, width)
             }) else { throw SigmaError.invalid("MIDPOINT требует равноотстоящие центры интервалов.") }
             return [first - width / 2] + values.map { $0 + width / 2 }
-        case .intervals(let counts) where high > low:
-            let count = counts.lowerBound + (counts.upperBound - counts.lowerBound) / 2
+        case .intervals(let counts, let cutpointTicks):
+            if !dateAxis, let edges = HistogramAutomaticIntervals.scaledCutpoints(covering: low...high, counts: counts,
+                                                                       cutpointTicks: cutpointTicks) {
+                return edges
+            }
+            if high == low { break }
+            // Dates keep their calendar-independent split until date-axis scaling is available.
+            let count = dateAxis ? counts.lowerBound + (counts.upperBound - counts.lowerBound) / 2 : counts.lowerBound
             let span = high - low
             let edges = [low] + (1..<count).map { low + span * (Double($0) / Double(count)) } + [high]
             return edges.reduce(into: []) { if $0.last != $1 { $0.append($1) } }

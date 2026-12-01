@@ -110,7 +110,7 @@ enum CategoryPlots {
         let singleNumericPanel = responses.count == 1 && factors.isEmpty && by.isEmpty && responses[0].kind == .numeric
         let sharedDotEdges = kind == .dot && options.sameY
             ? try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins,
-                                     singleNumericPanel: singleNumericPanel) : nil
+                                     singleNumericPanel: singleNumericPanel, dateAxis: responses.contains { $0.kind == .dateSerial }) : nil
         let graphKeys = samples.map {
             Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
         }
@@ -153,7 +153,8 @@ enum CategoryPlots {
             let value = options.valueAxis ?? (multiple ? "Значение" : response.name)
             if kind == .dot {
                 let edges = try sharedDotEdges ?? DotPlot.boundaries(indices.flatMap { samples[$0].observations },
-                                                                     binning: options.dot.bins, singleNumericPanel: singleNumericPanel)
+                                                                     binning: options.dot.bins, singleNumericPanel: singleNumericPanel,
+                                                                     dateAxis: date != nil)
                 for panel in orderedPanels {
                     guard let positions = groupsByPanel[panel], let first = positions.first else { continue }
                     let panelTitle = [options.title ?? (hasModelPanels ? samples[indices[first]].response.name : value),

@@ -11061,7 +11061,12 @@ public enum SessionCommands {
                 options.dot.hideFootnote = true
             case "CUTPOINT", "MIDPOINT":
                 guard !seen.contains(key == "CUTPOINT" ? "MIDPOINT" : "CUTPOINT") else { throw error }
-                if args.isEmpty { continue }
+                if args.isEmpty {
+                    if case .intervals(let counts, _) = options.dot.bins {
+                        options.dot.bins = .intervals(counts, cutpointTicks: key == "CUTPOINT")
+                    }
+                    continue
+                }
                 guard !seen.contains("NINTERVAL") else { throw error }
                 let values = try binLocations(args, sheet: sheet, invalid: error)
                 options.dot.bins = key == "CUTPOINT" ? .cutpoints(values) : .midpoints(values)
@@ -11070,7 +11075,7 @@ public enum SessionCommands {
                 let counts = try args.map { try seriesInteger($0, sheet: sheet) }
                 guard let first = counts.first, let last = counts.last,
                       (2...1000).contains(first), (first...1000).contains(last) else { throw error }
-                options.dot.bins = .intervals(first...last)
+                options.dot.bins = .intervals(first...last, cutpointTicks: seen.contains("CUTPOINT"))
             case "INCLUDE", "EXCLUDE":
                 guard args.isEmpty, options.filterRows == nil else { throw error }
                 rowFilter = key

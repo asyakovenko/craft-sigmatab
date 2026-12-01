@@ -17,6 +17,24 @@ final class DotPlotTests: XCTestCase {
         }
     }
 
+    func testRequestedIntervalsUseMinitabCentersAndCutpoints() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Seconds\n3.1\n10.4\n15.1".utf8), name: "Time")
+        let examples = [
+            ("NINTERVAL 3 7", [4.0, 10, 16]),
+            ("CUTPOINT; NINTERVAL 3 7", [3.0, 11, 15]),
+            ("MIDPOINT; NINTERVAL 60", [3.0, 10.5, 15]),
+            ("CUTPOINT; NINTERVAL 60", [3.125, 10.375, 15.125]),
+        ]
+        for (options, expected) in examples {
+            let result = try SessionCommands.execute("DOTPLOT C1;\n" + options.replacingOccurrences(of: "; ", with: ";\n") + ".", workbook: workbook, sheetID: 0)
+            XCTAssertNil(result.issue, options)
+            let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+            let bins = try XCTUnwrap(DotPlot(table: table)?.groups.first?.bins)
+            XCTAssertEqual(bins.map(\.center), expected, options)
+            XCTAssertEqual(bins.map(\.count), [1, 1, 1], options)
+        }
+    }
+
     func testGroupedDotCountsSurviveProjectExports() throws {
         let source = "Time,Team,Weight\n1,A,2\n1.5,A,1\n2,A,1\n2,B,3\n3,B,1\n4,B,2\n2,,5"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Complaint Resolution")

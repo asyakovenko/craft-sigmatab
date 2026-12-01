@@ -3851,7 +3851,7 @@ struct AnalysisInspector: View {
                 }
                 switch dotIntervalInput {
                 case .count:
-                    field(dotIntervalInput.rawValue, text: $dotIntervals, hint: "Автоматически")
+                    field(dotIntervalInput.rawValue, text: $dotIntervals, hint: "Авто, число или диапазон: 3 7")
                 case .boundaries:
                     field(dotIntervalInput.rawValue, text: $dotBoundaries, hint: "3,1:15,1/0,2")
                 case .centers:
@@ -4943,10 +4943,14 @@ struct AnalysisInspector: View {
             } else if method == .dotPlot {
                 switch dotIntervalInput {
                 case .count:
-                    if !dotIntervals.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let count = try integer(dotIntervals, name: "Число интервалов")
-                        guard (2...1000).contains(count) else { throw SigmaError.invalid("Укажите от 2 до 1000 интервалов.") }
-                        lines.append("NINTERVAL \(count)")
+                    let tokens = dotIntervals.split(whereSeparator: { $0.isWhitespace })
+                    if !tokens.isEmpty {
+                        let counts = try tokens.map { try integer(String($0), name: "Число интервалов") }
+                        guard counts.count <= 2, let low = counts.first, let high = counts.last,
+                              (2...1000).contains(low), (low...1000).contains(high) else {
+                            throw SigmaError.invalid("Укажите число от 2 до 1000 или два предела в возрастающем порядке.")
+                        }
+                        lines.append("NINTERVAL " + counts.map(String.init).joined(separator: " "))
                     }
                 case .boundaries, .centers:
                     let boundaries = dotIntervalInput == .boundaries
