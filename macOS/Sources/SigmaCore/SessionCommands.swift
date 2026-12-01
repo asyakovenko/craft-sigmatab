@@ -53,6 +53,7 @@ public enum SessionCommands {
             case normalCapability([NormalCapability.Result], format: RasterFormat, dpi: Double?)
             case automatedCapability(AutomatedCapability.Result, format: RasterFormat, dpi: Double?)
             case fittedLine(FittedLine.Result, format: RasterFormat, dpi: Double?)
+            case fishbone(Fishbone, title: String, format: RasterFormat, dpi: Double?)
         }
 
         public enum RasterFormat: String, CaseIterable, Sendable {
@@ -678,7 +679,9 @@ public enum SessionCommands {
                 return
             }
             if verb == .fishbone {
-                reports.append(try Fishbone.report(command, in: sheet, cancellation: cancellation))
+                let (report, export) = try Fishbone.report(command, in: sheet, cancellation: cancellation)
+                reports.append(report)
+                if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }

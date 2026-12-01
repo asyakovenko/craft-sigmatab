@@ -677,6 +677,9 @@ final class Workspace {
                             exported += 1
                         case .fittedLine:
                             exported += try FittedLineView.save(export, beside: projectURL)
+                        case .fishbone:
+                            try FishboneView.save(export, beside: projectURL)
+                            exported += 1
                         }
                     } catch is CancellationError {
                         throw CancellationError()

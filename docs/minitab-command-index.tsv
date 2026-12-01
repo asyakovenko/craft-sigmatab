@@ -184,7 +184,7 @@ GRAPH	subcommand	1101	16	unverified
 GRID	subcommand	1102	19	unverified
 GRID	subcommand	1102	20	unverified
 GROUP	subcommand	1102	16	unverified
-GSAVE	subcommand	39	16	unverified
+GSAVE	subcommand	39	16	session_command_subset
 GSCALE	command	1210	16	unverified
 GSUMMARY	command	147	16	unverified
 GZLM	command	200	16	session_command_subset

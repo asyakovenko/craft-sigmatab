@@ -49,6 +49,46 @@ final class FishboneTests: XCTestCase {
         XCTAssertEqual(restored.minitabCommandLines, run.minitabCommandLines)
     }
 
+    func testGSAVEUsesTheGraphTitleAndValidatesRasterOptions() throws {
+        let sheet = Worksheet(id: 0, name: "Workshop", rowCount: 0, columns: [])
+        let workbook = Workbook(name: "Workshop", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            LET K1 = "invoice.tif".
+            LET K2 = 240.
+            FISHBONE;
+                BRANCH 1 "Missing order number";
+                EFFECT "Invoice errors";
+                TITLE "Verified causes";
+                WTITLE "Review";
+                GSAVE K1;
+                TIFB;
+                RESO K2.
+            FISHBONE;
+                GSAVE.
+            """, workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.first?.title, "Review")
+        XCTAssertEqual(result.graphExports.map(\.path), ["invoice.tif", "Minitab"])
+        guard case .fishbone(let chart, let title, let format, let dpi) = result.graphExports.first?.plot,
+              case .fishbone(_, _, let defaultFormat, let defaultDPI) = result.graphExports.last?.plot else {
+            return XCTFail("Expected two diagram exports")
+        }
+        XCTAssertEqual(chart.effect, "Invoice errors")
+        XCTAssertEqual(chart.branches.first?.causes.map(\.label), ["Missing order number"])
+        XCTAssertEqual(title, "Verified causes")
+        XCTAssertEqual(format, .grayTIFF)
+        XCTAssertEqual(dpi, 240)
+        XCTAssertEqual(defaultFormat, .png)
+        XCTAssertNil(defaultDPI)
+        for invalid in ["TIF.", "GSAVE 'wrong.jpg';\nTIF.", "GSAVE;\nRESOLUTION 0.",
+                        "GSAVE;\nGIF;\nBMP.", "GSAVE;\nGSAV."] {
+            let outcome = try SessionCommands.execute("FISHBONE;\n" + invalid, workbook: workbook, sheetID: 0)
+            XCTAssertNotNil(outcome.issue, invalid)
+            XCTAssertTrue(outcome.graphExports.isEmpty, invalid)
+            XCTAssertTrue(outcome.reports.isEmpty, invalid)
+        }
+    }
+
     func testLiteralCausesAndBranchOptions() throws {
         let sheet = Worksheet(id: 0, name: "Workshop", rowCount: 0, columns: [])
         let workbook = Workbook(name: "Workshop", sheets: [sheet])

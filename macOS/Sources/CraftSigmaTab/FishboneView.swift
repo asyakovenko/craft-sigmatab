@@ -1,3 +1,4 @@
+import AppKit
 import SigmaCore
 import SwiftUI
 
@@ -123,31 +124,55 @@ struct FishboneView: View {
     private let padding = 12.0
 
     var body: some View {
+        ScrollView(.horizontal) { diagram }
+            .accessibilityLabel("Причинно-следственная диаграмма")
+    }
+
+    private var diagram: some View {
         let top = chart.branches.filter { !$0.number.isMultiple(of: 2) }.reversed()
         let bottom = chart.branches.filter { $0.number.isMultiple(of: 2) }.reversed()
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    branchRow(Array(top), atTop: true)
-                    Rectangle().fill(.tint).frame(height: 2)
-                    branchRow(Array(bottom), atTop: false)
-                }
-                .frame(width: Double(max(1, top.count, bottom.count)) * branchWidth)
-                Image(systemName: "arrowtriangle.right.fill")
-                    .font(.caption)
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
-                if !chart.effect.isEmpty {
-                    Text(chart.effect).font(.headline)
-                        .fixedSize()
-                        .padding(.leading, 10)
-                        .accessibilityLabel("Следствие: \(chart.effect)")
-                }
+        return HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                branchRow(Array(top), atTop: true)
+                Rectangle().fill(.tint).frame(height: 2)
+                branchRow(Array(bottom), atTop: false)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 12)
+            .frame(width: Double(max(1, top.count, bottom.count)) * branchWidth)
+            Image(systemName: "arrowtriangle.right.fill")
+                .font(.caption)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            if !chart.effect.isEmpty {
+                Text(chart.effect).font(.headline)
+                    .fixedSize()
+                    .padding(.leading, 10)
+                    .accessibilityLabel("Следствие: \(chart.effect)")
+            }
         }
-        .accessibilityLabel("Причинно-следственная диаграмма")
+        .padding(.horizontal, 8)
+        .padding(.vertical, 12)
+    }
+
+    @MainActor static func save(_ export: SessionCommands.GraphExport, beside project: URL?) throws {
+        guard case .fishbone(let chart, let title, let format, let dpi) = export.plot else {
+            throw SigmaError.invalid("GSAVE не получил диаграмму Исикавы.")
+        }
+        let figure = VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title2.weight(.semibold))
+            Self(chart: chart).diagram
+        }
+        .padding(20)
+        .fixedSize()
+        .background(.white)
+        .tint(.teal)
+        .environment(\.colorScheme, .light)
+        let destination = SessionGraphFile.url(for: export.path, beside: project, fileExtension: format.fileExtension)
+        try SessionGraphFile.write(to: [destination]) { _ in
+            let size = NSHostingView(rootView: figure).fittingSize
+            let scale = (dpi ?? 144) / 72
+            guard size.width * size.height * scale * scale <= 40_000_000 else { return nil }
+            return SessionGraphFile.raster(figure, format: format, dpi: dpi)
+        }
     }
 
     private func branchRow(_ branches: [Fishbone.Branch], atTop: Bool) -> some View {

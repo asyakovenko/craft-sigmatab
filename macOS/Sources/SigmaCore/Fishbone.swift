@@ -45,8 +45,9 @@ public struct Fishbone: Sendable {
         self.branches = branches
     }
 
-    static func report(_ command: SessionSyntax.Command, in sheet: Worksheet,
-                       cancellation: () throws -> Void) throws -> AnalysisRun {
+    static func report(_ command: SessionSyntax.Command, in sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (AnalysisRun, SessionCommands.GraphExport?) {
+        typealias GraphExport = SessionCommands.GraphExport
         guard command.main.tokens.count == 1 else { throw SigmaError.invalid("FISHBONE принимает только подкоманды.") }
         var branches: [Int: [Cause]] = [:]
         var labels: [Int: String] = [:]
@@ -55,6 +56,7 @@ public struct Fishbone: Sendable {
         var windowTitle: String?
         var hideLabels = false, hideEmpty = false
         var columns: [Column] = []
+        var file: String?, format: GraphExport.RasterFormat?, dpi: Double?
 
         func text(_ token: SessionSyntax.Token) throws -> String {
             if token.quoted { return token.value }
@@ -92,7 +94,24 @@ public struct Fishbone: Sendable {
             try cancellation()
             let args = line.tokens.dropFirst()
             let invalid = SigmaError.invalid("Проверьте параметры FISHBONE / \(line.verb).")
+            if let raster = GraphExport.RasterFormat(rawValue: line.verb) {
+                guard args.isEmpty, format == nil else { throw invalid }
+                format = raster
+                continue
+            }
             switch line.verb {
+            case "GSAVE", "GSAV":
+                guard file == nil, args.count <= 1 else { throw invalid }
+                let path = try args.first.map(text) ?? "Minitab"
+                guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw invalid }
+                file = path
+            case "RESOLUTION", "RESO":
+                guard dpi == nil, args.count == 1, let token = args.first else { throw invalid }
+                let value: Double?
+                if let id = try SessionCalculator.constantID(token) { value = sheet.resolvedConstant(id)?.value }
+                else { value = token.number }
+                guard let value, (36...600).contains(value) else { throw invalid }
+                dpi = value
             case "BRANCH":
                 guard args.count >= 2, let position = args.first else { throw invalid }
                 let number = try index(position, maximum: 10)
@@ -123,6 +142,18 @@ public struct Fishbone: Sendable {
             }
         }
 
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty {
+                format = GraphExport.RasterFormat.allCases.first { $0.matches(suffix) }
+            }
+            guard suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Согласуйте расширение файла GSAVE с форматом графика.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Для формата или разрешения графика укажите GSAVE.")
+        }
+
         func labelCell(_ value: String) -> Cell { value.isEmpty ? .missing : .text(value) }
         var rows: [[Cell]] = [[.number(0), .number(0), labelCell(effect), .missing]]
         let count = max(Self.defaultLabels.count, branches.keys.max() ?? 0, labels.keys.max() ?? 0)
@@ -144,9 +175,12 @@ public struct Fishbone: Sendable {
         var run = AnalysisRun(title: windowTitle ?? title, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name),
                               parameters: windowTitle == nil || windowTitle == title ? [] : [title], metrics: [])
-        run.minitabTables = [MinitabProjectTable(section: nil, title: Self.title, headers: Self.headers, rows: rows)]
+        let table = MinitabProjectTable(section: nil, title: Self.title, headers: Self.headers, rows: rows)
+        run.minitabTables = [table]
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id)
-        return run
+        guard let file else { return (run, nil) }
+        guard let chart = Fishbone(table: table) else { throw WorkbookReading.archiveError }
+        return (run, GraphExport(path: file, plot: .fishbone(chart, title: title, format: format ?? .png, dpi: dpi)))
     }
 }
