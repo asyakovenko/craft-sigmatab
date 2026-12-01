@@ -404,6 +404,8 @@ private struct ResultView: View {
     let backToSheet: () -> Void
 
     var body: some View {
+        let verb = run.minitabCommandLines?.first?.prefix(while: \.isLetter).uppercased() ?? ""
+        let isFishbone = verb.count >= 4 && "FISHBONE".hasPrefix(verb)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
@@ -417,7 +419,7 @@ private struct ResultView: View {
                 storedGraphsAndTables
                 metrics
             }
-            .frame(maxWidth: run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
+            .frame(maxWidth: !isFishbone && run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
                    run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
                    run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840, alignment: .leading)
             .padding(26)
@@ -909,6 +911,10 @@ private struct ResultView: View {
             if let distribution { ProbabilityDistributionPlotView(plot: distribution).id(run.id) }
             let marginal = MarginalPlot(tables: tables)
             if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
+            let fishbone = tables.indices.lazy.compactMap { index in
+                Fishbone(table: tables[index]).map { (index, $0) }
+            }.first
+            if let fishbone { FishboneView(chart: fishbone.1).id(run.id) }
             let pie = tables.lazy.compactMap(PieChart.init(table:)).first
             if let pie { PieChartView(chart: pie, accent: accent).id(run.id) }
             let dots = tables.indices.compactMap { index in
@@ -928,7 +934,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -940,6 +946,7 @@ private struct ResultView: View {
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
+                if fishbone?.0 == index { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }
                 if dotIndices.contains(index) { return false }
                 if fittedHistogramIndices.contains(index) { return false }

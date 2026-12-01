@@ -48,6 +48,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case heatmap = "Тепловая карта"
     case barChart = "Столбчатая диаграмма"
     case pareto = "Диаграмма Парето"
+    case fishbone = "Диаграмма Исикавы"
     case processRunChart = "Карта последовательности"
     case cusum = "Карта CUSUM"
     case vMask = "Карта CUSUM с V-маской"
@@ -569,6 +570,7 @@ struct AnalysisInspector: View {
     @State private var chartResponseID: String?
     @State private var chartStatistic: HeatmapAnalysis.Statistic = .mean
     @State private var barChartStacked = false
+    @State private var fishbone = FishboneForm()
     @State private var paretoDefectID: String?
     @State private var paretoFrequencyID: String?
     @State private var paretoByID: String?
@@ -991,7 +993,7 @@ struct AnalysisInspector: View {
                              .binomialCapability, .poissonCapability])
             }
             Section("Инструменты качества") {
-                methodItems([.normalTolerance, .nonnormalTolerance])
+                methodItems([.fishbone, .normalTolerance, .nonnormalTolerance])
             }
             Section("Приёмочный контроль") {
                 methodItems([.acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision])
@@ -2794,7 +2796,7 @@ struct AnalysisInspector: View {
     }
 
     private var allowsNoInputColumn: Bool {
-        method == .heatmap || method == .barChart || method == .pareto || categoryPlotVerb != nil || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
+        method == .heatmap || method == .barChart || method == .pareto || method == .fishbone || categoryPlotVerb != nil || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
@@ -3508,11 +3510,12 @@ struct AnalysisInspector: View {
     }
 
     private var usesSummaryChartFields: Bool {
-        method == .heatmap || method == .barChart || method == .pareto || method == .processRunChart || method.timeWeighted != nil || method.multivariateControlChart != nil
+        method == .heatmap || method == .barChart || method == .pareto || method == .fishbone || method == .processRunChart || method.timeWeighted != nil || method.multivariateControlChart != nil
     }
 
     @ViewBuilder private var summaryChartFields: some View {
         if method == .pareto { paretoFields }
+        else if method == .fishbone { FishboneFields(columns: sheet.columns.filter { $0.kind == .text }, form: $fishbone) }
         else if method == .processRunChart || method.timeWeighted != nil { processChartFields }
         else if method.multivariateControlChart != nil { multivariateControlFields }
         else { categoricalChartFields }
@@ -4088,6 +4091,7 @@ struct AnalysisInspector: View {
         if method.isMeasurementChart { runMeasurementChart(); return }
         if method == .processRunChart || method.timeWeighted != nil { runProcessChart(); return }
         if let chart = method.multivariateControlChart { runMultivariateControlChart(chart); return }
+        if method == .fishbone { runAnalysisCommand(fishbone.commands); return }
         if method == .pareto {
             guard let defects = sheet.columns.first(where: { $0.id == paretoDefectID }) else {
                 error = "Выберите столбец дефектов."
@@ -5873,7 +5877,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

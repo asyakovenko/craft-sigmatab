@@ -124,7 +124,7 @@ public enum SessionCommands {
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
-        case pareto = "PARETO"
+        case pareto = "PARETO", fishbone = "FISHBONE"
         case processRunChart = "RUNCHART"
         case imrChart = "IMRCHART", individualsChart = "ICHART", movingRangeChart = "MRCHART"
         case xbarRangeChart = "XRCHART", xbarDeviationChart = "XSCHART"
@@ -674,6 +674,11 @@ public enum SessionCommands {
             }
             if verb == .barChart || verb == .classicBarChart {
                 reports += try barCharts(command, classic: verb == .classicBarChart, sheet: sheet, cancellation: cancellation)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .fishbone {
+                reports.append(try Fishbone.report(command, in: sheet, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -1672,7 +1677,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:

@@ -156,7 +156,7 @@ FFDESIGN	subcommand	990	15	unverified
 FFINT	command	337	15	unverified
 FFMAIN	command	339	15	unverified
 FIGURE	subcommand	1096	15	unverified
-FISHBONE	command	427	15	unverified
+FISHBONE	command	427	15	session_command_subset
 FITD	command	1097	15	unverified
 FITLINE	command	180	15	session_command_subset
 FNUMERIC	command	137	15	session_command_subset

@@ -192,6 +192,7 @@ MINITAB_RESPONSE_OPTIMIZER_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-anal
 MINITAB_BINARY_FACTORIAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-factorial-analysis" \
 MINITAB_VARIABLE_ACCEPTANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/variables-acceptance-sampling" \
 MINITAB_MPX_GRAPH_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mpx-graph-transfer" \
+MINITAB_FISHBONE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/fishbone" \
 MINITAB_PARETO_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/pareto-chart" \
 MINITAB_MEWMA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/multivariate-ewma-chart" \
 MINITAB_HOTELLING_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/hotelling-control-chart" \
