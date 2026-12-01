@@ -49,6 +49,53 @@ final class FishboneTests: XCTestCase {
         XCTAssertEqual(restored.minitabCommandLines, run.minitabCommandLines)
     }
 
+    func testFigureUnitEllipsesSurviveProjectExchangeAndGraphOptions() throws {
+        let sheet = Worksheet(id: 0, name: "Review", rowCount: 0, columns: [])
+        let workbook = Workbook(name: "Review", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            LET K1 = 0.1.
+            FISHBONE;
+                BRANCH 1 "Manual entry";
+                EFFECT "Incorrect invoices";
+                ELLIPSE K1 .2 .4 .5;
+                    UNIT 0;
+                    ECOLOR 25;
+                    ESIZE 2;
+                ELLIPSE .7 .1 .9 .3 .8 .4 .6 .2;
+                    TYPE 1;
+                    COLOR 44;
+                    ETYPE 3.
+            """, workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let chart = try XCTUnwrap(run.minitabTables.flatMap(Fishbone.init(tables:)))
+        XCTAssertEqual(chart.ellipses.count, 2)
+        XCTAssertEqual(chart.ellipses.first?.edge, .red)
+        XCTAssertEqual(chart.ellipses.first?.lineWidth, 2)
+        XCTAssertEqual(chart.ellipses.last?.fill, .yellow)
+        XCTAssertEqual(chart.ellipses.last?.lineType, 3)
+        let edited = try Fishbone.annotate(run, with: Array(chart.ellipses.suffix(1)))
+        XCTAssertEqual(edited.id, run.id)
+        XCTAssertEqual(edited.minitabTables?.first, run.minitabTables?.first)
+        let restoredOptions = try Fishbone.options(for: edited, in: result.worksheet)
+        XCTAssertEqual(restoredOptions.ellipses, Array(chart.ellipses.suffix(1)))
+        let project = SigmaProject(workbook: result.workbook, runs: [edited])
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("Ellipses.mpx")
+        try MinitabProjectWriting.encode(project).write(to: path, options: .atomic)
+        let mp = try WorkbookReading.openProject(path)
+        XCTAssertEqual(mp.runs.first?.minitabTables.flatMap(Fishbone.init(tables:))?.ellipses, restoredOptions.ellipses)
+        XCTAssertEqual(try Fishbone.annotate(edited, with: []).minitabTables, [try XCTUnwrap(run.minitabTables?.first)])
+        for invalid in ["ELLIPSE 0 0 .4 .4;\nUNIT 1.", "ELLIPSE 0 0 0 .4.", "ECOLOR 25."] {
+            let outcome = try SessionCommands.execute("FISHBONE;\n" + invalid, workbook: workbook, sheetID: 0)
+            XCTAssertNotNil(outcome.issue, invalid)
+            XCTAssertTrue(outcome.reports.isEmpty, invalid)
+        }
+    }
+
     func testEditingTheSavedDiagramKeepsWorksheetBindingsAndReportID() throws {
         let causes = Column(id: "C1", name: "Findings", kind: .text, values: [.text("Manual entry"), .text("Old software")])
         let details = Column(id: "C2", name: "Details", kind: .text, values: [.text("Wrong field"), .missing])

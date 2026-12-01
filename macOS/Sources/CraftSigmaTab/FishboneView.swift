@@ -39,6 +39,7 @@ struct FishboneForm {
     var noLabels = false
     var noEmpty = false
     var branches = Fishbone.defaultLabels.map { Branch(name: $0) }
+    var ellipses: [Fishbone.Ellipse] = []
 
     init() {}
 
@@ -56,6 +57,7 @@ struct FishboneForm {
         windowTitle = options.windowTitle ?? ""
         noLabels = options.hideLabels
         noEmpty = options.hideEmpty
+        ellipses = options.ellipses
         let count = max(Fishbone.defaultLabels.count, options.branches.keys.max() ?? 0)
         branches = (1...count).map { number in
             let branch = options.branches[number]
@@ -96,6 +98,7 @@ struct FishboneForm {
                 commands.append("SUBBRANCH \(position + 1) " + children)
             }
         }
+        commands += ellipses.flatMap(\.commands)
         return commands
     }
 }
@@ -210,25 +213,130 @@ struct FishboneOptionsDialog: View {
 
 struct FishboneView: View {
     let chart: Fishbone
-    private let branchWidth = 194.0
+    var changeEllipses: (([Fishbone.Ellipse]) -> Void)? = nil
+    @State private var drawing = false
+    @State private var outline = Fishbone.Ellipse.Ink.red
+    @GestureState private var draft: Fishbone.Ellipse?
+    private enum Spine: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat { dimensions[VerticalAlignment.center] }
+    }
+
+    private static let spine = VerticalAlignment(Spine.self)
+    private let branchWidth = 230.0
     private let rowHeight = 20.0
     private let padding = 12.0
 
     var body: some View {
-        ScrollView(.horizontal) { diagram }
-            .accessibilityLabel("Причинно-следственная диаграмма")
+        VStack(alignment: .leading, spacing: 10) {
+            if let changeEllipses {
+                HStack {
+                    Button(drawing ? "Завершить разметку" : "Добавить эллипс…") { drawing.toggle() }
+                    if drawing {
+                        Picker("Контур", selection: $outline) {
+                            Text("Красный").tag(Fishbone.Ellipse.Ink.red)
+                            Text("Чёрный").tag(Fishbone.Ellipse.Ink.black)
+                            Text("Синий").tag(Fishbone.Ellipse.Ink.blue)
+                        }
+                        .fixedSize()
+                        Text("Протяните указатель по диаграмме").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !chart.ellipses.isEmpty {
+                        Menu("Удалить эллипс") {
+                            ForEach(chart.ellipses.indices, id: \.self) { index in
+                                Button("Эллипс \(index + 1)") {
+                                    var next = chart.ellipses
+                                    next.remove(at: index)
+                                    changeEllipses(next)
+                                }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+            ScrollView(.horizontal) { annotatedDiagram }
+                .accessibilityLabel("Причинно-следственная диаграмма")
+        }
+    }
+
+    private var annotatedDiagram: some View {
+        diagram.overlay {
+            GeometryReader { geometry in
+                Canvas { context, size in
+                    for ellipse in chart.ellipses { draw(ellipse, in: context, size: size) }
+                    if let draft { draw(draft, in: context, size: size) }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                if drawing, let changeEllipses {
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 3)
+                            .updating($draft) { drag, state, _ in state = ellipse(for: drag, size: geometry.size) }
+                            .onEnded { drag in
+                                if let ellipse = ellipse(for: drag, size: geometry.size) {
+                                    changeEllipses(chart.ellipses + [ellipse])
+                                }
+                            })
+                }
+            }
+        }
+    }
+
+    private func ellipse(for drag: DragGesture.Value, size: CGSize) -> Fishbone.Ellipse? {
+        guard size.width > 0, size.height > 0 else { return nil }
+        func unit(_ point: CGPoint) -> (Double, Double) {
+            (min(1, max(0, point.x / size.width)), min(1, max(0, 1 - point.y / size.height)))
+        }
+        let start = unit(drag.startLocation), end = unit(drag.location)
+        return try? .init(coordinates: [min(start.0, end.0), min(start.1, end.1),
+                                        max(start.0, end.0), max(start.1, end.1)], edge: outline, lineWidth: 1.8)
+    }
+
+    private func draw(_ ellipse: Fishbone.Ellipse, in context: GraphicsContext, size: CGSize) {
+        let coordinates = ellipse.coordinates
+        let transform = CGAffineTransform(
+            a: (coordinates[2] - coordinates[0]) * size.width, b: (coordinates[1] - coordinates[3]) * size.height,
+            c: (coordinates[6] - coordinates[0]) * size.width, d: (coordinates[1] - coordinates[7]) * size.height,
+            tx: coordinates[0] * size.width, ty: (1 - coordinates[1]) * size.height
+        )
+        let path = Path(ellipseIn: CGRect(x: 0, y: 0, width: 1, height: 1)).applying(transform)
+        if ellipse.isFilled { context.fill(path, with: .color(color(ellipse.fill))) }
+        if ellipse.lineType != 0 {
+            let dashes: [[CGFloat]] = [[], [], [5, 3], [1, 3], [6, 3, 1, 3],
+                                       [6, 3, 1, 3, 1, 3], [6, 3, 1, 3, 1, 3, 1, 3], [10, 4]]
+            context.stroke(path, with: .color(color(ellipse.edge)),
+                           style: StrokeStyle(lineWidth: min(ellipse.lineWidth, max(size.width, size.height)),
+                                              dash: dashes[ellipse.lineType]))
+        }
+    }
+
+    private func color(_ ink: Fishbone.Ellipse.Ink) -> Color {
+        switch ink {
+        case .black: .black
+        case .gray: .gray
+        case .white: .white
+        case .red: .red
+        case .orange: .orange
+        case .yellow: .yellow
+        case .teal: .teal
+        case .blue: .blue
+        case .purple: .purple
+        case .green: .green
+        }
     }
 
     private var diagram: some View {
         let top = chart.branches.filter { !$0.number.isMultiple(of: 2) }.reversed()
         let bottom = chart.branches.filter { $0.number.isMultiple(of: 2) }.reversed()
-        return HStack(spacing: 0) {
+        let spineHeight: CGFloat = CGFloat((top.map { branchHeight($0) }.max() ?? 0) + 1)
+        return HStack(alignment: Self.spine, spacing: 0) {
             VStack(spacing: 0) {
                 branchRow(Array(top), atTop: true)
                 Rectangle().fill(.tint).frame(height: 2)
                 branchRow(Array(bottom), atTop: false)
             }
             .frame(width: Double(max(1, top.count, bottom.count)) * branchWidth)
+            .alignmentGuide(Self.spine) { _ in spineHeight }
             Image(systemName: "arrowtriangle.right.fill")
                 .font(.caption)
                 .foregroundStyle(.tint)
@@ -250,7 +358,7 @@ struct FishboneView: View {
         }
         let figure = VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title2.weight(.semibold))
-            Self(chart: chart).diagram
+            Self(chart: chart).annotatedDiagram
         }
         .padding(20)
         .fixedSize()
@@ -275,8 +383,12 @@ struct FishboneView: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
+    private func branchHeight(_ branch: Fishbone.Branch) -> Double {
+        Double(1 + branch.causes.reduce(0) { $0 + 1 + $1.subcauses.count }) * rowHeight + padding
+    }
+
     private func branchView(_ branch: Fishbone.Branch, atTop: Bool) -> some View {
-        let height = Double(1 + branch.causes.reduce(0) { $0 + 1 + $1.subcauses.count }) * rowHeight + padding
+        let height = branchHeight(branch)
         return VStack(alignment: .leading, spacing: 0) {
             if !atTop { Color.clear.frame(height: padding) }
             Text(branch.label)

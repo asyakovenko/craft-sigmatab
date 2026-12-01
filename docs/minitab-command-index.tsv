@@ -120,7 +120,7 @@ DTYPE	command	1197	14	unverified
 ECDF	command	1041	14	session_command_subset
 ECHO	command	1206	20	unverified
 EIGEN	command	64	14	session_command_subset
-ELLIPSE	subcommand	1095	14	unverified
+ELLIPSE	subcommand	1095	14	session_command_subset
 ELSE	command	1198	15	unverified
 ELSE	command	1198	17	unverified
 ELSEIF	command	1198	15	unverified

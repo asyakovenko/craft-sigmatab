@@ -577,6 +577,13 @@ final class Workspace {
         replaceFishbone(amended, replacing: run)
     }
 
+    func annotateFishbone(_ run: AnalysisRun, ellipses: [Fishbone.Ellipse]) throws {
+        guard !loading, project?.runs.first(where: { $0.id == run.id }) == run else {
+            throw SigmaError.invalid("Отчёт диаграммы изменился.")
+        }
+        replaceFishbone(try Fishbone.annotate(run, with: ellipses), replacing: run)
+    }
+
     private func replaceFishbone(_ amended: AnalysisRun, replacing previous: AnalysisRun) {
         guard amended != previous, let index = project?.runs.firstIndex(where: { $0.id == previous.id }),
               project?.runs[index] == previous else { return }

@@ -30,16 +30,38 @@ public struct Fishbone: Sendable {
         public fileprivate(set) var windowTitle: String?
         public fileprivate(set) var hideLabels = false
         public fileprivate(set) var hideEmpty = false
+        public fileprivate(set) var ellipses: [Ellipse] = []
     }
 
     public let effect: String
     public let branches: [Branch]
+    public let ellipses: [Ellipse]
     public static let defaultLabels = ["Personnel", "Machines", "Materials", "Methods", "Measures", "Environment"]
     private static let title = "Диаграмма Исикавы"
     private static let headers = ["Ветвь", "Позиция", "Метка", "Подпричина"]
 
+    public static func isTable(_ table: MinitabProjectTable) -> Bool {
+        table.title == Self.title && table.headers == Self.headers
+    }
+
+    public init?(tables: [MinitabProjectTable]) {
+        guard let table = tables.first(where: Self.isTable) else { return nil }
+        let annotations = tables.filter(Ellipse.isTable)
+        guard annotations.count <= 1 else { return nil }
+        if let annotations = annotations.first {
+            guard let ellipses = Ellipse.read(annotations) else { return nil }
+            self.init(table: table, ellipses: ellipses)
+        } else {
+            self.init(table: table)
+        }
+    }
+
     public init?(table: MinitabProjectTable) {
-        guard table.title == Self.title, table.headers == Self.headers, let first = table.rows.first,
+        self.init(table: table, ellipses: [])
+    }
+
+    private init?(table: MinitabProjectTable, ellipses: [Ellipse]) {
+        guard Self.isTable(table), let first = table.rows.first,
               first.count == 4, first[0].number == 0, first[1].number == 0 else { return nil }
         effect = first[2] == .missing ? "" : first[2].text
         var branches: [Branch] = []
@@ -63,11 +85,12 @@ public struct Fishbone: Sendable {
             }
         }
         self.branches = branches
+        self.ellipses = ellipses
     }
 
     public static func options(for run: AnalysisRun, in sheet: Worksheet) throws -> Options {
         guard run.worksheetID == sheet.id,
-              run.minitabTables?.contains(where: { $0.title == Self.title && $0.headers == Self.headers }) == true,
+              run.minitabTables?.contains(where: Self.isTable) == true,
               let lines = run.minitabCommandLines else { throw WorkbookReading.archiveError }
         let command = try readCommand(lines)
         let subcommands = command.subcommands.filter {
@@ -82,7 +105,7 @@ public struct Fishbone: Sendable {
     public static func edit(_ run: AnalysisRun, commands: [String], in sheet: Worksheet,
                             cancellation: () throws -> Void = {}) throws -> AnalysisRun {
         guard run.worksheetID == sheet.id,
-              run.minitabTables?.contains(where: { $0.title == Self.title && $0.headers == Self.headers }) == true else {
+              run.minitabTables?.contains(where: Self.isTable) == true else {
             throw WorkbookReading.archiveError
         }
         guard let last = commands.last, commands.allSatisfy({ !$0.contains(where: \.isNewline) }) else {
@@ -95,6 +118,21 @@ public struct Fishbone: Sendable {
         var amended = try makeReport(parsed.options, command: command, in: sheet, cancellation: cancellation)
         amended.id = run.id
         return amended
+    }
+
+    public static func annotate(_ run: AnalysisRun, with ellipses: [Ellipse]) throws -> AnalysisRun {
+        guard let original = run.minitabTables, Fishbone(tables: original) != nil,
+              let lines = run.minitabCommandLines else { throw WorkbookReading.archiveError }
+        let command = try readCommand(lines)
+        let originalCommands = command.subcommands.filter {
+            $0.verb != "ELLIPSE" && !Ellipse.attributeNames.contains($0.verb)
+        }.map { line in line.ending == .newline ? line.text : String(line.text.dropLast()) }
+        let commands = [command.main.verb] + originalCommands + ellipses.flatMap(\.commands)
+        var updated = run
+        updated.minitabTables = original.filter { !Ellipse.isTable($0) }
+        if let annotations = Ellipse.table(ellipses) { updated.minitabTables?.append(annotations) }
+        updated.minitabCommandLines = commands.dropLast().map { $0 + ";" } + [(commands.last ?? "FISHBONE") + "."]
+        return updated
     }
 
     private static func readCommand(_ texts: [String]) throws -> SessionSyntax.Command {
@@ -143,10 +181,30 @@ public struct Fishbone: Sendable {
             return .literals(try args.map(text).filter { !$0.isEmpty })
         }
 
+        var readingEllipse = false
+        func scalar(_ token: SessionSyntax.Token) throws -> Double? {
+            if let id = try SessionCalculator.constantID(token) { return sheet.resolvedConstant(id)?.value }
+            return token.number
+        }
+
         for line in command.subcommands {
             try cancellation()
             let args = line.tokens.dropFirst()
             let invalid = SigmaError.invalid("Проверьте параметры FISHBONE / \(line.verb).")
+            if line.verb == "ELLIPSE" {
+                let coordinates = try args.compactMap(scalar)
+                guard coordinates.count == args.count else { throw invalid }
+                options.ellipses.append(try Ellipse(coordinates: coordinates))
+                readingEllipse = true
+                continue
+            }
+            if Ellipse.attributeNames.contains(line.verb) {
+                guard readingEllipse, let index = options.ellipses.indices.last, args.count == 1,
+                      let token = args.first, let value = try scalar(token) else { throw invalid }
+                try options.ellipses[index].setAttribute(line.verb, value: value)
+                continue
+            }
+            readingEllipse = false
             if let raster = Format(rawValue: line.verb) {
                 guard args.isEmpty, format == nil else { throw invalid }
                 format = raster
@@ -160,10 +218,7 @@ public struct Fishbone: Sendable {
                 file = path
             case "RESOLUTION", "RESO":
                 guard dpi == nil, args.count == 1, let token = args.first else { throw invalid }
-                let value: Double?
-                if let id = try SessionCalculator.constantID(token) { value = sheet.resolvedConstant(id)?.value }
-                else { value = token.number }
-                guard let value, (36...600).contains(value) else { throw invalid }
+                guard let value = try scalar(token), (36...600).contains(value) else { throw invalid }
                 dpi = value
             case "BRANCH":
                 guard args.count >= 2, let position = args.first else { throw invalid }
@@ -214,7 +269,7 @@ public struct Fishbone: Sendable {
         let parsed = try parse(command, in: sheet, cancellation: cancellation)
         let run = try makeReport(parsed.options, command: command, in: sheet, cancellation: cancellation)
         guard let file = parsed.file else { return (run, nil) }
-        guard let table = run.minitabTables?.first, let chart = Fishbone(table: table) else { throw WorkbookReading.archiveError }
+        guard let tables = run.minitabTables, let chart = Fishbone(tables: tables) else { throw WorkbookReading.archiveError }
         return (run, .init(path: file, plot: .fishbone(chart, title: parsed.options.title ?? Self.title,
                                                      format: parsed.format ?? .png, dpi: parsed.dpi)))
     }
@@ -269,6 +324,7 @@ public struct Fishbone: Sendable {
                               worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name),
                               parameters: windowTitle == nil || windowTitle == title ? [] : [title], metrics: [])
         run.minitabTables = [MinitabProjectTable(section: nil, title: Self.title, headers: Self.headers, rows: rows)]
+        if let annotations = Ellipse.table(options.ellipses) { run.minitabTables?.append(annotations) }
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         run.minitabSourceColumns = columns.map(\.id)
         return run

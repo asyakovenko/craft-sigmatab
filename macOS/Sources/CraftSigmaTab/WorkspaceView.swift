@@ -262,6 +262,11 @@ struct WorkspaceView: View {
                            }
                            try workspace.editFishbone(snapshot, commands: commands, source: sheet)
                        },
+                       annotateFishbone: { ellipses in
+                           guard workspace.projectID == projectID else { return }
+                           do { try workspace.annotateFishbone(run, ellipses: ellipses) }
+                           catch { workspace.error = error.localizedDescription }
+                       },
                        fitScreeningModel: {
                            guard let source, workspace.commitEditing() else { return }
                            workspace.activeSheetID = source.id
@@ -417,6 +422,7 @@ private struct ResultView: View {
     let storeAnalysisMatrix: ([Column], Int) -> Void
     let chooseARIMA: (AutomaticARIMA.Outcome) -> Void
     let editFishbone: ([String], AnalysisRun, Worksheet) throws -> Void
+    let annotateFishbone: ([Fishbone.Ellipse]) -> Void
     let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
 
@@ -936,16 +942,15 @@ private struct ResultView: View {
             if let distribution { ProbabilityDistributionPlotView(plot: distribution).id(run.id) }
             let marginal = MarginalPlot(tables: tables)
             if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
-            let fishbone = tables.indices.lazy.compactMap { index in
-                Fishbone(table: tables[index]).map { (index, $0) }
-            }.first
+            let fishbone = Fishbone(tables: tables)
+            let fishboneTableIndex = fishbone == nil ? nil : tables.indices.first { Fishbone.isTable(tables[$0]) }
             if let fishbone {
                 VStack(alignment: .leading, spacing: 10) {
                     if let source {
                         Button("Параметры графика…") { openFishboneOptions(in: source) }
                             .buttonStyle(.bordered)
                     }
-                    FishboneView(chart: fishbone.1)
+                    FishboneView(chart: fishbone, changeEllipses: annotateFishbone)
                         .contextMenu {
                             if let source {
                                 Button("Параметры графика…") { openFishboneOptions(in: source) }
@@ -996,7 +1001,7 @@ private struct ResultView: View {
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
-                if fishbone?.0 == index { return false }
+                if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }
                 if dotIndices.contains(index) { return false }
                 if fittedHistogramIndices.contains(index) { return false }
