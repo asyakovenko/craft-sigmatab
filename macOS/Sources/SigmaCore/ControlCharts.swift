@@ -267,12 +267,15 @@ public enum ControlCharts {
                              upper: maximum.map { min($0, upper) } ?? upper)
     }
 
+    public static let defaultTestLengths = [1, 9, 6, 14, 3, 5, 15, 8]
+    public static let attributeTestLengthRanges = [2: 7...11, 3: 5...8, 4: 12...14]
+
     static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: Set<Int>, unit: RareEventUnit? = nil,
                        zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
                        benneyanLength: Int? = nil, testLengths: [Int: Int] = [:]) -> ControlChartSeries {
         let allTests = kind == .individuals || kind == .mean || kind == .t
         let selected = (allTests ? tests : tests.intersection(1...4)).sorted()
-        let lengths = [1, 9, 6, 14, 3, 5, 15, 8].enumerated().map { testLengths[$0.offset + 1] ?? $0.element }
+        let lengths = defaultTestLengths.enumerated().map { testLengths[$0.offset + 1] ?? $0.element }
         let maxLength = selected.map { lengths[$0 - 1] }.max() ?? 0
         var recent: [Sample] = []
         var zeroRun = 0

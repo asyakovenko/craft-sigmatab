@@ -710,6 +710,7 @@ struct AnalysisInspector: View {
     @State private var constantSampleSize = false
     @State private var sampleSize = ""
     @State private var attributeTests: Set<Int> = [1]
+    @State private var attributeTestLengths: [Int: Int] = [:]
     @State private var attributeWidth = "3"
     @State private var attributeStampID: String?
     @State private var attributeStageID: String?
@@ -2578,7 +2579,8 @@ struct AnalysisInspector: View {
                         if method.usesSigmaZ {
                             field("Историческое σZ", text: $historicalSigmaZ, hint: "По данным")
                         }
-                        ruleToggles(1...4, selection: $attributeTests)
+                        ruleToggles(1...4, selection: $attributeTests,
+                                    lengths: method.attributeKind?.attributeCommand == nil ? nil : $attributeTestLengths)
                     }
                     .padding(.top, 8)
                 }
@@ -2626,19 +2628,36 @@ struct AnalysisInspector: View {
         }
     }
 
-    private func ruleToggles(_ rules: ClosedRange<Int>, selection: Binding<Set<Int>>) -> some View {
+    private func ruleToggles(_ rules: ClosedRange<Int>, selection: Binding<Set<Int>>,
+                             lengths: Binding<[Int: Int]>? = nil) -> some View {
         ForEach(rules, id: \.self) { rule in
-            Toggle("\(rule). \(chartRuleNames[rule - 1])", isOn: Binding(
+            let defaultLength = ControlCharts.defaultTestLengths[rule - 1]
+            let length = lengths?.wrappedValue[rule] ?? defaultLength
+            let range = ControlCharts.attributeTestLengthRanges[rule]
+            let name = chartRuleNames[rule - 1]
+            let description = range == nil ? name : "\(length) \(name)"
+            Toggle("\(rule). \(description)", isOn: Binding(
                 get: { selection.wrappedValue.contains(rule) },
                 set: { enabled in
                     if enabled { selection.wrappedValue.insert(rule) } else { selection.wrappedValue.remove(rule) }
                 }))
+            if let lengths, let range, selection.wrappedValue.contains(rule) {
+                Picker("Длина серии для теста \(rule)", selection: Binding(
+                    get: { lengths.wrappedValue[rule] ?? defaultLength },
+                    set: { lengths.wrappedValue[rule] = $0 }
+                )) {
+                    ForEach(range, id: \.self) { value in
+                        Text(String(value)).tag(value)
+                    }
+                }
+                .accessibilityLabel("Длина серии для теста \(rule)")
+            }
         }
     }
 
     private let chartRuleNames = [
-        "Точка за границей", "9 точек по одну сторону", "6 точек подряд растут или падают",
-        "14 точек с чередованием подъёмов и спадов", "2 из 3 дальше 2σ по одну сторону",
+        "Точка за границей", "точек по одну сторону", "точек подряд растут или падают",
+        "точек с чередованием подъёмов и спадов", "2 из 3 дальше 2σ по одну сторону",
         "4 из 5 дальше 1σ по одну сторону", "15 точек внутри ±1σ", "8 точек за пределами ±1σ"
     ]
 
@@ -5023,9 +5042,11 @@ struct AnalysisInspector: View {
             if let rate = try optionalNumber(historicalRate, name: rateLabel) {
                 lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")
             }
-            let tests = attributeTests.isEmpty ? "0" : attributeTests.sorted().map(String.init).joined(separator: " ")
-            lines.append("TEST " + tests)
-            lines.append("DEFTEST 1 \(try number(attributeWidth, name: "Ширина границ"))")
+            let tests = attributeTests.sorted()
+            lines.append("TEST " + (tests.isEmpty ? "0" : tests.map(String.init).joined(separator: " ")))
+            let width = try number(attributeWidth, name: "Ширина границ")
+            let lengths = tests.compactMap { rule in attributeTestLengths[rule].map { "\(rule) \($0)" } }
+            lines.append((["DEFTEST 1 \(width)"] + lengths).joined(separator: " "))
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }

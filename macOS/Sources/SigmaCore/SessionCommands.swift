@@ -10371,8 +10371,8 @@ public enum SessionCommands {
                         guard value > 0 else { throw invalid }
                         width = value
                     } else {
-                        let ranges = [7...11, 5...8, 12...14]
-                        guard let length = Int(exactly: value), ranges[rule - 2].contains(length) else { throw invalid }
+                        guard let length = Int(exactly: value),
+                              ControlCharts.attributeTestLengthRanges[rule]?.contains(length) == true else { throw invalid }
                         lengths[rule] = length
                     }
                 }
