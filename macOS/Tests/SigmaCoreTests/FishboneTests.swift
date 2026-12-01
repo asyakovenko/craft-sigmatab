@@ -162,11 +162,17 @@ final class FishboneTests: XCTestCase {
         XCTAssertEqual(chart.effect, "Invoice errors")
         XCTAssertEqual(chart.branches.first?.causes.map(\.label), ["Missing order number"])
         XCTAssertEqual(title, "Verified causes")
-        XCTAssertEqual(format, .grayTIFF)
+        XCTAssertEqual(format, .raster(.grayTIFF))
         XCTAssertEqual(dpi, 240)
-        XCTAssertEqual(defaultFormat, .png)
+        XCTAssertEqual(defaultFormat, .raster(.png))
         XCTAssertNil(defaultDPI)
-        for invalid in ["TIF.", "GSAVE 'wrong.jpg';\nTIF.", "GSAVE;\nRESOLUTION 0.",
+        for clauses in ["GSAVE \"invoice.emf\".", "GSAVE;\nEMF."] {
+            let vector = try SessionCommands.execute("FISHBONE;\nBRANCH 1 \"Invoice\";\n" + clauses, workbook: workbook, sheetID: 0)
+            let report = try XCTUnwrap(vector.reports.first)
+            guard case .fishbone(_, _, .emf, _) = vector.graphExports.first?.plot else { return XCTFail("Expected EMF") }
+            XCTAssertNoThrow(try Fishbone.options(for: report, in: sheet))
+        }
+        for invalid in ["GSAVE;\nEMF;\nTIF.", "TIF.", "GSAVE 'wrong.jpg';\nTIF.", "GSAVE;\nRESOLUTION 0.",
                         "GSAVE;\nGIF;\nBMP.", "GSAVE;\nGSAV."] {
             let outcome = try SessionCommands.execute("FISHBONE;\n" + invalid, workbook: workbook, sheetID: 0)
             XCTAssertNotNil(outcome.issue, invalid)

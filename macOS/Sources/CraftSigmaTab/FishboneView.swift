@@ -370,7 +370,10 @@ struct FishboneView: View {
             let size = NSHostingView(rootView: figure).fittingSize
             let scale = (dpi ?? 144) / 72
             guard size.width * size.height * scale * scale <= 40_000_000 else { return nil }
-            return SessionGraphFile.raster(figure, format: format, dpi: dpi)
+            switch format {
+            case .raster(let raster): return SessionGraphFile.raster(figure, format: raster, dpi: dpi)
+            case .emf: return try SessionGraphFile.emf(figure, dpi: dpi)
+            }
         }
     }
 

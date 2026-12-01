@@ -95,7 +95,7 @@ public struct Fishbone: Sendable {
         let command = try readCommand(lines)
         let subcommands = command.subcommands.filter {
             !["GSAVE", "GSAV", "RESOLUTION", "RESO"].contains($0.verb)
-                && SessionCommands.GraphExport.RasterFormat(rawValue: $0.verb) == nil
+                && SessionCommands.GraphExport.FileFormat(command: $0.verb) == nil
         }
         let aliases = Dictionary(zip(run.inputs.map { $0.lowercased() }, run.minitabSourceColumns ?? []), uniquingKeysWith: { first, _ in first })
         return try parse(.init(main: command.main, subcommands: subcommands),
@@ -147,8 +147,8 @@ public struct Fishbone: Sendable {
 
     private static func parse(_ command: SessionSyntax.Command, in sheet: Worksheet, sourceAliases: [String: String] = [:],
                               cancellation: () throws -> Void)
-        throws -> (options: Options, file: String?, format: SessionCommands.GraphExport.RasterFormat?, dpi: Double?) {
-        typealias Format = SessionCommands.GraphExport.RasterFormat
+        throws -> (options: Options, file: String?, format: SessionCommands.GraphExport.FileFormat?, dpi: Double?) {
+        typealias Format = SessionCommands.GraphExport.FileFormat
         guard command.main.tokens.count == 1 else { throw SigmaError.invalid("FISHBONE принимает только подкоманды.") }
         var options = Options()
         var lastBranch: Int?
@@ -205,9 +205,9 @@ public struct Fishbone: Sendable {
                 continue
             }
             readingEllipse = false
-            if let raster = Format(rawValue: line.verb) {
+            if let selected = Format(command: line.verb) {
                 guard args.isEmpty, format == nil else { throw invalid }
-                format = raster
+                format = selected
                 continue
             }
             switch line.verb {
@@ -252,7 +252,7 @@ public struct Fishbone: Sendable {
         if let file {
             let suffix = (file as NSString).pathExtension.lowercased()
             if format == nil, !suffix.isEmpty {
-                format = Format.allCases.first { $0.matches(suffix) }
+                format = Format(suffix: suffix)
             }
             guard suffix.isEmpty || format?.matches(suffix) == true else {
                 throw SigmaError.invalid("Согласуйте расширение файла GSAVE с форматом графика.")
@@ -271,7 +271,7 @@ public struct Fishbone: Sendable {
         guard let file = parsed.file else { return (run, nil) }
         guard let tables = run.minitabTables, let chart = Fishbone(tables: tables) else { throw WorkbookReading.archiveError }
         return (run, .init(path: file, plot: .fishbone(chart, title: parsed.options.title ?? Self.title,
-                                                     format: parsed.format ?? .png, dpi: parsed.dpi)))
+                                                     format: parsed.format ?? .raster(.png), dpi: parsed.dpi)))
     }
 
     private static func makeReport(_ options: Options, command: SessionSyntax.Command, in sheet: Worksheet,

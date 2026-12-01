@@ -281,7 +281,7 @@ extension SessionGraphFile {
         try converter.run()
         converter.waitUntilExit()
         guard converter.terminationStatus == 0, manager.fileExists(atPath: emf.path) else {
-            throw SigmaError.invalid("Inkscape не смог сохранить точечную диаграмму в EMF.")
+            throw SigmaError.invalid("Inkscape не смог сохранить график в EMF.")
         }
         return try Data(contentsOf: emf)
     }
