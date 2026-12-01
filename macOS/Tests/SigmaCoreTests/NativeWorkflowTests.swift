@@ -852,6 +852,79 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testNativeVariabilityMaximumLikelihood() throws {
+        struct Reference: Decodable {
+            struct Fit: Decodable {
+                let coefficients: [Double]
+                let coefficientStandardErrors: [Double]
+                let fittedStandardDeviations: [Double]
+                let confidenceIntervals: [[Double]]
+            }
+            let asRecorded: Fit
+            let modifiedCase: Fit
+        }
+        let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
+        let sample = try WorkbookReading.openProject(source)
+        let sheet = try XCTUnwrap(sample.workbook.sheets.first)
+        let reference = try JSONDecoder().decode(Reference.self, from: Data(contentsOf:
+            source.deletingLastPathComponent().appendingPathComponent("Portion_M-VFACTORIAL-MLE-Reference.json")))
+        let command = """
+            VFACTORIAL;
+              RESPONSE C30;
+              COUNT C31;
+              FACTORS C5 C6 C7 C8 C9;
+              TERMS C6 C7 C8 C9 C7*C8;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4;
+              CTPT C3;
+              MLE;
+              LFITS C34;
+              BFITS C35;
+              LRESIDUALS C36;
+              RRESIDUALS C37;
+              HI C38.
+            """
+        var changed = sample.workbook
+        try changed.sheets[0].editCell(row: 0, columnID: "C30", text: "0")
+        try changed.sheets[0].editCell(row: 1, columnID: "C31", text: "10")
+        for (workbook, expected) in [(sample.workbook, reference.asRecorded), (changed, reference.modifiedCase)] {
+            let execution = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(execution.issue)
+            let report = try XCTUnwrap(execution.reports.last)
+            let result = try XCTUnwrap(report.factorialAnalysis)
+            XCTAssertTrue(result.anova.isEmpty)
+            XCTAssertEqual(result.fit.coefficients.count, 6)
+            for (index, coefficient) in result.fit.coefficients.enumerated() {
+                XCTAssertEqual(coefficient.estimate, expected.coefficients[index], accuracy: 1e-9)
+                XCTAssertEqual(coefficient.standardError, expected.coefficientStandardErrors[index], accuracy: 1e-12)
+                let z = coefficient.estimate / coefficient.standardError
+                XCTAssertEqual(try XCTUnwrap(coefficient.p), erfc(abs(z) / sqrt(2)), accuracy: 1e-12)
+            }
+            let project = SigmaProject(workbook: execution.workbook, runs: [report])
+            let reopened = try SigmaProject.decode(project.encode())
+            let fit = try XCTUnwrap(reopened.runs.first?.predictionFit)
+            let forecast = try fit.predict(in: sheet, columns: fit.predictors.map(\.id))
+            XCTAssertFalse(forecast.hasPredictionIntervals)
+            XCTAssertEqual(forecast.fittedCount, 16)
+            for (index, forecast) in forecast.rows.enumerated() {
+                let estimate = try XCTUnwrap(forecast.estimate)
+                XCTAssertEqual(estimate.fit, expected.fittedStandardDeviations[index], accuracy: 1e-9)
+                XCTAssertEqual(try XCTUnwrap(estimate.lower), expected.confidenceIntervals[index][0], accuracy: 1e-9)
+                XCTAssertEqual(try XCTUnwrap(estimate.upper), expected.confidenceIntervals[index][1], accuracy: 1e-9)
+                XCTAssertEqual(try XCTUnwrap(execution.workbook.sheets[0].columns.first { $0.id == "C35" }?.numbers[index] ?? nil),
+                               estimate.fit, accuracy: 1e-9)
+            }
+        }
+        let withZero = try SessionCommands.execute(command, workbook: changed, sheetID: sheet.id)
+        let output = withZero.workbook.sheets[0].columns
+        XCTAssertEqual(output.first { $0.id == "C36" }?.values.first, Cell.missing)
+        XCTAssertEqual(output.first { $0.id == "C37" }?.values.first, Cell.number(0))
+        XCTAssertGreaterThan(try XCTUnwrap(output.first { $0.id == "C38" }?.numbers.first ?? nil), 0)
+        let leastSquares = try SessionCommands.execute(command.replacingOccurrences(of: "MLE;", with: ""),
+                                                        workbook: changed, sheetID: sheet.id)
+        XCTAssertNotNil(leastSquares.issue)
+    }
+
     func testNativeVariabilityRefitMatchesMinitabPortionModel() throws {
         let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }

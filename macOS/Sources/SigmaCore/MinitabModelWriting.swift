@@ -4,6 +4,8 @@ enum MinitabModelWriting {
     private static func leastSquaresRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
         let fitted = run.regression ?? run.factorialAnalysis?.fit
         let factorial = run.factorialPredictionModel != nil
+        // MLE has a different saved information matrix and interval convention.
+        guard fitted?.model.variabilityUsesMLE != true, run.factorialPredictionModel?.variabilityUsesMLE != true else { return nil }
         let counts = run.factorialPredictionModel?.variabilityCountsColumnID
         let variability = counts != nil
         let screening = run.definitiveScreening == true

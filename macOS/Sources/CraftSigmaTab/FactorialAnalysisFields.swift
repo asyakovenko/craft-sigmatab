@@ -17,6 +17,7 @@ struct FactorialAnalysisFields: View {
         var interval = PredictionIntervalKind.twoSided
         var trials: String?
         var fixedCount = ""
+        var variabilityMethod = FactorialAnalysis.VariabilityMethod.leastSquares
         var eventName = "Событие"
         var link = BinaryLogistic.Link.logit
         var hosmerGroups = "10"
@@ -153,7 +154,7 @@ struct FactorialAnalysisFields: View {
             return try FactorialAnalysis.fitVariability(response: input.response, counts: counts, count: count,
                                                         factors: input.factors, covariates: input.covariates,
                                                         block: input.block, center: input.center, order: input.order,
-                                                        options: input.options, cancellation: cancellation)
+                                                        method: variabilityMethod, options: input.options, cancellation: cancellation)
         }
 
         func binaryOutcome(in sheet: Worksheet, cancellation: () throws -> Void = {}) throws -> BinaryFactorialAnalysis.Outcome {
@@ -204,6 +205,12 @@ struct FactorialAnalysisFields: View {
         if variability {
             picker("Столбец числа повторов", value: $form.trials, choices: numeric.filter { $0.id != form.response })
             if form.trials == nil { TextField("Число повторов для каждого опыта", text: $form.fixedCount) }
+            Picker("Метод оценивания", selection: $form.variabilityMethod) {
+                ForEach(FactorialAnalysis.VariabilityMethod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .onChange(of: form.variabilityMethod) { _, method in
+                if method == .maximumLikelihood && form.residual == .deleted { form.residual = .standardized }
+            }
         } else if !form.screening {
             Toggle("Общий полный факторный план", isOn: $form.general)
         }
@@ -316,7 +323,9 @@ struct FactorialAnalysisFields: View {
                 if !form.graphs.isDisjoint(with: FactorialAnalysis.Graph.residuals) {
                     if binary { Toggle("Остатки Пирсона", isOn: $form.pearson) }
                     Picker("Тип остатков", selection: $form.residual) {
-                        ForEach(FactorialAnalysis.Residual.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(FactorialAnalysis.Residual.allCases.filter {
+                            !variability || form.variabilityMethod == .leastSquares || $0 != .deleted
+                        }, id: \.self) { Text($0.title).tag($0) }
                     }
                 }
             }

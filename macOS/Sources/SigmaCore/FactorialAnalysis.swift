@@ -85,6 +85,11 @@ public enum FactorialAnalysis {
         }
     }
 
+    public enum VariabilityMethod: String, CaseIterable, Sendable {
+        case leastSquares = "Взвешенные наименьшие квадраты"
+        case maximumLikelihood = "Максимальное правдоподобие"
+    }
+
     public struct Options: Sendable {
         public var confidence = 0.95
         public var tolerance = 1e-12
@@ -98,7 +103,7 @@ public enum FactorialAnalysis {
         public var curvature = true
         public var generalFull = false
         public var screeningCategories: Set<String>?
-        fileprivate var regressionInterval = PredictionIntervalKind.twoSided
+        var regressionInterval = PredictionIntervalKind.twoSided
         public init() {}
     }
 
@@ -151,7 +156,14 @@ public enum FactorialAnalysis {
         public var generalFactors: [FactorLevels]? = nil
         public var means: [Mean]? = nil
         public internal(set) var predictionModel: LinearRegressionModel? = nil
+        struct ZeroDeviationRow: Codable, Equatable, Sendable {
+            let logFit: Double
+            let leverage: Double
+        }
 
+        var zeroDeviationRows: [Int: ZeroDeviationRow]? = nil
+
+        public var usesMaximumLikelihood: Bool { fit.model.variabilityUsesMLE == true }
         public var isVariabilityAnalysis: Bool { fit.model.variabilityCountsColumnID != nil }
 
         public var title: String {
@@ -165,7 +177,7 @@ public enum FactorialAnalysis {
             case .raw: return row.residual
             case .standardized: return row.standardizedResidual
             case .deleted:
-                guard let value = row.standardizedResidual, fit.errorDF > 1 else { return nil }
+                guard !usesMaximumLikelihood, let value = row.standardizedResidual, fit.errorDF > 1 else { return nil }
                 let df = Double(fit.errorDF), denominator = df - value * value
                 guard denominator > 0 else { return nil }
                 let adjusted = value * sqrt((df - 1) / denominator)
@@ -199,14 +211,25 @@ public enum FactorialAnalysis {
                     }
                     if let value, value.isFinite { values[row.row - 1] = .number(value) }
                 }
+                for (row, observation) in zeroDeviationRows ?? [:] {
+                    switch output {
+                    case .fits: values[row - 1] = .number(observation.logFit)
+                    case .fittedDeviation: values[row - 1] = .number(exp(observation.logFit))
+                    case .ratioResidual: values[row - 1] = .number(0)
+                    case .leverage: values[row - 1] = .number(observation.leverage)
+                    default: break
+                    }
+                }
                 return values
             }
         }
 
         public func limits(_ coefficient: RegressionCoefficient) throws -> (lower: Double?, upper: Double?) {
-            guard fit.errorDF > 0 else { return (nil, nil) }
+            guard usesMaximumLikelihood || fit.errorDF > 0 else { return (nil, nil) }
             if intervalType == 0 { return (coefficient.lower, coefficient.upper) }
-            let critical = try StudentT.inverseSurvival(1 - fit.model.confidence, df: Double(fit.errorDF))
+            let tail = 1 - fit.model.confidence
+            let critical = usesMaximumLikelihood ? -Statistics.normalQuantile(tail)
+                : try StudentT.inverseSurvival(tail, df: Double(fit.errorDF))
             let margin = critical * coefficient.standardError
             return intervalType < 0 ? (coefficient.estimate - margin, nil) : (nil, coefficient.estimate + margin)
         }
@@ -232,10 +255,10 @@ public enum FactorialAnalysis {
                                             number(fit.errorDF > 0 ? 100 * fit.adjustedRSquared : nil),
                                             number(pseudoSE), number(margin)]]),
                 MinitabProjectTable(section: title, title: "Коэффициенты и эффекты",
-                                    headers: ["Член", "Эффект", "Коэффициент", "SE", "t", "p"],
+                                    headers: ["Член", "Эффект", "Коэффициент", "SE", usesMaximumLikelihood ? "Z" : "t", "p"],
                                     rows: fit.coefficients.map { item in
                                         [.text(item.term), number(effect[item.term]), .number(item.estimate),
-                                         number(fit.errorDF > 0 ? item.standardError : nil), number(item.t), number(item.p)]
+                                         number(usesMaximumLikelihood || fit.errorDF > 0 ? item.standardError : nil), number(item.t), number(item.p)]
                                     }),
                 MinitabProjectTable(section: title, title: "ANOVA",
                                     headers: ["Источник", "DF", "Сумма квадратов", "Средний квадрат", "F", "p"],
@@ -244,6 +267,10 @@ public enum FactorialAnalysis {
                                          number(row.meanSquare), number(row.f), number(row.p)]
                                     })
             ]
+            if usesMaximumLikelihood {
+                tables.removeLast()
+                tables.removeFirst()
+            }
             if let means, !means.isEmpty {
                 tables.append(.init(section: title, title: "Подогнанные средние",
                                     headers: ["Член", "Уровни", "Среднее", "SE"], rows: means.map {
@@ -254,10 +281,16 @@ public enum FactorialAnalysis {
         }
 
         func validate() throws {
+            let zeros = zeroDeviationRows ?? [:]
+            let rows = Set(fit.observations.map(\.row))
             guard sourceRowCount > 0, sourceRowCount <= WorkbookReading.maxCells,
-                  !fit.observations.isEmpty, (0...fit.observations.count).contains(fit.errorDF),
+                  !fit.observations.isEmpty, (0...fit.observations.count + zeros.count).contains(fit.errorDF),
+                  zeros.allSatisfy({ (1...sourceRowCount).contains($0.key) && $0.value.logFit.isFinite
+                      && exp($0.value.logFit).isFinite && (0...1).contains($0.value.leverage) }),
+                  zeros.isEmpty || usesMaximumLikelihood,
+                  rows.isDisjoint(with: zeros.keys),
                   fit.observations.allSatisfy({ (1...sourceRowCount).contains($0.row) }),
-                  Set(fit.observations.map(\.row)).count == fit.observations.count,
+                  rows.count == fit.observations.count,
                   (-1...1).contains(intervalType), order.map({ $0.count == sourceRowCount }) ?? true,
                   effects.allSatisfy({ $0.value.isFinite && ($0.statistic?.isFinite ?? true) }),
                   margin.map({ $0.isFinite && $0 >= 0 }) ?? true else {
@@ -816,8 +849,8 @@ public enum FactorialAnalysis {
 
     public static func fitVariability(response: Column, counts: Column?, count: Double? = nil,
                                       factors: [Column], covariates: [Column] = [], block: Column? = nil, center: Column? = nil,
-                                      order: Column? = nil, options: Options = Options(),
-                                      cancellation: () throws -> Void = {}) throws -> Outcome {
+                                      order: Column? = nil, method: VariabilityMethod = .leastSquares,
+                                      options: Options = Options(), cancellation: () throws -> Void = {}) throws -> Outcome {
         guard response.kind == .numeric, !options.generalFull,
               (counts == nil) != (count == nil),
               counts.map({ $0.kind == .numeric && $0.values.count == response.values.count }) ?? true else {
@@ -829,29 +862,43 @@ public enum FactorialAnalysis {
             }
             return value
         }
-        var logged = response
-        logged.values = try response.values.map { cell in
-            if cell == .missing { return .missing }
-            guard let deviation = cell.number, deviation.isFinite, deviation > 0 else {
-                throw SigmaError.invalid("Стандартные отклонения должны быть положительными.")
-            }
-            return .number(log(deviation))
+        let maximumLikelihood = method == .maximumLikelihood
+        if maximumLikelihood && options.residual == .deleted {
+            throw SigmaError.invalid("Для MLE доступны обычные и стандартизованные логарифмические остатки.")
         }
+        var target = response
+        target.values = try response.values.map { cell in
+            if cell == .missing { return .missing }
+            guard let deviation = cell.number, deviation.isFinite, maximumLikelihood ? deviation >= 0 : deviation > 0 else {
+                throw SigmaError.invalid(maximumLikelihood ? "Стандартные отклонения должны быть неотрицательными."
+                                                           : "Стандартные отклонения должны быть положительными.")
+            }
+            return .number(maximumLikelihood ? deviation : log(deviation))
+        }
+        let weight = maximumLikelihood ? { (count: Double) in count - 1 } : variabilityWeight
         let values: [Cell]
         if let counts {
             values = try counts.values.map { cell in
                 if cell == .missing { return .missing }
-                return .number(variabilityWeight(try checkedCount(cell.number)))
+                return .number(weight(try checkedCount(cell.number)))
             }
         } else {
-            values = Array(repeating: .number(variabilityWeight(try checkedCount(count))), count: response.values.count)
+            values = Array(repeating: .number(weight(try checkedCount(count))), count: response.values.count)
         }
         let weights = Column(id: counts?.id ?? "VariabilityCount", name: counts?.name ?? "Число повторов",
                              kind: .numeric, values: values)
         var options = options
         options.regressionInterval = PredictionIntervalKind(rawValue: options.intervalType) ?? .twoSided
-        let fitted = try fit(response: logged, factors: factors, covariates: covariates, block: block,
+        let fitted: Outcome
+        if maximumLikelihood {
+            let prepared = try prepare(response: target, factors: factors, covariates: covariates, block: block,
+                                       center: center, weight: weights, order: order, options: options, cancellation: cancellation)
+            fitted = try fitVariabilityLikelihood(prepared, covariates: covariates, order: order,
+                                                  options: options, cancellation: cancellation)
+        } else {
+            fitted = try fit(response: target, factors: factors, covariates: covariates, block: block,
                              center: center, weight: weights, order: order, options: options, cancellation: cancellation)
+        }
         var result = fitted.result
         // An empty ID denotes a fixed repeat count. Both forms are confidence-only fits.
         result.fit.model.variabilityCountsColumnID = counts?.id ?? ""

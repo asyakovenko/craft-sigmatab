@@ -162,6 +162,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     var comparisonCovariateMeans: [String: Double]? = nil
     var factorialProjection: FactorialAnalysis.PredictionProjection? = nil
     var variabilityCountsColumnID: String? = nil
+    var variabilityUsesMLE: Bool? = nil
     public var hasConstant: Bool { omitsConstant != true }
     public var intervalKind: PredictionIntervalKind { savedIntervalKind ?? .twoSided }
     public var acceptsSurfaceInputs: Bool { surfaceCoding != nil }
@@ -174,7 +175,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
              responseColumnID: responseColumnID, savedIntervalKind: savedIntervalKind,
              comparisonErrorDF: comparisonErrorDF,
              comparisonCovariateMeans: inputs.covariateMeans.isEmpty ? nil : inputs.covariateMeans,
-             factorialProjection: inputs.projection)
+             factorialProjection: inputs.projection, variabilityUsesMLE: variabilityUsesMLE)
     }
 
     func leastSquaresExportParameters() -> (estimates: [Double], covariance: MixedMatrix, variance: Double)? {
@@ -203,14 +204,39 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                                 meanSquareError: Double, coding: [String: InputCoding]?, responsePower: Double?)
         throws -> LinearRegressionModel {
         let width = coefficients.count
-        guard inverseCrossProduct.count == width, inverseCrossProduct.allSatisfy({ $0.count == width }) else {
+        guard inverseCrossProduct.count == width else { throw Statistics.rangeError }
+        let inverse = try predictionInverse(inverseCrossProduct)
+        let critical = try StudentT.inverseSurvival((1 - confidence) / 2, df: Double(errorDF))
+        return LinearRegressionModel(response: response, predictors: predictors, confidence: confidence,
+                                     additionalTerms: nil, explicitTerms: terms, weightColumn: nil, yCenter: 0,
+                                     centers: Array(repeating: 0, count: width), scales: Array(repeating: 1, count: width),
+                                     coefficients: coefficients, inverse: inverse, s: sqrt(meanSquareError), critical: critical,
+                                     surfaceCoding: coding, responsePower: responsePower, comparisonErrorDF: errorDF)
+    }
+
+    static func variabilityLikelihoodModel(response: Column, predictors: [RegressionPredictor], coefficients: [Double],
+                                           covariance: MixedMatrix, centers: [Double], scales: [Double], offset: Double,
+                                           confidence: Double, interval: PredictionIntervalKind, errorDF: Int) throws -> Self {
+        let packed = (0..<covariance.rows).map { row in (0..<covariance.columns).map { covariance[row, $0] } }
+        let inverse = try predictionInverse(packed)
+        let critical = -Statistics.normalQuantile((1 - confidence) / (interval == .twoSided ? 2 : 1))
+        return Self(response: response.name, predictors: predictors, confidence: confidence, additionalTerms: nil,
+                    explicitTerms: nil, weightColumn: nil, yCenter: offset, centers: centers, scales: scales,
+                    coefficients: coefficients, inverse: inverse, s: 1, critical: critical,
+                    responseColumnID: response.id, savedIntervalKind: interval == .twoSided ? nil : interval,
+                    comparisonErrorDF: errorDF, variabilityUsesMLE: true)
+    }
+
+    private static func predictionInverse(_ covariance: [[Double]]) throws -> [[Double]] {
+        let width = covariance.count
+        guard covariance.count == width, covariance.allSatisfy({ $0.count == width }) else {
             throw SigmaError.invalid("Повреждена матрица сохранённой модели.")
         }
         // Prediction uses the upper triangular inverse from QR, so recover U with (X'X)^-1 = U U'.
         var inverse = Array(repeating: Array(repeating: 0.0, count: width), count: width)
         for column in (0..<width).reversed() {
             for row in (0...column).reversed() {
-                var value = inverseCrossProduct[row][column]
+                var value = covariance[row][column]
                 for k in (column + 1)..<width { value -= inverse[row][k] * inverse[column][k] }
                 if row == column {
                     guard value.isFinite, value > 0 else { throw Statistics.rangeError }
@@ -220,12 +246,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                 }
             }
         }
-        let critical = try StudentT.inverseSurvival((1 - confidence) / 2, df: Double(errorDF))
-        return LinearRegressionModel(response: response, predictors: predictors, confidence: confidence,
-                                     additionalTerms: nil, explicitTerms: terms, weightColumn: nil, yCenter: 0,
-                                     centers: Array(repeating: 0, count: width), scales: Array(repeating: 1, count: width),
-                                     coefficients: coefficients, inverse: inverse, s: sqrt(meanSquareError), critical: critical,
-                                     surfaceCoding: coding, responsePower: responsePower, comparisonErrorDF: errorDF)
+        return inverse
     }
 
     public func predict(_ values: [Cell]) throws -> RegressionPrediction {
@@ -246,6 +267,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         guard tail > 0, level > 0 else { throw Statistics.rangeError }
         let quantile: Double
         if level == confidence && interval == intervalKind { quantile = critical }
+        else if variabilityUsesMLE == true { quantile = -Statistics.normalQuantile(tail) }
         else if let errorDF, errorDF > 0 {
             quantile = try StudentT.inverseSurvival(tail, df: Double(errorDF))
         } else {

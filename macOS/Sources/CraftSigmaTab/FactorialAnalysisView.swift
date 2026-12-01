@@ -18,6 +18,7 @@ struct FactorialAnalysisView: View {
                         ForEach(FactorialAnalysis.Output.allCases.filter {
                             (result.isVariabilityAnalysis || !$0.isVariabilityOnly)
                                 && (result.generalFactors == nil || $0 != .effects) && (result.means != nil || $0 != .means)
+                                && (!result.usesMaximumLikelihood || ![.deleted, .cook, .differenceFits].contains($0))
                         }, id: \.self) { output in
                             Button(output.title) {
                                 store([Column(id: output.rawValue, name: output.title, kind: .numeric, values: result.values(for: output))])
@@ -66,10 +67,11 @@ private struct FactorialAnalysisReport: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if result.isVariabilityAnalysis {
-                Text("Взвешенный метод наименьших квадратов для ln(стандартного отклонения)")
+                Text(result.usesMaximumLikelihood ? "Метод максимального правдоподобия для ln(стандартного отклонения)"
+                                                  : "Взвешенный метод наименьших квадратов для ln(стандартного отклонения)")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            summary
+            if !result.usesMaximumLikelihood { summary }
             if let factors = result.generalFactors {
                 FactorialReportTable(headers: ["Фактор", "Уровни в порядке кодирования"],
                                      rows: factors.map { [$0.name, $0.levels.map(\.text).joined(separator: " · ")] }, export: export)
@@ -80,14 +82,16 @@ private struct FactorialAnalysisReport: View {
             }
             Text("Кодированные коэффициенты").font(.headline)
             coefficientTable
-            Text("Дисперсионный анализ").font(.headline)
-            anovaTable
+            if !result.usesMaximumLikelihood {
+                Text("Дисперсионный анализ").font(.headline)
+                anovaTable
+            }
             equation
             if let means = result.means {
                 FactorialMeansTable(title: FactorialAnalysis.Output.means.title, means: means, export: export)
             }
             FactorialPlots(graphs: result.graphs, effects: result.effects, margin: result.margin, pseudoSE: result.pseudoSE,
-                           standardized: result.fit.errorDF > 0, residualPoints: residualPoints, residualTitle: result.residual.title,
+                           standardized: result.usesMaximumLikelihood || result.fit.errorDF > 0, residualPoints: residualPoints, residualTitle: result.residual.title,
                            runOrder: result.order,
                            fittedLabel: result.isVariabilityAnalysis ? "Предсказанное ln(SD)" : "Предсказанное значение",
                            tint: tint)
@@ -116,12 +120,14 @@ private struct FactorialAnalysisReport: View {
     private var coefficientTable: some View {
         let general = result.generalFactors != nil
         let effect = Dictionary(result.effects.map { ($0.term, $0.value) }, uniquingKeysWith: { first, _ in first })
-        return FactorialReportTable(headers: ["Член модели"] + (general ? [] : ["Эффект"]) + ["Оценка", "SE", "t", "p", "Нижняя", "Верхняя", "VIF"],
+        return FactorialReportTable(headers: ["Член модели"] + (general ? [] : ["Эффект"]) + ["Оценка", "SE", result.usesMaximumLikelihood ? "Z" : "t", "p", "Нижняя", "Верхняя"]
+                        + (result.usesMaximumLikelihood ? [] : ["VIF"]),
                      rows: result.fit.coefficients.map { row in
                          let limits = try? result.limits(row)
                          return [row.term] + (general ? [] : [show(effect[row.term])]) + [show(row.estimate),
-                                 show(result.fit.errorDF > 0 ? row.standardError : nil), show(row.t), show(row.p),
-                                 show(limits?.lower), show(limits?.upper), show(row.vif)]
+                                 show(result.usesMaximumLikelihood || result.fit.errorDF > 0 ? row.standardError : nil),
+                                 show(row.t), show(row.p), show(limits?.lower), show(limits?.upper)]
+                                + (result.usesMaximumLikelihood ? [] : [show(row.vif)])
                      }, export: export)
     }
 

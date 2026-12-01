@@ -6858,6 +6858,7 @@ public enum SessionCommands {
         var responses: [Column] = []
         var trials: Column?, block: Column?, center: Column?, weight: Column?, order: Column?
         var counts: Column?, fixedCount: Double?
+        var variabilityMethod = FactorialAnalysis.VariabilityMethod.leastSquares
         var factors: [Column] = [], covariates: [Column] = [], levels: [Cell]?
         var levelCounts: [Int]?
         var seen: Set<String> = [], graphs: Set<FactorialAnalysis.Graph> = []
@@ -6911,7 +6912,8 @@ public enum SessionCommands {
                         fixedCount = value
                     }
                 case "MLE":
-                    throw AtLine(number: clause.number, detail: "Для VFACTORIAL доступен метод взвешенных наименьших квадратов.")
+                    guard args.isEmpty else { throw error }
+                    variabilityMethod = .maximumLikelihood
                 case "NODEFAULT", "TSIMPLE", "TMETHOD", "TANOVA", "TSUMMARY", "TCOEFFICIENT", "NOFULL", "TEQUATION", "TALIAS":
                     guard args.isEmpty else { throw error }
                 case "TDIAGNOSTICS":
@@ -7044,6 +7046,9 @@ public enum SessionCommands {
             if general { options.coded = true }
         }
         if !graphs.isEmpty || (variability && seen.contains("NODEFAULT")) { options.graphs = graphs }
+        if variabilityMethod == .maximumLikelihood, !seen.isDisjoint(with: ["COOK", "DFITS"]) {
+            throw SigmaError.invalid("Для MLE доступны логарифмические и относительные остатки, а также рычаги.")
+        }
         var matrix: [Column] = [], covariance: [Column] = []
         var reports: [AnalysisRun] = [], requested: [(String, Token, [Cell])] = []
         for (index, response) in responses.enumerated() {
@@ -7061,7 +7066,8 @@ public enum SessionCommands {
                 if variability {
                     outcome = try FactorialAnalysis.fitVariability(response: response, counts: counts, count: fixedCount,
                                                                    factors: factors, covariates: covariates, block: block,
-                                                                   center: center, order: order, options: options, cancellation: cancellation)
+                                                                   center: center, order: order, method: variabilityMethod,
+                                                                   options: options, cancellation: cancellation)
                 } else {
                     outcome = try FactorialAnalysis.fit(response: response, factors: factors, covariates: covariates,
                                                         block: block, center: center, weight: weight, order: order, options: options,
