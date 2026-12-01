@@ -739,11 +739,17 @@ public enum WorkbookReading {
                             ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
                         let parameters = line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters
                             ?? tTest?.parameters ?? probabilityLabels?.parameters
+                        let controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
+                        var reportParameters = parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses)
+                        if controlCharts?.contains(where: { $0.kind.attributeCommand != nil }) == true,
+                           let note = ControlCharts.attributeEstimationNote(lines: lines) {
+                            reportParameters.append(note)
+                        }
                         let inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: inputs,
-                                              parameters: parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses),
+                                              parameters: reportParameters,
                                               metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? [],
                                               oneWayANOVA: anova, moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
@@ -767,7 +773,7 @@ public enum WorkbookReading {
                         run.pareto = ParetoAnalysis.restore(tables: selection.tables, lines: lines)
                         run.processRunChart = ProcessRunChart.restore(tables: selection.tables, lines: lines)
                         run.tTestPlots = plotResult
-                        run.controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
+                        run.controlCharts = controlCharts
                         output.append(run)
                     }
                     if selection.recode && selection.complete { recode = true }

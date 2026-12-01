@@ -28,6 +28,26 @@ extension ControlChartKind {
 }
 
 extension ControlCharts {
+    struct AttributeEstimation {
+        let rows: Set<Int>
+        let omits: Bool
+
+        func uses(_ row: Int) -> Bool { rows.contains(row) != omits }
+    }
+
+    static func attributeEstimationNote(lines: [String]) -> String? {
+        for text in lines.dropFirst() {
+            guard let line = try? SessionSyntax.read(text[...], number: 0), line.tokens.count > 1 else { continue }
+            let rows = line.tokens.dropFirst().map(\.text).joined(separator: " ")
+            switch line.verb {
+            case "OMIT": return "Оценка без выборок " + rows
+            case "ESTIMATE", "ESTI": return "Оценка по выборкам " + rows
+            default: continue
+            }
+        }
+        return nil
+    }
+
     /// One count per row. Sizes are required for P, NP, U and the Laney variants.
     /// For attribute charts, `historicalMean` is the baseline rate and `historicalSigma` is only used as Laney σZ.
     public static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]? = nil,
@@ -37,7 +57,8 @@ extension ControlCharts {
 
     static func attributes(_ kind: ControlChartKind, counts: [Double?], sizes: [Double?]?,
                            options: ControlChartOptions, stamps: [Column], testLengths: [Int: Int],
-                           firstRow: Int = 0, stage: String? = nil) throws -> AttributeChartResult {
+                           firstRow: Int = 0, stage: String? = nil,
+                           estimation: AttributeEstimation? = nil) throws -> AttributeChartResult {
         try options.validate()
         guard [.p, .np, .c, .u, .laneyP, .laneyU].contains(kind) else {
             throw SigmaError.invalid("Выберите контрольную карту для данных о дефектах.")
@@ -57,8 +78,14 @@ extension ControlCharts {
         let rows = try attributeRows(counts: counts, sizes: sizes, binomial: binomial)
         let valid = rows.compactMap { $0 }
         guard !valid.isEmpty else { throw SigmaError.invalid("В данных нет заполненных выборок.") }
-        let totalCount = valid.reduce(0) { $0 + $1.count }
-        let totalExposure = valid.reduce(0) { $0 + $1.exposure }
+        let fitting = estimation.map { selection in
+            rows.enumerated().compactMap { index, row in selection.uses(firstRow + index + 1) ? row : nil }
+        } ?? valid
+        guard options.historicalMean != nil || !fitting.isEmpty else {
+            throw SigmaError.invalid("Для оценки границ требуется хотя бы одна заполненная выборка.")
+        }
+        let totalCount = fitting.reduce(0) { $0 + $1.count }
+        let totalExposure = fitting.reduce(0) { $0 + $1.exposure }
         let center = options.historicalMean ?? (totalCount / totalExposure)
         guard totalCount.isFinite, totalExposure.isFinite, center.isFinite else { throw Statistics.rangeError }
         let variance = binomial ? center * (1 - center) : center

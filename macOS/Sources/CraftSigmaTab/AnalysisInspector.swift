@@ -713,6 +713,8 @@ struct AnalysisInspector: View {
     @State private var attributeWidth = "3"
     @State private var attributeStampID: String?
     @State private var attributeStageID: String?
+    @State private var attributeEstimateClause = ""
+    @State private var attributeEstimateRows = ""
     @State private var historicalRate = ""
     @State private var historicalSigmaZ = ""
     @State private var geometricInput: ControlCharts.GeometricInput = .dates
@@ -2544,6 +2546,21 @@ struct AnalysisInspector: View {
             if method.attributeKind?.attributeCommand != nil {
                 columnPicker("Метки выборок", selection: $attributeStampID, columns: sheet.columns, emptyLabel: "По номеру")
                 columnPicker("Стадии по столбцу", selection: $attributeStageID, columns: sheet.columns, emptyLabel: "Одна стадия")
+                DisclosureGroup("Оценка параметров") {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Picker("Выборки для оценки", selection: $attributeEstimateClause) {
+                            Text("Все выборки").tag("")
+                            Text("Исключить указанные").tag("OMIT")
+                            Text("Использовать указанные").tag("ESTIMATE")
+                        }
+                        .labelsHidden()
+                        .accessibilityLabel("Выборки для оценки")
+                        if !attributeEstimateClause.isEmpty {
+                            field("Номера выборок", text: $attributeEstimateRows, hint: "3 12:15")
+                        }
+                    }
+                    .padding(.top, 8)
+                }
             }
             if method.diagnosticModel == nil {
                 if let model = method.capabilityModel {
@@ -4988,6 +5005,13 @@ struct AnalysisInspector: View {
             }
             if let stage = sheet.columns.first(where: { $0.id == attributeStageID }) {
                 lines.append("HPROCESS \(stage.id)")
+            }
+            if !attributeEstimateClause.isEmpty {
+                let rows = attributeEstimateRows.split(whereSeparator: \.isWhitespace)
+                guard !rows.isEmpty, rows.allSatisfy({ $0.wholeMatch(of: #/[0-9]+(?::[0-9]+)?/#) != nil }) else {
+                    throw SigmaError.invalid("Введите номера выборок или диапазоны вида 12:15 через пробел.")
+                }
+                lines.append(attributeEstimateClause + " " + rows.joined(separator: " "))
             }
             if let rate = try optionalNumber(historicalRate, name: rateLabel) {
                 lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")

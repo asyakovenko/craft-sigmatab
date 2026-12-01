@@ -10275,11 +10275,12 @@ public enum SessionCommands {
 
         let binomial = kind == .p || kind == .np
         let historical = binomial ? "P" : "MU"
-        let keys = ["STAMP", "HPROCESS", "VALUES", "TEST", "DEFTEST", "TITLE", historical]
+        let keys = ["STAMP", "HPROCESS", "VALUES", "OMIT", "ESTIMATE", "TEST", "DEFTEST", "TITLE", historical]
         var seen = Set<String>()
         var stamps: [Column] = []
         var stageColumn: Column?
         var startValues: Set<Cell>?
+        var estimation: ControlCharts.AttributeEstimation?
         var tests: Set<Int> = [1]
         var width = 3.0
         var lengths: [Int: Int] = [:]
@@ -10310,6 +10311,22 @@ public enum SessionCommands {
                 let values = try chartStageStartValues(tokens, stage: stageColumn, sheet: sheet, invalid: invalid)
                 startValues = values.values
                 if let source = values.source { sources.append(source) }
+            case "OMIT", "ESTIMATE":
+                guard estimation == nil, !tokens.isEmpty else { throw invalid }
+                let rows: Set<Int>
+                if tokens.count == 1, try scalarArgument(tokens[0], sheet: sheet) == nil,
+                   let source = try find(tokens[0], in: sheet) {
+                    guard source.kind == .numeric else { throw invalid }
+                    rows = try Set(source.sampleNumbers.compactMap { $0 }.map { value in
+                        guard let row = Int(exactly: value), row >= 1, row <= data.count else { throw invalid }
+                        return row
+                    })
+                    sources.append(source.id)
+                } else {
+                    rows = try plotRows(tokens, length: data.count, in: sheet, invalid: invalid)
+                }
+                guard !rows.isEmpty else { throw invalid }
+                estimation = .init(rows: rows, omits: key == "OMIT")
             case "TEST":
                 guard !tokens.isEmpty else { throw invalid }
                 var selection = Set<Int>()
@@ -10377,6 +10394,8 @@ public enum SessionCommands {
         }
         if let stageColumn { parameters.append("Стадии по \(stageColumn.name)") }
         if !stamps.isEmpty { parameters.append("Метки по " + stamps.map(\.name).joined(separator: ", ")) }
+        let commandLines = command.text.components(separatedBy: .newlines)
+        if let note = ControlCharts.attributeEstimationNote(lines: commandLines) { parameters.append(note) }
         let rules = tests.sorted().map { rule in lengths[rule].map { "\(rule) (\($0) точек)" } ?? String(rule) }
         parameters += ["Границы \(width.formatted())σ", rules.isEmpty ? "Правила выключены" : "Правила " + rules.joined(separator: ", ")]
         var points: [ControlChartPoint] = []
@@ -10392,7 +10411,8 @@ public enum SessionCommands {
                 result = try ControlCharts.attributes(kind, counts: Array(data[stage.range]),
                     sizes: sizes.map { Array($0[stage.range]) },
                     options: .init(tests: tests, limitWidth: width, historicalMean: mean),
-                    stamps: stamps, testLengths: lengths, firstRow: stage.range.lowerBound, stage: stage.label)
+                    stamps: stamps, testLengths: lengths, firstRow: stage.range.lowerBound, stage: stage.label,
+                    estimation: estimation)
             } catch {
                 guard let label = stage.label else { throw error }
                 throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")
@@ -10413,7 +10433,7 @@ public enum SessionCommands {
         var run = AnalysisRun(title: title ?? "Контрольная карта \(kind.rawValue.uppercased())", worksheet: sheet.name,
                               worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs,
                               parameters: parameters, metrics: metrics, controlCharts: [chart])
-        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabCommandLines = commandLines
         var uniqueSources = Set<String>()
         run.minitabSourceColumns = sources.filter { uniqueSources.insert($0).inserted }
         run.minitabTables = [ControlChartTables.table(chart)]

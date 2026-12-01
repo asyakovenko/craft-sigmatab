@@ -169,6 +169,67 @@ final class AttributeChartTests: XCTestCase {
         XCTAssertNotNil(try SessionCommands.execute("CCHART C1; HPROCESS C3; MU 1 2 3.", workbook: book, sheetID: id).issue)
     }
 
+    func testEstimationSelectsStageRowsWhileKeepingPlottedPoints() throws {
+        let csv = """
+            Defects,Size,Stage,Omitted rows
+            2,20,A,4
+            4,100,A,8
+            3,30,A,
+            11,40,A,
+            1,35,B,
+            3,60,B,
+            4,45,B,
+            16,50,B,
+            """
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Corrected causes")
+        let id = book.sheets[0].id
+        let output = try SessionCommands.execute("""
+            CCHART C1;
+              HPROCESS C3;
+              OMIT 4 8.
+            PCHART C1 C2;
+              HPROCESS C3;
+              OMIT C4.
+            NPCHART C1 C2;
+              HPROCESS C3;
+              ESTIMATE 1:3 5:7.
+            UCHART C1 C2;
+              HPROCESS C3;
+              ESTIMATE 1:3 5:7.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(output.issue)
+        let charts = output.reports.compactMap { $0.controlCharts?.first }
+        XCTAssertEqual(charts.map(\.kind), [.c, .p, .np, .u])
+        for chart in charts {
+            XCTAssertEqual(chart.points.map(\.index), Array(1...8))
+            XCTAssertEqual(chart.signals.map(\.index), [4, 8])
+            XCTAssertEqual(chart.points.filter { $0.startsStage == true }.map(\.index), [1, 5])
+        }
+        let firstCenters: [Double] = [3, 9.0 / 150, 9.0 / 150 * 20, 9.0 / 150]
+        let lastCenters = [8.0 / 3, 8.0 / 140, 8.0 / 140 * 50, 8.0 / 140]
+        for (index, chart) in charts.enumerated() {
+            XCTAssertEqual(try XCTUnwrap(chart.points.first?.limits?.center), firstCenters[index], accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(chart.points.last?.limits?.center), lastCenters[index], accuracy: 1e-12)
+        }
+        XCTAssertEqual(output.reports.dropFirst().first?.minitabSourceColumns, ["C1", "C2", "C3", "C4"])
+        XCTAssertEqual(output.reports.first?.metrics.first?.value, 8)
+        for command in ["CCHART C1; OMIT 0.", "CCHART C1; OMIT 9.", "CCHART C1; OMIT 2; ESTIMATE 1.",
+                        "CCHART C1; HPROCESS C3; ESTIMATE 1:3."] {
+            let script = command.replacingOccurrences(of: "; ", with: ";\n")
+            let issue = try XCTUnwrap(SessionCommands.execute(script, workbook: book, sheetID: id).issue, command)
+            XCTAssertFalse(issue.contains("отдельную строку"), issue)
+        }
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: book, runs: output.reports)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.map(\.controlCharts), output.reports.map(\.controlCharts))
+        XCTAssertEqual(reopened.runs.map(\.parameters), [["Оценка без выборок 4 8"], ["Оценка без выборок C4"],
+            ["Оценка по выборкам 1:3 5:7"], ["Оценка по выборкам 1:3 5:7"]])
+    }
+
     private func fixture(_ name: String) throws -> Worksheet {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_ATTRIBUTE_SAMPLES"] else {
             throw XCTSkip("MINITAB_ATTRIBUTE_SAMPLES is not set")
