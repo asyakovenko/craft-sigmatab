@@ -4,11 +4,12 @@ extension ControlCharts {
     enum MeasurementMethod: String, CaseIterable {
         case combined = "IMRCHART", individuals = "ICHART", movingRange = "MRCHART"
         case xbarRange = "XRCHART", xbarDeviation = "XSCHART"
+        case xbar = "XBARCHART", rangeOnly = "RCHART", deviationOnly = "SCHART"
 
         var dispersion: Dispersion? {
             switch self {
-            case .xbarRange: .range
-            case .xbarDeviation: .standardDeviation
+            case .xbarRange, .rangeOnly: .range
+            case .xbarDeviation, .xbar, .deviationOnly: .standardDeviation
             default: nil
             }
         }
@@ -20,6 +21,9 @@ extension ControlCharts {
             case .movingRange: [.movingRange]
             case .xbarRange: [.mean, .range]
             case .xbarDeviation: [.mean, .standardDeviation]
+            case .xbar: [.mean]
+            case .rangeOnly: [.range]
+            case .deviationOnly: [.standardDeviation]
             }
         }
 
@@ -30,6 +34,9 @@ extension ControlCharts {
             case .movingRange: "Контрольная карта MR"
             case .xbarRange: "Контрольная карта X̄–R"
             case .xbarDeviation: "Контрольная карта X̄–S"
+            case .xbar: "Контрольная карта X̄"
+            case .rangeOnly: "Контрольная карта R"
+            case .deviationOnly: "Контрольная карта S"
             }
         }
     }

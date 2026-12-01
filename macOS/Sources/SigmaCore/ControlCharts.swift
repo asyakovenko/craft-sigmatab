@@ -135,11 +135,11 @@ public enum ControlCharts {
             guard size > 1 else { return GroupSummary(size: size, label: group.label, mean: mean) }
             switch dispersion {
             case .range:
-                guard size <= 25 else { throw SigmaError.invalid("Для карты R допустимо до 25 наблюдений в подгруппе.") }
+                guard size < 100 else { throw SigmaError.invalid("Для карты размахов допустимо до 99 наблюдений в подгруппе.") }
                 guard let minimum = group.values.min(), let maximum = group.values.max() else {
                     throw SigmaError.invalid("В подгруппе нет наблюдений.")
                 }
-                let constants = rangeConstants[size - 2]
+                let constants = NormalCapabilityDispersion.rangeConstants(size)
                 return GroupSummary(size: size, label: group.label, mean: mean,
                                     spread: maximum - minimum,
                                     correction: constants.d2, spreadSD: constants.d3)

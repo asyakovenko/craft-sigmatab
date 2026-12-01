@@ -129,6 +129,7 @@ public enum SessionCommands {
         case processRunChart = "RUNCHART"
         case imrChart = "IMRCHART", individualsChart = "ICHART", movingRangeChart = "MRCHART"
         case xbarRangeChart = "XRCHART", xbarDeviationChart = "XSCHART"
+        case xbarChart = "XBARCHART", rangeChart = "RCHART", deviationChart = "SCHART"
         case cChart = "CCHART", pChart = "PCHART", npChart = "NPCHART", uChart = "UCHART"
         case pPrimeChart = "PPRIMECHART", uPrimeChart = "UPRIMECHART"
         case cusum = "CUSUM"
@@ -1685,7 +1686,7 @@ public enum SessionCommands {
         }
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
-             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
+             .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
@@ -10515,13 +10516,16 @@ public enum SessionCommands {
     private static func measurementControlCharts(_ command: Command, method: ControlCharts.MeasurementMethod,
                                                 in sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {
         let args = Array(command.main.tokens.dropFirst())
-        let dispersion = method.dispersion
+        var dispersion = method.dispersion
         var rowColumns: [Token]?
-        var pooled = false
+        var pooled = method == .xbar
         var settings = ControlCharts.MeasurementSettings()
         var seen = Set<String>()
-        let options = ["STAMP", "MU", "SIGMA", "TEST", "DEFTEST", "TITLE"]
+        let dispersionOnly = method == .rangeOnly || method == .deviationOnly
+        let options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"] + (dispersionOnly ? [] : ["MU"])
             + (dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN"] : ["RSUB", "POOLED"])
+            + (method == .xbar || dispersion == .range ? ["RBAR"] : [])
+            + (method == .xbar || dispersion == .standardDeviation ? ["SBAR"] : [])
         var title: String?
         for line in command.subcommands where !line.tokens.isEmpty {
             let tokens = Array(line.tokens.dropFirst())
@@ -10543,9 +10547,11 @@ public enum SessionCommands {
             case "RSUB":
                 guard args.isEmpty, !tokens.isEmpty else { throw invalid }
                 rowColumns = tokens
-            case "POOLED":
-                guard tokens.isEmpty else { throw invalid }
-                pooled = true
+            case "POOLED", "RBAR", "SBAR":
+                guard tokens.isEmpty, seen.intersection(["POOLED", "RBAR", "SBAR"]).count == 1 else { throw invalid }
+                pooled = key == "POOLED"
+                if key == "RBAR" { dispersion = .range }
+                if key == "SBAR" { dispersion = .standardDeviation }
             case "VALUES":
                 guard let stage = settings.stage else { throw invalid }
                 settings.startValues = try chartStageStartValues(tokens, stage: stage, sheet: sheet, invalid: invalid).values
@@ -10573,6 +10579,7 @@ public enum SessionCommands {
                     }
                 }
                 guard !rules.contains(0) || rules.count == 1 else { throw invalid }
+                guard !dispersionOnly || rules.allSatisfy({ $0 <= 4 }) else { throw invalid }
                 settings.tests = rules.subtracting([0])
             case "DEFTEST":
                 guard tokens.count == 2, try number(tokens[0]) == 1 else { throw invalid }

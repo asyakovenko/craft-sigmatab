@@ -158,6 +158,9 @@ private enum Method: String, CaseIterable, Identifiable {
     case individuals = "Контрольная карта I–MR"
     case range = "Контрольная карта X̄–R"
     case deviation = "Контрольная карта X̄–S"
+    case xbarOnly = "Контрольная карта X̄"
+    case rangeOnly = "Контрольная карта R"
+    case deviationOnly = "Контрольная карта S"
     case p = "Контрольная карта P"
     case np = "Контрольная карта NP"
     case c = "Контрольная карта C"
@@ -243,7 +246,19 @@ private enum Method: String, CaseIterable, Identifiable {
     }
     var usesModelInputs: Bool { self == .regression || self == .glm || self == .poisson || usesBinaryResponse }
     var usesBinaryResponse: Bool { self == .logistic || self == .binaryLine }
-    var isSubgroupChart: Bool { self == .range || self == .deviation }
+    var subgroupCommand: String? {
+        switch self {
+        case .range: "XRCHART"
+        case .deviation: "XSCHART"
+        case .xbarOnly: "XBARCHART"
+        case .rangeOnly: "RCHART"
+        case .deviationOnly: "SCHART"
+        default: nil
+        }
+    }
+
+    var isSubgroupChart: Bool { subgroupCommand != nil }
+    var isDispersionOnly: Bool { self == .rangeOnly || self == .deviationOnly }
     var isRareEventChart: Bool { self == .g || self == .t }
     var timeWeighted: TimeWeightedCharts.Method? {
         switch self {
@@ -701,7 +716,9 @@ struct AnalysisInspector: View {
     }
     @State private var measurementLayout = MeasurementLayout.size
     @State private var subgroupResponseIDs = Set<String>()
+    @State private var extraSubgroupResponseIDs = Set<String>()
     @State private var pooledChartSigma = false
+    @State private var xbarSigmaEstimate = "POOLED"
     @State private var chartTests: Set<Int> = [1]
     @State private var limitWidth = "3"
     @State private var historicalMean = ""
@@ -2626,16 +2643,25 @@ struct AnalysisInspector: View {
             DisclosureGroup("Границы и сигналы") {
                 VStack(alignment: .leading, spacing: 9) {
                     field("Ширина границ, σ", text: $limitWidth, hint: "3")
-                    field("Историческое среднее", text: $historicalMean, hint: "По данным")
+                    if !method.isDispersionOnly { field("Историческое среднее", text: $historicalMean, hint: "По данным") }
                     field("Историческое σ", text: $historicalSigma, hint: "По данным")
-                    if method.isSubgroupChart {
+                    if method == .xbarOnly {
+                        Picker("Оценка σ", selection: $xbarSigmaEstimate) {
+                            Text("Объединённая").tag("POOLED")
+                            Text("По среднему размаху").tag("RBAR")
+                            Text("По среднему стандартному отклонению").tag("SBAR")
+                        }
+                        .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } else if method.isSubgroupChart {
                         Toggle("Объединённая оценка σ", isOn: $pooledChartSigma)
                             .disabled(!historicalSigma.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
-                    ruleToggles(1...8, selection: $chartTests)
-                    Text("Правила 5–8 применяются к I и X̄.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    ruleToggles(1...(method.isDispersionOnly ? 4 : 8), selection: $chartTests)
+                    if !method.isDispersionOnly {
+                        Text("Правила 5–8 применяются к I и X̄.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.top, 8)
             }
@@ -3737,6 +3763,12 @@ struct AnalysisInspector: View {
                 selectVariables("Столбцы измерений", in: $subgroupResponseIDs, candidates: inputColumns)
             } else {
                 columnPicker(inputLabel, selection: $firstID, columns: inputColumns)
+                if inputColumns.count > 1 {
+                    DisclosureGroup("Дополнительные карты") {
+                        selectVariables("Измерения для отдельных карт", in: $extraSubgroupResponseIDs,
+                                        candidates: inputColumns.filter { $0.id != firstID })
+                    }
+                }
             }
         }
         else { columnPicker(inputLabel, selection: $firstID, columns: inputColumns) }
@@ -5087,23 +5119,26 @@ struct AnalysisInspector: View {
     private func runMeasurementChart() {
         do {
             let isRows = method.isSubgroupChart && measurementLayout == .rows
-            let responses = inputColumns.filter { isRows ? subgroupResponseIDs.contains($0.id) : $0.id == firstID }
+            var responses = inputColumns.filter { isRows ? subgroupResponseIDs.contains($0.id) : $0.id == firstID }
+            if method.isSubgroupChart, !isRows, !responses.isEmpty {
+                responses += inputColumns.filter { $0.id != firstID && extraSubgroupResponseIDs.contains($0.id) }
+            }
             guard responses.count >= (isRows ? 2 : 1) else {
                 throw SigmaError.invalid(isRows ? "Выберите минимум два столбца измерений." : "Выберите столбец измерений.")
             }
             var lines: [String]
-            if method.isSubgroupChart {
-                let verb = method == .range ? "XRCHART" : "XSCHART"
+            if let verb = method.subgroupCommand {
+                let inputs = responses.map(\.id).joined(separator: " ")
                 switch measurementLayout {
                 case .rows:
-                    lines = [verb, "RSUB " + responses.map(\.id).joined(separator: " ")]
+                    lines = [verb, "RSUB " + inputs]
                 case .size:
-                    lines = ["\(verb) \(responses[0].id) \(try integer(chartSubgroup, name: "Строк в подгруппе"))"]
+                    lines = ["\(verb) \(inputs) \(try integer(chartSubgroup, name: "Строк в подгруппе"))"]
                 case .identifier:
                     guard let id = labels.first(where: { $0.id == labelID })?.id else {
                         throw SigmaError.invalid("Выберите столбец идентификаторов подгрупп.")
                     }
-                    lines = ["\(verb) \(responses[0].id) \(id)"]
+                    lines = ["\(verb) \(inputs) \(id)"]
                 }
             } else {
                 lines = ["IMRCHART \(responses[0].id)", "RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))"]
@@ -5114,10 +5149,12 @@ struct AnalysisInspector: View {
             if let id = measurementStampID, !responses.contains(where: { $0.id == id }), sheet.columns.contains(where: { $0.id == id }) {
                 lines.append("STAMP " + id)
             }
-            if let mean = try optionalNumber(historicalMean, name: "Историческое среднее") { lines.append("MU \(mean)") }
+            if !method.isDispersionOnly, let mean = try optionalNumber(historicalMean, name: "Историческое среднее") { lines.append("MU \(mean)") }
             if let sigma = try optionalNumber(historicalSigma, name: "Историческое σ") { lines.append("SIGMA \(sigma)") }
+            else if method == .xbarOnly { lines.append(xbarSigmaEstimate) }
             else if method.isSubgroupChart && pooledChartSigma { lines.append("POOLED") }
-            let tests = chartTests.isEmpty ? "0" : chartTests.sorted().map(String.init).joined(separator: " ")
+            let activeTests = chartTests.filter { !method.isDispersionOnly || $0 <= 4 }
+            let tests = activeTests.isEmpty ? "0" : activeTests.sorted().map(String.init).joined(separator: " ")
             lines.append("TEST " + tests)
             lines.append("DEFTEST 1 \(try number(limitWidth, name: "Ширина границ"))")
             runAnalysisCommand(lines)
@@ -6008,7 +6045,7 @@ struct AnalysisInspector: View {
             metrics = try Statistics.describe(first.numbers).metrics
         case .capability:
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
-        case .individuals, .range, .deviation, .p, .np, .c, .u, .laneyP, .laneyU:
+        case .individuals, .range, .deviation, .xbarOnly, .rangeOnly, .deviationOnly, .p, .np, .c, .u, .laneyP, .laneyU:
             throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
         case .g:
             let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))

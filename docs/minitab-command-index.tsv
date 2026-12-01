@@ -412,7 +412,7 @@ RANGE	command	78	22	session_command_subset
 RANK	command	111	23	session_command_subset
 RBOX	subcommand	1143	23	unverified
 RCFOREST	command	871	23	unverified
-RCHART	command	464	23	unverified
+RCHART	command	464	23	session_command_subset
 RCOUNT	command	78	23	session_command_subset
 RCPREDICT	command	875	23	unverified
 RDIDENTIFICATION	command	765	23	session_command_subset
@@ -462,7 +462,7 @@ SAMPLE	command	90	24	unverified
 SAVE	command	45	24	unverified
 SCALE	subcommand	1149	24	unverified
 SCDESIGN	command	371	24	unverified
-SCHART	command	471	24	unverified
+SCHART	command	471	24	session_command_subset
 SCREEN	command	261	24	unverified
 SEPARATE	subcommand	1152	24	unverified
 SES	command	957	24	session_command_subset
@@ -570,7 +570,7 @@ WSLOPE	command	982	27	session_command_subset
 WSTACK	command	129	27	session_command_subset
 WTEST	command	979	27	session_command_subset
 WTITLE	subcommand	1166	27	unverified
-XBARCHART	command	457	27	unverified
+XBARCHART	command	457	27	session_command_subset
 XDACTIVATE	command	58	28	unverified
 XDADD	command	58	28	unverified
 XDDEACTIVATE	command	60	28	unverified

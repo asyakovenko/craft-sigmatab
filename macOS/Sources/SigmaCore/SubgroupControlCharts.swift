@@ -53,7 +53,7 @@ extension ControlCharts {
         let result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,
                                         options: options, pooled: pooled)
         try cancellation()
-        let charts = result.series.map { series in
+        let charts = result.series.filter { method.kinds.contains($0.kind) }.map { series in
             var chart = series
             chart.axisLabel = axisLabel
             return chart

@@ -2,6 +2,55 @@ import XCTest
 @testable import SigmaCore
 
 final class SubgroupControlChartTests: XCTestCase {
+    func testStandaloneSubgroupChartsUseTheirOwnSigmaEstimatorsAndRestoreFromMPX() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n8\n12".utf8), name: "Sizes")
+        let output = try SessionCommands.execute("""
+            XBARCHART C1 3.
+            RCHART C1 3.
+            SCHART C1 3.
+            XBARCHART C1 3;
+              RBAR.
+            XBARCHART C1 3;
+              SBAR.
+            """, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let runs = output.reports
+        XCTAssertEqual(runs.map { $0.controlCharts?.map(\.kind) }, [[.mean], [.range], [.standardDeviation], [.mean], [.mean]])
+        guard runs.count == 5 else { return }
+        let pooled = sqrt(8.5) / (3 * sqrt(2 * Double.pi) / 8)
+        let averageRange = 5 * sqrt(Double.pi) / 3
+        let averageSD = 5 / sqrt(Double.pi)
+        for (run, sigma) in zip(runs, [pooled, averageRange, averageSD, averageRange, averageSD]) {
+            XCTAssertEqual(try XCTUnwrap(run.metrics.last?.value), sigma, accuracy: 0.002)
+        }
+        XCTAssertEqual(runs[0].controlCharts?[0].points.compactMap(\.value), [2, 8])
+        XCTAssertEqual(runs[1].controlCharts?[0].points.compactMap(\.value), [2, 8])
+        let deviations = try XCTUnwrap(runs[2].controlCharts?.first?.points)
+        XCTAssertEqual(deviations.count, 2)
+        for (point, expected) in zip(deviations, [1.0, 4.0]) {
+            XCTAssertEqual(try XCTUnwrap(point.value), expected, accuracy: 1e-12)
+        }
+        let project = SigmaProject(workbook: book, runs: runs)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        XCTAssertEqual(try WorkbookReading.openProject(file).runs.map(\.controlCharts), runs.map(\.controlCharts))
+        let invalid = try SessionCommands.execute("SCHART C1 3;\nTEST 5.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+    }
+
+    func testRangeChartAllowsSubgroupsThrough99() throws {
+        let csv = (["X"] + (1...100).map(String.init)).joined(separator: "\n")
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Ranges")
+        for size in [26, 50, 99] {
+            let output = try SessionCommands.execute("RCHART C1 \(size).", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            XCTAssertEqual(output.reports.first?.controlCharts?.first?.points.first?.value, Double(size - 1))
+        }
+        let invalid = try SessionCommands.execute("RCHART C1 100.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+    }
+
     func testXRChartUsesFirstRowTimeAndSurvivesMPX() throws {
         let data = try DelimitedWorkbook.read(Data("Thickness,Batch\n0.2,A\n0.3,A\n0.4,B\n0.6,B\n0.7,B".utf8), name: "Paint")
         var book = data
