@@ -9,11 +9,15 @@ final class DotPlotTests: XCTestCase {
         let export = try XCTUnwrap(result.graphExports.first)
         guard case .dotPlot(let report, let format, let dpi) = export.plot else { return XCTFail("Expected DOTPLOT") }
         XCTAssertEqual(export.path, "Times.tif")
-        XCTAssertEqual(format, .tiff)
+        XCTAssertEqual(format, .raster(.tiff))
         XCTAssertEqual(dpi, 180)
         XCTAssertEqual(report.id, result.reports.first?.id)
         XCTAssertEqual(report.minitabTables?.compactMap(DotPlot.init(table:)).map(\.panelIndex), [0, 1])
-        for options in ["GSAVE \"Times.tif\";\nPNGC", "GSAVE;\nPNGC;\nPNGB", "RESOLUTION 180"] {
+        for options in ["GSAVE \"Times.emf\"", "GSAVE;\nEMF"] {
+            let result = try SessionCommands.execute("DOTPLOT C1;\n" + options + ".", workbook: book, sheetID: 0)
+            guard case .dotPlot(_, .emf, _) = result.graphExports.first?.plot else { return XCTFail("Expected EMF") }
+        }
+        for options in ["GSAVE;\nEMF;\nJPEG", "GSAVE \"Times.tif\";\nPNGC", "GSAVE;\nPNGC;\nPNGB", "RESOLUTION 180"] {
             let invalid = try SessionCommands.execute("DOTPLOT C1;\n" + options + ".", workbook: book, sheetID: 0)
             XCTAssertNotNil(invalid.issue)
             XCTAssertTrue(invalid.graphExports.isEmpty)

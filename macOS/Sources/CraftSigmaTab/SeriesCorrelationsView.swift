@@ -221,7 +221,7 @@ enum SessionGraphFile {
         return result
     }
 
-    @MainActor static func write(to destinations: [URL], render: (Int) -> Data?) throws {
+    @MainActor static func write(to destinations: [URL], render: (Int) throws -> Data?) throws {
         let manager = FileManager.default
         if let existing = destinations.first(where: { manager.fileExists(atPath: $0.path) }) {
             throw SigmaError.invalid("GSAVE не заменяет существующий файл «\(existing.path)».")
@@ -232,7 +232,7 @@ enum SessionGraphFile {
         do {
             for (index, destination) in destinations.enumerated() {
                 try Task.checkCancellation()
-                guard let data = render(index) else { throw SigmaError.invalid("Не удалось сформировать график для GSAVE.") }
+                guard let data = try render(index) else { throw SigmaError.invalid("Не удалось сформировать график для GSAVE.") }
                 let location = destination.deletingLastPathComponent().appendingPathComponent(".sigmatab-\(UUID().uuidString).png")
                 temporary.append(location)
                 try data.write(to: location, options: .atomic)
@@ -252,5 +252,37 @@ enum SessionGraphFile {
             if error is CancellationError { throw error }
             throw SigmaError.invalid("Ошибка GSAVE. \(error.localizedDescription)")
         }
+    }
+}
+
+extension SessionGraphFile {
+    @MainActor static func emf(_ figure: some View, dpi: Double?) throws -> Data {
+        let manager = FileManager.default
+        guard let bundle = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.inkscape.Inkscape"),
+              let executable = Bundle(url: bundle)?.executableURL else {
+            throw SigmaError.invalid("Для сохранения EMF установите Inkscape для macOS.")
+        }
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let pdf = folder.appendingPathComponent("figure.pdf")
+        let emf = folder.appendingPathComponent("figure.emf")
+        ImageRenderer(content: figure).render(rasterizationScale: (dpi ?? 144) / 72) { size, draw in
+            var page = CGRect(origin: .zero, size: size)
+            guard let context = CGContext(pdf as CFURL, mediaBox: &page, nil) else { return }
+            context.beginPDFPage(nil)
+            draw(context)
+            context.endPDFPage()
+            context.closePDF()
+        }
+        let converter = Process()
+        converter.executableURL = executable
+        converter.arguments = ["--pdf-poppler", pdf.path, "--export-filename=" + emf.path]
+        try converter.run()
+        converter.waitUntilExit()
+        guard converter.terminationStatus == 0, manager.fileExists(atPath: emf.path) else {
+            throw SigmaError.invalid("Inkscape не смог сохранить точечную диаграмму в EMF.")
+        }
+        return try Data(contentsOf: emf)
     }
 }

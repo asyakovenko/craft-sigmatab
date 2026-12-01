@@ -5,6 +5,7 @@ import SwiftUI
 struct DotPlotView: View {
     let plot: DotPlot
     let accent: Color
+    var opaqueLines = false
 
     private var colors: [Color] { [accent, .orange, .indigo, .green, .pink, .blue] }
     private let axisHeight: CGFloat = 38
@@ -27,7 +28,7 @@ struct DotPlotView: View {
                     }
                 }
                 Chart {
-                    RuleMark(x: .value("Ось X", plot.displayedDomain.lowerBound)).foregroundStyle(.clear)
+                    RuleMark(x: .value("Ось X", plot.displayedDomain.lowerBound)).foregroundStyle(opaqueLines ? Color.white : .clear)
                 }
                 .chartXScale(domain: plot.displayedDomain)
                 .chartYScale(domain: 0...1)
@@ -109,7 +110,7 @@ struct DotPlotView: View {
                 separators.move(to: CGPoint(x: frame.minX, y: y))
                 separators.addLine(to: CGPoint(x: frame.maxX, y: y))
             }
-            context.stroke(separators, with: .color(.secondary.opacity(0.22)), lineWidth: 1)
+            context.stroke(separators, with: .color(opaqueLines ? Color(white: 0.90) : .secondary.opacity(0.22)), lineWidth: 1)
             for (index, group) in plot.groups.enumerated() {
                 let baseline = frame.minY + CGFloat(plot.stacked ? 1 : index + 1) * laneHeight
                 var path = Path()
@@ -135,8 +136,8 @@ struct DotPlotView: View {
     }
 
     @AxisMarkBuilder private func axisMark(_ value: AxisValue) -> some AxisMark {
-        AxisGridLine().foregroundStyle(.secondary.opacity(0.17))
-        AxisTick()
+        AxisGridLine().foregroundStyle(opaqueLines ? Color(white: 0.94) : .secondary.opacity(0.17))
+        if opaqueLines { AxisTick().foregroundStyle(Color(white: 0.78)) } else { AxisTick() }
         if let tick = value.as(Double.self) {
             let relative = (tick - plot.displayedDomain.lowerBound) / (plot.displayedDomain.upperBound - plot.displayedDomain.lowerBound)
             AxisValueLabel(centered: false, anchor: relative < 0.03 ? .topLeading : relative > 0.97 ? .topTrailing : .top) {
@@ -184,11 +185,14 @@ extension DotPlotView {
             let spacing = layout?.margin.map { $0 * 480 } ?? 14
             let width = max(820, 240 * Double(columns) + spacing * Double(columns - 1) + 32)
             let view = panelGrid(count: panels.count, layout: layout) { i in
-                Self(plot: panels[i], accent: .workspaceAccent)
+                Self(plot: panels[i], accent: .workspaceAccent, opaqueLines: format == .emf)
             }
             .padding(16).frame(width: width).fixedSize(horizontal: false, vertical: true)
             .background(.white).environment(\.colorScheme, .light)
-            return SessionGraphFile.raster(view, format: format, dpi: dpi)
+            switch format {
+            case .raster(let raster): return SessionGraphFile.raster(view, format: raster, dpi: dpi)
+            case .emf: return try SessionGraphFile.emf(view, dpi: dpi)
+            }
         }
         return figures.count
     }

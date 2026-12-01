@@ -46,7 +46,7 @@ public enum SessionCommands {
         public let path: String
         public enum Plot: Sendable {
             case correlations(SeriesCorrelations.Result)
-            case dotPlot(AnalysisRun, format: RasterFormat, dpi: Double?)
+            case dotPlot(AnalysisRun, format: DotFormat, dpi: Double?)
             case timeSeries(TimeSeriesPlot.Result)
             case attributeCapability([AttributeCapability.Result], dpi: Double?)
             case nonparametricCapability(NonparametricCapability.Result, format: RasterFormat, dpi: Double?)
@@ -55,6 +55,25 @@ public enum SessionCommands {
             case automatedCapability(AutomatedCapability.Result, format: RasterFormat, dpi: Double?)
             case fittedLine(FittedLine.Result, format: RasterFormat, dpi: Double?)
             case fishbone(Fishbone, title: String, format: RasterFormat, dpi: Double?)
+        }
+
+        public enum DotFormat: Equatable, Sendable {
+            case raster(RasterFormat)
+            case emf
+
+            public var fileExtension: String {
+                switch self {
+                case .raster(let format): format.fileExtension
+                case .emf: "emf"
+                }
+            }
+
+            func matches(_ suffix: String) -> Bool {
+                switch self {
+                case .raster(let format): format.matches(suffix)
+                case .emf: suffix == "emf"
+                }
+            }
         }
 
         public enum RasterFormat: String, CaseIterable, Sendable {
@@ -10999,7 +11018,7 @@ public enum SessionCommands {
     private static func categoryPlot(_ command: Command, arguments: [Token], sheet: Worksheet, verb: Verb,
                                       cancellation: () throws -> Void) throws -> (AnalysisRun, GraphExport?) {
         typealias Format = GraphExport.RasterFormat
-        var file: String?, format: Format?, dpi: Double?
+        var file: String?, format: GraphExport.DotFormat?, dpi: Double?
         func matches(_ token: Token, _ symbol: String) -> Bool { !token.quoted && token.value == symbol }
         let separator = arguments.firstIndex { matches($0, "*") } ?? arguments.endIndex
         var response = Array(arguments[..<separator])
@@ -11020,7 +11039,7 @@ public enum SessionCommands {
         var rowFilter: String?
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE", "VFIRST", "VLAST"]
-        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "INCLUDE", "EXCLUDE", "ROWS", "WHERE", "GSAVE", "RESOLUTION"] + Format.allCases.map(\.rawValue)
+        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "INCLUDE", "EXCLUDE", "ROWS", "WHERE", "GSAVE", "RESOLUTION", "EMF"] + Format.allCases.map(\.rawValue)
         let keys = (dots ? dotKeys : []) + flags + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
@@ -11029,9 +11048,9 @@ public enum SessionCommands {
                   ["PANEL", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
             guard rowFilter == nil || ["ROWS", "WHERE"].contains(key) else { throw error }
             if flags.contains(key), !args.isEmpty { throw error }
-            if let raster = Format(rawValue: key) {
+            if key == "EMF" || Format(rawValue: key) != nil {
                 guard args.isEmpty, format == nil else { throw error }
-                format = raster
+                format = Format(rawValue: key).map(GraphExport.DotFormat.raster) ?? .emf
                 continue
             }
             switch key {
@@ -11149,7 +11168,9 @@ public enum SessionCommands {
         let laneGroups = outerStackGroups.isEmpty ? factors : Array(factors.suffix(1))
         if let file {
             let suffix = (file as NSString).pathExtension.lowercased()
-            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            if format == nil, !suffix.isEmpty {
+                format = suffix == "emf" ? .emf : Format.allCases.first(where: { $0.matches(suffix) }).map(GraphExport.DotFormat.raster)
+            }
             guard suffix.isEmpty || format?.matches(suffix) == true else {
                 throw SigmaError.invalid("Согласуйте расширение файла GSAVE с форматом графика.")
             }
@@ -11159,7 +11180,7 @@ public enum SessionCommands {
         let report = try CategoryPlots.report(kind, responses: responses, factors: laneGroups,
                                         by: by + outerStackGroups, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
                                         cancellation: cancellation)
-        let export = file.map { GraphExport(path: $0, plot: .dotPlot(report, format: format ?? .png, dpi: dpi)) }
+        let export = file.map { GraphExport(path: $0, plot: .dotPlot(report, format: format ?? .raster(.png), dpi: dpi)) }
         return (report, export)
     }
 
