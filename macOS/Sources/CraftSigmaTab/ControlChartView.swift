@@ -18,6 +18,14 @@ struct ControlChartView: View {
     private var points: ArraySlice<ControlChartPoint> { series.points[start..<end] }
     private var selected: ControlChartPoint? { points.first { $0.index == selectedIndex } }
     private var hasSubgroups: Bool { subgroupMeans || series.kind == .mean || series.kind == .range || series.kind == .standardDeviation }
+    private var attributeChart: Bool { series.kind.attributeCommand != nil }
+    private var borderLabels: [Double: String] {
+        guard attributeChart, let limits = points.last(where: { $0.limits != nil })?.limits else { return [:] }
+        let lines = [("LCL", limits.lower), (series.kind.rawValue.uppercased(), limits.center), ("UCL", limits.upper)]
+        return Dictionary(grouping: lines, by: { $0.1 }).mapValues { lines in
+            lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1)
+        }
+    }
     private var stampedTicks: [Int] {
         let count = min(points.count, 8)
         guard count > 1 else { return points.map(\.index) }
@@ -64,7 +72,10 @@ struct ControlChartView: View {
         let signals = series.signals
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                Text(title)
+                    .font(.headline)
+                    .accessibilityLabel(([title] + borderLabels.sorted { $0.key < $1.key }.map(\.value)).joined(separator: ", "))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text("Сигналы: \(signals.count)").font(.callout)
                     .foregroundStyle(signals.isEmpty ? Color.secondary : Color.orange)
@@ -77,7 +88,9 @@ struct ControlChartView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 80)
             }
-            if interactive || showsLimits, let point = selected ?? points.first(where: { $0.limits != nil }) {
+            if let selected, interactive || showsLimits {
+                details(selected)
+            } else if (interactive && !attributeChart || showsLimits), let point = points.first(where: { $0.limits != nil }) {
                 details(point)
             }
             if series.points.count > pageSize {
@@ -171,7 +184,19 @@ struct ControlChartView: View {
                 }
             }
         }
-        .chartYAxis { AxisMarks(position: .leading) }
+        .chartYAxis {
+            AxisMarks(position: .leading)
+            let labels = borderLabels
+            if !labels.isEmpty {
+                AxisMarks(position: .trailing, values: labels.keys.sorted()) { value in
+                    if let coordinate = value.as(Double.self), let label = labels[coordinate] {
+                        AxisValueLabel {
+                            Text(verbatim: label).font(.caption2.monospacedDigit()).fixedSize()
+                        }
+                    }
+                }
+            }
+        }
         .chartXScale(domain: (Double(start + 1) - 0.5)...(Double(max(start + 1, end)) + 0.5))
         .chartYScale(domain: .automatic(includesZero: false))
         .chartXSelection(value: $selectedIndex)
@@ -239,11 +264,15 @@ struct ControlChartView: View {
                         .foregroundStyle(accent)
                     PointMark(x: .value("Точка", point.index), y: .value("Значение", value))
                         .foregroundStyle(point.isSignal ? Color.orange : accent)
+                        .symbol(attributeChart && point.isSignal ? .square : .circle)
                         .symbolSize(point.isSignal ? 64 : 16)
                         .annotation(position: .top, spacing: 3) {
                             if let score = point.zoneScore {
                                 Text(score.formatted(.number.precision(.fractionLength(0))))
                                     .font(.caption2.monospacedDigit())
+                            } else if attributeChart, let test = point.tests.first {
+                                Text(test.formatted(.number.grouping(.never)))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
                             }
                         }
                 }

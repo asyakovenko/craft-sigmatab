@@ -278,8 +278,10 @@ struct WorkspaceView: View {
             }
             .id(run.id)
             if let source {
+                let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                 VSplitView {
-                    report.frame(minHeight: 150, maxHeight: .infinity)
+                    report.frame(minHeight: attributeReport ? 335 : 150,
+                                 idealHeight: attributeReport ? 400 : nil, maxHeight: .infinity)
                     WorksheetEditor(workspace: workspace, sheet: source, unhandled: project.workbook.unhandled)
                         .id("\(workspace.projectID)-\(source.id)")
                         .frame(minHeight: 175, idealHeight: 250, maxHeight: .infinity)
