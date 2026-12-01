@@ -719,6 +719,7 @@ struct AnalysisInspector: View {
     @State private var attributeAssumedSize = ""
     @State private var historicalRate = ""
     @State private var historicalSigmaZ = ""
+    @State private var historicalSigmaZColumnID: String?
     @State private var geometricInput: ControlCharts.GeometricInput = .dates
     @State private var timeInput: ControlCharts.EventTimeInput = .dates
     @State private var timeDistribution: ControlCharts.EventTimeDistribution = .weibull
@@ -2577,7 +2578,11 @@ struct AnalysisInspector: View {
                         }
                         field(rateLabel, text: $historicalRate, hint: method.usesBinomialInputs ? "От 0 до 1 или по данным" : "По данным")
                         if method.usesSigmaZ {
-                            field("Историческое σZ", text: $historicalSigmaZ, hint: "По данным")
+                            columnPicker("Источник исторического σZ", selection: $historicalSigmaZColumnID,
+                                         columns: numeric, emptyLabel: "Оценка по данным или одно значение")
+                            if historicalSigmaZColumnID == nil {
+                                field("Историческое σZ", text: $historicalSigmaZ, hint: "По данным")
+                            }
                         }
                         ruleToggles(1...4, selection: $attributeTests,
                                     lengths: method.attributeKind?.attributeCommand == nil ? nil : $attributeTestLengths)
@@ -5042,8 +5047,15 @@ struct AnalysisInspector: View {
             if let rate = try optionalNumber(historicalRate, name: rateLabel) {
                 lines.append("\(method.usesBinomialInputs ? "P" : "MU") \(rate)")
             }
-            if method.usesSigmaZ, let sigmaZ = try optionalNumber(historicalSigmaZ, name: "Историческое σZ") {
-                lines.append("ZSIGMA \(sigmaZ)")
+            if method.usesSigmaZ {
+                if let id = historicalSigmaZColumnID {
+                    guard numeric.contains(where: { $0.id == id }) else {
+                        throw SigmaError.invalid("Выберите числовой столбец для исторического σZ.")
+                    }
+                    lines.append("ZSIGMA \(id)")
+                } else if let sigmaZ = try optionalNumber(historicalSigmaZ, name: "Историческое σZ") {
+                    lines.append("ZSIGMA \(sigmaZ)")
+                }
             }
             let tests = attributeTests.sorted()
             lines.append("TEST " + (tests.isEmpty ? "0" : tests.map(String.init).joined(separator: " ")))
