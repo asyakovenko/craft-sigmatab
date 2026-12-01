@@ -342,7 +342,8 @@ struct FishboneView: View {
                 .foregroundStyle(.tint)
                 .accessibilityHidden(true)
             if !chart.effect.isEmpty {
-                Text(chart.effect).font(.headline)
+                Text(chart.effectLabel).font(.headline)
+                    .help(chart.effect)
                     .fixedSize()
                     .padding(.leading, 10)
                     .accessibilityLabel("Следствие: \(chart.effect)")

@@ -135,6 +135,33 @@ final class FishboneTests: XCTestCase {
         XCTAssertThrowsError(try Fishbone.edit(original, commands: ["FISHBONE", "GSAVE \"other.png\""], in: sheet))
     }
 
+    func testLongColumnLabelsPreserveSourceAndLiteralCausesInSavedProjects() throws {
+        let prefix = "1234567890123456789é"
+        let long = prefix + " continued"
+        let column = Column(id: "C1", name: "Causes", kind: .text, values: [.text(prefix), .text(long)])
+        let sheet = Worksheet(id: 0, name: "Review", rowCount: 2, columns: [column])
+        let book = Workbook(name: "Labels", sheets: [sheet])
+        let command = "FISH;\nBRAN 1 C1;\nSUBB 1 C1;\nBRAN 2 \"" + long + "\";\nEFFE \"" + long + "\"."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        let report = try XCTUnwrap(result.reports.first)
+        let project = SigmaProject(workbook: result.workbook, runs: [report])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mpx = directory.appendingPathComponent("Labels.mpx")
+        try MinitabProjectWriting.encode(project).write(to: mpx)
+        for reopened in [try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(mpx)] {
+            let saved = try XCTUnwrap(reopened.runs.first)
+            let chart = try XCTUnwrap(saved.minitabTables.flatMap(Fishbone.init(tables:)))
+            XCTAssertEqual(chart.branches[0].causes.map(\.label), [prefix, prefix])
+            XCTAssertEqual(chart.branches[0].causes[0].subcauses, [prefix, prefix])
+            XCTAssertEqual(chart.branches[1].causes[0].label, long)
+            XCTAssertEqual(chart.effectLabel, prefix)
+            XCTAssertEqual(chart.effect, long)
+            XCTAssertEqual(reopened.workbook.sheets[0].columns[0].values, column.values)
+        }
+    }
+
     func testAbbreviatedBranchInputsAndAnnotationEdits() throws {
         let sheet = Worksheet(id: 0, name: "Workshop", rowCount: 1, columns: [
             Column(id: "C1", name: "Cause", kind: .text, values: [.text("From sheet")])

@@ -34,6 +34,7 @@ public struct Fishbone: Sendable {
     }
 
     public let effect: String
+    public var effectLabel: String { String(effect.prefix(20)) }
     public let branches: [Branch]
     public let ellipses: [Ellipse]
     public static let defaultLabels = ["Personnel", "Machines", "Materials", "Methods", "Measures", "Environment"]
@@ -298,7 +299,7 @@ public struct Fishbone: Sendable {
                 var values: [String] = []
                 for (row, cell) in source.values.prefix(source.dataRowCount).enumerated() {
                     if row.isMultiple(of: 256) { try cancellation() }
-                    if case .text(let label) = cell, !label.isEmpty { values.append(label) }
+                    if case .text(let label) = cell, !label.isEmpty { values.append(String(label.prefix(20))) }
                 }
                 return values
             }
