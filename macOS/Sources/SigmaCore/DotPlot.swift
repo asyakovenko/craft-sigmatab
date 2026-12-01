@@ -71,11 +71,13 @@ public struct DotPlot {
         var hideFootnote = false
     }
 
-    static func boundaries(_ input: [Double], binning: Binning, singleNumericPanel: Bool, dateAxis: Column.DateDisplay?) throws -> [Double] {
+    static func boundaries(_ input: [Double], binning: Binning, singlePanel: Bool, dateAxis: Column.DateDisplay?) throws -> [Double] {
         guard let low = input.min(), let high = input.max(), low.isFinite, high.isFinite,
               (high - low).isFinite else { throw Statistics.rangeError }
         switch binning {
-        case .automatic where singleNumericPanel && high > low:
+        case .automatic where singlePanel && dateAxis == .date:
+            if let edges = calendarEdges(input, low: low, high: high, limit: 75) { return edges }
+        case .automatic where singlePanel && dateAxis == nil && high > low:
             // Full-width landscape figure, one panel column, default marker size 0.5.
             if let edges = HistogramAutomaticIntervals.cutpoints(for: input, dotIntervalLimit: 75) { return edges }
         case .cutpoints(let values):
@@ -88,14 +90,8 @@ public struct DotPlot {
             }) else { throw SigmaError.invalid("MIDPOINT требует равноотстоящие центры интервалов.") }
             return [first - width / 2] + values.map { $0 + width / 2 }
         case .intervals(let counts, let cutpointTicks):
-            if dateAxis == .date, input.allSatisfy({ $0 == floor($0) }) {
-                // Minitab includes the last observed day when selecting the calendar step.
-                for step in [1.0, 2, 3, 5, 6, 10, 15] {
-                    let count = floor((high - low) / step) + 1
-                    if count <= Double(counts.upperBound) {
-                        return (0...Int(count)).map { low + Double($0) * step }
-                    }
-                }
+            if dateAxis == .date, let edges = calendarEdges(input, low: low, high: high, limit: counts.upperBound) {
+                return edges
             }
             if dateAxis == nil, let edges = HistogramAutomaticIntervals.scaledCutpoints(covering: low...high, counts: counts,
                                                                        cutpointTicks: cutpointTicks) {
@@ -130,6 +126,50 @@ public struct DotPlot {
             }
         }
         return [low, high]
+    }
+
+    private static func calendarEdges(_ input: [Double], low: Double, high: Double, limit: Int) -> [Double]? {
+        guard let first = input.first, WorksheetDates.contains(low), WorksheetDates.contains(high),
+              input.allSatisfy({ $0 == floor($0) }) else { return nil }
+        let monthStart = WorksheetDates.firstDay(ofMonthIndex:)
+        func parts(_ value: Double) -> (month: Int, day: Int, fromEnd: Int) {
+            let date = WorksheetDates.dateParts(Int(value))
+            let month = date.year * 12 + date.month - 1
+            return (month, date.day, monthStart(month + 1) - 1 - Int(value))
+        }
+        let firstDate = parts(first)
+        let nearEnd = input.dropFirst().first.map { parts($0).fromEnd <= 2 } ?? false
+        var monthly = false
+        var daily = low == high
+        for value in input.dropFirst() where !daily {
+            let date = parts(value)
+            daily = date.day != firstDate.day && !(nearEnd && date.fromEnd == firstDate.fromEnd)
+            monthly = monthly || date.month % 12 != firstDate.month % 12
+        }
+        if daily {
+            for step in [1.0, 2, 3, 5, 6, 10, 15] {
+                let count = floor((high - low) / step) + 1
+                if count <= Double(limit) { return (0...Int(count)).map { low + Double($0) * step } }
+            }
+        }
+
+        let start = parts(low), end = parts(high)
+        // Count ticks from the observed date when choosing the step. Anchor the resulting bins
+        // at the first of the selected month or year, as mCalcDateTimeBins does.
+        func tickCount(monthStep: Int, yearly: Bool) -> Int {
+            let span = yearly ? (end.month / 12 - start.month / 12) * 12 : end.month - start.month
+            let intervals = span / monthStep
+            let lastTick = monthStart(start.month + intervals * monthStep) + start.day - 1
+            return intervals + (lastTick <= Int(high) ? 1 : 0)
+        }
+        let yearly = !(daily || monthly) || tickCount(monthStep: 6, yearly: false) > limit
+        let steps = yearly ? [12, 24, 60, 120, 300, 600, 1200] : [1, 2, 3, 4, 6]
+        let step = steps.first { tickCount(monthStep: $0, yearly: yearly) <= limit }
+            ?? (12 * (100 * tickCount(monthStep: 1200, yearly: true) / limit))
+        let anchor = yearly ? start.month / 12 * 12 : start.month
+        let count = (end.month - anchor) / step + 1
+        guard count <= 1000 else { return nil }
+        return (0...count).map { Double(monthStart(anchor + $0 * step)) }
     }
 
     static func table(title: String, axis: String, category: String, date: Column.DateDisplay?,

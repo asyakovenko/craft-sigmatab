@@ -107,7 +107,7 @@ enum CategoryPlots {
         } else {
             range = nil
         }
-        let singleNumericPanel = responses.count == 1 && factors.isEmpty && by.isEmpty && responses[0].kind == .numeric
+        let singlePanel = responses.count == 1 && factors.isEmpty && by.isEmpty
         func dateFormat(_ column: Column) -> Column.DateDisplay? {
             column.kind == .dateSerial ? column.dateDisplay ?? .dateTime : nil
         }
@@ -116,7 +116,7 @@ enum CategoryPlots {
         }
         let sharedDotEdges = kind == .dot && options.sameY
             ? try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins,
-                                     singleNumericPanel: singleNumericPanel, dateAxis: sharedDate) : nil
+                                     singlePanel: singlePanel, dateAxis: sharedDate) : nil
         let graphKeys = samples.map {
             Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
         }
@@ -156,7 +156,7 @@ enum CategoryPlots {
             let value = options.valueAxis ?? (multiple ? "Значение" : response.name)
             if kind == .dot {
                 let edges = try sharedDotEdges ?? DotPlot.boundaries(indices.flatMap { samples[$0].observations },
-                                                                     binning: options.dot.bins, singleNumericPanel: singleNumericPanel,
+                                                                     binning: options.dot.bins, singlePanel: singlePanel,
                                                                      dateAxis: date)
                 for panel in orderedPanels {
                     guard let positions = groupsByPanel[panel], let first = positions.first else { continue }

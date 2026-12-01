@@ -235,6 +235,10 @@ enum WorksheetDates {
         year.isMultiple(of: 4) && (!year.isMultiple(of: 100) || year.isMultiple(of: 400)) ? 366 : 365
     }
 
+    static func firstDay(ofMonthIndex index: Int) -> Int {
+        ordinal(index / 12, index % 12 + 1, 1) - origin
+    }
+
     static func dayIndex(year: Int, month: Int, day: Int) -> Int? {
         guard (1000...4000).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
         let date = ordinal(year, month, day)

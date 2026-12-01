@@ -49,6 +49,20 @@ final class DotPlotTests: XCTestCase {
         XCTAssertEqual(plot.groups[0].bins.map(\.count), [2, 1, 1])
     }
 
+    func testMonthEndsAndYearStartsUseCalendarBoundaries() throws {
+        for (values, expected) in [
+            ([45_351.0, 45_380], [45_323.0, 45_352, 45_383]), // Feb 29 and Mar 29
+            ([45_351, 45_382], [45_323, 45_352, 45_383]),     // Feb 29 and Mar 31
+            ([44_927, 45_292], [44_927, 45_292, 45_658])      // Jan 1 in 2023 and 2024
+        ] {
+            let edges = try DotPlot.boundaries(values, binning: .intervals(2...7, cutpointTicks: false),
+                                               singlePanel: false, dateAxis: .date)
+            XCTAssertEqual(edges, expected)
+            let auto = try DotPlot.boundaries(values, binning: .automatic, singlePanel: true, dateAxis: .date)
+            XCTAssertEqual(auto, expected)
+        }
+    }
+
     func testGroupedDotCountsSurviveProjectExports() throws {
         let source = "Time,Team,Weight\n1,A,2\n1.5,A,1\n2,A,1\n2,B,3\n3,B,1\n4,B,2\n2,,5"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Complaint Resolution")
