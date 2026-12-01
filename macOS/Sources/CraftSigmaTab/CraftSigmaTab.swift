@@ -689,6 +689,8 @@ final class Workspace {
                         case .correlations:
                             try SeriesCorrelationPlot.save(export, beside: projectURL)
                             exported += 1
+                        case .dotPlot:
+                            exported += try DotPlotView.save(export, beside: projectURL)
                         case .timeSeries:
                             exported += try TimeSeriesPlotView.save(export, beside: projectURL)
                         case .attributeCapability:

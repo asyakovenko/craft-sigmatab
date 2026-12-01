@@ -2,11 +2,13 @@ import Charts
 import SigmaCore
 import SwiftUI
 
-private let accent = Color(light: Color(red: 0.07, green: 0.37, blue: 0.41),
-                           dark: Color(red: 0.30, green: 0.75, blue: 0.78))
+private let accent = Color.workspaceAccent
 
-private extension Color {
-    init(light: Color, dark: Color) {
+extension Color {
+    static let workspaceAccent = Color(light: Color(red: 0.07, green: 0.37, blue: 0.41),
+                                       dark: Color(red: 0.30, green: 0.75, blue: 0.78))
+
+    fileprivate init(light: Color, dark: Color) {
         self.init(nsColor: NSColor(name: nil) { appearance in
             NSColor(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light)
         })

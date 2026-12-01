@@ -46,6 +46,7 @@ public enum SessionCommands {
         public let path: String
         public enum Plot: Sendable {
             case correlations(SeriesCorrelations.Result)
+            case dotPlot(AnalysisRun, format: RasterFormat, dpi: Double?)
             case timeSeries(TimeSeriesPlot.Result)
             case attributeCapability([AttributeCapability.Result], dpi: Double?)
             case nonparametricCapability(NonparametricCapability.Result, format: RasterFormat, dpi: Double?)
@@ -705,6 +706,14 @@ public enum SessionCommands {
             }
             if verb == .processRunChart {
                 reports += try processRunCharts(command, sheet: sheet, cancellation: cancellation)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, [.boxplot, .individualPlot, .dotPlot].contains(verb) {
+                let (report, export) = try categoryPlot(command, arguments: Array(command.main.tokens.dropFirst()),
+                                                        sheet: sheet, verb: verb, cancellation: cancellation)
+                reports.append(report)
+                if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -1618,9 +1627,6 @@ public enum SessionCommands {
         }
         if verb == .intervalPlot {
             return ([try intervalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
-        }
-        if verb == .boxplot || verb == .individualPlot || verb == .dotPlot {
-            return ([try categoryPlot(command, arguments: arguments, sheet: sheet, verb: verb, cancellation: cancellation)], nil)
         }
         if verb == .oneProportion {
             return try oneProportion(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
@@ -10991,7 +10997,9 @@ public enum SessionCommands {
     }
 
     private static func categoryPlot(_ command: Command, arguments: [Token], sheet: Worksheet, verb: Verb,
-                                      cancellation: () throws -> Void) throws -> AnalysisRun {
+                                      cancellation: () throws -> Void) throws -> (AnalysisRun, GraphExport?) {
+        typealias Format = GraphExport.RasterFormat
+        var file: String?, format: Format?, dpi: Double?
         func matches(_ token: Token, _ symbol: String) -> Bool { !token.quoted && token.value == symbol }
         let separator = arguments.firstIndex { matches($0, "*") } ?? arguments.endIndex
         var response = Array(arguments[..<separator])
@@ -11012,7 +11020,7 @@ public enum SessionCommands {
         var rowFilter: String?
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE", "VFIRST", "VLAST"]
-        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "INCLUDE", "EXCLUDE", "ROWS", "WHERE"]
+        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "INCLUDE", "EXCLUDE", "ROWS", "WHERE", "GSAVE", "RESOLUTION"] + Format.allCases.map(\.rawValue)
         let keys = (dots ? dotKeys : []) + flags + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
@@ -11021,7 +11029,24 @@ public enum SessionCommands {
                   ["PANEL", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
             guard rowFilter == nil || ["ROWS", "WHERE"].contains(key) else { throw error }
             if flags.contains(key), !args.isEmpty { throw error }
+            if let raster = Format(rawValue: key) {
+                guard args.isEmpty, format == nil else { throw error }
+                format = raster
+                continue
+            }
             switch key {
+            case "GSAVE":
+                if args.isEmpty { file = "Minitab" }
+                else {
+                    guard args.count == 1 else { throw error }
+                    if args[0].quoted { file = args[0].value }
+                    else if let id = try SessionCalculator.constantID(args[0]) { file = sheet.constants?[id]?.text }
+                    guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                }
+            case "RESOLUTION":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      (36...600).contains(value) else { throw error }
+                dpi = value
             case "VFIRST", "VLAST", "RC", "MARGIN":
                 try setPanelLayout(&options.panelLayout, key: key, args: args, sheet: sheet, error: error)
             case "JITTER", "NOJITTER":
@@ -11122,9 +11147,20 @@ public enum SessionCommands {
         let kind: CategoryPlots.Kind = dots ? .dot : (verb == .boxplot ? .boxplot : .individual)
         let outerStackGroups = options.dot.stack > 0 ? Array(factors.dropLast()) : []
         let laneGroups = outerStackGroups.isEmpty ? factors : Array(factors.suffix(1))
-        return try CategoryPlots.report(kind, responses: responses, factors: laneGroups,
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if format == nil, !suffix.isEmpty { format = Format.allCases.first(where: { $0.matches(suffix) }) }
+            guard suffix.isEmpty || format?.matches(suffix) == true else {
+                throw SigmaError.invalid("Согласуйте расширение файла GSAVE с форматом графика.")
+            }
+        } else if format != nil || dpi != nil {
+            throw SigmaError.invalid("Для формата или разрешения графика укажите GSAVE.")
+        }
+        let report = try CategoryPlots.report(kind, responses: responses, factors: laneGroups,
                                         by: by + outerStackGroups, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
                                         cancellation: cancellation)
+        let export = file.map { GraphExport(path: $0, plot: .dotPlot(report, format: format ?? .png, dpi: dpi)) }
+        return (report, export)
     }
 
     private static func intervalPlot(_ command: Command, arguments: [Token], sheet: Worksheet,

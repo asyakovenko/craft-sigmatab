@@ -2,6 +2,24 @@ import XCTest
 @testable import SigmaCore
 
 final class DotPlotTests: XCTestCase {
+    func testGraphExportUsesReportPanelsAndRejectsConflictingFormats() throws {
+        let book = try DelimitedWorkbook.read(Data("Time,Group\n3,A\n7,B\n9,B".utf8), name: "Time")
+        let result = try SessionCommands.execute("DOTPLOT C1;\nPANEL C2;\nGSAV \"Times.tif\";\nRESO 180.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let export = try XCTUnwrap(result.graphExports.first)
+        guard case .dotPlot(let report, let format, let dpi) = export.plot else { return XCTFail("Expected DOTPLOT") }
+        XCTAssertEqual(export.path, "Times.tif")
+        XCTAssertEqual(format, .tiff)
+        XCTAssertEqual(dpi, 180)
+        XCTAssertEqual(report.id, result.reports.first?.id)
+        XCTAssertEqual(report.minitabTables?.compactMap(DotPlot.init(table:)).map(\.panelIndex), [0, 1])
+        for options in ["GSAVE \"Times.tif\";\nPNGC", "GSAVE;\nPNGC;\nPNGB", "RESOLUTION 180"] {
+            let invalid = try SessionCommands.execute("DOTPLOT C1;\n" + options + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue)
+            XCTAssertTrue(invalid.graphExports.isEmpty)
+        }
+    }
+
     func testAutomaticNumericAxisForOnePanel() throws {
         let worksheet = try DelimitedWorkbook.read(Data("Seconds\n3.1\n10.4\n15.1".utf8), name: "Time")
         let result = try SessionCommands.execute("DOTPLOT C1.", workbook: worksheet, sheetID: 0)

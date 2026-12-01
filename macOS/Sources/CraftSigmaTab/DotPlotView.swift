@@ -153,3 +153,43 @@ struct DotPlotView: View {
         return value.formatted(.number.precision(.significantDigits(1...5)))
     }
 }
+
+extension DotPlotView {
+    @MainActor static func save(_ export: SessionCommands.GraphExport, beside project: URL?) throws -> Int {
+        guard case .dotPlot(let report, let format, let dpi) = export.plot else {
+            throw SigmaError.invalid("GSAVE не получил точечную диаграмму.")
+        }
+        let plots = (report.minitabTables ?? []).compactMap(DotPlot.init(table:))
+        var figures: [[DotPlot]] = []
+        for plot in plots {
+            if plot.panelIndex == 0 { figures.append([]) }
+            guard let last = figures.indices.last, figures[last].count == plot.panelIndex else {
+                throw SigmaError.invalid("Нарушен порядок панелей точечной диаграммы.")
+            }
+            figures[last].append(plot)
+        }
+        guard (1...300).contains(figures.count) else {
+            throw SigmaError.invalid("GSAVE сохраняет от 1 до 300 графиков.")
+        }
+        let path = SessionGraphFile.url(for: export.path, beside: project, fileExtension: format.fileExtension)
+        let base = path.deletingPathExtension().lastPathComponent.prefix(5)
+        let paths = figures.count == 1 ? [path] : figures.indices.map {
+            path.deletingLastPathComponent()
+                .appendingPathComponent(base + String(format: "%03d", $0 + 1)).appendingPathExtension(format.fileExtension)
+        }
+        try SessionGraphFile.write(to: paths) { index in
+            let panels = figures[index]
+            let layout = panels.first?.panelLayout
+            let columns = layout?.columns ?? 1
+            let spacing = layout?.margin.map { $0 * 480 } ?? 14
+            let width = max(820, 240 * Double(columns) + spacing * Double(columns - 1) + 32)
+            let view = panelGrid(count: panels.count, layout: layout) { i in
+                Self(plot: panels[i], accent: .workspaceAccent)
+            }
+            .padding(16).frame(width: width).fixedSize(horizontal: false, vertical: true)
+            .background(.white).environment(\.colorScheme, .light)
+            return SessionGraphFile.raster(view, format: format, dpi: dpi)
+        }
+        return figures.count
+    }
+}
