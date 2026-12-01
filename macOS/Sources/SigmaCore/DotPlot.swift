@@ -71,7 +71,7 @@ public struct DotPlot {
         var hideFootnote = false
     }
 
-    static func boundaries(_ input: [Double], binning: Binning, singleNumericPanel: Bool, dateAxis: Bool) throws -> [Double] {
+    static func boundaries(_ input: [Double], binning: Binning, singleNumericPanel: Bool, dateAxis: Column.DateDisplay?) throws -> [Double] {
         guard let low = input.min(), let high = input.max(), low.isFinite, high.isFinite,
               (high - low).isFinite else { throw Statistics.rangeError }
         switch binning {
@@ -88,13 +88,22 @@ public struct DotPlot {
             }) else { throw SigmaError.invalid("MIDPOINT требует равноотстоящие центры интервалов.") }
             return [first - width / 2] + values.map { $0 + width / 2 }
         case .intervals(let counts, let cutpointTicks):
-            if !dateAxis, let edges = HistogramAutomaticIntervals.scaledCutpoints(covering: low...high, counts: counts,
+            if dateAxis == .date, input.allSatisfy({ $0 == floor($0) }) {
+                // Minitab includes the last observed day when selecting the calendar step.
+                for step in [1.0, 2, 3, 5, 6, 10, 15] {
+                    let count = floor((high - low) / step) + 1
+                    if count <= Double(counts.upperBound) {
+                        return (0...Int(count)).map { low + Double($0) * step }
+                    }
+                }
+            }
+            if dateAxis == nil, let edges = HistogramAutomaticIntervals.scaledCutpoints(covering: low...high, counts: counts,
                                                                        cutpointTicks: cutpointTicks) {
                 return edges
             }
             if high == low { break }
-            // Dates keep their calendar-independent split until date-axis scaling is available.
-            let count = dateAxis ? counts.lowerBound + (counts.upperBound - counts.lowerBound) / 2 : counts.lowerBound
+            // Other calendar units retain the existing split until their scaling is reconstructed.
+            let count = dateAxis != nil ? counts.lowerBound + (counts.upperBound - counts.lowerBound) / 2 : counts.lowerBound
             let span = high - low
             let edges = [low] + (1..<count).map { low + span * (Double($0) / Double(count)) } + [high]
             return edges.reduce(into: []) { if $0.last != $1 { $0.append($1) } }

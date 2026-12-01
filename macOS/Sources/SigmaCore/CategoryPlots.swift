@@ -108,9 +108,15 @@ enum CategoryPlots {
             range = nil
         }
         let singleNumericPanel = responses.count == 1 && factors.isEmpty && by.isEmpty && responses[0].kind == .numeric
+        func dateFormat(_ column: Column) -> Column.DateDisplay? {
+            column.kind == .dateSerial ? column.dateDisplay ?? .dateTime : nil
+        }
+        let sharedDate = responses.compactMap(dateFormat).first.map { display in
+            responses.allSatisfy { dateFormat($0) == display } ? display : .dateTime
+        }
         let sharedDotEdges = kind == .dot && options.sameY
             ? try DotPlot.boundaries(samples.flatMap(\.observations), binning: options.dot.bins,
-                                     singleNumericPanel: singleNumericPanel, dateAxis: responses.contains { $0.kind == .dateSerial }) : nil
+                                     singleNumericPanel: singleNumericPanel, dateAxis: sharedDate) : nil
         let graphKeys = samples.map {
             Key(response: options.layout == .separate ? $0.response.id : nil, by: options.splitBy ? $0.by : [])
         }
@@ -120,9 +126,6 @@ enum CategoryPlots {
         for key in graphKeys where seenGraphs.insert(key).inserted {
             guard let indices = groupsByGraph[key], let first = indices.first else { continue }
             let response = samples[first].response
-            func dateFormat(_ column: Column) -> Column.DateDisplay? {
-                column.kind == .dateSerial ? column.dateDisplay ?? .dateTime : nil
-            }
             let date = dateFormat(response)
             guard indices.allSatisfy({ dateFormat(samples[$0].response) == date }) else {
                 throw SigmaError.invalid("Для общего графика выберите числовые столбцы или столбцы дат с одинаковым форматом.")
@@ -154,7 +157,7 @@ enum CategoryPlots {
             if kind == .dot {
                 let edges = try sharedDotEdges ?? DotPlot.boundaries(indices.flatMap { samples[$0].observations },
                                                                      binning: options.dot.bins, singleNumericPanel: singleNumericPanel,
-                                                                     dateAxis: date != nil)
+                                                                     dateAxis: date)
                 for panel in orderedPanels {
                     guard let positions = groupsByPanel[panel], let first = positions.first else { continue }
                     let panelTitle = [options.title ?? (hasModelPanels ? samples[indices[first]].response.name : value),

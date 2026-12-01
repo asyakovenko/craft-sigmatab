@@ -35,6 +35,20 @@ final class DotPlotTests: XCTestCase {
         }
     }
 
+    func testDateIntervalsUseWholeCalendarDaysAcrossLeapDay() throws {
+        let dates = Column(id: "C1", name: "Date", kind: .dateSerial,
+                           values: [45_349, 45_350, 45_351, 45_356].map(Cell.number), dateDisplay: .date)
+        let book = Workbook(name: "Dates", sheets: [Worksheet(id: 0, name: "Sheet", rowCount: 4, columns: [dates])])
+        let output = try SessionCommands.execute("DOTPLOT C1;\nNINTERVAL 3 7.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let table = try XCTUnwrap(output.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.dateDisplay, .date)
+        XCTAssertEqual(plot.domain, 45_349...45_357)
+        XCTAssertEqual(plot.groups[0].bins.map(\.center), [45_350, 45_352, 45_356])
+        XCTAssertEqual(plot.groups[0].bins.map(\.count), [2, 1, 1])
+    }
+
     func testGroupedDotCountsSurviveProjectExports() throws {
         let source = "Time,Team,Weight\n1,A,2\n1.5,A,1\n2,A,1\n2,B,3\n3,B,1\n4,B,2\n2,,5"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Complaint Resolution")
