@@ -111,7 +111,7 @@ enum SessionSyntax {
                 if position < input.endIndex, !input[position].isWhitespace, !allowed.contains(input[position]) {
                     throw SigmaError.invalid("После имени в кавычках нужен пробел или знак окончания команды.")
                 }
-                tokens.append(Token(value: name, quoted: true, quotedTextValue: ["VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "SUBBRANCH"].contains(command) && char == "\""))
+                tokens.append(Token(value: name, quoted: true, quotedTextValue: ["VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB"].contains(command) && char == "\""))
                 continue
             }
             word.append(char)

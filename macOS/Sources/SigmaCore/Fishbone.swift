@@ -88,13 +88,21 @@ public struct Fishbone: Sendable {
         self.ellipses = ellipses
     }
 
+    private static let abbreviations = Dictionary(uniqueKeysWithValues:
+        (["BRANCH", "SUBBRANCH", "NOEMPTY", "NOLABELS", "EFFECT", "TITLE", "WTITLE", "GSAVE", "RESOLUTION", "ELLIPSE"]
+            + Ellipse.attributeNames).filter { $0.count > 4 }.map { (String($0.prefix(4)), $0) })
+
+    private static func keyword(_ line: SessionSyntax.Line) -> String {
+        abbreviations[line.verb] ?? line.verb
+    }
+
     public static func options(for run: AnalysisRun, in sheet: Worksheet) throws -> Options {
         guard run.worksheetID == sheet.id,
               run.minitabTables?.contains(where: Self.isTable) == true,
               let lines = run.minitabCommandLines else { throw WorkbookReading.archiveError }
         let command = try readCommand(lines)
         let subcommands = command.subcommands.filter {
-            !["GSAVE", "GSAV", "RESOLUTION", "RESO"].contains($0.verb)
+            !["GSAVE", "RESOLUTION"].contains(keyword($0))
                 && SessionCommands.GraphExport.FileFormat(command: $0.verb) == nil
         }
         let aliases = Dictionary(zip(run.inputs.map { $0.lowercased() }, run.minitabSourceColumns ?? []), uniquingKeysWith: { first, _ in first })
@@ -125,7 +133,7 @@ public struct Fishbone: Sendable {
               let lines = run.minitabCommandLines else { throw WorkbookReading.archiveError }
         let command = try readCommand(lines)
         let originalCommands = command.subcommands.filter {
-            $0.verb != "ELLIPSE" && !Ellipse.attributeNames.contains($0.verb)
+            keyword($0) != "ELLIPSE" && !Ellipse.attributeNames.contains(keyword($0))
         }.map { line in line.ending == .newline ? line.text : String(line.text.dropLast()) }
         let commands = [command.main.verb] + originalCommands + ellipses.flatMap(\.commands)
         var updated = run
@@ -189,19 +197,20 @@ public struct Fishbone: Sendable {
 
         for line in command.subcommands {
             try cancellation()
+            let key = keyword(line)
             let args = line.tokens.dropFirst()
             let invalid = SigmaError.invalid("Проверьте параметры FISHBONE / \(line.verb).")
-            if line.verb == "ELLIPSE" {
+            if key == "ELLIPSE" {
                 let coordinates = try args.compactMap(scalar)
                 guard coordinates.count == args.count else { throw invalid }
                 options.ellipses.append(try Ellipse(coordinates: coordinates))
                 readingEllipse = true
                 continue
             }
-            if Ellipse.attributeNames.contains(line.verb) {
+            if Ellipse.attributeNames.contains(key) {
                 guard readingEllipse, let index = options.ellipses.indices.last, args.count == 1,
                       let token = args.first, let value = try scalar(token) else { throw invalid }
-                try options.ellipses[index].setAttribute(line.verb, value: value)
+                try options.ellipses[index].setAttribute(key, value: value)
                 continue
             }
             readingEllipse = false
@@ -210,13 +219,13 @@ public struct Fishbone: Sendable {
                 format = selected
                 continue
             }
-            switch line.verb {
-            case "GSAVE", "GSAV":
+            switch key {
+            case "GSAVE":
                 guard file == nil, args.count <= 1 else { throw invalid }
                 let path = try args.first.map(text) ?? "Minitab"
                 guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw invalid }
                 file = path
-            case "RESOLUTION", "RESO":
+            case "RESOLUTION":
                 guard dpi == nil, args.count == 1, let token = args.first else { throw invalid }
                 guard let value = try scalar(token), (36...600).contains(value) else { throw invalid }
                 dpi = value
@@ -236,14 +245,14 @@ public struct Fishbone: Sendable {
             case "EFFECT", "TITLE", "WTITLE":
                 guard args.count == 1, let label = args.first else { throw invalid }
                 let value = try text(label)
-                switch line.verb {
+                switch key {
                 case "EFFECT": options.effect = value
                 case "TITLE": options.title = value
                 default: options.windowTitle = value
                 }
             case "NOEMPTY", "NOLABELS":
                 guard args.isEmpty else { throw invalid }
-                if line.verb == "NOEMPTY" { options.hideEmpty = true }
+                if key == "NOEMPTY" { options.hideEmpty = true }
                 else { options.hideLabels = true }
             default: throw invalid
             }

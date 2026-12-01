@@ -135,6 +135,36 @@ final class FishboneTests: XCTestCase {
         XCTAssertThrowsError(try Fishbone.edit(original, commands: ["FISHBONE", "GSAVE \"other.png\""], in: sheet))
     }
 
+    func testAbbreviatedBranchInputsAndAnnotationEdits() throws {
+        let sheet = Worksheet(id: 0, name: "Workshop", rowCount: 1, columns: [
+            Column(id: "C1", name: "Cause", kind: .text, values: [.text("From sheet")])
+        ])
+        let book = Workbook(name: "Demo", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            FISH;
+              BRAN 1 'Cause';
+              SUBB 1 "Cause";
+              BRAN 2 "Cause";
+              NOEM;
+              EFFE "Invoice";
+              WTIT "Review";
+              ELLI .1 .2 .4 .5;
+              ECOL 25;
+              GSAV "invoice.emf".
+            """, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        let options = try Fishbone.options(for: report, in: sheet)
+        XCTAssertEqual(options.branches[1]?.input, .column("C1"))
+        XCTAssertEqual(options.branches[1]?.children[1], .literals(["Cause"]))
+        XCTAssertEqual(options.branches[2]?.input, .literals(["Cause"]))
+        XCTAssertEqual(options.windowTitle, "Review")
+        XCTAssertEqual(options.effect, "Invoice")
+        XCTAssertEqual(options.ellipses.first?.edge, .red)
+        let amended = try Fishbone.annotate(report, with: [])
+        XCTAssertTrue(try Fishbone.options(for: amended, in: sheet).ellipses.isEmpty)
+    }
+
     func testGSAVEUsesTheGraphTitleAndValidatesRasterOptions() throws {
         let sheet = Worksheet(id: 0, name: "Workshop", rowCount: 0, columns: [])
         let workbook = Workbook(name: "Workshop", sheets: [sheet])
