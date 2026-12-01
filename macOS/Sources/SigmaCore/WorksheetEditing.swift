@@ -145,7 +145,13 @@ extension Worksheet {
             if minitabIdentity?.deletedColumns == nil { minitabIdentity?.deletedColumns = [:] }
             minitabIdentity?.deletedColumns?[id] = uuid
         }
-        if factorialLayout?.factors.contains(id) == true { factorialLayout = nil }
+        variabilityInputs = variabilityInputs?.filter { deviation, binding in
+            deviation != id && binding.counts != .column(id)
+        }.mapValues { binding in
+            binding.location == id ? .init(counts: binding.counts, location: nil, archiveType: binding.archiveType) : binding
+        }
+        if variabilityInputs?.isEmpty == true { variabilityInputs = nil }
+        if factorialLayout?.factors.contains(id) == true { factorialLayout = nil; variabilityInputs = nil }
         if factorialLayout?.block == id { factorialLayout?.block = nil }
         if factorialLayout?.center == id { factorialLayout?.center = nil }
         if factorialLayout?.runOrder == id { factorialLayout?.runOrder = nil }

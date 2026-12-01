@@ -852,6 +852,138 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testNativeVariabilityPreprocessingReplaysMinitabWorksheets() throws {
+        let source = try fixture("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Provide Portion_M-DoeOriginal.MPX.") }
+        let original = try WorkbookReading.openProject(source)
+        let sheet = try XCTUnwrap(original.workbook.sheets.first)
+        let command = """
+            VPREPROCESS;
+              REPEATS;
+              RESPONSE C10-C29;
+              STDEV C34;
+              COUNT C35;
+              RMEAN C36.
+            """
+        let prepared = try SessionCommands.execute(command, workbook: original.workbook, sheetID: sheet.id)
+        XCTAssertNil(prepared.issue)
+        XCTAssertTrue(prepared.reports.isEmpty)
+        let output = prepared.workbook.sheets[0]
+        XCTAssertEqual(Array(output.columns.prefix(sheet.columns.count)), sheet.columns)
+        for (source, destination) in [("C30", "C34"), ("C31", "C35"), ("C32", "C36")] {
+            let saved = try XCTUnwrap(sheet.columns.first { $0.id == source })
+            let calculated = try XCTUnwrap(output.columns.first { $0.id == destination })
+            for (expected, value) in zip(saved.numbers, calculated.numbers) {
+                XCTAssertEqual(try XCTUnwrap(value), try XCTUnwrap(expected), accuracy: 1e-12)
+            }
+        }
+        let draft = SigmaProject(workbook: prepared.workbook, runs: original.runs)
+        let bytes = try MinitabProjectWriting.encode(draft)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let path = scratch.appendingPathComponent("Portion-preprocessed.mpx")
+        try bytes.write(to: path, options: .atomic)
+        let reopened = try WorkbookReading.openProject(path)
+        let analyzed = try SessionCommands.execute("""
+            VFACTORIAL;
+              RESPONSE C34;
+              FACTORS C5 C6 C7 C8 C9;
+              TERMS C6 C7 C8 C9 C7*C8;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4.
+            """, workbook: reopened.workbook, sheetID: sheet.id)
+        XCTAssertNil(analyzed.issue)
+        let result = try XCTUnwrap(analyzed.reports.last?.factorialAnalysis)
+        XCTAssertEqual(result.fit.observations.count, 16)
+        XCTAssertEqual(result.fit.s * result.fit.s, 0.7557068334155737, accuracy: 1e-12)
+
+        let insulation = try fixture("20261125-analysis-components/two-level-factorial-design/InsulationStrength.MWX")
+        guard FileManager.default.fileExists(atPath: insulation.path) else { throw XCTSkip("Provide InsulationStrength.MWX.") }
+        let input = try WorkbookReading.openProject(insulation)
+        let inputID = try XCTUnwrap(input.workbook.sheets.first?.id)
+        let registered = try SessionCommands.execute("""
+            VPREPROCESS;
+              DEFINE C15;
+              COUNT 6.
+            """, workbook: input.workbook, sheetID: inputID)
+        XCTAssertNil(registered.issue)
+        XCTAssertTrue(registered.reports.isEmpty)
+        XCTAssertEqual(registered.workbook.sheets[0].columns, input.workbook.sheets[0].columns)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: registered.workbook).encode())
+        let fit = try SessionCommands.execute("""
+            VFACTORIAL;
+              RESPONSE C15;
+              FACTORS C5-C8;
+              TERMS C5 C6 C7 C8 C5*C6 C5*C7 C5*C8 C6*C7 C6*C8 C7*C8.
+            """, workbook: saved.workbook, sheetID: inputID)
+        XCTAssertNil(fit.issue)
+        let insulationFit = try XCTUnwrap(fit.reports.last?.factorialAnalysis)
+        XCTAssertEqual(insulationFit.fit.observations.count, 16)
+        XCTAssertEqual(insulationFit.fit.rSquared, 0.9775, accuracy: 0.0001)
+
+        var changed = original.workbook
+        for index in 11...29 { try changed.sheets[0].editCell(row: 0, columnID: "C\(index)", text: "*") }
+        let partial = try SessionCommands.execute(command + "\n" + """
+            VFACTORIAL;
+              RESPONSE C34;
+              FACTORS C5 C6 C7 C8 C9;
+              TERMS C6 C7 C8 C9 C7*C8;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4.
+            """, workbook: changed, sheetID: sheet.id)
+        XCTAssertNil(partial.issue)
+        XCTAssertEqual(partial.workbook.sheets[0].columns.first { $0.id == "C34" }?.values.first, Cell.missing)
+        XCTAssertEqual(partial.workbook.sheets[0].columns.first { $0.id == "C35" }?.values.first, .number(1))
+        XCTAssertEqual(partial.reports.last?.factorialAnalysis?.fit.observations.count, 15)
+    }
+
+    func testVariabilityPreprocessingGroupsReplicatesWithinBlocks() throws {
+        let a: [Cell] = [.text("Low"), .text("Low"), .text("High"), .text("High")]
+        let b: [Cell] = [.number(0), .number(0), .number(1), .number(0)]
+        let blocks: [Cell] = [.number(1), .number(2), .number(1), .number(1)]
+        let shifts = [-1.0, 0.0, 1.0]
+        let covariate: [Cell] = shifts.flatMap { Array(repeating: .number($0), count: 4) }
+        let residuals = [-1.0, 2.0, -1.0]
+        let measured = shifts.indices.flatMap { run in
+            (0..<4).map { group in Double(group * 10) + 2 * shifts[run] + residuals[run] }
+        }
+        let columns: [Column] = [
+            .init(id: "C1", name: "A", kind: .text, values: a + a + a),
+            .init(id: "C2", name: "B", kind: .numeric, values: b + b + b),
+            .init(id: "C3", name: "Blocks", kind: .numeric, values: blocks + blocks + blocks),
+            .init(id: "C4", name: "Temp", kind: .numeric, values: covariate),
+            .init(id: "C5", name: "Yield", kind: .numeric, values: measured.map(Cell.number)),
+            .init(id: "C6", name: "Strength", kind: .numeric, values: measured.map { .number(2 * $0) })
+        ]
+        var sheet = Worksheet(id: 0, name: "Replicates", rowCount: 12, columns: columns)
+        sheet.factorialLayout = .init(factors: ["C1", "C2"], block: "C3", coded: false, levels: [:])
+        let workbook = Workbook(name: "Replicates", sheets: [sheet])
+        let command = """
+            VPREPROCESS;
+              REPLICATES;
+              RESPONSE C5 C6;
+              STDEV C7 C8;
+              COUNT C9 C10;
+              COVARIATES C4.
+            """
+        for (text, expected) in [(command, sqrt(3.0)),
+                                 (command.replacingOccurrences(of: "C10;\n  COVARIATES C4.", with: "C10."), sqrt(7.0))] {
+            let result = try SessionCommands.execute(text, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            XCTAssertTrue(result.reports.isEmpty)
+            let columns = result.workbook.sheets[0].columns
+            for (id, scale) in [("C7", 1.0), ("C8", 2.0)] {
+                let deviations = try XCTUnwrap(columns.first { $0.id == id })
+                for row in 0..<4 { XCTAssertEqual(try XCTUnwrap(deviations.numbers[row]), scale * expected, accuracy: 1e-12) }
+                XCTAssertTrue(deviations.values.dropFirst(4).allSatisfy { $0 == .missing })
+            }
+            for id in ["C9", "C10"] {
+                let counts = try XCTUnwrap(columns.first { $0.id == id })
+                XCTAssertEqual(Array(counts.values.prefix(4)), Array(repeating: .number(3), count: 4))
+                XCTAssertTrue(counts.values.dropFirst(4).allSatisfy { $0 == .missing })
+            }
+        }
+    }
+
     func testNativeVariabilityMaximumLikelihood() throws {
         struct Reference: Decodable {
             struct Fit: Decodable {

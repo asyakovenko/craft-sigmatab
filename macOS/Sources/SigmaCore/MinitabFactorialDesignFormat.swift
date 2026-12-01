@@ -37,7 +37,7 @@ enum MinitabFactorialDesignFormat {
             guard let doe = try JSONSerialization.jsonObject(with: original.document) as? [String: Any] else {
                 throw WorkbookReading.archiveError
             }
-            return doe
+            return VariabilityPreprocessing.archive(doe, sheet: sheet)
         }
         let surface = sheet.responseSurfacePlan
         let screening = surface?.kind == .definitiveScreening
@@ -230,7 +230,7 @@ enum MinitabFactorialDesignFormat {
             doe["FFModels"] = ["ClassId": 0, "DOEObjects_Size_DEP": objects.count, "DOEObjects": objects,
                                "Weights": Array(repeating: "", count: objects.count), "MLE": Array(repeating: false, count: objects.count)]
         }
-        return doe
+        return VariabilityPreprocessing.archive(doe, sheet: sheet)
     }
 
     private static func factorRecord(_ name: String, levels: [Cell], isText: Bool, general: Bool,

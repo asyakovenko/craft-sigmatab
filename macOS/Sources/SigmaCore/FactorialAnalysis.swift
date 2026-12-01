@@ -878,8 +878,8 @@ public enum FactorialAnalysis {
         let weight = maximumLikelihood ? { (count: Double) in count - 1 } : variabilityWeight
         let values: [Cell]
         if let counts {
-            values = try counts.values.map { cell in
-                if cell == .missing { return .missing }
+            values = try zip(response.values, counts.values).map { deviation, cell in
+                if deviation == .missing || cell == .missing { return .missing }
                 return .number(weight(try checkedCount(cell.number)))
             }
         } else {

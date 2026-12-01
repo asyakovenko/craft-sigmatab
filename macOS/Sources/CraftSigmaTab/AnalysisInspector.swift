@@ -125,6 +125,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case responseSurfaceDesign = "План поверхности отклика"
     case definitiveScreeningDesign = "Определяющий отсеивающий план"
     case factorialAnalysis = "Анализ факторного плана"
+    case variabilityPreprocessing = "Подготовка откликов для анализа вариации"
     case variabilityFactorialAnalysis = "Анализ вариации факторного плана"
     case factorialPlots = "Графики факторного плана"
     case responseSurface = "Анализ поверхности отклика"
@@ -177,7 +178,7 @@ private enum Method: String, CaseIterable, Identifiable {
     var isGageRR: Bool { self == .gageRR || self == .nestedGageRR }
     var isFactorial: Bool {
         switch self {
-        case .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening: true
+        case .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening: true
         default: false
         }
     }
@@ -655,6 +656,7 @@ struct AnalysisInspector: View {
     @State private var screeningDesignForm = ResponseSurfaceDesignFields.Form(kind: .definitiveScreening, count: 7)
     @State private var factorialAnalysisForm = FactorialAnalysisFields.Form()
     @State private var variabilityFactorialForm = FactorialAnalysisFields.Form()
+    @State private var variabilityPreprocessForm = VariabilityPreprocessFields.Form()
     @State private var factorialPlotResponse: String?
     @State private var factorialPlotFactors = Set<String>()
     @State private var factorialPlotMain = true
@@ -1003,7 +1005,7 @@ struct AnalysisInspector: View {
             }
             Section("Планирование экспериментов") {
                 methodItems([.twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign,
-                             .factorialAnalysis, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening])
+                             .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening])
             }
             Section("Измерительные системы") {
                 methodItems([.gageWorksheet, .attributeWorksheet, .typeOneGage, .gageRunChart, .gageLinearity, .gageRR, .nestedGageRR, .expandedGage, .emp, .attributeGage,
@@ -1068,6 +1070,8 @@ struct AnalysisInspector: View {
             ResponseSurfaceDesignFields(form: $screeningDesignForm)
         case .factorialAnalysis:
             FactorialAnalysisFields(sheet: sheet, form: $factorialAnalysisForm)
+        case .variabilityPreprocessing:
+            VariabilityPreprocessFields(sheet: sheet, form: $variabilityPreprocessForm)
         case .variabilityFactorialAnalysis:
             FactorialAnalysisFields(sheet: sheet, form: $variabilityFactorialForm, variability: true)
         case .factorialPlots:
@@ -4160,6 +4164,14 @@ struct AnalysisInspector: View {
             }
             return
         }
+        if method == .variabilityPreprocessing {
+            do {
+                onWorksheetCommand(try variabilityPreprocessForm.command(in: sheet), method.rawValue)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
         if method == .variabilityFactorialAnalysis {
             let form = variabilityFactorialForm, source = sheet
             startAnalysis {
@@ -5859,7 +5871,7 @@ struct AnalysisInspector: View {
         switch method {
         case .oneZ, .oneProportion, .twoProportions, .crossTabulation, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
-             .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
+             .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
         case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")

@@ -185,6 +185,7 @@ public enum SessionCommands {
         case definitiveScreeningDesign = "DSDESIGN"
         case centralCompositeDesign = "CCDESIGN"
         case factorialAnalysis = "FFACTORIAL"
+        case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
@@ -932,6 +933,15 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if verb == .variabilityPreprocessing {
+                var draft = sheet
+                let stored = try preprocessVariability(command, sheet: &draft, cancellation: cancellation)
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                lastColumnID = stored
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if verb == .factorialAnalysis || verb == .variabilityFactorialAnalysis || verb == .binaryFactorialAnalysis || verb == .binaryDefinitiveScreening
                 || verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis {
                 let source = sheet
@@ -1663,7 +1673,7 @@ public enum SessionCommands {
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
-             .factorialAnalysis, .variabilityFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
+             .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -6800,6 +6810,96 @@ public enum SessionCommands {
         return ([report], ids.last)
     }
 
+    private static func preprocessVariability(_ command: Command, sheet: inout Worksheet,
+                                              cancellation: () throws -> Void) throws -> String? {
+        let error = AtLine(number: command.main.number, detail: "Укажите VPREPROCESS с REPEATS, REPLICATES или DEFINE.")
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard command.main.tokens.count == 1, let first = clauses.first,
+              first.tokens.first?.quoted == false, ["REPEATS", "REPLICATES", "DEFINE"].contains(first.verb) else { throw error }
+        let mode = first.verb
+        let keys: Set<String> = mode == "DEFINE" ? ["COUNT"]
+            : mode == "REPEATS" ? ["RESPONSE", "STDEV", "COUNT", "RMEAN"] : ["RESPONSE", "STDEV", "COUNT", "COVARIATES"]
+        var options: [String: [Token]] = [:]
+        for clause in clauses.dropFirst() {
+            guard clause.tokens.first?.quoted == false, keys.contains(clause.verb),
+                  clause.tokens.count > 1, options[clause.verb] == nil else {
+                throw AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(mode).")
+            }
+            options[clause.verb] = try expandColumns(Array(clause.tokens.dropFirst()))
+        }
+        let design = try VariabilityPreprocessing.design(in: sheet)
+        let responseTokens = mode == "DEFINE" ? try expandColumns(Array(first.tokens.dropFirst())) : options["RESPONSE"] ?? []
+        let responses = try responseTokens.map { try column($0, in: sheet) }
+        let repeats = mode == "REPEATS"
+        guard mode == "DEFINE" || first.tokens.count == 1,
+              ((repeats ? 2 : 1)...2_048).contains(responses.count),
+              responses.allSatisfy({ $0.kind == .numeric }), Set(responses.map(\.id)).count == responses.count,
+              let countTokens = options["COUNT"], countTokens.count == (repeats ? 1 : responses.count) else { throw error }
+        if mode == "DEFINE" {
+            for (deviation, token) in zip(responses, countTokens) {
+                try cancellation()
+                let binding: VariabilityPreprocessing.Counts
+                let values: [Cell]
+                if let count = try find(token, in: sheet) {
+                    guard count.kind == .numeric, count.id != deviation.id else { throw error }
+                    binding = .column(count.id)
+                    values = count.values
+                } else {
+                    guard let value = try scalarArgument(token, sheet: sheet), let count = Int(exactly: value), count >= 0 else {
+                        throw error
+                    }
+                    binding = .constant(count)
+                    values = Array(repeating: .number(value), count: sheet.rowCount)
+                }
+                for (index, pair) in zip(deviation.values, values).enumerated() {
+                    if index.isMultiple(of: 256) { try cancellation() }
+                    let (sd, count) = pair
+                    if count == .missing && sd == .missing { continue }
+                    guard let number = count.number, let integer = Int(exactly: number), integer >= 0,
+                          sd == .missing || (integer >= 2 && sd.number.map({ $0.isFinite && $0 >= 0 }) == true) else {
+                        throw SigmaError.invalid("Проверьте стандартное отклонение и целое число повторов в строке \(index + 1).")
+                    }
+                }
+                if sheet.variabilityInputs == nil { sheet.variabilityInputs = [:] }
+                let previous = sheet.variabilityInputs?[deviation.id]
+                if previous?.counts != binding {
+                    sheet.variabilityInputs?[deviation.id] = .init(counts: binding, location: nil, archiveType: nil)
+                }
+            }
+            return nil
+        }
+        guard let deviations = options["STDEV"], deviations.count == countTokens.count,
+              (options["RMEAN"]?.count ?? 0) <= 1 else { throw error }
+        let covariates = try (options["COVARIATES"] ?? []).map { try column($0, in: sheet) }
+        let layoutRoles = [sheet.factorialLayout?.standardOrder, sheet.factorialLayout?.runOrder].compactMap { $0 }
+        let reserved = Set((design + responses).map(\.id) + layoutRoles)
+        guard covariates.count <= 50, covariates.allSatisfy({ $0.kind == .numeric }),
+              Set(covariates.map(\.id)).count == covariates.count, reserved.isDisjoint(with: covariates.map(\.id))
+        else { throw error }
+        let values = repeats ? [try VariabilityPreprocessing.repeated(responses, rowCount: sheet.rowCount, cancellation: cancellation)]
+            : try VariabilityPreprocessing.replicated(responses, by: design, covariates: covariates,
+                                                     rowCount: sheet.rowCount, cancellation: cancellation)
+        let targets = try (deviations + countTokens + (options["RMEAN"] ?? [])).map {
+            try destination($0, in: &sheet, allowBareName: true)
+        }
+        guard Set(targets).count == targets.count,
+              reserved.union(covariates.map(\.id)).isDisjoint(with: targets) else {
+            throw SigmaError.invalid("Выберите отдельные выходные столбцы вне исходных данных и факторного плана.")
+        }
+        var written: [Column] = []
+        for (index, value) in values.enumerated() {
+            let sd = targets[index], count = targets[values.count + index]
+            let mean = repeats && targets.count == 3 ? targets[2] : nil
+            written.append(Column(id: sd, name: sd, kind: .numeric, values: value.deviations, storedRowCount: value.usedRows))
+            written.append(Column(id: count, name: count, kind: .numeric, values: value.counts, storedRowCount: value.usedRows))
+            if let mean { written.append(Column(id: mean, name: mean, kind: .numeric, values: value.means, storedRowCount: value.usedRows)) }
+            if sheet.variabilityInputs == nil { sheet.variabilityInputs = [:] }
+            sheet.variabilityInputs?[sd] = .init(counts: .column(count), location: mean, archiveType: repeats ? 0 : nil)
+        }
+        try sheet.storeAnalysisColumns(written, replacing: written.map(\.id))
+        return written.last?.id
+    }
+
     private static func factorialAnalysis(_ command: Command, binary: Bool, general: Bool, screening: Bool,
                                           variability: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], String?) {
@@ -7044,6 +7144,13 @@ public enum SessionCommands {
                 offset += count
             }
             if general { options.coded = true }
+        }
+        if variability, !seen.contains("COUNT"), let response = responses.first,
+           let binding = sheet.variabilityInputs?[response.id] {
+            switch binding.counts {
+            case .column(let id): counts = sheet.columns.first { $0.id == id }
+            case .constant(let count): fixedCount = Double(count)
+            }
         }
         if !graphs.isEmpty || (variability && seen.contains("NODEFAULT")) { options.graphs = graphs }
         if variabilityMethod == .maximumLikelihood, !seen.isDisjoint(with: ["COOK", "DFITS"]) {

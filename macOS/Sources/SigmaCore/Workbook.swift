@@ -295,6 +295,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     }
     public internal(set) var formulas: [String: Formula]?
     public internal(set) var factorialLayout: FactorialAnalysis.Layout?
+    public internal(set) var variabilityInputs: [String: VariabilityPreprocessing.Binding]?
     public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
     public struct Description: Codable, Equatable, Sendable {
         public var creator = ""
@@ -339,7 +340,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     var minitabIdentity: MinitabIdentity?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity
+        case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
         case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
@@ -567,6 +568,7 @@ public enum WorkbookReading {
                 unhandled.append("\(link.Name): матрицы без импорта (\(count))")
             }
             worksheet.factorialLayout = sheet.Data.DOE?.layout(for: columns)
+            worksheet.variabilityInputs = sheet.Data.DOE?.variability?.bindings(for: columns)
             worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
             if let layout = worksheet.factorialLayout, sheet.Data.DOE?.hasStockAnalysis == true,
                let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
@@ -1108,16 +1110,18 @@ private struct RawFactorialLayout: Decodable {
         let CFactors: [Level]?
     }
 
-    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels }
+    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData }
     private struct AnalysisOptions: Decodable { let ModelExists: Bool? }
     private struct FactorialModels: Decodable { let DOEObjects: [IgnoredObject]? }
     let hasStockAnalysis: Bool
+    let variability: VariabilityPreprocessing.Archive?
     private let hasCustomDesign: Bool?
     private let base: Base?
     private let created: Created?
 
     init(from decoder: any Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
+        variability = try? container?.decode(VariabilityPreprocessing.Archive.self, forKey: .VariabilityData)
         hasCustomDesign = try? container?.decode(Bool.self, forKey: .HasCustomDesign)
         let analysis = try? container?.decode(AnalysisOptions.self, forKey: .Analysis)
         let models = try? container?.decode(FactorialModels.self, forKey: .FFModels)

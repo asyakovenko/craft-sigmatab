@@ -549,7 +549,7 @@ VFIELD	subcommand	1165	27	unverified
 VMASK	command	596	27	session_command_subset
 VORDER	command	138	27	session_command_subset
 VPOSITION	subcommand	1165	27	unverified
-VPREPROCESS	command	327	27	unverified
+VPREPROCESS	command	327	27	session_command_subset
 VUP	subcommand	1165	27	unverified
 WAFERPLOT	command	1017	27	unverified
 WALSH	command	982	27	session_command_subset

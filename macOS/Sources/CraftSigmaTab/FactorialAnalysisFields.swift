@@ -55,11 +55,27 @@ struct FactorialAnalysisFields: View {
             }
             order = layout.runOrder
             coded = layout.coded
+            if variability, let prepared = sheet.columns.last(where: { sheet.variabilityInputs?[$0.id] != nil }) {
+                response = prepared.id
+                usePreparedCounts(in: sheet)
+            }
             if screening {
                 let reserved = Set(factors + [layout.block, layout.center, layout.runOrder, layout.standardOrder].compactMap { $0 })
                 let responses = sheet.columns.filter { $0.kind == .numeric && !reserved.contains($0.id) }
                 trials = responses.first { $0.name.localizedCaseInsensitiveContains("trials") }?.id ?? responses.dropFirst().first?.id
                 response = responses.first { $0.id != trials }?.id
+            }
+        }
+
+        mutating func usePreparedCounts(in sheet: Worksheet) {
+            guard let response, let binding = sheet.variabilityInputs?[response] else { return }
+            switch binding.counts {
+            case .column(let id):
+                trials = id
+                fixedCount = ""
+            case .constant(let number):
+                trials = nil
+                fixedCount = String(number)
             }
         }
 
@@ -202,6 +218,9 @@ struct FactorialAnalysisFields: View {
     var body: some View {
         picker(variability ? "Стандартные отклонения" : binary ? "Число событий" : "Отклик",
                value: $form.response, choices: numeric.filter { $0.id != form.trials })
+            .onChange(of: form.response) { _, _ in
+                if variability { form.usePreparedCounts(in: sheet) }
+            }
         if variability {
             picker("Столбец числа повторов", value: $form.trials, choices: numeric.filter { $0.id != form.response })
             if form.trials == nil { TextField("Число повторов для каждого опыта", text: $form.fixedCount) }
