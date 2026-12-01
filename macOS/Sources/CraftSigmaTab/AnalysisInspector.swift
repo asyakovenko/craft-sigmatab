@@ -2714,7 +2714,8 @@ struct AnalysisInspector: View {
                     if enabled { selection.wrappedValue.insert(rule) } else { selection.wrappedValue.remove(rule) }
                 }))
             if let lengths, let range, selection.wrappedValue.contains(rule) {
-                Picker("Длина серии для теста \(rule)", selection: Binding(
+                let label = [5, 6].contains(rule) ? "Число точек за порогом для теста \(rule)" : "Длина серии для теста \(rule)"
+                Picker(label, selection: Binding(
                     get: { lengths.wrappedValue[rule] ?? defaultLength },
                     set: { lengths.wrappedValue[rule] = $0 }
                 )) {
@@ -2722,7 +2723,7 @@ struct AnalysisInspector: View {
                         Text(String(value)).tag(value)
                     }
                 }
-                .accessibilityLabel("Длина серии для теста \(rule)")
+                .accessibilityLabel(label)
             }
         }
     }
