@@ -313,7 +313,7 @@ NINTERVAL	subcommand	1087	20	unverified
 NLINEAR	command	189	20	unverified
 NLOGISTIC	command	217	20	unverified
 NMISS	command	77	20	session_command_subset
-NMVARCHART	command	429	20	unverified
+NMVARCHART	command	429	20	session_command_subset
 NNCAPA	command	661	20	session_command_subset
 NNSIXPACK	command	711	20	session_command_subset
 NNTINTERVALS	command	724	20	session_command_subset

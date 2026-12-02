@@ -18,12 +18,13 @@ public enum GraphBuilder {
         case size = "Размер пузырька"
         case summary = "Сводные значения"
         case time = "Метки времени"
+        case factors = "Факторы"
 
         public func accepts(_ column: Column) -> Bool {
             switch self {
             case .measurements, .response, .size, .summary: column.kind == .numeric
             case .x: column.kind == .numeric || column.kind == .dateSerial
-            case .category, .secondCategory, .group, .time: true
+            case .category, .secondCategory, .group, .time, .factors: true
             }
         }
     }
@@ -47,6 +48,7 @@ public enum GraphBuilder {
         case heatmap = "Тепловая карта"
         case timeSeries = "Временной ряд"
         case area = "Диаграмма с областями"
+        case variability = "Диаграмма вариабельности"
 
         public var fields: [Field] {
             switch self {
@@ -59,6 +61,7 @@ public enum GraphBuilder {
             case .heatmap: [.category, .secondCategory, .summary]
             case .timeSeries: [.measurements, .time, .group]
             case .area: [.measurements, .time]
+            case .variability: [.measurements, .factors, .group]
             }
         }
 
@@ -69,6 +72,8 @@ public enum GraphBuilder {
             case (_, .measurements): 1...30
             case (.scatter, .response), (.binned, .response): 1...8
             case (_, .response), (_, .x), (_, .size), (_, .category), (_, .secondCategory): 1...1
+            case (.variability, .group): 0...30
+            case (_, .factors): 1...8
             case (_, .summary), (_, .group), (_, .time): 0...1
             }
         }
@@ -95,6 +100,7 @@ public enum GraphBuilder {
         public var ring = false
         public var cumulative = true
         public var confidence = 95.0
+        public var variability = VariabilityChart.Settings()
 
         public init() {}
 
@@ -168,6 +174,9 @@ public enum GraphBuilder {
                 lines = [summary.isEmpty ? "HMAP" : "HMAP " + summary,
                          "RVARIABLE " + list(.secondCategory), "CVARIABLE " + category,
                          summary.isEmpty ? "N" : statistic.rawValue]
+            case .variability:
+                lines = variability.commandLines(responses: ids(.measurements), factors: ids(.factors),
+                                                 by: ids(.group), fromBuilder: true)
             case .timeSeries, .area:
                 lines = [(kind == .area ? "ARGRAPH " : "TSPLOT ") + values]
                 if !stamp.isEmpty { lines.append("STAMP " + stamp) }
@@ -199,6 +208,13 @@ public enum GraphBuilder {
                 let axes = categories.count >= 2 ? categories : columns
                 put(.category, axes)
                 put(.secondCategory, Array(axes.dropFirst()))
+            case .variability:
+                if let response = numeric.first {
+                    let remaining = columns.filter { $0.id != response.id }
+                    let factors = remaining.filter { $0.kind != .numeric }
+                    put(.measurements, [response])
+                    put(.factors, factors.isEmpty ? remaining : factors, maxCount: 8)
+                }
             case .line:
                 if let category = categories.first ?? numeric.dropFirst().first {
                     put(.category, [category])

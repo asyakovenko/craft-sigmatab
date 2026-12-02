@@ -71,6 +71,14 @@ struct CraftSigmaTabApp: App {
                     .keyboardShortcut("k", modifiers: .control)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
             }
+            CommandMenu("Статистика") {
+                Menu("Инструменты качества") {
+                    Button("Диаграмма вариабельности…") {
+                        if workspace.commitEditing() { openWindow(id: "variability-chart") }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
+            }
             CommandMenu("Графики") {
                 Button("Конструктор графиков…") {
                     if workspace.commitEditing() { openWindow(id: "graph-builder") }
@@ -290,6 +298,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window("Диаграмма вариабельности", id: "variability-chart") {
+            VariabilityChartDialog(workspace: workspace)
+        }
+        .defaultSize(width: 470, height: 510)
         Window("Конструктор графиков", id: "graph-builder") {
             if let sheet = workspace.activeSheet {
                 GraphBuilderDialog(workspace: workspace, sheet: sheet, projectID: workspace.projectID)

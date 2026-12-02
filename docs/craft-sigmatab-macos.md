@@ -1201,9 +1201,27 @@ CONTOURPLOT C4 * C2 * C3;
 
 Выберите «Графики → Конструктор графиков…» и отметьте исходные столбцы. В галерее появятся подходящие графики с предпросмотрами. Фильтр выделяет распределения, связи и графики во времени. Откройте график из галереи или выберите тип вручную.
 
-Добавляйте столбцы через список, перетаскиванием или по имени и номеру. Изменения параметров пересчитывают предпросмотр. Если расчёт создал несколько вариантов, выберите нужный. Кнопка «Создать график» добавляет выбранный отчёт к исходному листу. Проект `.sigmatab` или MPX сохраняет результат штатным способом. [Руководство Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/graph-builder/overview/)
+Добавляйте столбцы через список, перетаскиванием или по имени и номеру. Изменения параметров пересчитывают предпросмотр. Если расчёт создал несколько вариантов, выберите нужный. Кнопка «Создать график» добавляет выбранный отчёт к исходному листу. Для диаграммы вариабельности она сохраняет все рассчитанные сочетания отклика и группы. Проект `.sigmatab` или MPX сохраняет результат штатным способом. [Руководство Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/graph-builder/overview/)
 
-В комплекте Minitab 22.6 через REA найден 21 тип Graph Builder. В Craft подключены 18 типов. Для Variability Chart, Wafer Plot и Tabulated Statistics требуются собственные реализации. Сверка полного набора параметров остаётся в плане. [Реестр типов](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/graph-builder/minitab-22.6-candidates.json>) · [Сверка сохранения графика](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/graph-builder/project-comparison.log>)
+В комплекте Minitab 22.6 через REA найден 21 тип Graph Builder. В Craft подключены 19 типов. В очереди остаются Wafer Plot и Tabulated Statistics. Сверка полного набора параметров остаётся в плане. [Реестр типов](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/graph-builder/minitab-22.6-candidates.json>) · [Сверка сохранения графика](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/graph-builder/project-comparison.log>)
+
+### Диаграмма вариабельности
+
+Откройте «Статистика → Инструменты качества → Диаграмма вариабельности…». Выберите числовые отклики и от одного до восьми факторов. Порядок факторов идёт от внешнего к внутреннему. График показывает средние по наблюдаемым сочетаниям факторов и может включать точки, размахи, линии средних и отдельный график стандартных отклонений. В конструкторе графиков доступны ящики с усами, разнесение точек и логарифмическая ось Y. При группировке можно построить графики по сочетаниям групп или по каждому столбцу отдельно. [Настройки в Stat](https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/quality-tools/how-to/variability-chart/perform-the-analysis/specify-the-options/) · [Настройки в Graph Builder](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/graph-builder/variability-chart/)
+
+~~~text
+NMVARCHART;
+  RESPONSE C3;
+  FACTORS C2 C1;
+  DATAON;
+  RANGE;
+  CELLON;
+  OMEAN;
+  GSTD;
+    SMEAN.
+~~~
+
+На примере SinteringTime сверяются 27 наблюдений, девять средних, размахов и выборочных стандартных отклонений. Для сочетаний с одним наблюдением стандартное отклонение отсутствует. Craft хранит исходные точки, таблицу сочетаний и параметры диаграммы в MPX и проектах `.sigmatab`. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/quality-tools/how-to/variability-chart/before-you-start/example/) · [Численный эталон](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/variability-chart/sintering-reference.json>)
 
 ### Трёхмерная диаграмма рассеяния
 

@@ -161,6 +161,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
+        case variabilityChart = "NMVARCHART"
         case contourPlot = "CONTOURPLOT"
         case scatter3D = "PLTX"
         case surfacePlot3D = "SURFACEPLOT"
@@ -1683,6 +1684,9 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .variabilityChart {
+            return (try variabilityCharts(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .parallelCoordinates {
             return ([try parallelCoordinates(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
@@ -1776,7 +1780,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3680,6 +3684,49 @@ public enum SessionCommands {
             reports.append(try plot.report(in: sheet, sourceColumns: [response, y, x], command: command.text))
         }
         return (reports, path.map { GraphExport(path: $0, plot: .contours(plots)) })
+    }
+
+    private static func variabilityCharts(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                          cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        guard arguments.isEmpty else { throw SigmaError.invalid("Укажите отклик в RESPONSE и факторы в FACTORS.") }
+        var responses: [Column] = [], factors: [Column] = [], by: [Column] = []
+        var seed: Int?
+        var flags = Set<String>()
+        let keys = ["RESPONSE", "FACTORS", "SEPARATE", "INDT", "DATAON", "JITTER", "BASE", "RANGE", "BOXPLOT",
+                    "CELLON", "OMEAN", "GSTD", "SMEAN", "LOGS", "SAME", "NODTITLE", "IGRAPH"]
+            + VariabilityChart.factorMeanCommands
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для NMVARCHART.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  flags.insert(key).inserted else { throw invalid }
+            switch key {
+            case "RESPONSE", "FACTORS", "SEPARATE":
+                let columns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !columns.isEmpty else { throw invalid }
+                if key == "RESPONSE" { responses = columns }
+                if key == "FACTORS" { factors = columns }
+                if key == "SEPARATE" { by = columns }
+            case "BASE":
+                guard args.count == 1, let number = try scalarArgument(args[0], sheet: sheet),
+                      let value = Int(exactly: number), (1...Int(Int32.max)).contains(value) else { throw invalid }
+                seed = value
+            default:
+                guard args.isEmpty else { throw invalid }
+            }
+        }
+        let settings = VariabilityChart.Settings(flags: flags)
+        guard !responses.isEmpty, (1...8).contains(factors.count),
+              !(flags.contains("RANGE") && flags.contains("BOXPLOT")),
+              !settings.jitter || settings.points, seed == nil || settings.jitter,
+              !settings.deviationMean || settings.deviations,
+              settings.allByCombinations || by.count > 1,
+              settings.factorMeans.allSatisfy({ $0 < factors.count - 1 }) else {
+            throw SigmaError.invalid("Проверьте отклики, факторы и сочетание параметров NMVARCHART.")
+        }
+        return try VariabilityChart.reports(responses: responses, factors: factors, by: by, settings: settings,
+                                            jitterSeed: seed, sheet: sheet, command: command.text, cancellation: cancellation)
     }
 
     private static func parallelCoordinates(_ command: Command, arguments: [Token], sheet: Worksheet,

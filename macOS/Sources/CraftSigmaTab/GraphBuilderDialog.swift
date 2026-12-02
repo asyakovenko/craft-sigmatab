@@ -209,7 +209,8 @@ struct GraphBuilderDialog: View {
                 if selectedReports.count > 1 {
                     Picker("Вариант", selection: $savedIndex) {
                         ForEach(selectedReports.indices, id: \.self) { index in
-                            Text(selectedReports[index].inputs.joined(separator: " · ")).tag(index)
+                            Text(kind == .variability ? selectedReports[index].title
+                                 : selectedReports[index].inputs.joined(separator: " · ")).tag(index)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -301,6 +302,11 @@ struct GraphBuilderDialog: View {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
             }.fixedSize()
         case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
+        case .variability:
+            VariabilityChartSettingsFields(settings: $input.variability,
+                                           factorNames: input.columns[.factors, default: []].compactMap { id in
+                sheet.columns.first(where: { $0.id == id })?.name
+            }, groupCount: input.columns[.group, default: []].count, fromBuilder: true)
         case .pie: Toggle("Кольцевая диаграмма", isOn: $input.ring)
         case .pareto: Toggle("Накопительный процент", isOn: $input.cumulative)
         case .interval:
@@ -391,7 +397,12 @@ struct GraphBuilderDialog: View {
             fieldIssue = "Исходный лист изменился. Дождитесь обновления графика."
             return
         }
-        workspace.addResult(report)
+        if kind == .variability {
+            for result in selectedReports { workspace.addResult(result) }
+            workspace.selection = .result(report.id)
+        } else {
+            workspace.addResult(report)
+        }
         dismiss()
     }
 }
