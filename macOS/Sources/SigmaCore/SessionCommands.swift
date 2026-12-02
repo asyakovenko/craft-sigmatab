@@ -13693,6 +13693,17 @@ public enum SessionCommands {
                 let last = try between ? positive(args[1]) : (line.verb == "ROWLE" ? boundary : max(count, first))
                 guard first <= last else { throw invalid }
                 if first <= count { rows.insert(integersIn: (first - 1)..<min(last, count)) }
+            case "CFORMAT":
+                guard args.count == 1 else { throw invalid }
+                let input = try column(args[0], in: source)
+                guard let threshold = input.lightGreenHighlightThreshold else {
+                    throw SigmaError.invalid("Для отбора по форматированию выберите столбец с поддерживаемым правилом светло-зелёной подсветки.")
+                }
+                conditionColumn = input
+                for (row, cell) in input.values.prefix(count).enumerated() {
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    if let value = cell.number, value > threshold { rows.insert(row) }
+                }
             case "WHERE":
                 guard args.count == 1, args[0].quoted, (1...1024).contains(args[0].value.count) else { throw invalid }
                 let mask = try SessionCalculator.evaluateFormula(args[0].value, in: source, cancellation: cancellation)
@@ -13793,7 +13804,7 @@ public enum SessionCommands {
                 case "NOCONSTANTS": copyConstants = false
                 default: equalLength = true
                 }
-            case "ROWS", "ROWLE", "ROWGE", "ROWBETWEEN", "WHERE", "ANY", "EQUALS", "NEQUALS",
+            case "ROWS", "ROWLE", "ROWGE", "ROWBETWEEN", "WHERE", "CFORMAT", "ANY", "EQUALS", "NEQUALS",
                  "LT", "LE", "GT", "GE", "LELE", "LELT", "LTLE", "LTLT", "BEGINS", "ENDS", "CONTAINS", "NCONTAINS":
                 selector = line
             default:

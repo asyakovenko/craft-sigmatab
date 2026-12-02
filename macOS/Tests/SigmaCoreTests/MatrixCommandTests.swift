@@ -448,6 +448,28 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testSubsetByConditionalFormattingUsesCurrentValues() throws {
+        let columns = [Column(id: "C1", name: "Difference", kind: .numeric,
+                              values: [.number(-1), .number(0), .number(4), .missing, .number(2)])]
+        let source = Worksheet(id: 0, name: "Sales", rowCount: 5, columns: columns)
+        let book = Workbook(name: "Sales", sheets: [source])
+        let format = "CFORMAT C1;\nGT 0;\nCOLOR 121;\nTCOLOR 9."
+        let include = "SUBSET;\nINCLUDE;\nCFORMAT C1;\nNAME 'Positive'."
+        let exclude = "SUBSET;\nEXCLUDE;\nCFORMAT C1;\nNAME 'Other'."
+        let result = try SessionCommands.execute([format, include, exclude].joined(separator: "\n"), workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook.sheets.map(\.name), ["Sales", "Positive", "Other"])
+        XCTAssertEqual(result.workbook.sheets.map { $0.columns[0].values },
+                       [columns[0].values, [.number(4), .number(2)], [.number(-1), .number(0), .missing]])
+        XCTAssertEqual(result.workbook.sheets.map { $0.columns[0].lightGreenHighlightThreshold }, [0, 0, 0])
+        let invalid = try SessionCommands.execute(include, workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, book)
+        let raisedThreshold = try SessionCommands.execute("LET C1[5] = 0.\n" + include, workbook: result.workbook, sheetID: 0)
+        XCTAssertNil(raisedThreshold.issue)
+        XCTAssertEqual(raisedThreshold.workbook.sheets.last?.columns[0].values, [.number(4)])
+    }
+
     func testDeleteReferenceAndSelectedColumnRanges() throws {
         let book = Workbook(name: "Delete", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let source = try SessionCommands.execute("READ C2-C4\n23 4 154\n31 5 175\n22 4 143\n26 3 153\n32 6 167\n30 6 158\n24 4 155\nEND", workbook: book, sheetID: 0)
