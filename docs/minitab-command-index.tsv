@@ -494,7 +494,7 @@ STDEV	command	78	25	session_command_subset
 STEM-AND-LEAF	command	1036	25	session_command_subset
 STEST	command	979	25	session_command_subset
 STOP	command	46	25	unverified
-SUBSET	command	115	25	unverified
+SUBSET	command	115	25	session_command_subset
 SUBTITLE	subcommand	1156	25	unverified
 SUM	command	78	25	session_command_subset
 SURFACEPLOT	command	1069	25	unverified

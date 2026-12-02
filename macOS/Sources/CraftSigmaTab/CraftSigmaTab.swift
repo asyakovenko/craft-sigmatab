@@ -97,6 +97,10 @@ struct CraftSigmaTabApp: App {
                 Button("Объединить листы по строкам…") {
                     if workspace.commitEditing() { openWindow(id: "stack-sheets") }
                 }.disabled((workspace.project?.workbook.sheets.count ?? 0) < 2 || workspace.loading || workspace.sessionTask != nil)
+                Button("Отобрать строки в новый лист…") {
+                    if workspace.commitEditing() { openWindow(id: "subset-data") }
+                }
+                .disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 Button("Разделить лист…") {
                     if workspace.commitEditing() { openWindow(id: "split-data") }
                 }
@@ -226,6 +230,8 @@ struct CraftSigmaTabApp: App {
         Window("Разложить по столбцам", id: "unstack") { UnstackDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Уложить строки", id: "stack-rows") { StackRowsDialog(workspace: workspace) }
+            .windowResizability(.contentSize)
+        Window("Отбор строк", id: "subset-data") { SubsetDialog(workspace: workspace) }
             .windowResizability(.contentSize)
         Window("Разделить лист", id: "split-data") { SplitDialog(workspace: workspace) }
             .windowResizability(.contentSize)

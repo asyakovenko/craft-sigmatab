@@ -411,6 +411,43 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testSubsetWorksheetCopiesMatchingRowsWithoutChangingSource() throws {
+        let day = Column(id: "C1", name: "Day", kind: .text, values: [.text("Fri"), .text("Sat"), .missing, .text("Mon")])
+        let elapsed = Column(id: "C2", name: "Time", kind: .numeric, values: [10, 2, 6, 7].map(Cell.number))
+        var source = Worksheet(id: 0, name: "Baseline", rowCount: 4, columns: [day, elapsed])
+        source.constants = [1: .init(value: 3)]
+        source.setMatrix([[1, 2, 3, 4]], id: 1)
+        let book = Workbook(name: "Subset", sheets: [source])
+        let formula = #"""
+            SUBSET;
+              INCLUDE;
+              WHERE "C1 = ""Fri"" OR C1 = ""Mon""";
+              NAME "Working days".
+            """#
+        let run = try SessionCommands.execute(formula, workbook: book, sheetID: 0)
+        XCTAssertNil(run.issue)
+        let selected = try XCTUnwrap(run.workbook.sheets.last)
+        XCTAssertEqual(selected.name, "Working days")
+        XCTAssertEqual(selected.columns[1].sampleNumbers, [10, 7])
+        XCTAssertEqual(selected.matrices?[1], [[1, 4]])
+        XCTAssertEqual(selected.constants?[1]?.value, 3)
+        XCTAssertEqual(run.worksheet, source)
+        XCTAssertTrue(run.updatesFormulaModeOrAllSheets)
+        let replay = try SessionCommands.execute(try XCTUnwrap(run.history.first?.text), workbook: book, sheetID: 0)
+        XCTAssertNil(replay.issue)
+        XCTAssertEqual(replay.workbook.sheets.last?.columns, selected.columns)
+        let exclude = try SessionCommands.execute("SUBSET;\nEXCLUDE;\nROWS 2:4/2;\nNOMATRICES.", workbook: book, sheetID: 0)
+        XCTAssertNil(exclude.issue)
+        XCTAssertEqual(exclude.workbook.sheets.last?.columns[1].sampleNumbers, [10, 6])
+        XCTAssertNil(exclude.workbook.sheets.last?.matrices)
+        let interval = try SessionCommands.execute("SUBSET;\nINCLUDE;\nLELE 2 C2 7.", workbook: book, sheetID: 0)
+        XCTAssertNil(interval.issue)
+        XCTAssertEqual(interval.workbook.sheets.last?.columns[1].sampleNumbers, [2, 6, 7])
+        let invalid = try SessionCommands.execute("SUBSET;\nINCLUDE;\nROWS 0.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, book)
+    }
+
     func testDeleteReferenceAndSelectedColumnRanges() throws {
         let book = Workbook(name: "Delete", sheets: [Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])])
         let source = try SessionCommands.execute("READ C2-C4\n23 4 154\n31 5 175\n22 4 143\n26 3 153\n32 6 167\n30 6 158\n24 4 155\nEND", workbook: book, sheetID: 0)

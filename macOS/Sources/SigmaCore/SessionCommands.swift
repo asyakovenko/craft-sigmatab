@@ -461,6 +461,12 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if ["SUBSET", "SUBS"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                try subsetWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
+                updatesFormulaModeOrAllSheets = true
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if ["SPLIT", "SPLI"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 try splitWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
                 updatesFormulaModeOrAllSheets = true
@@ -13636,6 +13642,197 @@ public enum SessionCommands {
             }
         }
         return output
+    }
+
+    private static func subsetWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                        cancellation: () throws -> Void) throws {
+        let invalid = SigmaError.invalid("Для SUBSET укажите INCLUDE или EXCLUDE и условия отбора строк.")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        let count = source.rowCount
+        var include: Bool?, selector: SessionSyntax.Line?, name: String?
+        var columns: [Column]?, conditionColumn: Column?, matrices: [Int]?
+        var copyConstants = true, equalLength = false, includeMissing = false
+
+        func positive(_ token: Token) throws -> Int {
+            guard let number = try scalarArgument(token, sheet: source), let value = Int(exactly: number),
+                  value > 0 else { throw invalid }
+            return value
+        }
+
+        func matchingRows(_ line: SessionSyntax.Line) throws -> IndexSet {
+            let args = Array(line.tokens.dropFirst())
+            var rows = IndexSet()
+            switch line.verb {
+            case "ROWS":
+                guard !args.isEmpty else { throw invalid }
+                for token in args {
+                    guard !token.quoted else { throw invalid }
+                    let stepParts = token.value.split(separator: "/", omittingEmptySubsequences: false)
+                    guard stepParts.count <= 2 else { throw invalid }
+                    let bounds = stepParts[0].split(separator: ":", omittingEmptySubsequences: false)
+                    guard (1...2).contains(bounds.count), stepParts.count == 1 || bounds.count == 2 else { throw invalid }
+                    let first = try positive(Token(value: String(bounds[0])))
+                    let last = try bounds.count == 2 ? positive(Token(value: String(bounds[1]))) : first
+                    let step = try stepParts.count == 2 ? positive(Token(value: String(stepParts[1]))) : 1
+                    guard first <= last else { throw invalid }
+                    if first <= count {
+                        if step == 1 { rows.insert(integersIn: (first - 1)..<min(last, count)) }
+                        else {
+                            for (index, row) in stride(from: first - 1, to: min(last, count), by: min(step, count)).enumerated() {
+                                if index.isMultiple(of: 1024) { try cancellation() }
+                                rows.insert(row)
+                            }
+                        }
+                    }
+                }
+            case "ROWLE", "ROWGE", "ROWBETWEEN":
+                let between = line.verb == "ROWBETWEEN"
+                guard args.count == (between ? 2 : 1) else { throw invalid }
+                let boundary = try positive(args[0])
+                let first = line.verb == "ROWLE" ? 1 : boundary
+                let last = try between ? positive(args[1]) : (line.verb == "ROWLE" ? boundary : max(count, first))
+                guard first <= last else { throw invalid }
+                if first <= count { rows.insert(integersIn: (first - 1)..<min(last, count)) }
+            case "WHERE":
+                guard args.count == 1, args[0].quoted, (1...1024).contains(args[0].value.count) else { throw invalid }
+                let mask = try SessionCalculator.evaluateFormula(args[0].value, in: source, cancellation: cancellation)
+                guard mask.kind == .numeric else { throw invalid }
+                for row in 0..<count {
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    if let number = mask.element(at: row).number, number != 0 { rows.insert(row) }
+                }
+            default:
+                let interval = ["LELE", "LELT", "LTLE", "LTLT"].contains(line.verb)
+                let any = line.verb == "ANY"
+                guard any ? args.count >= 2 : args.count == (interval ? 3 : 2) else { throw invalid }
+                let column = try column(args[interval ? 1 : 0], in: source)
+                conditionColumn = column
+                let bounds = interval ? [args[0], args[2]] : Array(args.dropFirst())
+                let values = try bounds.map { token -> Cell in
+                    if column.kind == .text {
+                        if token.quoted { return .text(token.value) }
+                        if let k = try SessionCalculator.constantID(token), let text = source.constants?[k]?.text { return .text(text) }
+                    } else {
+                        if let number = try scalarArgument(token, sheet: source) { return .number(number) }
+                    }
+                    throw invalid
+                }
+                let op = line.verb
+                let textOp = ["BEGINS", "ENDS", "CONTAINS", "NCONTAINS"].contains(op)
+                let equality = ["ANY", "EQUALS", "NEQUALS"].contains(op)
+                guard textOp ? column.kind == .text : (equality || column.kind != .text) else { throw invalid }
+                let lower = values[0].number
+                let upper = interval ? values[1].number : nil
+                if let lower, let upper, lower > upper { throw invalid }
+                let set = Set(values)
+                for row in 0..<count {
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    let value = row < column.values.count ? column.values[row] : .missing
+                    let matched: Bool
+                    if value == .missing || value == .text("") {
+                        matched = includeMissing
+                    } else if equality {
+                        matched = set.contains(value) == (op != "NEQUALS")
+                    } else if textOp {
+                        let text = value.text, pattern = values[0].text
+                        switch op {
+                        case "BEGINS": matched = text.hasPrefix(pattern)
+                        case "ENDS": matched = text.hasSuffix(pattern)
+                        case "CONTAINS": matched = text.contains(pattern)
+                        default: matched = !text.contains(pattern)
+                        }
+                    } else if let x = value.number, let lower {
+                        switch op {
+                        case "LT": matched = x < lower
+                        case "LE": matched = x <= lower
+                        case "GT": matched = x > lower
+                        case "GE": matched = x >= lower
+                        default:
+                            matched = upper.map { limit in
+                                (op.hasPrefix("LE") ? x >= lower : x > lower)
+                                    && (op.hasSuffix("LE") ? x <= limit : x < limit)
+                            } ?? false
+                        }
+                    } else { matched = false }
+                    if matched { rows.insert(row) }
+                }
+            }
+            return rows
+        }
+
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            guard !line.tokens[0].quoted else { throw invalid }
+            switch line.verb {
+            case "INCLUDE", "EXCLUDE":
+                guard args.isEmpty else { throw invalid }
+                include = line.verb == "INCLUDE"
+            case "MINCLUDE", "MEXCLUDE":
+                guard args.isEmpty else { throw invalid }
+                includeMissing = line.verb == "MINCLUDE"
+            case "NAME":
+                guard args.count == 1 else { throw invalid }
+                if args[0].quoted { name = args[0].value }
+                else if let id = try SessionCalculator.constantID(args[0]), let text = source.constants?[id]?.text { name = text }
+                else { throw invalid }
+            case "COLUMNS":
+                let requested = try expandColumns(args).map { try column($0, in: source) }
+                guard !requested.isEmpty, Set(requested.map(\.id)).count == requested.count else { throw invalid }
+                columns = requested
+            case "MATRICES":
+                guard !args.isEmpty else { throw invalid }
+                matrices = try args.map {
+                    guard let id = try matrixNumber($0, in: source), source.matrices?[id]?.first?.count == count else { throw invalid }
+                    return id
+                }
+                guard Set(matrices ?? []).count == args.count else { throw invalid }
+            case "NOMATRICES", "NOCONSTANTS", "EQLN":
+                guard args.isEmpty else { throw invalid }
+                switch line.verb {
+                case "NOMATRICES": matrices = []
+                case "NOCONSTANTS": copyConstants = false
+                default: equalLength = true
+                }
+            case "ROWS", "ROWLE", "ROWGE", "ROWBETWEEN", "WHERE", "ANY", "EQUALS", "NEQUALS",
+                 "LT", "LE", "GT", "GE", "LELE", "LELT", "LTLE", "LTLT", "BEGINS", "ENDS", "CONTAINS", "NCONTAINS":
+                selector = line
+            default:
+                throw SigmaError.invalid("Подкоманда \(line.verb) пока недоступна для SUBSET.")
+            }
+        }
+        guard let include, let selector else { throw invalid }
+        let matching = try matchingRows(selector)
+        var selected = IndexSet(integersIn: 0..<count)
+        if include { selected = matching } else { selected.subtract(matching) }
+        guard !selected.isEmpty else { throw SigmaError.invalid("Условию отбора не соответствует ни одна строка.") }
+
+        let base = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = base.isEmpty ? source.name + " · Выборка" : base
+        let names = Set(workbook.sheets.map { $0.name.lowercased() })
+        var unique = title, suffix = 2
+        while names.contains(unique.lowercased()) { unique = title + " (\(suffix))"; suffix += 1 }
+        let inputs = columns ?? source.columns.filter { !equalLength || $0.dataRowCount == (conditionColumn?.dataRowCount ?? count) }
+        let output = try inputs.map { column in
+            try cancellation()
+            var copy = column
+            copy.values = selected.map { $0 < column.values.count ? column.values[$0] : .missing }
+            copy.storedRowCount = selected.count
+            return copy
+        }
+        var result = Worksheet(id: 0, name: unique, rowCount: selected.count, columns: output)
+        if copyConstants { result.constants = source.constants }
+        let ids = matrices ?? (source.matrices ?? [:]).keys.filter { source.matrices?[$0]?.first?.count == count }.sorted()
+        for id in ids {
+            try cancellation()
+            if let matrix = source.matrices?[id] {
+                result.setMatrix(matrix.map { column in selected.map { column[$0] } }, id: id)
+                if let label = source.matrixName(id) {
+                    if result.matrixIdentities == nil { result.matrixIdentities = [:] }
+                    result.matrixIdentities?[id] = .init(name: label, uuid: nil)
+                }
+            }
+        }
+        try workbook.appendSheets([result])
     }
 
     private static func splitWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,
