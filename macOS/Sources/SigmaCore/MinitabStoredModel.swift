@@ -111,6 +111,45 @@ struct MinitabStoredModel: Decodable {
         let SEUncodedCoef: [Double]
         let IgnoredLevels: [String]
 
+        // Minitab stores the full interaction grid, including dependent coefficients at constrained levels.
+        func interactionParameters(first: Predictor, second: Predictor, binaryCoding: Bool) -> [(Double, Double)]? {
+            let left = first.levels, right = second.levels
+            guard ClassId == 1317, UncodedCoefficients.isEmpty, SEUncodedCoef.isEmpty, IgnoredLevels.isEmpty,
+                  !right.isEmpty, left.count <= Expanded.count / right.count,
+                  left.count * right.count == Expanded.count, TermLevelLabels.count == Expanded.count,
+                  Coefficients.count == Expanded.count, SECoef.count == Expanded.count,
+                  Coefficients.allSatisfy(\.isFinite), SECoef.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
+            let constrainedRow = binaryCoding ? first.CodingLevelIndex : left.count - 1
+            let constrainedColumn = binaryCoding ? second.CodingLevelIndex : right.count - 1
+            guard left.indices.contains(constrainedRow), right.indices.contains(constrainedColumn) else { return nil }
+            var rowSums = Array(repeating: 0.0, count: left.count)
+            var columnSums = Array(repeating: 0.0, count: right.count)
+            var independent: [(Double, Double)] = []
+            for i in left.indices {
+                for j in right.indices {
+                    let k = i * right.count + j
+                    let constrained = i == constrainedRow || j == constrainedColumn
+                    let label = TermLevelLabels[k]
+                    func matches(_ text: Substring, _ value: Cell) -> Bool {
+                        if let number = value.number { return Double(text) == number || text == value.text }
+                        return text == value.text
+                    }
+                    guard Expanded[k] == constrained, label.indices.contains(where: { split in
+                        label[split] == " " && matches(label[..<split], left[i]) && matches(label[label.index(after: split)...], right[j])
+                    }) else { return nil }
+                    if binaryCoding && constrained && (Coefficients[k] != 0 || SECoef[k] != 0) { return nil }
+                    rowSums[i] += Coefficients[k]
+                    columnSums[j] += Coefficients[k]
+                    if !constrained { independent.append((Coefficients[k], SECoef[k])) }
+                }
+            }
+            if !binaryCoding {
+                let tolerance = 1e-8 * max(1, Coefficients.map(abs).max() ?? 0)
+                guard (rowSums + columnSums).allSatisfy({ abs($0) <= tolerance }) else { return nil }
+            }
+            return independent
+        }
+
         func parameters(factor: Predictor?, binaryCoding: Bool = true) -> [(Double, Double)]? {
             guard ClassId == 1317, UncodedCoefficients.isEmpty, SEUncodedCoef.isEmpty, IgnoredLevels.isEmpty,
                   Coefficients.count == SECoef.count, Coefficients.count == Expanded.count,
@@ -418,9 +457,16 @@ struct MinitabStoredModel: Decodable {
                 errors.append(term.SECoef[0])
             } else {
                 let factors = members.filter { $0.1.isCategorical }
-                // shortcut: multi-factor categorical expansion needs a matching stored regression example.
-                guard factors.count <= 1, let values = term.parameters(factor: factors.first?.0, binaryCoding: BinaryCoding),
-                      estimates.count + values.count <= limit else { return nil }
+                let parameters: [(Double, Double)]?
+                if factors.count <= 1 {
+                    parameters = term.parameters(factor: factors.first?.0, binaryCoding: BinaryCoding)
+                } else {
+                    guard glm, factors.count == 2,
+                          let a = predictors.firstIndex(where: { $0.id == factors[0].1.id }),
+                          let b = predictors.firstIndex(where: { $0.id == factors[1].1.id }), a < b else { return nil }
+                    parameters = term.interactionParameters(first: factors[0].0, second: factors[1].0, binaryCoding: BinaryCoding)
+                }
+                guard let values = parameters, estimates.count + values.count <= limit else { return nil }
                 estimates += values.map { $0.0 }
                 errors += values.map { $0.1 }
             }

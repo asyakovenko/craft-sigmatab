@@ -57,6 +57,26 @@ final class GeneralLinearModelTests: XCTestCase {
         XCTAssertEqual(probability, 0.14162458409055245, accuracy: 0.0001)
     }
 
+    func testStoredInteractionPredictsEverySinteringCell() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_GLM_SAMPLES"] else {
+            throw XCTSkip("MINITAB_GLM_SAMPLES is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent("SinteringTime.MWX"))
+        let sheet = project.workbook.sheets[0]
+        let model = try XCTUnwrap(project.runs.first?.storedLinearRegression)
+        for time in [100.0, 150, 200] {
+            for metal in [1.0, 2, 3] {
+                let values = sheet.columns[2].values.indices.compactMap { i -> Double? in
+                    guard sheet.columns[0].values[i] == .number(time), sheet.columns[1].values[i] == .number(metal) else { return nil }
+                    return sheet.columns[2].values[i].number
+                }
+                XCTAssertEqual(values.count, 3)
+                let prediction = try model.predict([.number(time), .number(metal)])
+                XCTAssertEqual(prediction.value, values.reduce(0, +) / Double(values.count), accuracy: 1e-12)
+            }
+        }
+    }
+
     func testStoredGLMTransfersThroughMWXAndMPXWithPredictionAndComparisons() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_GLM_SAMPLES"] else {
             throw XCTSkip("MINITAB_GLM_SAMPLES is not set")
