@@ -2,6 +2,7 @@ import Foundation
 
 public struct VariabilityChart {
     public static let title = "Диаграмма вариабельности"
+    public static let multiVariTitle = "Многофакторная диаграмма вариации"
     static let factorMeanCommands = ["MUAON", "MUBON", "MUCON", "MUDON", "MUEON", "MUFON", "MUGON"]
 
     public enum Spread: String, Hashable, CaseIterable, Sendable {
@@ -17,6 +18,7 @@ public struct VariabilityChart {
     }
 
     public struct Settings: Hashable, Sendable {
+        public var multiVari = false
         public var points = true
         public var jitter = false
         public var spread = Spread.range
@@ -32,6 +34,7 @@ public struct VariabilityChart {
         public init() {}
 
         init(flags: Set<String>) {
+            multiVari = flags.contains("MVARCHART")
             points = flags.contains("DATAON")
             jitter = flags.contains("JITTER")
             spread = flags.contains("BOXPLOT") ? .box : flags.contains("RANGE") ? .range : .none
@@ -48,7 +51,7 @@ public struct VariabilityChart {
         }
 
         var displayOptions: [String] {
-            var options: [String] = []
+            var options: [String] = multiVari ? ["MVARCHART"] : []
             if points { options.append("DATAON") }
             if points && jitter { options.append("JITTER") }
             if spread != .none { options.append(spread.rawValue) }
@@ -211,12 +214,12 @@ public struct VariabilityChart {
     }
 
     static func reports(responses: [Column], factors: [Column], by: [Column], settings: Settings, jitterSeed: Int?,
-                        sheet: Worksheet, command: String, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+                        sheet: Worksheet, command: String, chartTitle: String? = nil, cancellation: () throws -> Void) throws -> [AnalysisRun] {
         let sources = responses + factors + by
-        let count = responses.first?.dataRowCount ?? 0
+        let count = (settings.multiVari ? sources.map(\.dataRowCount).max() : responses.first?.dataRowCount) ?? 0
         guard (1...8).contains(factors.count), count > 0, count <= WorkbookReading.maxCells,
               Set(sources.map(\.id)).count == sources.count, responses.allSatisfy({ $0.kind == .numeric }),
-              sources.allSatisfy({ $0.dataRowCount == count && $0.values.count >= count }) else {
+              (settings.multiVari || sources.allSatisfy({ $0.dataRowCount == count && $0.values.count >= count })) else {
             throw SigmaError.invalid("Выберите числовые отклики и от одного до восьми факторов. Все столбцы должны быть разными и одинаковой длины.")
         }
         let ranks = (factors + by).map { column in
@@ -239,8 +242,8 @@ public struct VariabilityChart {
                 var strata: [[Cell]: [[Cell]: [Observation]]] = [:]
                 for row in 0..<count {
                     if row.isMultiple(of: 256) { try cancellation() }
-                    guard let value = response.values[row].number, value.isFinite else { continue }
-                    let factorLevels = factors.map { $0.values[row] }
+                    guard row < response.values.count, let value = response.values[row].number, value.isFinite else { continue }
+                    let factorLevels = factors.map { row < $0.values.count ? $0.values[row] : .missing }
                     let panelLevels = selection.map { by[$0].values[row] }
                     guard !factorLevels.contains(.missing), !panelLevels.contains(.missing) else { continue }
                     if settings.logarithmic && value <= 0 {
@@ -264,6 +267,13 @@ public struct VariabilityChart {
             if panels.isEmpty { continue }
             let charts = try panels.map { panel in
                 try cancellation()
+                if settings.multiVari {
+                    let levelCounts = factors.indices.map { ranks[$0].keys.filter { $0 != .missing }.count }
+                    let combinations = levelCounts.reduce(1.0) { $0 * Double($1) }
+                    guard levelCounts.allSatisfy({ $0 >= 2 }), Double(panel.observations.count) >= 0.6 * combinations else {
+                        throw SigmaError.invalid("У каждого фактора должно быть минимум два уровня. Нужны наблюдения хотя бы для 60% сочетаний.")
+                    }
+                }
                 let groups = try panel.observations.keys.sorted { precedes($0, $1, ranks: ranks) }.map { key in
                     try cancellation()
                     let observations = panel.observations[key]!
@@ -301,7 +311,7 @@ public struct VariabilityChart {
                 })
                 budget -= settingsHeaders.count + cellRows.count * cells.headers.count
                 guard budget >= 0 else { throw Statistics.rangeError }
-                let title = [Self.title, response.name, name].compactMap { $0 }.joined(separator: " · ")
+                let title = chartTitle ?? [settings.multiVari ? Self.multiVariTitle : Self.title, response.name, name].compactMap { $0 }.joined(separator: " · ")
                 let inputs = [response] + factors + by
                 var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                                       worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), metrics: [])

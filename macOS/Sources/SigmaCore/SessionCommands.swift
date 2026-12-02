@@ -161,7 +161,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
-        case variabilityChart = "NMVARCHART"
+        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART"
         case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
         case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
@@ -1916,8 +1916,8 @@ public enum SessionCommands {
         if verb == .waferPlot {
             return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
-        if verb == .variabilityChart {
-            return (try variabilityCharts(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        if verb == .variabilityChart || verb == .multiVari {
+            return (try variabilityCharts(command, multiVari: verb == .multiVari, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
         if verb == .parallelCoordinates {
             return ([try parallelCoordinates(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
@@ -2012,7 +2012,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -4022,18 +4022,18 @@ public enum SessionCommands {
                                      command: command.text, cancellation: cancellation)
     }
 
-    private static func variabilityCharts(_ command: Command, arguments: [Token], sheet: Worksheet,
+    private static func variabilityCharts(_ command: Command, multiVari: Bool, arguments: [Token], sheet: Worksheet,
                                           cancellation: () throws -> Void) throws -> [AnalysisRun] {
         guard arguments.isEmpty else { throw SigmaError.invalid("Укажите отклик в RESPONSE и факторы в FACTORS.") }
         var responses: [Column] = [], factors: [Column] = [], by: [Column] = []
-        var seed: Int?
+        var seed: Int?, chartTitle: String?
         var flags = Set<String>()
-        let keys = ["RESPONSE", "FACTORS", "SEPARATE", "INDT", "DATAON", "JITTER", "BASE", "RANGE", "BOXPLOT",
+        let keys = multiVari ? ["RESPONSE","FACTORS","DATAON","MUAON","MUBON","MUCON","TITLE"] : ["RESPONSE", "FACTORS", "SEPARATE", "INDT", "DATAON", "JITTER", "BASE", "RANGE", "BOXPLOT",
                     "CELLON", "OMEAN", "GSTD", "SMEAN", "LOGS", "SAME", "NODTITLE", "IGRAPH"]
             + VariabilityChart.factorMeanCommands
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
-            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для NMVARCHART.")
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(command.main.verb).")
             guard !clause.tokens[0].quoted,
                   let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
                   flags.insert(key).inserted else { throw invalid }
@@ -4044,6 +4044,9 @@ public enum SessionCommands {
                 if key == "RESPONSE" { responses = columns }
                 if key == "FACTORS" { factors = columns }
                 if key == "SEPARATE" { by = columns }
+            case "TITLE":
+                guard args.count == 1, args[0].quoted else { throw invalid }
+                chartTitle = args[0].value
             case "BASE":
                 guard args.count == 1, let number = try scalarArgument(args[0], sheet: sheet),
                       let value = Int(exactly: number), (1...Int(Int32.max)).contains(value) else { throw invalid }
@@ -4051,6 +4054,15 @@ public enum SessionCommands {
             default:
                 guard args.isEmpty else { throw invalid }
             }
+        }
+        if multiVari {
+            guard !responses.isEmpty, (1...4).contains(factors.count) else {
+                throw SigmaError.invalid("Укажите отклик и от одного до четырёх факторов.")
+            }
+            var settings = VariabilityChart.Settings(flags: flags)
+            settings.multiVari = true
+            return try VariabilityChart.reports(responses: responses, factors: Array(factors.reversed()), by: [],
+                settings: settings, jitterSeed: nil, sheet: sheet, command: command.text, chartTitle: chartTitle, cancellation: cancellation)
         }
         let settings = VariabilityChart.Settings(flags: flags)
         guard !responses.isEmpty, (1...8).contains(factors.count),

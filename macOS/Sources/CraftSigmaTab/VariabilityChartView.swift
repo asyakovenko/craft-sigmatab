@@ -19,7 +19,7 @@ struct VariabilityChartView: View {
     }
 
     private func chart(deviations: Bool) -> some View {
-        let heading = deviations ? "Стандартное отклонение · \(plot.response)" : "Средние и разброс · \(plot.response)"
+        let heading = plot.settings.multiVari ? "Средние по уровням факторов · " + plot.response : deviations ? "Стандартное отклонение · \(plot.response)" : "Средние и разброс · \(plot.response)"
         return VStack(alignment: .leading, spacing: 6) {
             Text(heading).font(.subheadline.weight(.medium)).accessibilityAddTraits(.isHeader)
             GeometryReader { geometry in
@@ -32,11 +32,11 @@ struct VariabilityChartView: View {
                 }
             }
             .frame(height: 215 + CGFloat(plot.factors.count) * 22)
-            if !deviations && !plot.settings.factorMeans.isEmpty {
+            if !deviations && (plot.settings.multiVari || !plot.settings.factorMeans.isEmpty) {
                 HStack(spacing: 10) {
-                    ForEach(plot.settings.factorMeans.sorted(), id: \.self) { index in
+                    ForEach(plot.settings.multiVari ? Array(plot.factors.indices) : plot.settings.factorMeans.sorted(), id: \.self) { index in
                         if plot.factors.indices.contains(index) {
-                            Label(plot.factors[index], systemImage: "line.diagonal")
+                            Label(plot.factors[index], systemImage: plot.settings.multiVari ? ["circle.fill","square.fill","diamond.fill","triangle.fill"][min(3,plot.factors.count - 1 - index)] : "line.diagonal")
                                 .font(.caption).foregroundStyle(factorColor(index))
                         }
                     }
@@ -106,7 +106,7 @@ struct VariabilityChartView: View {
                 let drawsDivider = factor == 0 && !deviations
                 line(CGPoint(x: start, y: drawsDivider ? 9 : rowY - 10),
                      CGPoint(x: start, y: rowY + 10), muted.opacity(0.22))
-                if !deviations && plot.settings.factorMeans.contains(factor) {
+                if !plot.settings.multiVari && !deviations && plot.settings.factorMeans.contains(factor) {
                     horizontal(band.mean, from: start, to: finish, color: factorColor(factor), width: 1.7)
                 }
             }
@@ -144,6 +144,7 @@ struct VariabilityChartView: View {
                     }
                 }
             }
+            if plot.settings.multiVari { continue }
             let point = CGPoint(x: center, y: y(measure))
             if let previous {
                 let priorLevels = plot.groups[index - 1].levels.dropLast()
@@ -154,10 +155,44 @@ struct VariabilityChartView: View {
             symbol(point, 3, ink)
             previous = point
         }
+        if plot.settings.multiVari {
+            for (index, bands) in levelBands.enumerated() {
+                let factor = plot.factors.count - 1 - index
+                let color = factorColor(index)
+                var previousPoint: CGPoint?, previousParent: [Cell]?
+                for band in bands {
+                    let parent = Array(plot.groups[band.range.lowerBound].levels.prefix(index))
+                    let center = (x(band.range.lowerBound) + x(band.range.upperBound)) / 2
+                    let point = CGPoint(x: center, y: y(band.mean))
+                    if let previousPoint, parent == previousParent, plot.settings.factorMeans.contains(factor) {
+                        var path = Path()
+                        path.move(to: previousPoint)
+                        path.addLine(to: point)
+                        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: factor == 1 ? [5, 3] : []))
+                    }
+                    let rect = CGRect(x: center - 3.5, y: point.y - 3.5, width: 7, height: 7)
+                    switch factor {
+                    case 0: symbol(point, 3.5, color)
+                    case 1: context.fill(Path(rect), with: .color(color))
+                    default:
+                        var marker = Path()
+                        marker.move(to: CGPoint(x: center, y: rect.minY))
+                        marker.addLine(to: CGPoint(x: rect.maxX, y: factor == 2 ? point.y : rect.maxY))
+                        if factor == 2 { marker.addLine(to: CGPoint(x: center, y: rect.maxY)) }
+                        marker.addLine(to: CGPoint(x: rect.minX, y: factor == 2 ? point.y : rect.maxY))
+                        marker.closeSubpath()
+                        context.fill(marker, with: .color(color))
+                    }
+                    previousPoint = point
+                    previousParent = parent
+                }
+            }
+        }
     }
 
     private func factorColor(_ index: Int) -> Color {
-        [.indigo, .orange, .green, .pink, .blue, .purple, .brown][index % 7]
+        if plot.settings.multiVari { return [Color.blue, .red, .green, .purple][min(3, plot.factors.count - 1 - index)] }
+        return [.indigo, .orange, .green, .pink, .blue, .purple, .brown][index % 7]
     }
 
     private func jitter(row: Int, seed: Int) -> CGFloat {

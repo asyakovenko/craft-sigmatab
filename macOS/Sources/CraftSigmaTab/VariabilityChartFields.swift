@@ -8,16 +8,28 @@ struct VariabilityChartFields: View {
     @Binding var by: [String]
     @Binding var settings: VariabilityChart.Settings
 
+    var multiVari = false
     var body: some View {
         let chosen = Set(responses + factors + by)
         let remaining = columns.filter { !chosen.contains($0.id) }
         list("Отклики", ids: $responses, candidates: remaining.filter { $0.kind == .numeric })
-        list("Факторы", ids: $factors, candidates: factors.count < 8 ? remaining : [], ordered: true)
-        list("Группировка", ids: $by, candidates: remaining)
-        VariabilityChartSettingsFields(settings: $settings, factorNames: factors.compactMap { id in
-            columns.first(where: { $0.id == id })?.name
-        }, groupCount: by.count, fromBuilder: false)
-        .onChange(of: columns.map(\.id)) { _, ids in
+        list("Факторы", ids: $factors, candidates: factors.count < (multiVari ? 4 : 8) ? remaining : [], ordered: true)
+        Group {
+            if multiVari {
+                Toggle("Отдельные наблюдения", isOn: $settings.points)
+                ForEach(Array(factors.prefix(3).enumerated()), id: \.element) { index, id in
+                    Toggle("Соединить средние · " + (columns.first { $0.id == id }?.name ?? id),
+                           isOn: Binding(get: { settings.factorMeans.contains(index) }, set: { enabled in
+                        if enabled { settings.factorMeans.insert(index) } else { settings.factorMeans.remove(index) }
+                    }))
+                }
+            } else {
+                list("Группировка", ids: $by, candidates: remaining)
+                VariabilityChartSettingsFields(settings: $settings, factorNames: factors.compactMap { id in
+                    columns.first(where: { $0.id == id })?.name
+                }, groupCount: by.count, fromBuilder: false)
+            }
+        }.onChange(of: columns.map(\.id)) { _, ids in
             let allowed = Set(ids)
             responses.removeAll { !allowed.contains($0) }
             factors.removeAll { !allowed.contains($0) }
@@ -109,6 +121,7 @@ struct VariabilityChartSettingsFields: View {
 
 struct VariabilityChartDialog: View {
     @Bindable var workspace: Workspace
+    var multiVari = false
     @Environment(\.dismiss) private var dismiss
     @State private var responses: [String] = []
     @State private var factors: [String] = []
@@ -116,6 +129,7 @@ struct VariabilityChartDialog: View {
     @State private var settings = VariabilityChart.Settings()
     @State private var submitted = false
     @State private var issue: String?
+    @State private var title = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -123,7 +137,8 @@ struct VariabilityChartDialog: View {
                 Text(sheet.name).font(.subheadline).foregroundStyle(.secondary)
                 ScrollView {
                     VariabilityChartFields(columns: sheet.columns, responses: $responses, factors: $factors,
-                                           by: $by, settings: $settings)
+                                           by: $by, settings: $settings, multiVari: multiVari)
+                    if multiVari { TextField("Заголовок графика", text: $title) }
                 }
                 if let issue { Text(issue).font(.callout).foregroundStyle(.red) }
                 Divider()
@@ -131,9 +146,19 @@ struct VariabilityChartDialog: View {
                     Spacer()
                     Button("Отмена", role: .cancel) { dismiss() }
                     Button("Построить") {
-                        let lines = settings.commandLines(responses: responses, factors: factors, by: by, fromBuilder: false)
+                        var lines: [String]
+                        if multiVari {
+                            lines = ["MVARCHART", "RESPONSE " + responses.joined(separator: " "), "FACTORS " + factors.joined(separator: " ")]
+                            if settings.points { lines.append("DATAON") }
+                            for (i, flag) in ["MUAON","MUBON","MUCON"].enumerated() where i < factors.count && settings.factorMeans.contains(i) {
+                                lines.append(flag)
+                            }
+                            if !title.isEmpty { lines.append("TITLE \"" + title.replacingOccurrences(of: "\"", with: "\"\"") + "\"") }
+                        } else {
+                            lines = settings.commandLines(responses: responses, factors: factors, by: by, fromBuilder: false)
+                        }
                         issue = nil
-                        workspace.runSession(lines.joined(separator: ";\n") + ".", action: VariabilityChart.title)
+                        workspace.runSession(lines.joined(separator: ";\n") + ".", action: multiVari ? VariabilityChart.multiVariTitle : VariabilityChart.title)
                         submitted = workspace.sessionTask != nil
                     }
                     .keyboardShortcut(.defaultAction)
@@ -141,6 +166,12 @@ struct VariabilityChartDialog: View {
                 }
             } else {
                 ContentUnavailableView("Нет активного листа", systemImage: "tablecells")
+            }
+        }
+        .onAppear {
+            if multiVari && responses.isEmpty {
+                settings.points = false
+                settings.factorMeans = [0, 1, 2]
             }
         }
         .padding(18)

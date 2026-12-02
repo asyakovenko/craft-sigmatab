@@ -92,6 +92,9 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Инструменты качества") {
+                    Button(VariabilityChart.multiVariTitle + "…") {
+                        if workspace.commitEditing() { openWindow(id: "multi-vari-chart") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     Button("Диаграмма вариабельности…") {
                         if workspace.commitEditing() { openWindow(id: "variability-chart") }
                     }
@@ -317,6 +320,11 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(VariabilityChart.multiVariTitle, id: "multi-vari-chart") {
+            VariabilityChartDialog(workspace: workspace, multiVari: true)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
+        .defaultSize(width: 470, height: 510)
         Window("Диаграмма вариабельности", id: "variability-chart") {
             VariabilityChartDialog(workspace: workspace)
         }
