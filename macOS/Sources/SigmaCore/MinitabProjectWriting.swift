@@ -382,7 +382,7 @@ public enum MinitabProjectWriting {
         let root: [String: Any] = [
             "Version": MinitabWorksheetWriting.version,
             "Worksheets": ["Items": links, "ExtraInformation": [:]],
-            "Commands": ["Items": commands, "ExtraInformation": [:], "PendingUpdates": 0, "Class_Version": [1]],
+            "Commands": ["Items": commands, "ExtraInformation": [:], "PendingUpdates": [], "Class_Version": [2]],
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
             "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
