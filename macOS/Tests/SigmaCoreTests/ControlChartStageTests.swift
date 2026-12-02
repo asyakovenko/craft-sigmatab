@@ -1,7 +1,38 @@
 import XCTest
+import ZIPFoundation
 @testable import SigmaCore
 
 final class ControlChartStageTests: XCTestCase {
+    func testMPXLinksQuotedChartInputsAtTheirUTF16Offsets() throws {
+        let book = try DelimitedWorkbook.read(Data("📏 Tool A,Week\n1,10\n3,11\n2,12".utf8), name: "Line")
+        let command = "IMRCHART '📏 Tool A' C2;\nSTAMP 'Week';\nTITLE 'Week'."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let data = try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports))
+        let archive = try Archive(data: data, accessMode: .read)
+        var metadata = Data()
+        _ = try archive.extract(try XCTUnwrap(archive["/project_metadata_20.json"])) { metadata.append($0) }
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+        let commands = try XCTUnwrap(root["Commands"] as? [String: Any])
+        let item = try XCTUnwrap((commands["Items"] as? [[String: Any]])?.first)
+        let deps = try XCTUnwrap(item["DependentColumns"] as? [String])
+        XCTAssertEqual(deps.count, 2)
+        let lines = try XCTUnwrap(item["CommandLines"] as? [[String: Any]])
+        let expected = [["'📏 Tool A'", "C2"], ["'Week'"], []]
+        for (line, tokens) in zip(lines, expected) {
+            let original = try XCTUnwrap(line["Original"] as? String) as NSString
+            let slots = try XCTUnwrap(line["Slots"] as? [[String: Any]])
+            XCTAssertEqual(slots.count, tokens.count)
+            for (slot, token) in zip(slots, tokens) {
+                let range = original.range(of: token)
+                XCTAssertEqual(slot["Begin"] as? Int, range.location)
+                XCTAssertEqual(slot["Length"] as? Int, range.length)
+                XCTAssertEqual(slot["Variables"] as? [String], [token == expected[0][0] ? deps[0] : deps[1]])
+                XCTAssertEqual(slot["Output"] as? Bool, false)
+            }
+        }
+    }
+
     func testIndividualReportsKeepEachResponseWhenMPXIsReopened() throws {
         let book = try DelimitedWorkbook.read(Data("A,B,Week\n1,5,10\n3,4,11\n4,2,12".utf8), name: "Line")
         let result = try SessionCommands.execute("IMRCHART C2 C1;\nSTAMP C3.", workbook: book, sheetID: 0)

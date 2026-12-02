@@ -114,6 +114,10 @@ public enum MinitabProjectWriting {
         var remaining = WorkbookReading.maxCells
         var index = 1
         let sheetsByName = Dictionary(grouping: sheets, by: \.name)
+        let columnNames = Dictionary(uniqueKeysWithValues: sheets.map { sheet in
+            let names = Dictionary(grouping: sheet.columns, by: { $0.name.uppercased() })
+            return (sheet.id, names.compactMapValues { $0.count == 1 ? $0[0].id : nil })
+        })
         for run in project.runs {
             // Registered models reappear as results when their worksheet models are read.
             if savedMetadata.registry?.nativeRuns.contains(run.id) == true { continue }
@@ -301,7 +305,8 @@ public enum MinitabProjectWriting {
             let dependencies = (record.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
                 .filter { seenDependencies.insert($0).inserted }
             commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
-                                        dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs))
+                                        dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs,
+                                        columnNames: outdated ? [:] : sheetID.flatMap { columnNames[$0] } ?? [:]))
             if let model = variability[run.id] {
                 try MinitabDOEModelRegistry.writeVariability(model, run: run, worksheetID: source, columnIDs: columnIDs,
                                                             listing: &listing, members: &modelMembers)
@@ -393,22 +398,37 @@ public enum MinitabProjectWriting {
     }
 
     private static func commandInfo(_ run: AnalysisRun, title: String, uri: String, group: String, source: String,
-                                    dependencies: [String], columnIDs: [String: String]) -> [String: Any] {
+                                    dependencies: [String], columnIDs: [String: String], columnNames: [String: String]) -> [String: Any] {
         let commandLines = run.minitabCommandLines ?? []
         let tTests: Set<String> = ["ONET", "PAIR", "TWOT", "TWOS", "TWOSAMPLE"]
         let isTTest = commandLines.first.map { tTests.contains($0.prefix { !$0.isWhitespace }.uppercased()) } ?? false
+        let chartVerbs = ControlCharts.MeasurementMethod.allCases.map(\.rawValue) + ControlChartKind.attributeKinds.compactMap(\.attributeCommand)
+        let mainVerb = commandLines.first?.split(whereSeparator: { $0.isWhitespace || $0 == ";" || $0 == "." }).first?.uppercased() ?? ""
+        let isControlChart = chartVerbs.contains(mainVerb) || mainVerb.count >= 4 && chartVerbs.contains { $0.hasPrefix(mainVerb) }
+        let chartInputs = ["STAMP", "HPROCESS", "OMIT", "ESTIMATE", "TEST", "MU", "SIGMA", "ZSIGMA", "P", "RSUB"]
         let lines: [[String: Any]] = commandLines.map {
             let original = $0
             let rawVerb = String(original.prefix { !$0.isWhitespace })
             let verb = rawVerb.uppercased()
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
-            let hasVariables = storesTTest || tTests.contains(verb)
+            let chartLine = isControlChart && (verb == mainVerb || chartInputs.contains { $0 == verb || $0.prefix(4) == verb })
+            let hasVariables = chartLine || storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
-            let matches = hasVariables ? original.matches(of: #/"[^"]*"|'[^']*'|\b[Cc][0-9]+\b/#) : []
+            let matches = hasVariables ? original.matches(of: #/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b[Cc][0-9]+\b/#) : []
             let slots: [[String: Any]] = matches.compactMap { match in
-                guard let identifier = columnIDs[match.output.uppercased()] else { return nil }
+                let token = match.output
+                let column: String?
+                if token.first == "'" {
+                    let namedInput = chartLine || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
+                    guard namedInput else { return nil }
+                    let name = token.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
+                    column = columnNames[name.uppercased()]
+                } else {
+                    column = token.uppercased()
+                }
+                guard let column, let identifier = columnIDs[column] else { return nil }
                 let range = NSRange(match.range, in: original)
                 return ["Begin": range.location, "Length": range.length, "Variables": [identifier],
                         "Output": storesTTest, "Class_Version": [2]]
