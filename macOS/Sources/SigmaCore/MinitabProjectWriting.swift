@@ -419,7 +419,7 @@ public enum MinitabProjectWriting {
             let verb = rawVerb.uppercased()
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let chartLine = isControlChart && (verb == mainVerb || chartInputs.contains { $0 == verb || $0.prefix(4) == verb })
-            let hasVariables = (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
+            let hasVariables = (["MANOVA", "MANO"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb)) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "ANOM", "MAIN", "INTERACT", "INTE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
@@ -428,7 +428,7 @@ public enum MinitabProjectWriting {
                 let token = match.output
                 let column: String?
                 if token.first == "'" {
-                    let namedInput = chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
+                    let namedInput = chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA", "MANO", "MANOVA"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
                     guard namedInput else { return nil }
                     let name = token.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
                     column = columnNames[name.uppercased()]

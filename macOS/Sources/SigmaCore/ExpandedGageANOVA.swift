@@ -212,7 +212,7 @@ enum ExpandedGageANOVA {
         return total / Double(count)
     }
 
-    private static func extend(_ basis: inout [[Double]], with columns: some Collection<Int>, matrix: [[Double]],
+    static func extend(_ basis: inout [[Double]], with columns: some Collection<Int>, matrix: [[Double]],
                                cancellation: () throws -> Void) throws -> ArraySlice<[Double]> {
         let start = basis.count
         for column in columns {

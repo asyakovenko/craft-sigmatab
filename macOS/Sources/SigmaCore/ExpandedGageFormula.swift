@@ -9,7 +9,7 @@ extension ExpandedGage {
     }
 
     static func worksheetModel(_ tokens: [SessionSyntax.Token], in sheet: Worksheet, fixed: Set<String>,
-                               partVariation: [SessionSyntax.Token]) throws -> (factors: [Column], model: Model) {
+                               partVariation: [SessionSyntax.Token], factorLimit: Int = 10) throws -> (factors: [Column], model: Model) {
         var parser = ExpandedGageFormula(tokens: tokens, sheet: sheet)
         let terms = try parser.read()
         let declarations = terms.filter { $0.factors.count == 1 }
@@ -22,7 +22,7 @@ extension ExpandedGage {
             term.parents == Set(term.factors.flatMap { parents[$0] ?? [] })
                 && term.parents.isDisjoint(with: term.factors)
         }
-        guard !terms.isEmpty, terms.allSatisfy(validParents), declarations.count <= 10 else { throw parser.error }
+        guard !terms.isEmpty, terms.allSatisfy(validParents), declarations.count <= factorLimit else { throw parser.error }
         let factors = try declarations.compactMap(\.factors.first).map {
             try SessionCommands.column(.init(value: $0), in: sheet)
         }

@@ -244,6 +244,7 @@ public enum SessionCommands {
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
         case balancedANOVA = "ANOVA"
+        case generalMANOVA = "MANOVA"
         case analysisOfMeans = "ANOM"
         case mainEffects = "MAIN", interactionEffects = "INTERACT"
         case factorialPlots = "FACPLOT"
@@ -2020,7 +2021,7 @@ public enum SessionCommands {
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
-        if verb == .balancedANOVA { return try balancedANOVA(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
@@ -2069,7 +2070,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8887,7 +8888,7 @@ public enum SessionCommands {
         return (reports, destinations.last)
     }
 
-    private static func balancedANOVA(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+    private static func balancedANOVA(_ command: Command, general: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], String?) {
         let source = sheet, tokens = Array(command.main.tokens.dropFirst())
         guard let eq = tokens.firstIndex(where: { !$0.quoted && $0.value == "=" }), eq > 0, eq + 1 < tokens.count else {
@@ -8903,6 +8904,51 @@ public enum SessionCommands {
         let responses = try expandColumns(responseTokens).map { try column($0, in: source) }
         guard (1...50).contains(responses.count), Set(responses.map(\.id)).count == responses.count else {
             throw SigmaError.invalid("Укажите от 1 до 50 разных откликов.")
+        }
+        if general {
+            let spec = try ExpandedGage.worksheetModel(Array(tokens[(eq + 1)...]), in: source, fixed: [], partVariation: [], factorLimit: 81)
+            var options = Set<String>(), covariates = Set<String>(), weight: Column?, selected = [Int](), denominator: Int?
+            let keys = ["COVARIATES", "WEIGHTS", "MANOVA", "SSCP", "EIGEN", "PARTIAL", "NOUNIVARIATE"]
+            for (position, clause) in command.subcommands.enumerated() {
+                let args = Array(clause.tokens.dropFirst())
+                let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MANOVA.")
+                guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                      options.insert(key).inserted else { throw error }
+                switch key {
+                case "COVARIATES":
+                    guard position == 0, !args.isEmpty else { throw error }
+                    covariates = Set(try expandColumns(args).map { try column($0, in: source).id })
+                case "WEIGHTS":
+                    guard args.count == 1 else { throw error }
+                    weight = try column(args[0], in: source)
+                case "MANOVA":
+                    let groups = args.split(omittingEmptySubsequences: false) { !$0.quoted && $0.value == "/" }
+                    func resolve(_ part: ArraySlice<Token>) throws -> [Int] {
+                        var parser = ExpandedGageFormula(tokens: Array(part), sheet: source)
+                        return try parser.read().map { item in
+                            guard let i = spec.model.terms.firstIndex(where: { Set($0.predictorIDs) == item.key }) else { throw error }
+                            let parents = spec.model.nesting.filter { item.key.contains($0.predictorID) }.flatMap(\.parentIDs)
+                            guard Set(parents) == item.parents else { throw error }
+                            return i
+                        }
+                    }
+                    if !args.isEmpty {
+                        guard groups.count <= 2, let first = groups.first, !first.isEmpty else { throw error }
+                        selected = try resolve(first)
+                        if groups.count == 2 {
+                            let terms = try resolve(groups[1])
+                            guard terms.count == 1, !selected.contains(terms[0]) else { throw error }
+                            denominator = terms[0]
+                        }
+                    }
+                default: guard args.isEmpty else { throw error }
+                }
+            }
+            guard covariates.count <= 50, spec.factors.count - covariates.count <= 31 else { throw SigmaError.invalid("Допускается до 31 фактора и 50 ковариат.") }
+            var run = try GeneralMANOVA.analyze(responses, factors: spec.factors, model: spec.model, covariates: covariates,
+                weights: weight, selected: selected, denominator: denominator, options: options, sheet: source, cancellation: cancellation)
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            return ([run], nil)
         }
         let keys = ["RANDOM", "RESTRICT", "EMS", "MEANS", "FITS", "RESIDUALS", "TEST", "GFOURPACK", "GVARIABLE"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
         var customTests = [[Token]](), plots = Set<MovingAverage.ResidualPlot>(), graphVariables = [Column]()

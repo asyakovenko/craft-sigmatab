@@ -48,7 +48,7 @@ enum SessionSyntax {
         let command = input.prefix(wordLength).uppercased()
         let takesCommas = ["SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO"].contains(command)
         let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP", "ANOVA", "ANOV"].contains(command)
-        let modelCharacters = modelOperators ?? (["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM"].contains(command) ? "*"
+        let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM"].contains(command) ? "*"
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["LREGRESSION", "LREG"].contains(command) ? "=*"
