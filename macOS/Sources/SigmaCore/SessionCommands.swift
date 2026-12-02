@@ -926,7 +926,9 @@ public enum SessionCommands {
                     (report, stored) = try estimationSampleSize(command, sheet: &draft, cancellation: cancellation)
                 } else {
                     let (result, column) = try toleranceSampleSize(command, sheet: &draft, cancellation: cancellation)
-                    report = result.report(in: source)
+                    var analysis = result.report(in: source)
+                    analysis.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                    report = analysis
                     stored = column
                 }
                 if let stored {
@@ -7264,7 +7266,7 @@ public enum SessionCommands {
         var input: (kind: String, values: [Double])?
         var writes: [(String, Token)] = []
         let keywords = ["SAMPLE", "MERROR", "MPPERCENT", "CONFIDENCE", "PPERCENT", "MEPROB", "ITYPE",
-                        "TMETHOD", "TRESULTS", "SMERROR", "SNPMERROR", "SSAMPLE", "SNPSAMPLE"]
+                        "NODEFAULT", "TMETHOD", "TRESULTS", "SMERROR", "SNPMERROR", "SSAMPLE", "SNPSAMPLE"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для SSTI.")
@@ -7288,6 +7290,8 @@ public enum SessionCommands {
                     guard let raw = Int(exactly: value), let side = ToleranceIntervals.Side(rawValue: raw) else { throw error }
                     options.side = side
                 }
+            case "NODEFAULT":
+                guard args.isEmpty else { throw error }
             case "TMETHOD", "TRESULTS":
                 guard args.isEmpty, let section = ToleranceSampleSize.Section(rawValue: key) else { throw error }
                 sections.insert(section)
@@ -7297,7 +7301,7 @@ public enum SessionCommands {
             }
         }
         guard let input else { throw SigmaError.invalid("Укажите SAMPLE, MERROR или MPPERCENT.") }
-        if !sections.isEmpty { options.sections = sections }
+        if used.contains("NODEFAULT") || !sections.isEmpty { options.sections = sections }
         let request: ToleranceSampleSize.Request
         if input.kind == "SAMPLE" {
             let counts = input.values.compactMap(Int.init(exactly:))

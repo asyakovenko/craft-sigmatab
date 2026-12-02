@@ -51,6 +51,30 @@ public enum ToleranceSampleSize {
                         inputs: [], metrics: [], toleranceSampleSize: self)
         }
 
+        var exportTables: [MinitabProjectTable] {
+            var tables = [MinitabProjectTable]()
+            if options.sections.contains(.method) {
+                tables.append(.init(section: nil, title: "Метод", headers: ["Мин. покрытие, %", "Доверие, %", "Вероятность превышения, %", "Границы"],
+                    rows: [[.number(options.coverage * 100), .number(options.confidence * 100), .number(options.errorProbability * 100), .text(options.side.title)]]))
+            }
+            if options.sections.contains(.results) {
+                func percentage(_ value: Double?) -> Cell { value.map { .number(100 * $0) } ?? .missing }
+                func estimate(_ value: Estimate) -> Cell {
+                    if findsSampleSize { return value.sampleSize.map { .number(Double($0)) } ?? .missing }
+                    return percentage(value.maximumCoverage)
+                }
+                let input = findsSampleSize ? "Макс. покрытие, %" : "Размер выборки"
+                let unit = findsSampleSize ? "" : ", %"
+                tables.append(.init(section: nil, title: "Результаты",
+                    headers: [input, "Нормальный" + unit, "Непараметрический" + unit, "Достигнутое доверие, %", "Вероятность превышения, %"],
+                    rows: rows.map { row in
+                        [.number(findsSampleSize ? row.input * 100 : row.input), estimate(row.normal), estimate(row.nonparametric),
+                         percentage(row.achievedConfidence), percentage(row.achievedError)]
+                    }))
+            }
+            return tables
+        }
+
         func validate() throws {
             guard options.valid, !rows.isEmpty, rows.count <= maximumScenarios,
                   rows.allSatisfy({ row in

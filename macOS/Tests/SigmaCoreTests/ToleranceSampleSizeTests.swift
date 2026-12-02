@@ -31,6 +31,22 @@ final class ToleranceSampleSizeTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
+    func testDialogOutputSelectionSurvivesMPX() throws {
+        let sheet = Worksheet(id: 1, name: "План", rowCount: 0, columns: [])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let output = try SessionCommands.execute("SSTI;\nMPPERCENT 96 97;\nNODEFAULT;\nTRESULTS.", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        let tables = try XCTUnwrap(restored.runs.first?.minitabTables)
+        XCTAssertEqual(tables.count, 1)
+        XCTAssertEqual(tables[0].rows.map { $0[1].number }, [2480, 525])
+        XCTAssertEqual(tables[0].rows.map { $0[2].number }, [4654, 1036])
+    }
+
     func testOneSidedRangeAndLargeSamples() throws {
         let sheet = Worksheet(id: 1, name: "План", rowCount: 0, columns: [])
         let book = Workbook(name: sheet.name, sheets: [sheet])

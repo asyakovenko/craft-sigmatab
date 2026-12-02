@@ -132,7 +132,8 @@ public enum MinitabProjectWriting {
             try run.oneWayANOVA?.validate()
             let analysisTables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
-            let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables
+            try run.toleranceSampleSize?.validate()
+            let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables ?? run.toleranceSampleSize?.exportTables
             var tables = reportTables ?? []
             let tSettings = TTestReport.exportSettings(run)
             let metricHeaders = ["Показатель", "Значение"]

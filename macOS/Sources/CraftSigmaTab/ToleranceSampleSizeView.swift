@@ -73,3 +73,100 @@ struct ToleranceSampleSizeView: View {
         value?.formatted(.percent.precision(.fractionLength(0...digits))) ?? "—"
     }
 }
+
+struct ToleranceSampleSizeDialog: View {
+    @Bindable var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var form = ToleranceSampleSizeForm(minimum: "95", confidence: "95", errorProbability: "5")
+    @State private var draft = ToleranceSampleSizeForm()
+    @State private var sections = Set(ToleranceSampleSize.Section.allCases)
+    @State private var draftSections = Set(ToleranceSampleSize.Section.allCases)
+    @State private var detail: Detail?
+    @State private var submitted = false
+    @State private var issue: String?
+
+    private enum Detail: String, Identifiable {
+        case options = "Параметры", results = "Результаты"
+        var id: Self { self }
+    }
+
+    var body: some View {
+        Form {
+            Picker("Рассчитать", selection: $form.findsSampleSize) {
+                Text("Размеры выборки").tag(true)
+                Text("Максимальное допустимое покрытие").tag(false)
+            }
+            TextField("Минимальное покрытие, %", text: $form.minimum)
+            if form.findsSampleSize {
+                TextField("Максимальные допустимые покрытия, %", text: $form.coverages)
+            } else {
+                TextField("Размеры выборки", text: $form.sizes)
+            }
+            HStack {
+                Button("Параметры…") { draft = form; detail = .options }
+                Button("Результаты…") { draftSections = sections; detail = .results }
+            }
+            if let message = issue ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) {
+                Text(message).foregroundStyle(.red)
+            }
+            HStack {
+                Link("Справка", destination: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/sample-size/sample-size-for-tolerance-intervals/before-you-start/overview/")!)
+                Spacer()
+                Button("Отмена") { dismiss() }
+                Button("Выполнить", action: calculate).keyboardShortcut(.defaultAction)
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
+        }.padding(18).frame(width: 490)
+            .sheet(item: $detail) { item in
+                Form {
+                    if item == .options {
+                        TextField("Уровень доверия, %", text: $draft.confidence)
+                        TextField("Вероятность превышения, %", text: $draft.errorProbability)
+                        Picker("Границы", selection: $draft.side) {
+                            ForEach(ToleranceIntervals.Side.allCases) { Text($0.title).tag($0) }
+                        }
+                    } else {
+                        ForEach(ToleranceSampleSize.Section.allCases, id: \.self) { section in
+                            Toggle(section == .method ? "Метод" : "Результаты", isOn: Binding(
+                                get: { draftSections.contains(section) },
+                                set: { enabled in
+                                    if enabled { draftSections.insert(section) } else { draftSections.remove(section) }
+                                }))
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Отмена") { detail = nil }.keyboardShortcut(.cancelAction)
+                        Button("OK") {
+                            if item == .options { form = draft } else { sections = draftSections }
+                            detail = nil
+                        }.keyboardShortcut(.defaultAction)
+                    }
+                }.padding(18).frame(width: 390)
+            }
+            .onChange(of: workspace.sessionTask == nil) { _, finished in
+                if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
+            }
+    }
+
+    private func calculate() {
+        do {
+            let (request, options) = try form.input()
+            guard options.coverage > 0, options.coverage < 1, options.confidence > 0, options.confidence < 1 else {
+                throw SigmaError.invalid("Покрытие и уровень доверия должны быть между 0 и 100%.")
+            }
+            func percentageArgument(_ fraction: Double) -> Double { fraction < 0.01 ? fraction : fraction * 100 }
+            var lines = ["SSTI", "PPERCENT \(percentageArgument(options.coverage))", "CONFIDENCE \(percentageArgument(options.confidence))",
+                         "MEPROB \(options.errorProbability)", "ITYPE \(options.side.rawValue)"]
+            switch request {
+            case .sampleSizes(let sizes): lines.append("SAMPLE " + sizes.map(String.init).joined(separator: " "))
+            case .maximumCoverages(let coverages): lines.append("MPPERCENT " + coverages.map { String($0 * 100) }.joined(separator: " "))
+            }
+            lines.append("NODEFAULT")
+            lines += ToleranceSampleSize.Section.allCases.filter(sections.contains).map(\.rawValue)
+            issue = nil
+            submitted = true
+            workspace.runSession(lines.joined(separator: ";\n") + ".", action: ToleranceSampleSize.title)
+        } catch { issue = error.localizedDescription }
+    }
+}

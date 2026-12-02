@@ -87,6 +87,9 @@ struct CraftSigmaTabApp: App {
                     Button("Объём выборки для оценивания…") {
                         if workspace.commitEditing() { openWindow(id: "SSCI") }
                     }
+                    Button(ToleranceSampleSize.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "SSTI") }
+                    }
                     ForEach([TestPower.Method.oneZ, .oneT, .independent, .paired, .oneProportion, .proportions, .oneRate, .twoRates, .oneVariance, .twoVariances], id: \.rawValue) { method in
                         Button(method.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
@@ -370,6 +373,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(ToleranceSampleSize.title, id: "SSTI") {
+            ToleranceSampleSizeDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window("Объём выборки для оценивания", id: "SSCI") {
             EstimationSampleSizeDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
