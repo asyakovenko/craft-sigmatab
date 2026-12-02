@@ -161,7 +161,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
-        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX", shortRun = "ZMRCHART"
+        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX", shortRun = "ZMRCHART", betweenWithinChart = "BWCHART"
         case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
         case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
@@ -1916,6 +1916,9 @@ public enum SessionCommands {
         if verb == .waferPlot {
             return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .betweenWithinChart {
+            return (try betweenWithinChart(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .shortRun {
             return try shortRunChart(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -2032,7 +2035,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -10921,6 +10924,106 @@ public enum SessionCommands {
         }
         guard !values.isEmpty, missing || values.allSatisfy({ $0 != nil }) else { throw error }
         return values
+    }
+
+    private static func betweenWithinChart(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                           cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let error = SigmaError.invalid("Проверьте измерения, подгруппы и параметры BWCHART.")
+        var options = NormalCapability.Options()
+        var between = BetweenWithinCapability.Options()
+        var charts = CapabilitySixpack.Options()
+        var rows: [Column] = [], models = 1
+        var sourceIDs: [String] = [], used = Set<String>()
+        let keys = ["RSUB","MU","WSIG","BSIG","RBAR","SSBAR","SPOOLED","SBAR","POOLED","AMR","MMR",
+                    "SRMSSD","BIASED","UNBIASED","RSPAN","TEST"]
+        for line in command.subcommands where !line.tokens.isEmpty {
+            var args = Array(line.tokens.dropFirst())
+            guard !line.tokens[0].quoted, let key = keys.first(where: { line.verb == $0 || line.verb == $0.prefix(4) }),
+                  used.insert(key).inserted else { throw error }
+            switch key {
+            case "RSUB":
+                guard arguments.isEmpty else { throw error }
+                if let last = args.last, let count = try scalarArgument(last, sheet: sheet) {
+                    guard let n = Int(exactly: count), n > 0 else { throw error }
+                    models = n
+                    args.removeLast()
+                }
+                rows = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !rows.isEmpty, rows.count.isMultiple(of: models), rows.count / models >= 2 else { throw error }
+            case "TEST":
+                let selection = try chartTests(args, maximum: 8, sheet: sheet, invalid: AtLine(number: line.number, detail: "Проверьте TEST для BWCHART."))
+                charts.tests = selection.rules
+                if let id = selection.columnID { sourceIDs.append(id) }
+            case "MU","BSIG","WSIG","RSPAN":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                switch key {
+                case "MU": options.historicalMean = value
+                case "BSIG":
+                    guard value >= 0 else { throw error }
+                    between.historicalBetween = value
+                case "WSIG":
+                    guard value > 0 else { throw error }
+                    options.historicalSigma = value
+                default:
+                    guard let n = Int(exactly: value), (2...99).contains(n) else { throw error }
+                    options.span = n
+                }
+            default:
+                guard args.isEmpty else { throw error }
+                switch key {
+                case "RBAR","SSBAR","SPOOLED":
+                    guard used.insert("small").inserted else { throw error }
+                    charts.smallSubgroups = key == "RBAR" ? .ranges : (key == "SSBAR" ? .deviations : .pooled)
+                case "SBAR","POOLED":
+                    guard used.insert("large").inserted else { throw error }
+                    charts.largeSubgroups = key == "SBAR" ? .deviations : .pooled
+                case "BIASED","UNBIASED":
+                    guard used.insert("correction").inserted else { throw error }
+                    options.withinCorrection = key == "UNBIASED"
+                default:
+                    guard used.insert("moving").inserted, let method = NormalCapability.Estimator(rawValue: key) else { throw error }
+                    between.estimator = method
+                    charts.movingRange = method
+                }
+            }
+        }
+        options.betweenWithin = between
+        let grouping: NormalCapability.Grouping, inputs: [[Column]]
+        if !rows.isEmpty {
+            grouping = .acrossRows
+            let width = rows.count / models
+            inputs = stride(from: 0, to: rows.count, by: width).map { Array(rows[$0..<($0 + width)]) }
+        } else {
+            guard arguments.count >= 2, let token = arguments.last else { throw error }
+            if let size = try scalarArgument(token, sheet: sheet) {
+                guard let n = Int(exactly: size), n >= 2 else { throw error }
+                grouping = .size(n)
+            } else {
+                let indicator = try column(token, in: sheet)
+                grouping = .identifiers(indicator)
+                sourceIDs.append(indicator.id)
+            }
+            inputs = try expandColumns(Array(arguments.dropLast())).map { [try column($0, in: sheet)] }
+        }
+        return try inputs.map { columns in
+            let layout = try NormalCapabilityDispersion.layout(columns, grouping: grouping)
+            guard !layout.individuals, layout.groups.count >= 2 else { throw error }
+            let series = try CapabilitySixpack.betweenWithinCharts(layout: layout, groups: layout.groups, transform: { $0 },
+                capability: options, options: charts, cancellation: cancellation)
+            let estimator = series.last?.kind == .range ? charts.smallSubgroups : charts.largeSubgroups
+            let sigma = try BetweenWithinCapability.estimate(layout, transform: { $0 }, withinMethod: estimator,
+                                                              options: options, cancellation: cancellation)
+            let names = columns.map(\.name)
+            var report = AnalysisRun(title: "Карта I-MR-R/S · " + names.joined(separator: ", "), worksheet: sheet.name,
+                                     worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: names,
+                                     metrics: [], controlCharts: series)
+            report.minitabTables = series.map(ControlChartTables.table) + [.init(section: nil, title: "Стандартные отклонения",
+                headers: ["Между подгруппами","Внутри подгрупп","Суммарное"],
+                rows: [[.number(sigma.between),.number(sigma.within),.number(sigma.combined)]])]
+            report.minitabSourceColumns = columns.map(\.id) + sourceIDs
+            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            return report
+        }
     }
 
     private static func shortRunChart(_ command: Command, arguments: [Token], sheet: inout Worksheet,

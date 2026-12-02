@@ -92,6 +92,11 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Контрольные карты") {
+                    Menu("Карты переменных для подгрупп") {
+                        Button(BetweenWithinChartDialog.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "between-within-chart") }
+                        }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                    }
                     Menu("Карты переменных для индивидуальных наблюдений") {
                         Button(ShortRunChart.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "short-run-chart") }
@@ -333,6 +338,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(BetweenWithinChartDialog.title, id: "between-within-chart") {
+            BetweenWithinChartDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.defaultSize(width: 520, height: 370)
         Window(ShortRunChart.title, id: "short-run-chart") {
             ShortRunChartDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")

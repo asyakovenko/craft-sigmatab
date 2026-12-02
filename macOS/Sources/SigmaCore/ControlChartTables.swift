@@ -95,9 +95,14 @@ public enum ControlChartTables {
         let measurement = ControlCharts.MeasurementMethod.allCases.first {
             command == $0.rawValue || command.count >= 4 && $0.rawValue.hasPrefix(command)
         }
-        let kinds = (command.count >= 4 && "ZMRCHART".hasPrefix(command) ? [ControlChartKind.individuals, .movingRange] : measurement?.kinds)
+        var kinds = (command.count >= 4 && "ZMRCHART".hasPrefix(command) ? [ControlChartKind.individuals, .movingRange] : measurement?.kinds)
             ?? ControlChartKind.attributeKind(command: command).map { [$0] }
             ?? MultivariateControlChart.Method(rawValue: command)?.kinds ?? TimeWeightedCharts.Method(rawValue: command)?.kinds
+        if command.count >= 4 && "BWCHART".hasPrefix(command) {
+            let spreads = [ControlChartKind.range, .standardDeviation].filter { kind in tables.contains { matches($0, kind: kind) } }
+            guard spreads.count == 1 else { return nil }
+            kinds = [.individuals, .movingRange] + spreads
+        }
         guard let kinds else { return nil }
         var charts: [ControlChartSeries] = []
         for kind in kinds {

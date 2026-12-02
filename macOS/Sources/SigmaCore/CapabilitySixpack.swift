@@ -145,7 +145,7 @@ public enum CapabilitySixpack {
         return [ControlCharts.series(.mean, means, tests: tests.sorted()), spread]
     }
 
-    private static func betweenWithinCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]],
+    static func betweenWithinCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]],
                                             transform: (Double) -> Double, capability: NormalCapability.Options,
                                             options: Options, cancellation: () throws -> Void) throws -> [ControlChartSeries] {
         typealias Sample = ControlCharts.Sample

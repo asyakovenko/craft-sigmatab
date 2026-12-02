@@ -514,7 +514,7 @@ private struct ResultView: View {
     @ViewBuilder
     private var capabilityAndGageResults: some View {
         if let charts = run.controlCharts {
-            ForEach(charts) { series in ControlChartView(series: series, accent: accent, standardized: run.minitabCommandLines?.first?.uppercased().hasPrefix("ZMRC") == true) }
+            ForEach(charts) { series in ControlChartView(series: series, accent: accent, subgroupMeans: run.minitabCommandLines?.first?.uppercased().hasPrefix("BWCH") == true, standardized: run.minitabCommandLines?.first?.uppercased().hasPrefix("ZMRC") == true) }
         }
         if let diagnostic = run.dispersionDiagnostic {
             AttributeDispersionView(result: diagnostic, accent: accent)
