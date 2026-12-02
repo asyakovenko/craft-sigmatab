@@ -19,6 +19,7 @@ struct GraphBuilderDialog: View {
     let workspace: Workspace
     let sheet: Worksheet
     let projectID: UUID
+    var tablesOnly = false
 
     @State private var chosenColumns: [String] = []
     @State private var kind: Kind?
@@ -58,15 +59,17 @@ struct GraphBuilderDialog: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Конструктор графиков").font(.title2.bold())
+                    Text(tablesOnly ? "Описательная статистика" : "Конструктор графиков").font(.title2.bold())
                     Text(sheet.name).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !tablesOnly {
                 Picker("Тип графика", selection: $kind) {
                     Text("Галерея").tag(nil as Kind?)
                     ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }
                 .fixedSize()
+                }
             }
             .padding(18)
             Divider()
@@ -83,7 +86,7 @@ struct GraphBuilderDialog: View {
                 if let fieldIssue { Text(fieldIssue).font(.callout).foregroundStyle(.red) }
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Создать график", action: create)
+                Button(tablesOnly ? "Создать таблицу" : "Создать график", action: create)
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(kind == nil || selectedReport == nil || drawing || workspace.loading || workspace.sessionTask != nil)
@@ -91,6 +94,7 @@ struct GraphBuilderDialog: View {
             .padding(15)
         }
         .frame(minWidth: 830, idealWidth: 1_030, minHeight: 580, idealHeight: 710)
+        .onAppear { if tablesOnly { kind = .tabulated } }
         .onChange(of: kind) { _, newKind in configure(newKind) }
         .task(id: request) { await prepare(request) }
         .tint(.workspaceAccent)
@@ -302,6 +306,24 @@ struct GraphBuilderDialog: View {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
             }.fixedSize()
         case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
+        case .tabulated:
+            Toggle("Частота", isOn: $input.tableCounts)
+            Toggle("Процент от строки", isOn: $input.tableRowPercent)
+            Toggle("Процент от столбца", isOn: $input.tableColumnPercent)
+            Toggle("Процент от общего итога", isOn: $input.tableTotalPercent)
+            Toggle("Показывать пропущенные категории", isOn: $input.tableDisplayMissing)
+            if input.tableDisplayMissing {
+                Toggle("Включать пропуски в итоги", isOn: $input.tableCountMissing)
+            }
+            Toggle("Показывать итоги", isOn: $input.tableMargins)
+            if input.columns[.summary]?.isEmpty == false {
+                ForEach(HeatmapAnalysis.Statistic.allCases, id: \.self) { statistic in
+                    Toggle(statistic.label, isOn: Binding(get: { input.tableStatistics.contains(statistic) }, set: { enabled in
+                        if enabled { input.tableStatistics.insert(statistic) }
+                        else { input.tableStatistics.remove(statistic) }
+                    }))
+                }
+            }
         case .wafer:
             WaferPlotFields(options: $input.wafer, grouped: input.columns[.group]?.isEmpty == false)
         case .variability:

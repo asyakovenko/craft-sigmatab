@@ -47,6 +47,7 @@ public enum GraphBuilder {
         case correlogram = "Коррелограмма"
         case parallel = "Параллельные координаты"
         case heatmap = "Тепловая карта"
+        case tabulated = "Сводная статистика"
         case wafer = "Карта полупроводниковой пластины"
         case timeSeries = "Временной ряд"
         case area = "Диаграмма с областями"
@@ -61,6 +62,7 @@ public enum GraphBuilder {
             case .line: [.measurements, .category, .group]
             case .bar, .pie, .pareto: [.category, .summary, .group]
             case .heatmap: [.category, .secondCategory, .summary]
+            case .tabulated: [.secondCategory, .category, .summary]
             case .wafer: [.value, .response, .x, .group]
             case .timeSeries: [.measurements, .time, .group]
             case .area: [.measurements, .time]
@@ -70,6 +72,9 @@ public enum GraphBuilder {
 
         public func interval(for field: Field) -> ClosedRange<Int> {
             switch (self, field) {
+            case (.tabulated, .secondCategory): 0...3
+            case (.tabulated, .category): 0...2
+            case (.tabulated, .summary): 0...30
             case (.matrix, .measurements): 2...20
             case (.parallel, .measurements), (.correlogram, .measurements): 2...30
             case (_, .measurements): 1...30
@@ -109,6 +114,14 @@ public enum GraphBuilder {
         public var cumulative = true
         public var confidence = 95.0
         public var variability = VariabilityChart.Settings()
+        public var tableStatistics: Set<HeatmapAnalysis.Statistic> = [.mean]
+        public var tableCounts = true
+        public var tableMargins = true
+        public var tableRowPercent = false
+        public var tableColumnPercent = false
+        public var tableTotalPercent = false
+        public var tableDisplayMissing = false
+        public var tableCountMissing = false
         public var wafer = WaferPlot.Options()
 
         public init() {}
@@ -183,6 +196,29 @@ public enum GraphBuilder {
                 lines = [summary.isEmpty ? "HMAP" : "HMAP " + summary,
                          "RVARIABLE " + list(.secondCategory), "CVARIABLE " + category,
                          summary.isEmpty ? "N" : statistic.rawValue]
+            case .tabulated:
+                let rows = ids(.secondCategory), cols = ids(.category)
+                guard !(rows + cols).isEmpty else { return nil }
+                lines = ["TABLE " + (rows + cols).joined(separator: " "), "ITABLE", "LAYOUT \(rows.count) \(cols.count)"]
+                guard tableCounts || tableRowPercent || tableColumnPercent || tableTotalPercent
+                    || (!summary.isEmpty && !tableStatistics.isEmpty) else { return nil }
+                if tableCounts { lines.append("COUNTS") }
+                if tableRowPercent { lines.append("ROWPERCENTS") }
+                if tableColumnPercent { lines.append("COLPERCENTS") }
+                if tableTotalPercent { lines.append("TOTPERCENTS") }
+                if tableDisplayMissing {
+                    let categories = (rows + cols).joined(separator: " ")
+                    lines.append("DMISSING " + categories)
+                    if tableCountMissing { lines.append("CMISSING " + categories) }
+                }
+                if !tableMargins { lines.append("NOALL") }
+                for statistic in HeatmapAnalysis.Statistic.allCases where !summary.isEmpty && tableStatistics.contains(statistic) {
+                    let key: String = switch statistic {
+                    case .mean, .median, .sum, .minimum, .maximum: statistic.rawValue + "S"
+                    default: statistic.rawValue
+                    }
+                    lines.append(key + " " + summary)
+                }
             case .wafer:
                 guard let commands = wafer.commandLines(response: list(.value), x: x, y: list(.response),
                                                          group: ids(.group).first) else { return nil }
@@ -221,6 +257,13 @@ public enum GraphBuilder {
                 let axes = categories.count >= 2 ? categories : columns
                 put(.category, axes)
                 put(.secondCategory, Array(axes.dropFirst()))
+            case .tabulated:
+                guard !columns.isEmpty else { return nil }
+                let axes = categories.isEmpty ? columns : categories
+                put(.secondCategory, axes)
+                put(.category, Array(axes.dropFirst()))
+                let assigned = Set(input.columns.values.flatMap { $0 })
+                put(.summary, numeric.filter { !assigned.contains($0.id) })
             case .wafer:
                 if let x = numeric.first(where: { $0.name.caseInsensitiveCompare("X") == .orderedSame }),
                    let y = numeric.first(where: { $0.name.caseInsensitiveCompare("Y") == .orderedSame }) {

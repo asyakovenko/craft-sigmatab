@@ -162,6 +162,7 @@ public enum SessionCommands {
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
         case variabilityChart = "NMVARCHART"
+        case table = "TABLE"
         case waferPlot = "WAFERPLOT"
         case contourPlot = "CONTOURPLOT"
         case scatter3D = "PLTX"
@@ -268,7 +269,8 @@ public enum SessionCommands {
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
 
         init?(_ input: String) {
-            if input == "WAFER" { self = .waferPlot }
+            if input == "TABLES" { self = .table }
+            else if input == "WAFER" { self = .waferPlot }
             else if let full = Self(rawValue: input) { self = full }
             else if let short = Self.allCases.first(where: { $0.rawValue.prefix(4) == input }) { self = short }
             else { return nil }
@@ -1686,6 +1688,79 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .table {
+            let axes = try expandColumns(arguments).map { try column($0, in: sheet) }
+            var rows = min(axes.count, 1), cols = axes.count > 1 ? 1 : 0
+            var margins = true
+            var displayedMissing = Set<String>(), countedMissing = Set<String>()
+            var measures: [TabulatedStatistics.Measure] = []
+            let stats: [String: HeatmapAnalysis.Statistic] = [
+                "MEANS": .mean, "MEDIANS": .median, "SUMS": .sum, "STDEV": .deviation,
+                "MINIMUMS": .minimum, "MAXIMUMS": .maximum, "N": .count, "NMISSING": .missing, "NMISS": .missing
+            ]
+            for clause in command.subcommands where !clause.tokens.isEmpty {
+                let args = Array(clause.tokens.dropFirst())
+                let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TABLE.")
+                switch clause.verb {
+                case "LAYOUT":
+                    guard args.count == 2, let r = Int(args[0].value), let c = Int(args[1].value),
+                          (0...axes.count).contains(r), (0...2).contains(c) else { throw invalid }
+                    rows = r
+                    cols = c
+                case "DMISSING", "CMISSING":
+                    let ids = try expandColumns(args).map { try column($0, in: sheet).id }
+                    guard !ids.isEmpty, Set(ids).isSubset(of: Set(axes.map(\.id))) else { throw invalid }
+                    displayedMissing.formUnion(ids)
+                    if clause.verb == "CMISSING" { countedMissing.formUnion(ids) }
+                case "ROWPERCENTS", "COLPERCENTS", "TOTPERCENTS":
+                    guard args.isEmpty else { throw invalid }
+                    let labels = ["ROWPERCENTS": "% строки", "COLPERCENTS": "% столбца", "TOTPERCENTS": "% общего итога"]
+                    measures.append(.init(label: labels[clause.verb]!, column: nil, statistic: nil, percent: clause.verb))
+                case "PERCENTILE", "PBETWEEN", "PEQUAL":
+                    guard args.count >= 2, let token = args.last,
+                          let statistic = WaferPlot.Statistic(rawValue: clause.verb) else { throw invalid }
+                    let source = try column(token, in: sheet)
+                    let numbers = try args.dropLast().map { arg -> Double in
+                        guard let value = try scalarArgument(arg, sheet: sheet), value.isFinite else { throw invalid }
+                        return value
+                    }
+                    var options = WaferPlot.Options()
+                    options.statistic = statistic
+                    switch statistic {
+                    case .percentile:
+                        guard numbers.count == 1 else { throw invalid }
+                        options.percentile = numbers[0]
+                    case .between:
+                        guard numbers.count == 2 else { throw invalid }
+                        options.first = numbers[0]
+                        options.second = numbers[1]
+                    default: options.equality = numbers
+                    }
+                    guard options.isValid, source.kind == .numeric else { throw invalid }
+                    let label = statistic.label + " (" + numbers.map { String($0) }.joined(separator: ", ") + ") · " + source.name
+                    measures.append(.init(label: label, column: source, statistic: nil, special: options))
+                case "ITABLE", "NOALL", "COUNTS":
+                    guard args.isEmpty else { throw invalid }
+                    if clause.verb == "NOALL" { margins = false }
+                    if clause.verb == "COUNTS" { measures.append(.init(label: "Частота", column: nil, statistic: nil)) }
+                default:
+                    let choices = clause.verb == "STATS" ? ["N", "MEANS", "STDEV"] : [clause.verb]
+                    for choice in choices {
+                        guard let stat = stats[choice], !args.isEmpty else { throw invalid }
+                        for token in try expandColumns(args) {
+                            let source = try column(token, in: sheet)
+                            guard source.kind != .text || !stat.needsNumeric else { throw invalid }
+                            measures.append(.init(label: stat.label + " · " + source.name, column: source, statistic: stat))
+                        }
+                    }
+                }
+            }
+            if measures.isEmpty { measures.append(.init(label: "Частота", column: nil, statistic: nil)) }
+            let report = try TabulatedStatistics.report(in: sheet, axes: axes, rowCount: rows, columnCount: cols,
+                measures: measures, margins: margins, displayedMissing: displayedMissing, countedMissing: countedMissing,
+                command: command.text, cancellation: cancellation)
+            return ([report], nil)
+        }
         if verb == .waferPlot {
             return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
@@ -1785,7 +1860,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")

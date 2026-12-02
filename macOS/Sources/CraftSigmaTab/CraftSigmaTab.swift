@@ -72,6 +72,11 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading)
             }
             CommandMenu("Статистика") {
+                Menu("Таблицы") {
+                    Button("Описательная статистика…") {
+                        if workspace.commitEditing() { openWindow(id: "tabulated-statistics") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
                 Menu("Инструменты качества") {
                     Button("Диаграмма вариабельности…") {
                         if workspace.commitEditing() { openWindow(id: "variability-chart") }
@@ -302,6 +307,15 @@ struct CraftSigmaTabApp: App {
             VariabilityChartDialog(workspace: workspace)
         }
         .defaultSize(width: 470, height: 510)
+        Window("Описательная статистика", id: "tabulated-statistics") {
+            if let sheet = workspace.activeSheet {
+                GraphBuilderDialog(workspace: workspace, sheet: sheet, projectID: workspace.projectID, tablesOnly: true)
+                    .id("\(workspace.projectID)-\(sheet.id)")
+            } else {
+                ContentUnavailableView("Выберите исходный лист", systemImage: "tablecells")
+            }
+        }
+        .defaultSize(width: 1_030, height: 710)
         Window("Конструктор графиков", id: "graph-builder") {
             if let sheet = workspace.activeSheet {
                 GraphBuilderDialog(workspace: workspace, sheet: sheet, projectID: workspace.projectID)
