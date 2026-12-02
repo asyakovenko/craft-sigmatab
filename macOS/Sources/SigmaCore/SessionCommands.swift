@@ -3884,6 +3884,7 @@ public enum SessionCommands {
             return (count, values[1], values[2])
         }
 
+        var sampleStatistics: MinitabProjectTable?
         let summaryLength = verb == .twoT ? 6 : 3
         if verb != .separateT, let first = arguments.first, try scalarArgument(first, sheet: source) != nil {
             guard arguments.count == summaryLength else { throw SigmaError.invalid("Проверьте число показателей сводной выборки.") }
@@ -3892,6 +3893,7 @@ public enum SessionCommands {
                 let second = try summary(arguments.suffix(3))
                 let result = try Statistics.twoSample(first, second, null: null, equalVariance: pooled,
                                                       confidence: confidence, alternative: alternative)
+                sampleStatistics = result.sampleStatisticsTable(labels: ["1", "2"])
                 results = [(result, ["Сводные данные (N₁ = \(first.count), N₂ = \(second.count))"], [], nil)]
             } else {
                 let result = try Statistics.oneSample(first, null: null, confidence: confidence, alternative: alternative)
@@ -3951,6 +3953,7 @@ public enum SessionCommands {
                 }
                 let plots = try TTestPlots.make(kinds: graphKinds, samples: samples, confidence: confidence,
                                                 alternative: alternative, result: result, reference: paired ? null : nil)
+                sampleStatistics = result.sampleStatisticsTable(labels: samples.map(\.label))
                 results = [(result, inputs, [first.id, second.id], plots)]
             }
         }
@@ -3966,6 +3969,7 @@ public enum SessionCommands {
                                      metrics: item.result.metrics(paired: paired, hypothesisTest: options.hasTest))
             report.minitabCommandLines = command.text.components(separatedBy: .newlines)
             report.minitabSourceColumns = item.sourceIDs
+            report.minitabTables = sampleStatistics.map { [$0] }
             report.tTestPlots = item.plots
             return report
         }

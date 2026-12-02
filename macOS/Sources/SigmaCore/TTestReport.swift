@@ -1,5 +1,19 @@
 import Foundation
 
+extension TTestResult {
+    public func sampleStatisticsTable(labels: [String]) -> MinitabProjectTable? {
+        guard sampleSummaries.count == 2, labels.count == 2 else { return nil }
+        let rows = zip(labels, sampleSummaries).map { label, sample -> [Cell] in
+            let deviation = sqrt(sample.variance)
+            return [.text(label), .number(Double(sample.count)), .number(sample.mean),
+                    .number(deviation), .number(deviation / sqrt(Double(sample.count)))]
+        }
+        return .init(section: nil, title: "Описательная статистика",
+                     headers: ["Выборка", "N", "Среднее", "Стандартное отклонение", "Стандартная ошибка среднего"],
+                     rows: rows)
+    }
+}
+
 enum TTestReport: String {
     case one = "Одновыборочный t-тест"
     case paired = "Парный t-тест"

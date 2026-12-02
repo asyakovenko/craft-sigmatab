@@ -6158,6 +6158,7 @@ struct AnalysisInspector: View {
         var parameters: [String] = []
         var controlCharts: [ControlChartSeries]?
         var dispersionDiagnostic: AttributeDispersion?
+        var sampleStatistics: MinitabProjectTable?
         var tTestPlots: TTestPlots?
 
         switch method {
@@ -6267,6 +6268,7 @@ struct AnalysisInspector: View {
                     samples = [(first.name, a), (second.name, b)]
                 }
             }
+            sampleStatistics = result.sampleStatisticsTable(labels: samples.map(\.label))
             metrics = result.metrics(paired: method == .paired)
             var graphs = tTestGraphKinds
             if method == .independent { graphs.remove(.histogram) }
@@ -6277,6 +6279,7 @@ struct AnalysisInspector: View {
                               worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
                               metrics: metrics, controlCharts: controlCharts,
                               dispersionDiagnostic: dispersionDiagnostic)
+        run.minitabTables = sampleStatistics.map { [$0] }
         run.tTestPlots = tTestPlots
         return run
     }

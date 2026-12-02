@@ -446,6 +446,12 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(restored.map(\.parameters), reports.map(\.parameters))
         XCTAssertEqual(restored.map(\.metrics), reports.map(\.metrics))
         XCTAssertEqual(restored.map(\.tTestPlots), reports.map(\.tTestPlots))
+        let descriptive = try XCTUnwrap(restored.first?.minitabTables?.first { $0.title == "Описательная статистика" })
+        XCTAssertEqual(descriptive, executed.minitabTables?.first)
+        XCTAssertEqual(descriptive.rows.map { $0[0] }, [.text("Frankfurt"), .text("London")])
+        XCTAssertEqual(descriptive.rows[0][1...2], [.number(3), .number(5)])
+        XCTAssertEqual(try XCTUnwrap(descriptive.rows[0][3].number), sqrt(13), accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(descriptive.rows[0][4].number), sqrt(13.0 / 3), accuracy: 1e-12)
         XCTAssertTrue(reopened.isOutdated(try XCTUnwrap(restored.last)))
     }
 
@@ -548,6 +554,8 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try metric("Пары (N)", in: result.reports[2]), 20)
         XCTAssertEqual(try metric("Статистика t", in: result.reports[3]), -sqrt(6), accuracy: 1e-12)
         XCTAssertEqual(try metric("Статистика t", in: result.reports[4]), -sqrt(6), accuracy: 1e-12)
+        XCTAssertEqual(result.reports[3].minitabTables?.first?.rows.map { $0[0] }, [.text("Before"), .text("After")])
+        XCTAssertEqual(result.reports[4].minitabTables?.first?.rows.map { $0[0] }, [.text("1"), .text("2")])
         XCTAssertEqual(result.worksheet.columns[2].dataRowCount, 2)
         XCTAssertEqual(result.worksheet.columns[4].values.first, Cell.missing)
 

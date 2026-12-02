@@ -71,6 +71,7 @@ public struct Summary: Sendable {
 }
 
 public struct TTestResult: Sendable {
+    var sampleSummaries: [(count: Int, mean: Double, variance: Double)] = []
     public let estimate: Double
     public let standardError: Double
     public let statistic: Double
@@ -203,8 +204,10 @@ public enum Statistics {
             se = sqrt(total)
             df = 1 / (pow(wA / total, 2) / (nA - 1) + pow(wB / total, 2) / (nB - 1))
         }
-        return try inference(first.mean - second.mean, se: se, df: df, count: count, missing: missing,
-                             null: null, confidence: confidence, alternative: alternative)
+        var result = try inference(first.mean - second.mean, se: se, df: df, count: count, missing: missing,
+                                   null: null, confidence: confidence, alternative: alternative)
+        result.sampleSummaries = [first, second]
+        return result
     }
 
     public static func capability(_ data: [Double?], subgroup: Int, lower: Double, upper: Double) throws -> CapabilityResult {

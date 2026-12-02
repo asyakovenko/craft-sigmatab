@@ -132,13 +132,18 @@ public enum MinitabProjectWriting {
             try run.oneWayANOVA?.validate()
             let analysisTables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
-            var tables = analysisTables ?? run.oneWayANOVA?.exportTables
-                ?? (run.metrics.isEmpty ? [] : [
-                MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
-                                    rows: run.metrics.map { [.text($0.name), .number($0.value)] })
-            ])
+            let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables
+            var tables = reportTables ?? []
+            let tSettings = TTestReport.exportSettings(run)
+            let metricHeaders = ["Показатель", "Значение"]
+            if !run.metrics.isEmpty, reportTables == nil || (tSettings != nil && !tables.contains(where: {
+                $0.section == nil && $0.title == nil && $0.headers == metricHeaders
+            })) {
+                tables.append(.init(section: nil, title: nil, headers: metricHeaders,
+                                    rows: run.metrics.map { [.text($0.name), .number($0.value)] }))
+            }
             if let settings = TwoProportions.exportSettings(run) { tables.append(settings) }
-            if let settings = TTestReport.exportSettings(run) { tables.append(settings) }
+            if let tSettings { tables.append(tSettings) }
             let stratifiedSeries = run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
             if let stratifiedSeries, run.minitabTables == nil {
                 try stratifiedSeries.validate()
