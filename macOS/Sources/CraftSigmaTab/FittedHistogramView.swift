@@ -4,16 +4,18 @@ import SwiftUI
 
 struct FittedHistogramView: View {
     let plot: FittedHistogram
+    let compact: Bool
     @State private var showsBars: Bool
 
-    init(plot: FittedHistogram) {
+    init(plot: FittedHistogram, compact: Bool = false) {
+        self.compact = compact
         self.plot = plot
         _showsBars = State(initialValue: plot.showsBars)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Toggle("Показывать столбцы", isOn: $showsBars)
+            if !compact { Toggle("Показывать столбцы", isOn: $showsBars) }
             Chart {
                 if showsBars {
                     ForEach(plot.groups.indices, id: \.self) { index in
@@ -41,12 +43,14 @@ struct FittedHistogramView: View {
             .chartYAxisLabel("Плотность")
             .chartYAxis { AxisMarks(position: .leading) }
             .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
-            .frame(minHeight: 270)
-            AnalysisResultsTable(header: ["Группа", "N", "Среднее", "Ст. откл."],
+            .frame(minHeight: compact ? 130 : 270)
+            if !compact {
+                AnalysisResultsTable(header: ["Группа", "N", "Среднее", "Ст. откл."],
                                  rows: plot.groups.map { group in
                 [group.label, String(group.count), group.mean.formatted(.number.precision(.significantDigits(1...7))),
                  group.deviation?.formatted(.number.precision(.significantDigits(1...7))) ?? "—"]
-            })
+                })
+            }
             if plot.groups.contains(where: { ($0.deviation ?? 0) <= 0 }) {
                 Text("Для нормальной кривой нужно положительное стандартное отклонение.")
                     .font(.caption).foregroundStyle(.secondary)

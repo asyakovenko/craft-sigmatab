@@ -1047,8 +1047,17 @@ private struct ResultView: View {
             let fittedHistograms = tables.indices.compactMap { index in
                 FittedHistogram(table: tables[index]).map { (index: index, plot: $0) }
             }
+            let summaryBoxIndex = tables.firstIndex { $0.section == GraphicalSummary.boxTitle }
             let fittedHistogramIndices = Set(fittedHistograms.map(\.index))
-            ForEach(fittedHistograms, id: \.index) { FittedHistogramView(plot: $0.plot).id(run.id) }
+            let summaryIntervals = tables.firstIndex { $0.section == GraphicalSummary.intervalSection }
+            let summaryStatistics = tables.firstIndex { $0.title == "Описательная статистика" }
+            let hasSummary = summaryBoxIndex != nil && summaryIntervals != nil && summaryStatistics != nil && !fittedHistograms.isEmpty
+            if hasSummary, let summaryBoxIndex, let summaryIntervals, let summaryStatistics, let histogram = fittedHistograms.first {
+                GraphicalSummaryView(histogram: histogram.plot, statistics: tables[summaryStatistics],
+                                     box: tables[summaryBoxIndex], intervals: tables[summaryIntervals])
+            } else {
+                ForEach(fittedHistograms, id: \.index) { FittedHistogramView(plot: $0.plot).id(run.id) }
+            }
             let plot = CorrelationMatrixPlot(tables: tables)
             if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
             let verb = run.minitabCommandLines?.first?.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
@@ -1079,6 +1088,7 @@ private struct ResultView: View {
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }
                 if dotIndices.contains(index) { return false }
+                if hasSummary && (index == summaryBoxIndex || index == summaryIntervals || index == summaryStatistics) { return false }
                 if fittedHistogramIndices.contains(index) { return false }
                 if !curves.isEmpty, TestPower.isCurveTable(tables[index]) { return false }
                 if plot != nil, CorrelationMatrixPlot.isPlotTable(tables[index]) { return false }

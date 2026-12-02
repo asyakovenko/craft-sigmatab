@@ -162,6 +162,7 @@ public enum SessionCommands {
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
         case variabilityChart = "NMVARCHART"
+        case graphicalSummary = "GSUMMARY"
         case table = "TABLE"
         case waferPlot = "WAFERPLOT"
         case contourPlot = "CONTOURPLOT"
@@ -1688,6 +1689,40 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .graphicalSummary {
+            let responses = try expandColumns(arguments).map { try column($0, in: sheet) }
+            var groups: [Column] = [], confidence = 95.0
+            var writes: [(String, [Token])] = [], seen = Set<String>()
+            for clause in command.subcommands where !clause.tokens.isEmpty {
+                let args = Array(clause.tokens.dropFirst())
+                let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для GSUMMARY.")
+                guard let key = ["BY", "CONFIDENCE", "SMCONF", "SSCONF"].first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                      seen.insert(key).inserted else { throw invalid }
+                switch key {
+                case "BY":
+                    guard !args.isEmpty else { throw invalid }
+                    groups = try expandColumns(args).map { try column($0, in: sheet) }
+                case "CONFIDENCE":
+                    guard args.count == 1, let level = try scalarArgument(args[0], sheet: sheet) else { throw invalid }
+                    confidence = level
+                default:
+                    let targets = try expandColumns(args)
+                    guard targets.count == 2 else { throw invalid }
+                    writes.append((key, targets))
+                }
+            }
+            let results = try GraphicalSummary.reports(sheet: sheet, responses: responses, groups: groups,
+                confidence: confidence / 100, command: command.text, cancellation: cancellation)
+            var output: [Column] = [], destinations: [Token] = []
+            for (key, targets) in writes {
+                for (index, target) in targets.enumerated() {
+                    let values = results.map { (key == "SMCONF" ? $0.medianBounds : $0.deviationBounds)[index] }
+                    output.append(Column(id: "", name: key, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing }))
+                    destinations.append(target)
+                }
+            }
+            return (results.map(\.report), try storeRectangularResults(output, in: &sheet, at: destinations))
+        }
         if verb == .table {
             let axes = try expandColumns(arguments).map { try column($0, in: sheet) }
             var rows = min(axes.count, 1), cols = axes.count > 1 ? 1 : 0
@@ -1864,7 +1899,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
