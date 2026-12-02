@@ -6987,6 +6987,48 @@ public enum SessionCommands {
     private static func testPower(_ command: Command, sheet: inout Worksheet,
                                   cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        if command.main.tokens.count == 1, let first = clauses.first, !first.tokens[0].quoted, first.verb == "TOST" {
+            let invalid = SigmaError.invalid("Укажите POWER; TOST 0, 1 или 2 и параметры теста эквивалентности.")
+            guard first.tokens.count == 2, !first.tokens[1].quoted, let value = try scalarArgument(first.tokens[1], sheet: sheet),
+                  let code = Int(exactly: value), (0...2).contains(code) else { throw invalid }
+            let fields = ["SDIFFERENCE", "SSAMPLE", "SPOWER"]
+            let flags = ["CROSSOVER", "RATIO", "GPCURVE"], scalars = ["ALPHA", "SIGMA", "LLIMIT", "ULIMIT"]
+            let keys = fields + flags + scalars + ["DIFFERENCE", "SAMPLE", "POWER", "NSIZE"]
+            var options = [String: [Double]](), writes = [(String, Token)](), seen = Set<String>()
+            for clause in clauses.dropFirst() {
+                let args = Array(clause.tokens.dropFirst())
+                let error = AtLine(number: clause.number, detail: "Проверьте параметры " + clause.verb + " для TOST.")
+                guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                      seen.insert(key).inserted else { throw error }
+                if fields.contains(key) {
+                    guard args.count == 1 else { throw error }
+                    writes.append((key,args[0]))
+                } else if flags.contains(key) {
+                    guard args.isEmpty, key != "CROSSOVER" || code == 2 else { throw error }
+                    options[key] = []
+                } else {
+                    guard args.allSatisfy({ !$0.quoted }) else { throw error }
+                    let values = try ToleranceSampleSize.expandList(args.map(\.value)) {
+                        guard let number = try scalarArgument(Token(value: $0), sheet: sheet), number.isFinite else { throw error }
+                        return number
+                    }
+                    guard !scalars.contains(key) || values.count == 1 else { throw error }
+                    options[key] = values
+                }
+            }
+            let design: EquivalencePowerDesign = code == 0 ? .paired : (code == 1 ? .one : (seen.contains("CROSSOVER") ? .crossover : .two))
+            var report = try design.report(options: options, sheet: sheet, cancellation: cancellation)
+            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            let ids = try writes.map { try destination($0.1, in: &sheet) }
+            if !ids.isEmpty, let rows = report.minitabTables?.first?.rows {
+                let columns = writes.map { key, _ in
+                    let index = key == "SPOWER" ? 3 : (key == "SSAMPLE" ? 1 : 0)
+                    return Column(id: "", name: key, kind: .numeric, values: rows.map { $0[index] })
+                }
+                try sheet.storeAnalysisColumns(columns, replacing: ids)
+            }
+            return ([report], ids.last)
+        }
         if command.main.tokens.count == 1, let first = clauses.first, !first.tokens[0].quoted,
            let design = PowerDesign.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) {
             let invalid = SigmaError.invalid("Укажите число факторов и угловых точек для " + design.rawValue + ".")

@@ -520,7 +520,7 @@ TITLE	subcommand	1162	26	unverified
 TOGAGE	command	726	26	session_command_subset
 TOLINTERVALS	command	722	26	session_command_subset
 TONE	command	1003	26	session_command_subset
-TOST	command	1004	26	unverified
+TOST	subcommand	1004	26	session_command_subset
 TOST	command	984	26	unverified
 TPAIRED	subcommand	1005	26	session_command_subset
 TRACE	command	391	26	unverified

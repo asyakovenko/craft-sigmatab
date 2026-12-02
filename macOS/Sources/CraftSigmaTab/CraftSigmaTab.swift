@@ -87,10 +87,20 @@ struct CraftSigmaTabApp: App {
                     Button("Объём выборки для оценивания…") {
                         if workspace.commitEditing() { openWindow(id: "SSCI") }
                     }
-                    ForEach([TestPower.Method.oneZ, .oneT, .independent, .paired, .oneProportion, .proportions, .oneRate, .twoRates, .oneVariance, .twoVariances, .oneWay], id: \.rawValue) { method in
+                    ForEach([TestPower.Method.oneZ, .oneT, .independent, .paired, .oneProportion, .proportions, .oneRate, .twoRates, .oneVariance, .twoVariances], id: \.rawValue) { method in
                         Button(method.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
                         }
+                    }
+                    Menu("Тесты эквивалентности") {
+                        ForEach(EquivalencePowerDesign.allCases, id: \.rawValue) { design in
+                            Button(design.label + "…") {
+                                if workspace.commitEditing() { openWindow(id: "TOST-" + design.rawValue) }
+                            }
+                        }
+                    }
+                    Button(TestPower.Method.oneWay.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "POWER-ONEWAY") }
                     }
                     ForEach(PowerDesign.allCases, id: \.rawValue) { design in
                         Button(design.title + "…") {
@@ -375,6 +385,10 @@ struct CraftSigmaTabApp: App {
         powerWindow(.oneVariance)
         powerWindow(.twoVariances)
         powerWindow(.oneWay)
+        equivalencePowerWindow(.one)
+        equivalencePowerWindow(.two)
+        equivalencePowerWindow(.paired)
+        equivalencePowerWindow(.crossover)
         designPowerWindow(.factorial)
         designPowerWindow(.plackettBurman)
         designPowerWindow(.general)
@@ -455,6 +469,13 @@ struct CraftSigmaTabApp: App {
             CalculatorDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+    }
+
+    private func equivalencePowerWindow(_ design: EquivalencePowerDesign) -> some Scene {
+        Window("Мощность теста эквивалентности · " + design.label, id: "TOST-" + design.rawValue) {
+            EquivalencePowerDialog(design: design, workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
     }
 
     private func designPowerWindow(_ design: PowerDesign) -> some Scene {
