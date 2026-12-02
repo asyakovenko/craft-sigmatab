@@ -143,6 +143,32 @@ final class TestPowerTests: XCTestCase {
         }
     }
 
+    func testFactorialDesignPowerAndInversePlanning() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "DOE")
+        for (model, cornerCount, expected) in [("FFDESIGN 5 8;\nOMIT 2", 8, [0.229128, 0.533156, 0.735391, 0.858431]),
+                                              ("PBDESIGN 10 12", 12, [0.272032, 0.720550, 0.894838, 0.963485])] {
+            func run(_ clauses: String) throws -> [[Cell]] {
+                let command = "POWER;\n" + model + ";\nFITC;\nSIGMA 4.5;\n" + clauses + "."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+                XCTAssertNil(result.issue)
+                return try XCTUnwrap(result.reports.first?.minitabTables?.first?.rows)
+            }
+            let rows = try run("REPS 1:4;\nEFFECT 5;\nCPBLOCK 3")
+            XCTAssertEqual(rows.count, 4)
+            for (i,row) in rows.enumerated() {
+                XCTAssertEqual(row[3].number, Double((i + 1) * cornerCount + 3))
+                XCTAssertEqual(try XCTUnwrap(row.last?.number), expected[i], accuracy: 5e-7)
+            }
+            let p = try XCTUnwrap(rows[1].last?.number)
+            let reps = try run("POWER \(p - 1e-8);\nEFFECT 5;\nCPBLOCK 3")
+            XCTAssertEqual(reps.first?[2].number, 2)
+            let centers = try run("POWER \(p - 1e-8);\nEFFECT 5;\nREPS 2")
+            XCTAssertEqual(centers.first?[0].number, 3)
+            let effect = try run("POWER \(p);\nCPBLOCK 3;\nREPS 2")
+            XCTAssertEqual(try XCTUnwrap(effect.first?[1].number), 5, accuracy: 1e-8)
+        }
+    }
+
     func testGreenBeltSampleSizesAndWorksheetStorage() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Green Belt")
         let program = """

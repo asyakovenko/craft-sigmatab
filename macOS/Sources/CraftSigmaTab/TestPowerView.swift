@@ -177,3 +177,78 @@ struct TestPowerChart: View {
         }
     }
 }
+
+struct DesignPowerDialog: View {
+    let design: PowerDesign
+    @Bindable var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var fields = ["ALPHA": "0,05", "CPBLOCK": "0"]
+    @State private var fitCenters = false
+    @State private var fitBlocks = false
+    @State private var curve = true
+    @State private var submitted = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            field("FACTORS", "Число факторов")
+            field("CORNERS", "Угловые точки на повтор")
+            Text("Оставьте пустым поле, которое требуется рассчитать.").font(.caption)
+            field("REPS", "Повторы")
+            field("EFFECT", "Эффект")
+            field("POWER", "Целевая мощность")
+            field("CPBLOCK", "Центральные точки на блок")
+            field("SIGMA", "Стандартное отклонение")
+            field("ALPHA", "Уровень значимости")
+            field("OMIT", "Число исключаемых членов модели")
+            Toggle("Включить центральные точки в модель", isOn: $fitCenters)
+            if design == .factorial {
+                field("BLOCKS", "Число блоков")
+                Toggle("Включить блоки в модель", isOn: $fitBlocks)
+            }
+            Toggle("Кривые мощности", isOn: $curve)
+            if let message = error ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) {
+                Text(message).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Отмена") { dismiss() }
+                Button("Выполнить", action: calculate).keyboardShortcut(.defaultAction)
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
+        }.padding(18).frame(width: 475)
+            .onChange(of: workspace.sessionTask == nil) { _, finished in
+                if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
+            }
+    }
+
+    private func field(_ key: String, _ label: String) -> some View {
+        TextField(label, text: Binding(get: { fields[key] ?? "" }, set: { fields[key] = $0 }))
+    }
+
+    private func calculate() {
+        do {
+            var values = [String: String]()
+            for (key, input) in fields {
+                let parts = input.replacingOccurrences(of: ",", with: ".").split(whereSeparator: \.isWhitespace).map(String.init)
+                if parts.isEmpty { continue }
+                let numbers = try ToleranceSampleSize.expandList(parts) {
+                    guard let n = Double($0), n.isFinite else { throw SigmaError.invalid("Проверьте числовое значение поля " + key + ".") }
+                    return n
+                }
+                values[key] = numbers.map { String($0) }.joined(separator: " ")
+            }
+            guard let factors = values.removeValue(forKey: "FACTORS"), let corners = values.removeValue(forKey: "CORNERS") else {
+                throw SigmaError.invalid("Укажите число факторов и угловых точек.")
+            }
+            var lines = ["POWER", design.rawValue + " " + factors + " " + corners]
+            for key in values.keys.sorted() { lines.append(key + " " + values[key]!) }
+            if fitCenters { lines.append("FITC") }
+            if fitBlocks { lines.append("FITB") }
+            if curve { lines.append("GPCURVE") }
+            error = nil
+            submitted = true
+            workspace.runSession(lines.joined(separator: ";\n") + ".", action: design.title)
+        } catch { self.error = error.localizedDescription }
+    }
+}

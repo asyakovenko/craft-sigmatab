@@ -157,7 +157,7 @@ FDESIGN	subcommand	989	15	unverified
 FFACTORIAL	command	289	15	session_command_subset
 FFCUBE	command	341	15	unverified
 FFDESIGN	command	280	15	session_command_subset
-FFDESIGN	subcommand	990	15	unverified
+FFDESIGN	subcommand	990	15	session_command_subset
 FFINT	command	337	15	unverified
 FFMAIN	command	339	15	unverified
 FIGURE	subcommand	1096	15	unverified
@@ -386,7 +386,7 @@ PARPLOT	command	1062		session_command_subset
 PAUSE	command	1204	22	unverified
 PAUSE	command	1204	23	unverified
 PBDESIGN	command	259	22	session_command_subset
-PBDESIGN	subcommand	995	22	unverified
+PBDESIGN	subcommand	995	22	session_command_subset
 PCA	command	911	22	session_command_subset
 PCAPA	command	719	22	session_command_subset
 PCHART	command	544	22	session_command_subset

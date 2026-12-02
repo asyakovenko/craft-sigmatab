@@ -156,7 +156,7 @@ public enum TestPower {
         }
     }
 
-    private static let curveSection = "POWER · Кривые мощности"
+    static let curveSection = "POWER · Кривые мощности"
     private static let largestSample = 10_000_000
 
     public static func isCurveTable(_ table: MinitabProjectTable) -> Bool { table.section == curveSection }

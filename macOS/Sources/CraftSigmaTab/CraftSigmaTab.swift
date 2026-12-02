@@ -84,6 +84,11 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Мощность и объём выборки") {
+                    ForEach(PowerDesign.allCases, id: \.rawValue) { design in
+                        Button(design.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "POWER-" + design.rawValue) }
+                        }
+                    }
                     ForEach([TestPower.Method.oneZ, .oneT, .oneProportion, .oneRate, .twoRates, .oneVariance, .twoVariances, .oneWay], id: \.rawValue) { method in
                         Button(method.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
@@ -360,6 +365,8 @@ struct CraftSigmaTabApp: App {
         powerWindow(.oneVariance)
         powerWindow(.twoVariances)
         powerWindow(.oneWay)
+        designPowerWindow(.factorial)
+        designPowerWindow(.plackettBurman)
         acceptanceWindow(.xbarR)
         acceptanceWindow(.xbarS)
         acceptanceWindow(.imr)
@@ -437,6 +444,13 @@ struct CraftSigmaTabApp: App {
             CalculatorDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+    }
+
+    private func designPowerWindow(_ design: PowerDesign) -> some Scene {
+        Window(design.title, id: "POWER-" + design.rawValue) {
+            DesignPowerDialog(design: design, workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
     }
 
     private func powerWindow(_ method: TestPower.Method) -> some Scene {

@@ -6979,6 +6979,53 @@ public enum SessionCommands {
     private static func testPower(_ command: Command, sheet: inout Worksheet,
                                   cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        if command.main.tokens.count == 1, let first = clauses.first, !first.tokens[0].quoted,
+           let design = PowerDesign.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) {
+            let invalid = SigmaError.invalid("Укажите число факторов и угловых точек для " + design.rawValue + ".")
+            guard first.tokens.count == 3 else { throw invalid }
+            let counts = try first.tokens.dropFirst().compactMap { token -> Int? in
+                guard !token.quoted, let value = try scalarArgument(token, sheet: sheet) else { return nil }
+                return Int(exactly: value)
+            }
+            guard counts.count == 2 else { throw invalid }
+            var options = [String: [Double]](), storage = [(String, Token)](), seen = Set<String>()
+            let fields = ["SCPBLOCK", "SEFFECT", "SREPLICATES", "SPOWER"]
+            let flags = ["FITC", "GPCURVE"] + (design == .factorial ? ["FITB"] : [])
+            let scalars = ["SIGMA", "ALPHA", "OMIT"] + (design == .factorial ? ["BLOCKS"] : [])
+            let keys = fields + flags + scalars + ["REPS", "EFFECT", "POWER", "CPBLOCK", "NSIZE", "NCTRPT"]
+            for clause in clauses.dropFirst() {
+                let args = Array(clause.tokens.dropFirst())
+                let error = AtLine(number: clause.number, detail: "Проверьте параметры " + clause.verb + ".")
+                guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                      seen.insert(key).inserted else { throw error }
+                if fields.contains(key) {
+                    guard args.count == 1 else { throw error }
+                    storage.append((key,args[0]))
+                } else if flags.contains(key) {
+                    guard args.isEmpty else { throw error }
+                    options[key] = []
+                } else {
+                    guard !args.isEmpty, args.allSatisfy({ !$0.quoted }) else { throw error }
+                    let values = try ToleranceSampleSize.expandList(args.map(\.value)) {
+                        guard let value = try scalarArgument(Token(value: $0), sheet: sheet), value.isFinite else { throw error }
+                        return value
+                    }
+                    guard !scalars.contains(key) || values.count == 1 else { throw error }
+                    options[key] = values
+                }
+            }
+            var report = try design.report(factors: counts[0], corners: counts[1], options: options, sheet: sheet, cancellation: cancellation)
+            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            let ids = try storage.map { try destination($0.1, in: &sheet) }
+            if !ids.isEmpty, let rows = report.minitabTables?.first?.rows {
+                let columns = storage.map { key, _ in
+                    let index = key == "SPOWER" ? 5 : fields.firstIndex(of: key)!
+                    return Column(id: "", name: key, kind: .numeric, values: rows.map { $0[index] })
+                }
+                try sheet.storeAnalysisColumns(columns, replacing: ids)
+            }
+            return ([report], ids.last)
+        }
         guard command.main.tokens.count == 1, let first = clauses.first, !first.tokens[0].quoted,
               let method = TestPower.Method.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) else {
             throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE, PTWO, ONERATE, TWORATE, ONEVARIANCE, TWOVARIANCE или ONEWAY.")

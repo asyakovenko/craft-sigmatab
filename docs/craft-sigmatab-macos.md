@@ -1390,6 +1390,21 @@ POWER;
 
 Для однофакторного ANOVA задайте число уровней фактора и общее стандартное отклонение. Объём выборки относится к каждому уровню. В команде `POWER; ONEWAY 4` число 4 задаёт четыре уровня. При σ = 1,64 и максимальной разности средних 4 мощность равна 0,826860 для пяти наблюдений на уровень. Для мощности 90% нужны шесть наблюдений на уровень, всего 24. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/linear-models/power-and-sample-size-for-one-way-anova/before-you-start/example/)
 
+В меню «Статистика → Мощность и объём выборки» доступны двухуровневый факторный план и план Плакетта — Бермана. Введите число факторов, число угловых точек на повтор и стандартное отклонение. Из четырёх полей (повторы, эффект, мощность и центральные точки на блок) заполните три. Для плана из пяти факторов и восьми угловых точек команда ниже рассчитывает мощность при одном, двух, трёх и четырёх повторах.
+
+```text
+POWER;
+FFDESIGN 5 8;
+SIGMA 4.5;
+EFFECT 5;
+REPS 1:4;
+CPBLOCK 3;
+OMIT 2;
+FITC;
+GPCURVE.
+```
+
+
 В практикуме Green Belt для роста доли с 45% до 55% при α = 0,05 и мощности 80% нужны 392 наблюдения в каждой группе. Фактическая мощность равна 0,800741. При разнице 1 и общем стандартном отклонении 3 двухвыборочному t-тесту нужны 143, 191 и 235 наблюдений на группу для мощности 80%, 90% и 95%. При стандартном отклонении парных разностей 2 для той же разницы нужны 34, 44 и 54 пары. [Учебный модуль «Анализ»](</Users/ayakovenko/Downloads/Lean 6 Sigma/GB 3. Анализ.pdf>) · [Независимый расчёт](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-power/reference.json)
 
 `ZONE`, `TONE`, `TTWO` и `TPAIRED` используют `SIGMA` и `DIFFERENCE`, `PTWO` — `PBASELINE` и `PCOMPARE`. `SAMPLE` задаёт объём, `ALPHA` — уровень значимости, `ALTERNATIVE −1/0/1` — направление. `GPCURVE` строит кривые, `NSIZE` добавляет кривые для указанных объёмов. `SSAMPLE`, `SPOWER`, `SDIFFERENCE` и `SPCOMPARE` записывают результаты на лист. В MPX кривые сохраняются таблицами, из которых их восстанавливает Craft. [Метод двухвыборочного t-теста](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/hypothesis-tests/power-and-sample-size-for-2-sample-t/methods-and-formulas/methods-and-formulas/) · [Метод парного t-теста](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/hypothesis-tests/power-and-sample-size-for-paired-t/methods-and-formulas/methods-and-formulas/) · [Метод двух долей](https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/hypothesis-tests/power-and-sample-size-for-2-proportions/methods-and-formulas/methods-and-formulas/)
