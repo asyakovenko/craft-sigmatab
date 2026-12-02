@@ -10,6 +10,8 @@ ACTMODEL	command	901	11	unverified
 ACTPREDICT	command	904	11	unverified
 ADD	command	64	11	session_command_subset
 ADF	command	933	11	session_command_subset
+AICHART	command	536		session_command_subset
+AIMRCHART	command	529		session_command_subset
 ALTTESTPLAN	command	761	11	session_command_subset
 ANOM	command	224	11	unverified
 ANOVA	command	225	11	unverified
@@ -24,7 +26,10 @@ ATCAPA	command	672	11	session_command_subset
 ATCLASS	command	897	11	unverified
 ATGAGE	command	748	11	session_command_subset
 ATREGRESS	command	884	11	unverified
+AXBARCHART	command	522		session_command_subset
 AXLABEL	subcommand	1074	11	unverified
+AXRCHART	command	508		session_command_subset
+AXSCHART	command	515		session_command_subset
 BAR	subcommand	1076	12	unverified
 BASE	command	87	12	unverified
 BBDESIGN	command	343	12	session_command_subset

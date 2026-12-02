@@ -161,6 +161,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
+        case acceptXR = "AXRCHART", acceptXS = "AXSCHART", acceptXbar = "AXBARCHART", acceptIMR = "AIMRCHART", acceptI = "AICHART"
         case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX", shortRun = "ZMRCHART", betweenWithinChart = "BWCHART"
         case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
         case poissonGoodness = "PGOODNESS"
@@ -1916,6 +1917,9 @@ public enum SessionCommands {
         if verb == .waferPlot {
             return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if let kind = AcceptanceControlChart.Kind(rawValue: verb.rawValue) {
+            return (try acceptanceCharts(command, kind: kind, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .betweenWithinChart {
             return (try betweenWithinChart(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
@@ -2035,7 +2039,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -10924,6 +10928,95 @@ public enum SessionCommands {
         }
         guard !values.isEmpty, missing || values.allSatisfy({ $0 != nil }) else { throw error }
         return values
+    }
+
+    private static func acceptanceCharts(_ command: Command, kind: AcceptanceControlChart.Kind, arguments: [Token],
+                                         sheet: Worksheet, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let invalid = SigmaError.invalid("Проверьте данные и параметры приёмочной карты.")
+        var lower: [Double] = [], upper: [Double] = [], rows: [Column] = [], sources: [String] = []
+        var percent: Double?, probability = 0.99, span = 2, historicalMean: Double?, historicalSigma: Double?
+        var rules = [1], pooled = kind == .xbar, ranges = kind == .xbarR, unbiased = true
+        var moving = NormalCapability.Estimator.averageMovingRange
+        var keys = ["LSPEC","USPEC","POSPEC","PAINTERVENTION","MU","SIGMA","TEST"]
+        if kind.individual { keys += ["AMR","MMR","RSPAN"] }
+        else {
+            keys += ["RSUB","POOLED"]
+            if kind != .xbarR { keys += ["SBAR","BIASED","UNBIASED"] }
+            if kind != .xbarS { keys.append("RBAR") }
+        }
+        var used = Set<String>()
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let tokens = Array(line.tokens.dropFirst())
+            guard !line.tokens[0].quoted, let key = keys.first(where: { line.verb == $0 || line.verb == $0.prefix(4) }),
+                  used.insert(key).inserted else { throw invalid }
+            switch key {
+            case "RSUB":
+                guard arguments.isEmpty, !tokens.isEmpty else { throw invalid }
+                rows = try expandColumns(tokens).map { try column($0, in: sheet) }
+            case "LSPEC","USPEC":
+                let values = try capabilityValues(tokens, sheet: sheet, missing: false).compactMap { $0 }
+                if tokens.count == 1, let c = try find(tokens[0], in: sheet) { sources.append(c.id) }
+                if key == "LSPEC" { lower = values } else { upper = values }
+            case "TEST":
+                let selection = try chartTests(tokens, maximum: [.xbar,.individuals].contains(kind) ? 1 : 4,
+                                               sheet: sheet, invalid: AtLine(number: line.number, detail: "Проверьте TEST."))
+                rules = selection.rules
+                if let id = selection.columnID { sources.append(id) }
+            case "AMR","MMR","RBAR","SBAR","POOLED","BIASED","UNBIASED":
+                guard tokens.isEmpty else { throw invalid }
+                if key == "BIASED" || key == "UNBIASED" {
+                    guard used.insert("correction").inserted else { throw invalid }
+                    unbiased = key == "UNBIASED"
+                } else {
+                    guard used.insert("estimator").inserted else { throw invalid }
+                    moving = key == "MMR" ? .medianMovingRange : .averageMovingRange
+                    pooled = key == "POOLED"
+                    ranges = kind == .xbarR || key == "RBAR"
+                }
+            default:
+                guard tokens.count == 1, let value = try scalarArgument(tokens[0], sheet: sheet) else { throw invalid }
+                switch key {
+                case "POSPEC": percent = value
+                case "PAINTERVENTION": probability = value
+                case "MU": historicalMean = value
+                case "SIGMA": historicalSigma = value
+                default:
+                    guard let n = Int(exactly: value), (2...99).contains(n) else { throw invalid }
+                    span = n
+                }
+            }
+        }
+        guard let percent else { throw invalid }
+        let inputs: [[Column]], grouping: NormalCapability.Grouping
+        if kind.individual {
+            grouping = .size(1)
+            inputs = try expandColumns(arguments).map { [try column($0, in: sheet)] }
+        } else if !rows.isEmpty {
+            guard rows.count > 1 else { throw invalid }
+            grouping = .acrossRows
+            inputs = [rows]
+        } else {
+            guard arguments.count >= 2, let token = arguments.last else { throw invalid }
+            if let value = try scalarArgument(token, sheet: sheet) {
+                guard let n = Int(exactly: value), n >= 2 else { throw invalid }
+                grouping = .size(n)
+            } else {
+                let group = try column(token, in: sheet)
+                sources.append(group.id)
+                grouping = .identifiers(group)
+            }
+            inputs = try expandColumns(Array(arguments.dropLast())).map { [try column($0, in: sheet)] }
+        }
+        guard !inputs.isEmpty, [lower,upper].allSatisfy({ $0.count <= 1 || $0.count == inputs.count }) else { throw invalid }
+        var options = ControlChartOptions(orderedTests: rules, limitWidth: 3, historicalMean: historicalMean, historicalSigma: historicalSigma)
+        options.movingEstimator = moving
+        return try inputs.enumerated().map { i, columns in
+            try cancellation()
+            return try AcceptanceControlChart.report(kind, columns: columns, grouping: grouping, in: sheet,
+                lower: lower.count <= 1 ? lower.first : lower[i], upper: upper.count <= 1 ? upper.first : upper[i],
+                percent: percent, probability: probability, span: span, options: options, pooled: pooled, ranges: ranges,
+                unbiased: unbiased, command: command.text, sources: sources, cancellation: cancellation)
+        }
     }
 
     private static func betweenWithinChart(_ command: Command, arguments: [Token], sheet: Worksheet,

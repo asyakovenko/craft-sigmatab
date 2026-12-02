@@ -92,6 +92,13 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Контрольные карты") {
+                    Menu("Приёмочные карты") {
+                        ForEach(AcceptanceControlChart.Kind.allCases) { kind in
+                            Button(kind.label + "…") {
+                                if workspace.commitEditing() { openWindow(id: kind.rawValue) }
+                            }
+                        }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     Menu("Карты переменных для подгрупп") {
                         Button(BetweenWithinChartDialog.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "between-within-chart") }
@@ -338,6 +345,11 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        acceptanceWindow(.xbarR)
+        acceptanceWindow(.xbarS)
+        acceptanceWindow(.imr)
+        acceptanceWindow(.xbar)
+        acceptanceWindow(.individuals)
         Window(BetweenWithinChartDialog.title, id: "between-within-chart") {
             BetweenWithinChartDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -410,6 +422,13 @@ struct CraftSigmaTabApp: App {
             CalculatorDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+    }
+
+    private func acceptanceWindow(_ kind: AcceptanceControlChart.Kind) -> some Scene {
+        Window(kind.title, id: kind.rawValue) {
+            AcceptanceControlChartDialog(kind: kind, workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.defaultSize(width: 540, height: 450)
     }
 
     private func distributionWindow(_ distribution: ContinuousDistribution) -> some Scene {
