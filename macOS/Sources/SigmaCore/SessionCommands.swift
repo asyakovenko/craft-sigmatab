@@ -6979,9 +6979,20 @@ public enum SessionCommands {
     private static func testPower(_ command: Command, sheet: inout Worksheet,
                                   cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
-        guard command.main.tokens.count == 1, let first = clauses.first, first.tokens.count == 1, !first.tokens[0].quoted,
+        guard command.main.tokens.count == 1, let first = clauses.first, !first.tokens[0].quoted,
               let method = TestPower.Method.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) else {
-            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE, PTWO, ONERATE, TWORATE, ONEVARIANCE или TWOVARIANCE.")
+            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE, PTWO, ONERATE, TWORATE, ONEVARIANCE, TWOVARIANCE или ONEWAY.")
+        }
+        var levels = 0
+        if method == .oneWay {
+            guard first.tokens.count == 2, !first.tokens[1].quoted,
+                  let value = try scalarArgument(first.tokens[1], sheet: sheet),
+                  let count = Int(exactly: value), count >= 2 else {
+                throw AtLine(number: first.number, detail: "После ONEWAY укажите целое число уровней от 2.")
+            }
+            levels = count
+        } else if first.tokens.count != 1 {
+            throw AtLine(number: first.number, detail: "Проверьте параметры " + first.verb + ".")
         }
         var reference: Double?
         var alpha = 0.05
@@ -6996,8 +7007,9 @@ public enum SessionCommands {
         let referenceKey = method.referenceKey
         let effectKey = method.effectKey
         let storeEffect = method == .twoRates ? "SCOMPARE" : "S" + effectKey
-        var keys = ["ALPHA", "ALTERNATIVE", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
+        var keys = ["ALPHA", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
                     effectKey, storeEffect] + (method.usesRates ? ["LENGTH"] : [])
+        if method != .oneWay { keys.append("ALTERNATIVE") }
         keys += method.usesRatios ? ["STDEVIATION"] : [referenceKey]
         if method == .twoVariances { keys += ["LEVENE", "FTEST", "BONETT"] }
         for clause in clauses.dropFirst() {
@@ -7059,7 +7071,7 @@ public enum SessionCommands {
         guard let reference = method.usesRatios ? 1.0 : reference else { throw SigmaError.invalid("Для \(method.rawValue) требуется \(referenceKey).") }
         let result = try TestPower.calculate(method: method, reference: reference, alpha: alpha, alternative: alternative,
                                              sizes: sizes, effects: effects, targets: targets, draw: drawCurve || !extraSizes.isEmpty,
-                                             additionalSizes: extraSizes, lengths: lengths, variance: variance, cancellation: cancellation)
+                                             additionalSizes: extraSizes, lengths: lengths, variance: variance, levels: levels, cancellation: cancellation)
         var report = result.report(in: sheet)
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         let ids = try writes.map { try destination($0.column, in: &sheet) }

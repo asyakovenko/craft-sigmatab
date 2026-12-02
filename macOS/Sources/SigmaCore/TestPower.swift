@@ -5,10 +5,12 @@ public enum TestPower {
         case oneZ = "ZONE", oneT = "TONE", oneProportion = "PONE"
         case oneRate = "ONERATE", twoRates = "TWORATE"
         case oneVariance = "ONEVARIANCE", twoVariances = "TWOVARIANCE"
+        case oneWay = "ONEWAY"
         case independent = "TTWO", paired = "TPAIRED", proportions = "PTWO"
 
         public var title: String {
             switch self {
+            case .oneWay: "Мощность однофакторного ANOVA"
             case .oneVariance: "Мощность теста одной дисперсии"
             case .twoVariances: "Мощность теста двух дисперсий"
             case .oneRate: "Мощность теста одной интенсивности Пуассона"
@@ -29,6 +31,7 @@ public enum TestPower {
         public var usesRates: Bool { self == .oneRate || self == .twoRates }
 
         public var effectKey: String {
+            if self == .oneWay { return "MAXDIFFERENCE" }
             if usesRatios { return "RATIO" }
             if usesRates { return "RCOMPARE" }
             return usesProportions ? "PCOMPARE" : "DIFFERENCE"
@@ -45,6 +48,7 @@ public enum TestPower {
         }
 
         public var effectLabel: String {
+            if self == .oneWay { return "Максимальная разность средних" }
             if usesRatios { return "Отношение" }
             if usesRates { return "Сравниваемая интенсивность" }
             return usesProportions ? "Сравниваемая доля" : "Разность"
@@ -53,6 +57,7 @@ public enum TestPower {
         public var sizeLabel: String {
             switch self {
             case .oneZ, .oneT, .oneProportion, .oneRate, .oneVariance: "Объём выборки"
+            case .oneWay: "Наблюдений на уровень"
             case .paired: "Число пар"
             case .proportions, .independent, .twoRates, .twoVariances: "Наблюдений в группе"
             }
@@ -61,7 +66,7 @@ public enum TestPower {
         public var referenceLabel: String {
             switch self {
             case .oneZ, .oneT: "Стандартное отклонение"
-            case .independent: "Общее стандартное отклонение"
+            case .independent, .oneWay: "Общее стандартное отклонение"
             case .paired: "Стандартное отклонение парных разностей"
             case .oneVariance, .twoVariances: "Гипотетическое отношение"
             case .oneRate: "Гипотетическая интенсивность"
@@ -97,6 +102,7 @@ public enum TestPower {
         let alternative: Alternative
         let lengths: [Double]
         let variance: VarianceOptions
+        let levels: Int
         let rows: [Row]
         let curves: [Curve]
 
@@ -104,6 +110,7 @@ public enum TestPower {
             let parameter = method.referenceLabel + " = " + Cell.number(reference).text
             let sampling: String
             switch method {
+            case .oneWay: sampling = "Число уровней = " + String(levels)
             case .paired: sampling = "Объём указан в парах"
             case .oneT, .oneZ, .oneProportion, .oneRate, .oneVariance: sampling = "Одна выборка"
             case .independent, .proportions, .twoRates, .twoVariances: sampling = "Объём указан для каждой группы"
@@ -120,7 +127,9 @@ public enum TestPower {
             case .greater: alternativeLabel = "Односторонний тест · больше"
             case .less: alternativeLabel = "Односторонний тест · меньше"
             }
-            var parameters = [parameter, "α = " + Cell.number(alpha).text, alternativeLabel, sampling]
+            var parameters = [parameter, "α = " + Cell.number(alpha).text]
+            if method != .oneWay { parameters.append(alternativeLabel) }
+            parameters.append(sampling)
             if method == .twoVariances { parameters.append(variance.testName) }
             if method.usesRates {
                 parameters.append("Период наблюдения: " + lengths.map { Cell.number($0).text }.joined(separator: ", "))
@@ -167,7 +176,7 @@ public enum TestPower {
     }
 
     static func calculate(method: Method, reference: Double, alpha: Double, alternative: Alternative,
-                          sizes: [Int], effects: [Double], targets: [Double], draw: Bool, additionalSizes: [Int], lengths: [Double], variance: VarianceOptions,
+                          sizes: [Int], effects: [Double], targets: [Double], draw: Bool, additionalSizes: [Int], lengths: [Double], variance: VarianceOptions, levels: Int,
                           cancellation: () throws -> Void) throws -> Result {
         guard reference.isFinite, reference > 0, !method.usesProportions || reference < 1, alpha > 0, alpha < 1 else {
             throw SigmaError.invalid("Проверьте уровень значимости, стандартное отклонение или базовую долю.")
@@ -210,6 +219,24 @@ public enum TestPower {
                                           alternative: alternative, critical: &varianceCritical)
             }
             if effect == baseline { return alpha }
+            if method == .oneWay {
+                let numerator = Double(levels - 1)
+                let denominator = Double(levels) * Double(size - 1)
+                let cutoff: Double
+                if let cached = critical[size] {
+                    cutoff = cached
+                } else {
+                    let reciprocal = try ContinuousDistribution.fisher.calculate("INVCDF", x: alpha, first: denominator,
+                                                                                 second: numerator, third: 0)
+                    cutoff = 1 / reciprocal
+                    critical[size] = cutoff
+                }
+                // Intermediate group means at the midpoint minimize the between-group sum of squares.
+                let difference = effect / reference
+                let lambda = Double(size) * difference * difference / 2
+                return try ContinuousDistribution.fisher.calculate("SF", x: cutoff, first: numerator,
+                                                                  second: denominator, third: lambda)
+            }
             if comparison {
                 let cutoff: Double
                 let error: Double
@@ -358,6 +385,6 @@ public enum TestPower {
                 curves.append(.init(name: "n = \(size)", effectLabel: method.usesRatios ? variance.units : method.effectLabel, points: points))
             }
         }
-        return .init(method: method, reference: reference, alpha: alpha, alternative: alternative, lengths: lengths, variance: variance, rows: rows, curves: curves)
+        return .init(method: method, reference: reference, alpha: alpha, alternative: alternative, lengths: lengths, variance: variance, levels: levels, rows: rows, curves: curves)
     }
 }

@@ -369,7 +369,7 @@ ONET	command	149	21	session_command_subset
 ONEV	command	158	21	session_command_subset
 ONEVARIANCE	command	993	21	session_command_subset
 ONEWAY	command	220		session_command_subset
-ONEWAY	command	994	21	unverified
+ONEWAY	command	994	21	session_command_subset
 ONEZ	command	148	21	session_command_subset
 OPTDES	command	363	21	unverified
 OREG	command	193	21	unverified

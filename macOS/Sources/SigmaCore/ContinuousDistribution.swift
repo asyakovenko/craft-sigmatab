@@ -235,7 +235,7 @@ public enum ContinuousDistribution: String, CaseIterable, Sendable {
                     return try StudentT.regularizedBeta(1 - z, a: shape, b: b)
                 }
             }
-            if verb == "CDF" { return try tail(x, upper: false) }
+            if verb == "CDF" || verb == "SF" { return try tail(x, upper: verb == "SF") }
             return try ChiSquare.positiveQuantile(x, initialBound: 1 + third / first, tail: tail)
         case .student:
             if verb == "PDF" {

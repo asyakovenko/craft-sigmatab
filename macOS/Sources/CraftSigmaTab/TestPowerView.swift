@@ -6,6 +6,7 @@ struct TestPowerForm {
     var observationLengths = ""
     var standardDeviation = true
     var useFTest = false
+    var levelCount = ""
     var sigma = ""
     var baseline = ""
     var sizes = ""
@@ -19,8 +20,14 @@ struct TestPowerForm {
         let comparison = method.usesProportions || method.usesRates
         let risk = try number(alpha, "Уровень значимости")
         let direction = alternative == .less ? -1 : (alternative == .greater ? 1 : 0)
-        var lines = ["POWER", method.rawValue,
-                     "ALPHA \(risk)", "ALTERNATIVE \(direction)"]
+        var subcommand = method.rawValue
+        if method == .oneWay {
+            let count = try number(levelCount, "Число уровней")
+            guard let levels = Int(exactly: count), levels >= 2 else { throw SigmaError.invalid("Число уровней должно быть целым и не меньше 2.") }
+            subcommand += " " + String(levels)
+        }
+        var lines = ["POWER", subcommand, "ALPHA \(risk)"]
+        if method != .oneWay { lines.append("ALTERNATIVE \(direction)") }
         if method.usesRatios {
             if standardDeviation { lines.append("STDEVIATION") }
             if method == .twoVariances { lines.append(useFTest ? "FTEST" : "LEVENE") }
@@ -60,6 +67,9 @@ struct TestPowerFields: View {
                 Text("Дисперсий").tag(false)
             }
         }
+        if method == .oneWay {
+            field("Число уровней", hint: "4", value: $form.levelCount)
+        }
         field(method.sizeLabel, hint: "10:50/10", value: $form.sizes)
         field(method.effectLabel, hint: method.usesProportions ? "0,55" : "1", value: $form.effects)
         field("Целевая мощность", hint: "0,8 0,9 0,95", value: $form.targets)
@@ -79,10 +89,12 @@ struct TestPowerFields: View {
                   hint: method == .twoRates ? "1 1" : "1", value: $form.observationLengths)
         }
         field("Уровень значимости", hint: "0,05", value: $form.alpha)
-        Picker("Альтернатива", selection: $form.alternative) {
-            Text("Не равно").tag(Alternative.twoSided)
-            Text("Меньше").tag(Alternative.less)
-            Text("Больше").tag(Alternative.greater)
+        if method != .oneWay {
+            Picker("Альтернатива", selection: $form.alternative) {
+                Text("Не равно").tag(Alternative.twoSided)
+                Text("Меньше").tag(Alternative.less)
+                Text("Больше").tag(Alternative.greater)
+            }
         }
         Toggle("Кривые мощности", isOn: $form.curve)
     }

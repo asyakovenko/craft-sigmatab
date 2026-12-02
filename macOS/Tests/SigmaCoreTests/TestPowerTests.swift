@@ -2,6 +2,30 @@ import XCTest
 @testable import SigmaCore
 
 final class TestPowerTests: XCTestCase {
+    func testOneWayANOVAPowerAndSampleSize() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
+        let prefix = "POWER;\nONEWAY 4;\nSIGMA 1.64;\n"
+        let program = prefix + "SAMPLE 5;\nMAXDIFFERENCE 4;\nGPCURVE;\nNSIZE 6;\nSPOWER C2.\n"
+            + prefix + "POWER 0.9;\nMAXDIFFERENCE 4;\nSSAMPLE C3.\n"
+            + prefix + "POWER 0.9;\nSAMPLE 5;\nSMAXDIFFERENCE C4."
+        let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        guard result.reports.count == 3, result.workbook.sheets[0].columns.count == 4 else {
+            return XCTFail("Expected three analyses with stored results")
+        }
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        XCTAssertEqual(TestPower.curves(in: tables).count, 2)
+        let columns = result.workbook.sheets[0].columns
+        XCTAssertEqual(try XCTUnwrap(columns[1].values.first?.number), 0.8268596115373471, accuracy: 1e-9)
+        XCTAssertEqual(columns[2].sampleNumbers, [6])
+        XCTAssertEqual(try XCTUnwrap(columns[3].values.first?.number), 4.424036415201783, accuracy: 1e-9)
+        for invalid in ["ONEWAY", "ONEWAY 1", "ONEWAY 2.5", "ONEWAY 4;\nALTERNATIVE 1", "TTWO 4"] {
+            let output = try SessionCommands.execute("POWER;\n" + invalid + ";\nSIGMA 1;\nMAXDIFFERENCE 1;\nSAMPLE 5.",
+                                                    workbook: book, sheetID: 0)
+            XCTAssertNotNil(output.issue)
+        }
+    }
+
     func testVariancePowerUnitsMethodsAndInversion() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Variance")
         let one = "POWER;\nONEVARIANCE;\n"

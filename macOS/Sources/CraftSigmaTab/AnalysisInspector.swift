@@ -128,6 +128,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case oneProportionPower = "Мощность теста одной доли"
     case oneRatePower = "Мощность теста одной интенсивности Пуассона"
     case oneVariancePower = "Мощность теста одной дисперсии"
+    case oneWayPower = "Мощность однофакторного ANOVA"
     case twoVariancesPower = "Мощность теста двух дисперсий"
     case twoRatesPower = "Мощность теста двух интенсивностей Пуассона"
     case proportionsPower = "Мощность теста двух долей"
@@ -250,6 +251,7 @@ private enum Method: String, CaseIterable, Identifiable {
         case .oneProportionPower: .oneProportion
         case .oneRatePower: .oneRate
         case .oneVariancePower: .oneVariance
+        case .oneWayPower: .oneWay
         case .twoVariancesPower: .twoVariances
         case .twoRatesPower: .twoRates
         case .proportionsPower: .proportions
@@ -1185,7 +1187,7 @@ struct AnalysisInspector: View {
                              .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .parametricGrowth, .repairableGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression])
             }
             Section("Мощность и размер выборки") {
-                methodItems([.oneZPower, .oneTPower, .independentPower, .pairedPower, .oneProportionPower, .proportionsPower, .oneRatePower, .twoRatesPower, .oneVariancePower, .twoVariancesPower, .toleranceSampleSize])
+                methodItems([.oneZPower, .oneTPower, .independentPower, .pairedPower, .oneProportionPower, .proportionsPower, .oneRatePower, .twoRatesPower, .oneVariancePower, .twoVariancesPower, .oneWayPower, .toleranceSampleSize])
             }
             Section("Планирование экспериментов") {
                 methodItems([.twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign,
@@ -6947,7 +6949,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .oneZPower, .oneTPower, .independentPower, .pairedPower, .oneProportionPower, .proportionsPower, .oneRatePower, .twoRatesPower, .oneVariancePower, .twoVariancesPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .contourPlot, .scatter3D, .surfacePlot3D, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .oneZPower, .oneTPower, .independentPower, .pairedPower, .oneProportionPower, .proportionsPower, .oneRatePower, .twoRatesPower, .oneVariancePower, .twoVariancesPower, .oneWayPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .contourPlot, .scatter3D, .surfacePlot3D, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

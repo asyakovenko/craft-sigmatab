@@ -84,7 +84,7 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Мощность и объём выборки") {
-                    ForEach([TestPower.Method.oneZ, .oneT, .oneProportion, .oneRate, .twoRates, .oneVariance, .twoVariances], id: \.rawValue) { method in
+                    ForEach([TestPower.Method.oneZ, .oneT, .oneProportion, .oneRate, .twoRates, .oneVariance, .twoVariances, .oneWay], id: \.rawValue) { method in
                         Button(method.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
                         }
@@ -359,6 +359,7 @@ struct CraftSigmaTabApp: App {
         powerWindow(.twoRates)
         powerWindow(.oneVariance)
         powerWindow(.twoVariances)
+        powerWindow(.oneWay)
         acceptanceWindow(.xbarR)
         acceptanceWindow(.xbarS)
         acceptanceWindow(.imr)
