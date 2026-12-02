@@ -419,7 +419,7 @@ public enum MinitabProjectWriting {
             let verb = rawVerb.uppercased()
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let chartLine = isControlChart && (verb == mainVerb || chartInputs.contains { $0 == verb || $0.prefix(4) == verb })
-            let hasVariables = (["MANOVA", "MANO"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb)) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
+            let hasVariables = (["MANOVA", "MANO"].contains(mainVerb) && ([mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb) || GeneralMANOVA.storedSeries.contains { $0 == verb || $0.prefix(4) == verb })) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "ANOM", "MAIN", "INTERACT", "INTE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)

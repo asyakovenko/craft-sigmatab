@@ -1,11 +1,12 @@
 import Foundation
 
 public enum GeneralMANOVA {
+    static let storedSeries = ["FITS", "RESIDUALS", "SRESIDUALS", "TRESIDUALS", "HI", "COOKD", "DFITS", "COEFFICIENTS"]
     public static let title = "Общий многомерный дисперсионный анализ"
 
     static func analyze(_ responses: [Column], factors: [Column], model: ExpandedGage.Model, covariates: Set<String>,
                         weights: Column?, selected: [Int], denominator: Int?, options: Set<String>,
-                        sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+                        balancedDenominators: [Int: Int]? = nil, sheet: Worksheet, cancellation: () throws -> Void) throws -> (run: AnalysisRun, stored: [String: [Column]]) {
         let ids = Set(factors.map(\.id))
         guard responses.allSatisfy({ $0.kind == .numeric && !ids.contains($0.id) }),
               covariates.isSubset(of: ids), factors.allSatisfy({ !covariates.contains($0.id) || $0.kind == .numeric }),
@@ -60,7 +61,7 @@ public enum GeneralMANOVA {
         for group in design.groups {
             let directions = try extend(&full, Array(group.range))
             guard directions.count == group.range.count else { throw SigmaError.invalid("Члены модели MANOVA линейно зависимы.") }
-            if denominator != nil { seq.append(hypothesis(directions)) }
+            if denominator != nil || balancedDenominators != nil { seq.append(hypothesis(directions)) }
             dfs.append(directions.count)
         }
         let errorDF = rows.count - full.count
@@ -74,23 +75,25 @@ public enum GeneralMANOVA {
             return r
         }
         let residualError = cross(residuals)
-        let error = denominator.map { seq[$0] } ?? residualError
-        let eDF = denominator.map { dfs[$0] } ?? errorDF
         let p = responses.count
-        let scales = (0..<p).map { sqrt(error[$0,$0]) }
-        guard scales.allSatisfy({ $0.isFinite && $0 > 0 }) else { throw SigmaError.invalid("Нулевая остаточная дисперсия отклика.") }
-        var correlation = error
-        for i in 0..<p {
-            for j in 0..<p { correlation[i,j] = error[i,j] / scales[i] / scales[j] }
+        func whiten(_ error: MixedMatrix, df: Int) throws -> MixedMatrix {
+            let scales = (0..<p).map { sqrt(error[$0,$0]) }
+            guard scales.allSatisfy({ $0.isFinite && $0 > 0 }) else { throw SigmaError.invalid("Нулевая остаточная дисперсия отклика.") }
+            var correlation = error
+            for i in 0..<p {
+                for j in 0..<p { correlation[i,j] = error[i,j] / scales[i] / scales[j] }
+            }
+            guard df >= p, let spectral = correlation.spectralDecomposition(), let maximum = spectral.values.last,
+                  spectral.values.allSatisfy({ $0 > maximum * Double(p) * Double.ulpOfOne }) else {
+                throw SigmaError.invalid("Матрица ошибок вырождена. Проверьте независимость откликов и степени свободы.")
+            }
+            var whitener = spectral.vectors
+            for j in 0..<p {
+                for i in 0..<p { whitener[i,j] /= sqrt(spectral.values[j]) * scales[i] }
+            }
+            return whitener
         }
-        guard eDF >= p, let spectral = correlation.spectralDecomposition(), let maximum = spectral.values.last,
-              spectral.values.allSatisfy({ $0 > maximum * Double(p) * Double.ulpOfOne }) else {
-            throw SigmaError.invalid("Матрица ошибок вырождена. Проверьте независимость откликов и степени свободы.")
-        }
-        var whitener = spectral.vectors
-        for j in 0..<p {
-            for i in 0..<p { whitener[i,j] /= sqrt(spectral.values[j]) * scales[i] }
-        }
+        var whiteners = [Int: MixedMatrix]()
         let names = responses.map(\.name)
         var tables = [MinitabProjectTable]()
         func matrixTable(_ title: String, _ matrix: MixedMatrix) {
@@ -104,7 +107,7 @@ public enum GeneralMANOVA {
             try cancellation()
             let group = design.groups[term]
             var adjusted: MixedMatrix?
-            if showUnivariate || denominator == nil {
+            if showUnivariate || (denominator == nil && balancedDenominators == nil) {
                 var reduced = [[Double]]()
                 _ = try extend(&reduced, x.indices.filter { !group.range.contains($0) })
                 adjusted = hypothesis(try extend(&reduced, Array(group.range)))
@@ -120,8 +123,24 @@ public enum GeneralMANOVA {
                 }
             }
             guard targets.contains(term) else { continue }
+            let errorIndex: Int
+            if let denominator { errorIndex = denominator }
+            else if let balancedDenominators {
+                guard let exact = balancedDenominators[term] else {
+                    tables.append(.init(section: nil, title: "Критерии MANOVA для " + group.name, headers: ["Результат"],
+                                        rows: [[.text("Нет точного знаменателя. Задайте член ошибки в подкоманде MANOVA.")]]))
+                    continue
+                }
+                errorIndex = exact
+            } else { errorIndex = design.groups.count }
+            let usesResidual = errorIndex == design.groups.count
+            let error = usesResidual ? residualError : seq[errorIndex]
+            let eDF = usesResidual ? errorDF : dfs[errorIndex]
+            let firstUse = whiteners[errorIndex] == nil
+            let whitener = try whiteners[errorIndex] ?? whiten(error, df: eDF)
+            whiteners[errorIndex] = whitener
             let h: MixedMatrix
-            if denominator != nil { h = seq[term] }
+            if denominator != nil || balancedDenominators != nil { h = seq[term] }
             else if let adjusted { h = adjusted }
             else { throw Statistics.rangeError }
             let symmetric = whitener.multiply(h, transpose: true).multiply(whitener)
@@ -153,8 +172,11 @@ public enum GeneralMANOVA {
                 }
                 tables.append(.init(section:nil,title:"Собственные значения и векторы для " + group.name,headers:["Собственное значение"]+names,rows:eigenRows))
             }
+            if firstUse && options.contains("SSCP") {
+                let label = usesResidual ? "Матрица ошибок E" : "Матрица ошибок E для " + design.groups[errorIndex].name
+                matrixTable(label, error)
+            }
         }
-        if options.contains("SSCP") { matrixTable("Матрица ошибок E",error) }
         if options.contains("PARTIAL") {
             var partial = residualError
             for i in 0..<p { for j in 0..<p {
@@ -171,9 +193,59 @@ public enum GeneralMANOVA {
                                     headers: ["Источник", "DF", "SS", "MS", "F", "P"], rows: univariate[i]))
             }
         }
-        var run = AnalysisRun(title:title,worksheet:sheet.name,worksheetID:sheet.id,worksheetRevision:sheet.dataRevision,inputs:columns.map(\.name),metrics:[])
+        var run = AnalysisRun(title:balancedDenominators == nil ? title : "Сбалансированный многомерный дисперсионный анализ",worksheet:sheet.name,worksheetID:sheet.id,worksheetRevision:sheet.dataRevision,inputs:columns.map(\.name),metrics:[])
         run.minitabTables = tables
         run.minitabSourceColumns = columns.map(\.id)
-        return run
+        var stored = [String: [Column]]()
+        if options.contains("XMATRIX") {
+            stored["XMATRIX"] = x.enumerated().map { j, column in
+                Column(id: "C\(j+1)", name: design.names[j], kind: .numeric, values: zip(column, roots).map { .number($0 / $1) })
+            }
+        }
+        let requested = options.intersection(storedSeries)
+        if !requested.isEmpty {
+            let count = requested.subtracting(["HI"]).count * p + (requested.contains("HI") ? 1 : 0)
+            guard count <= 2048, sheet.rowCount <= WorkbookReading.maxCells / count else { throw Statistics.rangeError }
+            let leverage = rows.indices.map { i in min(1, full.reduce(0.0) { $0 + $1[i]*$1[i] }) }
+            for key in storedSeries where requested.contains(key) {
+                let indices = key == "HI" ? 0..<1 : 0..<p
+                stored[key] = try indices.map { j in
+                    let response = responses[j]
+                    if key == "COEFFICIENTS" {
+                        let raw = rows.map { response.values[$0].number! }
+                        var coefficients = try LinearRegression.qr(x, rhs: y[j], cancellation: cancellation).coefficients
+                        coefficients[0] += try Statistics.center(raw)
+                        return Column(id: key, name: key + " " + response.name, kind: .numeric, values: coefficients.map(Cell.number))
+                    }
+                    var values = [Cell](repeating: .missing, count: sheet.rowCount)
+                    let sd = sqrt(residualError[j,j] / Double(errorDF))
+                    for (i,row) in rows.enumerated() {
+                        if i.isMultiple(of: 512) { try cancellation() }
+                        let h = leverage[i], remainder = 1-h
+                        let residual = residuals[j][i] / roots[i]
+                        let value: Double
+                        switch key {
+                        case "FITS": value = response.values[row].number! - residual
+                        case "RESIDUALS": value = residual
+                        case "HI": value = h
+                        default:
+                            guard remainder > 1e-12, sd > 0 else { continue }
+                            let standardized = residuals[j][i] / (sd * sqrt(remainder))
+                            if key == "SRESIDUALS" { value = standardized }
+                            else if key == "COOKD" { value = standardized * standardized * h / (Double(full.count) * remainder) }
+                            else {
+                                let remaining = Double(errorDF) - standardized * standardized
+                                guard remaining > 0, errorDF > 1 else { continue }
+                                let deleted = standardized * sqrt(Double(errorDF - 1) / remaining)
+                                value = key == "DFITS" ? deleted * sqrt(h / remainder) : deleted
+                            }
+                        }
+                        if value.isFinite { values[row] = .number(value) }
+                    }
+                    return Column(id: key, name: key == "HI" ? key : key + " " + response.name, kind: .numeric, values: values)
+                }
+            }
+        }
+        return (run, stored)
     }
 }

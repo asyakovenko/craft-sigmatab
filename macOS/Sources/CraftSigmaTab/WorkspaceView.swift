@@ -968,9 +968,12 @@ private struct ResultView: View {
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
             if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot).id(run.id) }
-            if let table = tables.first(where: { $0.section == BalancedANOVA.residualSection }),
-               let (diagnostics, fits, residuals) = BalancedANOVA.residualPlots(table) {
-                SeriesResidualPlots(diagnostics: diagnostics, fits: fits, residuals: residuals)
+            let residualTables = tables.filter { $0.section == BalancedANOVA.residualSection }
+            ForEach(residualTables.indices, id: \.self) { i in
+                if let (diagnostics, fits, residuals) = BalancedANOVA.residualPlots(residualTables[i]) {
+                    if residualTables.count > 1 { Text(residualTables[i].headers[0]).font(.headline) }
+                    SeriesResidualPlots(diagnostics: diagnostics, fits: fits, residuals: residuals)
+                }
             }
             let anom = tables.filter(AnalysisOfMeans.isPlotTable)
             if !anom.isEmpty { AnalysisOfMeansReportView(tables: anom, title: run.title) }

@@ -29,6 +29,7 @@ public enum BalancedANOVA {
         var run: AnalysisRun
         let fits: [Double?]
         let residuals: [Double?]
+        let exactDenominators: [Int: Int]
     }
 
     static func analyze(_ response: Column, factors: [Column], model: ExpandedGage.Model, random: Set<String>,
@@ -150,6 +151,7 @@ public enum BalancedANOVA {
             components[i] = (terms[i].ms - mse - higher) / multiplier(i)
         }
         var tests = [[Cell]](), expected = [[Cell]](), synthetic = [[Cell]]()
+        var exactDenominators = [Int: Int]()
         let errorIndex = terms.count
         for i in terms.indices {
             try cancellation()
@@ -161,6 +163,7 @@ public enum BalancedANOVA {
             }
             let wError = 1 - weights.values.reduce(0, +)
             if wError != 0 { weights[errorIndex] = wError }
+            if weights.count == 1, let (index, value) = weights.first, value == 1 { exactDenominators[i] = index }
             if let custom = testsByTerm[i] { weights = custom }
             var denominator = 0.0, variance = 0.0
             let parts = weights.keys.sorted().map { j -> String in
@@ -225,7 +228,7 @@ public enum BalancedANOVA {
                               worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])
         run.minitabTables = tables
         run.minitabSourceColumns = ([response] + factors).map(\.id)
-        return Result(run: run, fits: fits, residuals: residuals)
+        return Result(run: run, fits: fits, residuals: residuals, exactDenominators: exactDenominators)
     }
 }
 
@@ -283,15 +286,15 @@ extension BalancedANOVA {
 
     public static let residualSection = "ANOVA · Графики остатков"
 
-    static func addResiduals(result: Result, to run: inout AnalysisRun, plots: Set<MovingAverage.ResidualPlot>, variables: [Column]) throws {
-        let count = result.fits.count
-        guard count > 0, variables.count + 2 <= 2048, count <= WorkbookReading.maxCells / (variables.count + 2) else { throw Statistics.rangeError }
+    static func addResiduals(fits: [Double?], residuals: [Double?], response: String? = nil, to run: inout AnalysisRun, plots: Set<MovingAverage.ResidualPlot>, variables: [Column]) throws {
+        let count = fits.count
+        guard count > 0, count == residuals.count, variables.count + 2 <= 2048, count <= WorkbookReading.maxCells / (variables.count + 2) else { throw Statistics.rangeError }
         let rows: [[Cell]] = (0..<count).map { i in
-            [result.fits[i].map(Cell.number) ?? .missing, result.residuals[i].map(Cell.number) ?? .missing]
+            [fits[i].map(Cell.number) ?? .missing, residuals[i].map(Cell.number) ?? .missing]
                 + variables.map { i < $0.values.count ? $0.values[i] : .missing }
         }
         run.minitabTables?.append(.init(section: residualSection, title: plots.map(\.rawValue).sorted().joined(separator: " "),
-                                        headers: ["Подогнанные значения", "Остатки"] + variables.map(\.name), rows: rows))
+                                        headers: [response ?? "Подогнанные значения", "Остатки"] + variables.map(\.name), rows: rows))
     }
 
     public static func residualPlots(_ table: MinitabProjectTable) -> (MovingAverage.Diagnostics, [Double?], [Double?])? {

@@ -1373,7 +1373,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -8905,10 +8905,37 @@ public enum SessionCommands {
         guard (1...50).contains(responses.count), Set(responses.map(\.id)).count == responses.count else {
             throw SigmaError.invalid("Укажите от 1 до 50 разных откликов.")
         }
+        func multivariateTerms(_ args: [Token], model: ExpandedGage.Model, error: AtLine) throws -> ([Int], Int?) {
+            var selected = [Int](), denominator: Int?
+            let groups = args.split(omittingEmptySubsequences: false) { !$0.quoted && $0.value == "/" }
+            func resolve(_ part: ArraySlice<Token>) throws -> [Int] {
+                var parser = ExpandedGageFormula(tokens: Array(part), sheet: source)
+                return try parser.read().map { item in
+                    guard let i = model.terms.firstIndex(where: { Set($0.predictorIDs) == item.key }) else { throw error }
+                    let parents = model.nesting.filter { item.key.contains($0.predictorID) }.flatMap(\.parentIDs)
+                    guard Set(parents) == item.parents else { throw error }
+                    return i
+                }
+            }
+            if !args.isEmpty {
+                guard groups.count <= 2, let first = groups.first, !first.isEmpty else { throw error }
+                selected = try resolve(first)
+                if groups.count == 2 {
+                    let terms = try resolve(groups[1])
+                    guard terms.count == 1, !selected.contains(terms[0]) else { throw error }
+                    denominator = terms[0]
+                }
+            }
+            return (selected, denominator)
+        }
         if general {
             let spec = try ExpandedGage.worksheetModel(Array(tokens[(eq + 1)...]), in: source, fixed: [], partVariation: [], factorLimit: 81)
             var options = Set<String>(), covariates = Set<String>(), weight: Column?, selected = [Int](), denominator: Int?
-            let keys = ["COVARIATES", "WEIGHTS", "MANOVA", "SSCP", "EIGEN", "PARTIAL", "NOUNIVARIATE"]
+            var destinations = [(String, [Token])](), matrix: Int?
+            var plots = Set<MovingAverage.ResidualPlot>(), graphVariables = [Column](), orderColumn: Column?
+            var residualType = "RESIDUALS"
+            let keys = ["COVARIATES", "WEIGHTS", "MANOVA", "SSCP", "EIGEN", "PARTIAL", "NOUNIVARIATE", "XMATRIX",
+                        "RTYPE", "GFOURPACK", "GVARIABLE"] + GeneralMANOVA.storedSeries + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
             for (position, clause) in command.subcommands.enumerated() {
                 let args = Array(clause.tokens.dropFirst())
                 let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MANOVA.")
@@ -8922,35 +8949,69 @@ public enum SessionCommands {
                     guard args.count == 1 else { throw error }
                     weight = try column(args[0], in: source)
                 case "MANOVA":
-                    let groups = args.split(omittingEmptySubsequences: false) { !$0.quoted && $0.value == "/" }
-                    func resolve(_ part: ArraySlice<Token>) throws -> [Int] {
-                        var parser = ExpandedGageFormula(tokens: Array(part), sheet: source)
-                        return try parser.read().map { item in
-                            guard let i = spec.model.terms.firstIndex(where: { Set($0.predictorIDs) == item.key }) else { throw error }
-                            let parents = spec.model.nesting.filter { item.key.contains($0.predictorID) }.flatMap(\.parentIDs)
-                            guard Set(parents) == item.parents else { throw error }
-                            return i
-                        }
-                    }
-                    if !args.isEmpty {
-                        guard groups.count <= 2, let first = groups.first, !first.isEmpty else { throw error }
-                        selected = try resolve(first)
-                        if groups.count == 2 {
-                            let terms = try resolve(groups[1])
-                            guard terms.count == 1, !selected.contains(terms[0]) else { throw error }
-                            denominator = terms[0]
-                        }
-                    }
+                    (selected, denominator) = try multivariateTerms(args, model: spec.model, error: error)
+                case "RTYPE":
+                    guard args.count == 1, let type = try scalarArgument(args[0], sheet: source), [1,2,3].contains(type) else { throw error }
+                    residualType = ["RESIDUALS", "SRESIDUALS", "TRESIDUALS"][Int(type)-1]
+                case "GVARIABLE":
+                    guard !args.isEmpty else { throw error }
+                    graphVariables = try expandColumns(args).map { try column($0, in: source) }
+                    guard graphVariables.allSatisfy({ $0.kind != .text }), Set(graphVariables.map(\.id)).count == graphVariables.count else { throw error }
+                case "GORDER" where !args.isEmpty:
+                    guard args.count == 1 else { throw error }
+                    let col = try column(args[0], in: source)
+                    guard col.kind != .text else { throw error }
+                    orderColumn = col
+                case "GFOURPACK":
+                    guard args.isEmpty else { throw error }
+                    plots.formUnion(MovingAverage.ResidualPlot.allCases)
+                case let key where MovingAverage.ResidualPlot(rawValue: key) != nil:
+                    guard args.isEmpty, let plot = MovingAverage.ResidualPlot(rawValue: key) else { throw error }
+                    plots.insert(plot)
+                case "XMATRIX":
+                    guard args.count == 1, let id = try matrixNumber(args[0], in: source) else { throw error }
+                    matrix = id
+                case let kind where GeneralMANOVA.storedSeries.contains(kind):
+                    let outputs = try expandColumns(args)
+                    guard outputs.count == (kind == "HI" ? 1 : responses.count) else { throw error }
+                    destinations.append((kind, outputs))
                 default: guard args.isEmpty else { throw error }
                 }
             }
             guard covariates.count <= 50, spec.factors.count - covariates.count <= 31 else { throw SigmaError.invalid("Допускается до 31 фактора и 50 ковариат.") }
-            var run = try GeneralMANOVA.analyze(responses, factors: spec.factors, model: spec.model, covariates: covariates,
+            if let orderColumn {
+                plots.remove(.order)
+                if !graphVariables.contains(where: { $0.id == orderColumn.id }) { graphVariables.append(orderColumn) }
+            }
+            let showGraphs = !plots.isEmpty || !graphVariables.isEmpty
+            if showGraphs { options.formUnion(["FITS", residualType]) }
+            let fit = try GeneralMANOVA.analyze(responses, factors: spec.factors, model: spec.model, covariates: covariates,
                 weights: weight, selected: selected, denominator: denominator, options: options, sheet: source, cancellation: cancellation)
+            var ids = [String](), columns = [Column]()
+            for (kind, outputs) in destinations {
+                guard let stored = fit.stored[kind], stored.count == outputs.count else { throw Statistics.rangeError }
+                for (token, column) in zip(outputs, stored) {
+                    ids.append(try destination(token, in: &sheet))
+                    var padded = column
+                    padded.storedRowCount = column.values.count
+                    padded.values += Array(repeating: .missing, count: source.rowCount - column.values.count)
+                    columns.append(padded)
+                }
+            }
+            if !columns.isEmpty { try sheet.storeNumericColumns(columns, replacing: ids) }
+            if let matrix, let design = fit.stored["XMATRIX"] { try sheet.storeMatrix(design, id: matrix) }
+            var run = fit.run
+            if showGraphs, let fits = fit.stored["FITS"], let residuals = fit.stored[residualType] {
+                for i in responses.indices {
+                    try BalancedANOVA.addResiduals(fits: fits[i].values.map(\.number), residuals: residuals[i].values.map(\.number),
+                        response: responses[i].name, to: &run, plots: plots, variables: graphVariables)
+                }
+            }
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
-            return ([run], nil)
+            return ([run], ids.last)
         }
-        let keys = ["RANDOM", "RESTRICT", "EMS", "MEANS", "FITS", "RESIDUALS", "TEST", "GFOURPACK", "GVARIABLE"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        var multivariate: SessionSyntax.Line?
+        let keys = ["MANOVA", "SSCP", "EIGEN", "PARTIAL", "NOUNIVARIATE", "RANDOM", "RESTRICT", "EMS", "MEANS", "FITS", "RESIDUALS", "TEST", "GFOURPACK", "GVARIABLE"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
         var customTests = [[Token]](), plots = Set<MovingAverage.ResidualPlot>(), graphVariables = [Column]()
         var seen = Set<String>(), random = Set<String>(), means = [Token](), writes = [(String, [Token])]()
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -8959,6 +9020,7 @@ public enum SessionCommands {
             guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
                   ["MEANS", "TEST"].contains(key) || seen.insert(key).inserted else { throw error }
             switch key {
+            case "MANOVA": multivariate = clause
             case "TEST": customTests.append(args)
             case "GVARIABLE":
                 guard !args.isEmpty else { throw error }
@@ -8988,9 +9050,28 @@ public enum SessionCommands {
             throw SigmaError.invalid("Для MEANS нужны члены указанной модели ANOVA.")
         }
         let tests = try BalancedANOVA.testDenominators(customTests, in: source, model: spec.model)
-        let results = try responses.map { response in
+        let wantsMANOVA = multivariate != nil || !seen.isDisjoint(with: ["SSCP", "EIGEN", "PARTIAL", "NOUNIVARIATE"])
+        var inputs = responses
+        if wantsMANOVA {
+            for row in 0..<source.rowCount {
+                if row.isMultiple(of: 512) { try cancellation() }
+                if !responses.allSatisfy({ row < $0.values.count && $0.values[row] != .missing }) {
+                    for i in inputs.indices where row < inputs[i].values.count { inputs[i].values[row] = .missing }
+                }
+            }
+        }
+        let results = try inputs.map { response in
             try BalancedANOVA.analyze(response, factors: spec.factors, model: spec.model, random: random,
                 restricted: seen.contains("RESTRICT"), ems: seen.contains("EMS"), testsByTerm: tests, sheet: source, cancellation: cancellation)
+        }
+        var multiRun: AnalysisRun?
+        if wantsMANOVA {
+            let (terms, denominator) = try multivariateTerms(Array(multivariate?.tokens.dropFirst() ?? []), model: spec.model,
+                error: AtLine(number: multivariate?.number ?? command.main.number, detail: "Проверьте члены модели и знаменатель MANOVA."))
+            multiRun = try GeneralMANOVA.analyze(inputs, factors: spec.factors, model: spec.model, covariates: [], weights: nil,
+                selected: terms, denominator: denominator, options: seen.intersection(["SSCP", "PARTIAL", "EIGEN"]).union(["NOUNIVARIATE"]),
+                balancedDenominators: results[0].exactDenominators, sheet: source, cancellation: cancellation).run
+            multiRun?.minitabCommandLines = command.text.components(separatedBy: .newlines)
         }
         var ids = [String](), columns = [Column]()
         for (key, destinations) in writes {
@@ -9003,14 +9084,18 @@ public enum SessionCommands {
             }
         }
         if !columns.isEmpty { try sheet.storeNumericColumns(columns, replacing: ids) }
-        return (try results.map { result in
+        var reports = try results.compactMap { result -> AnalysisRun? in
+            if seen.contains("NOUNIVARIATE") && plots.isEmpty && graphVariables.isEmpty { return nil }
             var run = result.run
+            if seen.contains("NOUNIVARIATE") { run.minitabTables = [] }
             if !plots.isEmpty || !graphVariables.isEmpty {
-                try BalancedANOVA.addResiduals(result: result, to: &run, plots: plots, variables: graphVariables)
+                try BalancedANOVA.addResiduals(fits: result.fits, residuals: result.residuals, to: &run, plots: plots, variables: graphVariables)
             }
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
             return run
-        }, ids.last)
+        }
+        if let multiRun { reports.append(multiRun) }
+        return (reports, ids.last)
     }
 
     private static func anovaGraph(_ command: Command, verb: Verb, sheet: Worksheet, cancellation: () throws -> Void)
