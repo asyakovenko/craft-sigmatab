@@ -223,6 +223,7 @@ public enum SessionCommands {
         case coxRegression = "COXREGRESSION"
         case automatedCapability = "ATCAPA"
         case toleranceIntervals = "TOLINTERVALS", nonnormalToleranceIntervals = "NNTINTERVALS"
+        case estimationSampleSize = "SSCI"
         case toleranceSampleSize = "SSTI"
         case power = "POWER"
         case demonstrationTestPlan = "DTESTPLAN"
@@ -917,17 +918,24 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if verb == .toleranceSampleSize {
+            if verb == .toleranceSampleSize || verb == .estimationSampleSize {
                 let source = sheet
                 var draft = source
-                let (result, stored) = try toleranceSampleSize(command, sheet: &draft, cancellation: cancellation)
+                let report: AnalysisRun, stored: String?
+                if verb == .estimationSampleSize {
+                    (report, stored) = try estimationSampleSize(command, sheet: &draft, cancellation: cancellation)
+                } else {
+                    let (result, column) = try toleranceSampleSize(command, sheet: &draft, cancellation: cancellation)
+                    report = result.report(in: source)
+                    stored = column
+                }
                 if let stored {
                     try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
                                              preservingRevisionWhenPadding: true, cancellation: cancellation)
                     if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                     lastColumnID = stored
                 }
-                reports.append(result.report(in: source))
+                reports.append(report)
                 history.append(Record(text: command.text, worksheet: source.name))
                 return
             }
@@ -2041,7 +2049,7 @@ public enum SessionCommands {
         switch verb {
         case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
-             .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
+             .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -7140,6 +7148,68 @@ public enum SessionCommands {
             try sheet.storeAnalysisColumns(columns, replacing: ids)
         }
         return ([report], ids.last)
+    }
+
+    private static func estimationSampleSize(_ command: Command, sheet: inout Worksheet,
+                                             cancellation: () throws -> Void) throws -> (AnalysisRun, String?) {
+        let invalid = SigmaError.invalid("Укажите один параметр SSCI и список SAMPLE или MERROR.")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        let keys = EstimationParameter.allCases.map(\.rawValue) + ["SIGMA", "LENGTH", "ITYPE", "CONFIDENCE", "SAMPLE", "MERROR", "SESTIMATE"]
+        var parameter: EstimationParameter?, planning: Double?, storage: Token?
+        var inputs: [Double] = [], sampleSizes = false, known = false, length = 1.0, level = 95.0, side = 0
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для SSCI.")
+            guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            func number(_ token: Token) throws -> Double {
+                guard !token.quoted, let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            if let method = EstimationParameter(rawValue: key) {
+                guard parameter == nil, args.count == (method == .mean ? 0 : 1) else { throw error }
+                parameter = method
+                if let first = args.first { planning = try number(first) }
+                continue
+            }
+            switch key {
+            case "SIGMA":
+                guard (1...2).contains(args.count) else { throw error }
+                planning = try number(args[0])
+                if args.count == 2 {
+                    let flag = try number(args[1])
+                    guard flag == 0 || flag == 1 else { throw error }
+                    known = flag == 1
+                }
+            case "MERROR", "SAMPLE":
+                guard inputs.isEmpty, args.allSatisfy({ !$0.quoted }) else { throw error }
+                inputs = try ToleranceSampleSize.expandList(args.map(\.value)) { try number(Token(value: $0)) }
+                sampleSizes = key == "SAMPLE"
+            case "SESTIMATE":
+                guard args.count == 1 else { throw error }
+                storage = args[0]
+            default:
+                guard args.count == 1 else { throw error }
+                let value = try number(args[0])
+                if key == "LENGTH" { length = value }
+                else if key == "CONFIDENCE" { level = value }
+                else {
+                    guard let integer = Int(exactly: value) else { throw error }
+                    side = integer
+                }
+            }
+        }
+        guard let parameter, let planning, (parameter == .mean) == seen.contains("SIGMA"),
+              !seen.contains("LENGTH") || parameter == .rate else { throw invalid }
+        var (report, estimates) = try EstimationSampleSize.calculate(parameter: parameter, planning: planning, known: known,
+            length: length, confidence: level / 100, side: side, sampleSizes: sampleSizes, inputs: inputs,
+            sheet: sheet, cancellation: cancellation)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        guard let storage else { return (report, nil) }
+        let id = try destination(storage, in: &sheet)
+        try sheet.storeAnalysisColumns([Column(id: "", name: "SESTIMATE", kind: .numeric, values: estimates)], replacing: [id])
+        return (report, id)
     }
 
     private static func toleranceSampleSize(_ command: Command, sheet: inout Worksheet,
