@@ -949,6 +949,11 @@ private struct ResultView: View {
             let binned = BinnedScatterPlot.plots(in: tables)
             let binnedIndices = Set(binned.flatMap { [$0.index, $0.index + 1] })
             ForEach(binned, id: \.index) { BinnedScatterPlotView(plot: $0.plot) }
+            let correlograms = tables.indices.compactMap { index in
+                Correlogram(table: tables[index]).map { (index: index, plot: $0) }
+            }
+            let correlogramIndices = Set(correlograms.map(\.index))
+            ForEach(correlograms, id: \.index) { CorrelogramView(plot: $0.plot) }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
             }
@@ -1008,7 +1013,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, binned.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -1021,6 +1026,7 @@ private struct ResultView: View {
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
                 if binnedIndices.contains(index) { return false }
+                if correlogramIndices.contains(index) { return false }
                 if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }

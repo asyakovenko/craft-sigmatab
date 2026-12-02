@@ -7,16 +7,6 @@ struct BinnedScatterPlotView: View {
     @State private var cursor: Int?
     private let ticks = [0.0, 0.25, 0.5, 0.75, 1.0]
 
-    private var palette: [SIMD3<Double>] {
-        let blue = SIMD3(0.07, 0.33, 0.57)
-        let light = SIMD3(0.89, 0.91, 0.93)
-        return switch plot.gradient {
-        case .diverging: [blue, light, SIMD3(0.71, 0.22, 0.32)]
-        case .ascending: [light, blue]
-        case .descending: [blue, light]
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let panel = plot.panel { Text(panel).font(.subheadline) }
@@ -72,15 +62,9 @@ struct BinnedScatterPlotView: View {
     }
 
     private var cells: some View {
-        let palette = palette
+        let colors = (0...100).map { plot.gradient.color(at: Double($0) / 100) }
         return Canvas { context, size in
             let width = size.width / Double(plot.x.count), height = size.height / Double(plot.y.count)
-            let colors = (0...100).map { index in
-                let position = Double(index * (palette.count - 1)) / 100
-                let left = min(Int(position), palette.count - 2)
-                let offset = position - Double(left)
-                return color(palette[left] * (1 - offset) + palette[left + 1] * offset)
-            }
             var paths = [Path](repeating: Path(), count: colors.count + 1)
             var highlight: CGRect?
             for bin in plot.bins {
@@ -134,7 +118,7 @@ struct BinnedScatterPlotView: View {
             Text(plot.colorLabel).font(.caption).lineLimit(2)
             HStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(LinearGradient(colors: palette.map(color), startPoint: .bottom, endPoint: .top))
+                    .fill(LinearGradient(colors: plot.gradient.colors, startPoint: .bottom, endPoint: .top))
                     .frame(width: 12, height: 116)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading) {
@@ -165,7 +149,4 @@ struct BinnedScatterPlotView: View {
         value.formatted(.number.precision(.significantDigits(1...5)))
     }
 
-    private func color(_ components: SIMD3<Double>) -> Color {
-        Color(red: components.x, green: components.y, blue: components.z)
-    }
 }

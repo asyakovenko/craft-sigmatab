@@ -41,6 +41,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case marginalPlot = "Рассеяние с распределениями"
     case scatterPlot = "Диаграмма рассеяния"
     case binnedScatterPlot = "Диаграмма рассеяния по интервалам"
+    case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
     case dotPlot = "Точечная диаграмма"
     case matrixPlot = "Матрица диаграмм рассеяния"
@@ -591,6 +592,11 @@ struct AnalysisInspector: View {
     @State private var matrixLayout = "FULL"
     @State private var matrixBoundaryLabels = false
     @State private var correlationInputs = Set<String>()
+    @State private var correlogramInputs = Set<String>()
+    @State private var correlogramGroups = Set<String>()
+    @State private var correlogramIndependent = false
+    @State private var correlogramGradient: GraphColorGradient?
+    @State private var correlogramShowsValues = false
     @State private var useSpearman = false
     @State private var correlationConfidence = "95"
     @State private var correlationPlotLayout = "LL"
@@ -1058,7 +1064,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1069,7 +1075,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1323,6 +1329,24 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var correlogramFields: some View {
+        Group {
+            selectVariables("Числовые столбцы", in: $correlogramInputs, candidates: numeric)
+            Picker("Цветовая шкала", selection: $correlogramGradient) {
+                Text("Автоматически").tag(GraphColorGradient?.none)
+                ForEach(GraphColorGradient.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+            }
+            Toggle("Показывать коэффициенты", isOn: $correlogramShowsValues)
+            DisclosureGroup("Группы") {
+                selectVariables("Столбцы группировки", in: $correlogramGroups,
+                                candidates: sheet.columns.filter { $0.kind != .dateSerial })
+                if correlogramGroups.count > 1 {
+                    Toggle("Группировать по каждому столбцу отдельно", isOn: $correlogramIndependent)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
         if method == .oneZ {
@@ -1389,6 +1413,8 @@ struct AnalysisInspector: View {
             marginalPlotFields
         } else if method == .binnedScatterPlot {
             binnedScatterFields
+        } else if method == .correlogram {
+            correlogramFields
         } else if method == .pieChart {
             pieChartFields
         } else if method == .matrixPlot {
@@ -4302,6 +4328,10 @@ struct AnalysisInspector: View {
             runBinnedScatter()
             return
         }
+        if method == .correlogram {
+            runCorrelogram()
+            return
+        }
         if method == .marginalPlot || method == .scatterPlot {
             guard let y = marginalY, let x = marginalX,
                   inputColumns.contains(where: { $0.id == y }), inputColumns.contains(where: { $0.id == x }) else {
@@ -5517,6 +5547,25 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func runCorrelogram() {
+        let inputs = numeric.filter { correlogramInputs.contains($0.id) }
+        guard inputs.count >= 2 else {
+            error = "Выберите не менее двух числовых столбцов."
+            return
+        }
+        var lines = ["GCORRELATION " + inputs.map(\.id).joined(separator: " ")]
+        let groups = sheet.columns.filter { correlogramGroups.contains($0.id) && $0.kind != .dateSerial }
+        if !groups.isEmpty {
+            lines.append("MULTIPLE " + groups.map(\.id).joined(separator: " "))
+            if groups.count > 1, correlogramIndependent { lines.append("INDEPENDENT") }
+        }
+        if let gradient = correlogramGradient {
+            lines += ["GRADIENT", gradient == .diverging ? "DIVERGING" : "SEQUENTIAL \(gradient.rawValue)"]
+        }
+        if correlogramShowsValues { lines.append("R") }
+        runAnalysisCommand(lines)
+    }
+
     private func runBinnedScatter() {
         do {
             let valid = Set(numeric.map(\.id))
@@ -6424,7 +6473,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

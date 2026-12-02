@@ -9,12 +9,15 @@ enum CorrelationAnalysis {
         var probability: Double?
     }
 
-    static func calculate(_ first: Column, _ second: Column, spearman: Bool, quantile: Double,
+    static func calculate(_ first: Column, _ second: Column, spearman: Bool, quantile: Double?, rows: [Int]? = nil,
                           cancellation: () throws -> Void) throws -> Pair {
         var x: [Double] = []
         var y: [Double] = []
-        for index in 0..<min(first.dataRowCount, second.dataRowCount) {
-            if index.isMultiple(of: 1024) { try cancellation() }
+        let limit = min(first.dataRowCount, second.dataRowCount, first.values.count, second.values.count)
+        for offset in 0..<(rows?.count ?? limit) {
+            if offset.isMultiple(of: 1024) { try cancellation() }
+            let index = rows?[offset] ?? offset
+            guard index < limit else { continue }
             if let a = first.values[index].number, let b = second.values[index].number {
                 x.append(a)
                 y.append(b)
@@ -38,6 +41,7 @@ enum CorrelationAnalysis {
         guard xx > 0, yy > 0 else { return result }
         let r = max(-1, min(1, xy / (sqrt(xx) * sqrt(yy))))
         result.coefficient = r
+        guard let quantile else { return result }
         if x.count > 2 {
             let df = Double(x.count - 2)
             result.probability = abs(r) == 1 ? 0 : min(1, 2 * (try StudentT.survival(abs(r) * sqrt(df / (1 - r * r)), df: df)))

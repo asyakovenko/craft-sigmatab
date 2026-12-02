@@ -171,7 +171,7 @@ GAPWIDTH	subcommand	1101	13	unverified
 GAPWIDTH	subcommand	1101	16	unverified
 GAWORKSHEET	command	728	16	session_command_subset
 GCHART	command	622	16	ui_subset_no_session_command
-GCORRELATION	command	1024	16	unverified
+GCORRELATION	command	1024	16	session_command_subset
 GENVAR	command	612	16	session_command_subset
 GFACTORIAL	command	306	16	session_command_subset
 GLM	command	228	16	session_command_subset

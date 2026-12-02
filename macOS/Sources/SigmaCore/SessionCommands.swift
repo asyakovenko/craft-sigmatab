@@ -155,6 +155,7 @@ public enum SessionCommands {
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
         case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT", scatterPlot = "PLOT", binnedScatterPlot = "NPLOT"
+        case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
@@ -1645,6 +1646,9 @@ public enum SessionCommands {
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
         }
+        if verb == .correlogram {
+            return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .correlation {
             return (try correlation(command, variables: expandColumns(arguments), sheet: &sheet, cancellation: cancellation), nil)
         }
@@ -1735,7 +1739,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3056,6 +3060,47 @@ public enum SessionCommands {
         run.minitabSourceColumns = inputs.reduce(into: []) { ids, column in
             if !ids.contains(column.id) { ids.append(column.id) }
         }
+        return run
+    }
+
+    private static func correlogram(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                    cancellation: () throws -> Void) throws -> AnalysisRun {
+        let inputs = try expandColumns(arguments).map { try column($0, in: sheet) }
+        let keys = ["MULTIPLE", "INDEPENDENT", "GRADIENT", "DIVERGING", "SEQUENTIAL", "R"]
+        var used = Set<String>(), groups: [Column] = [], gradient: GraphColorGradient?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для GCORRELATION.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || String($0.prefix(4)) == clause.verb }),
+                  used.insert(key).inserted else { throw invalid }
+            switch key {
+            case "MULTIPLE":
+                groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !groups.isEmpty, Set(groups.map(\.id)).count == groups.count else { throw invalid }
+            case "INDEPENDENT":
+                guard args.isEmpty, !groups.isEmpty else { throw invalid }
+            case "DIVERGING", "SEQUENTIAL":
+                guard used.contains("GRADIENT"), gradient == nil else { throw invalid }
+                if key == "DIVERGING" {
+                    guard args.isEmpty else { throw invalid }
+                    gradient = .diverging
+                } else {
+                    guard args.count <= 1 else { throw invalid }
+                    let direction = try args.first.map { try seriesInteger($0, sheet: sheet) } ?? 1
+                    guard direction != 0, let chosen = GraphColorGradient(rawValue: direction) else { throw invalid }
+                    gradient = chosen
+                }
+            default:
+                guard args.isEmpty else { throw invalid }
+            }
+        }
+        var run = AnalysisRun(title: Correlogram.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: (inputs + groups).map(\.name), metrics: [])
+        run.minitabTables = try Correlogram.tables(inputs: inputs, groups: groups, independent: used.contains("INDEPENDENT"),
+                                                   gradient: gradient, showsValues: used.contains("R"), cancellation: cancellation)
+        run.minitabSourceColumns = (inputs + groups).map(\.id)
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return run
     }
 
