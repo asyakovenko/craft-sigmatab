@@ -1,0 +1,397 @@
+import SigmaCore
+import SwiftUI
+
+struct GraphBuilderDialog: View {
+    private typealias Kind = GraphBuilder.Kind
+    private typealias Field = GraphBuilder.Field
+
+    private struct Job: Hashable {
+        let kind: Kind
+        let command: String
+    }
+
+    private struct Request: Hashable {
+        let revision: UUID?
+        let jobs: [Job]
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    let workspace: Workspace
+    let sheet: Worksheet
+    let projectID: UUID
+
+    @State private var chosenColumns: [String] = []
+    @State private var kind: Kind?
+    @State private var filter = GraphBuilder.Filter.all
+    @State private var input = GraphBuilder.Input()
+    @State private var ready: [Job: [AnalysisRun]] = [:]
+    @State private var issues: [Job: String] = [:]
+    @State private var drawing = false
+    @State private var savedIndex = 0
+    @State private var editedField: Field?
+    @State private var fieldText = ""
+    @State private var fieldIssue: String?
+
+    private var candidates: [Kind: GraphBuilder.Input] {
+        let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        return GraphBuilder.candidates(columns: chosenColumns.compactMap { byID[$0] })
+    }
+
+    private var jobs: [Job] {
+        if let kind, let command = input.command(for: kind, in: sheet) { return [.init(kind: kind, command: command)] }
+        guard kind == nil else { return [] }
+        let proposals = candidates
+        return Kind.allCases.compactMap { candidate in
+            guard candidate.belongs(to: filter),
+                  let command = proposals[candidate]?.command(for: candidate, in: sheet) else { return nil }
+            return Job(kind: candidate, command: command)
+        }
+    }
+
+    private var selectedReports: [AnalysisRun] { jobs.first.flatMap { ready[$0] } ?? [] }
+    private var selectedReport: AnalysisRun? {
+        selectedReports.indices.contains(savedIndex) ? selectedReports[savedIndex] : selectedReports.first
+    }
+
+    var body: some View {
+        let request = Request(revision: sheet.dataRevision, jobs: jobs)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Конструктор графиков").font(.title2.bold())
+                    Text(sheet.name).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Picker("Тип графика", selection: $kind) {
+                    Text("Галерея").tag(nil as Kind?)
+                    ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }
+                .fixedSize()
+            }
+            .padding(18)
+            Divider()
+            HSplitView {
+                sidebar.frame(minWidth: 180, idealWidth: 195, maxWidth: 240)
+                VStack(spacing: 0) {
+                    if kind == nil { gallery(request.jobs) }
+                    else { detail }
+                }
+                .frame(minWidth: 505, maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Divider()
+            HStack {
+                if let fieldIssue { Text(fieldIssue).font(.callout).foregroundStyle(.red) }
+                Spacer()
+                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Создать график", action: create)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(kind == nil || selectedReport == nil || drawing || workspace.loading || workspace.sessionTask != nil)
+            }
+            .padding(15)
+        }
+        .frame(minWidth: 830, idealWidth: 1_030, minHeight: 580, idealHeight: 710)
+        .onChange(of: kind) { _, newKind in configure(newKind) }
+        .task(id: request) { await prepare(request) }
+        .tint(.workspaceAccent)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Столбцы").font(.headline)
+            if kind != nil {
+                Text("Перетащите столбец в поле графика.").font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 9) {
+                    ForEach(sheet.columns) { column in
+                        if kind == nil {
+                            Toggle(isOn: Binding(get: { chosenColumns.contains(column.id) },
+                                                 set: { toggle(column.id, on: $0) })) { columnLabel(column) }
+                                .toggleStyle(.checkbox)
+                                .draggable(column.id)
+                        } else {
+                            columnLabel(column)
+                                .contentShape(Rectangle())
+                                .draggable(column.id)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(15)
+    }
+
+    private func columnLabel(_ column: Column) -> some View {
+        HStack(spacing: 6) {
+            Text(column.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+            Text(column.name).lineLimit(1)
+        }
+        .help(column.name)
+    }
+
+    private func gallery(_ jobs: [Job]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Категория графика", selection: $filter) {
+                ForEach(GraphBuilder.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 470)
+            if jobs.isEmpty {
+                ContentUnavailableView(chosenColumns.isEmpty ? "Выберите столбцы" : "Нет подходящих графиков",
+                                       systemImage: "chart.xyaxis.line",
+                                       description: Text(chosenColumns.isEmpty ? "Отметьте столбцы слева, чтобы увидеть варианты." : "Измените набор столбцов или фильтр."))
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 171), spacing: 12)], spacing: 12) {
+                        ForEach(jobs, id: \.kind) { job in
+                            galleryTile(job)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(15)
+        .dropDestination(for: String.self) { columns, _ in
+            for column in columns where sheet.columns.contains(where: { $0.id == column }) { toggle(column, on: true) }
+            return !columns.isEmpty
+        }
+    }
+
+    private func galleryTile(_ job: Job) -> some View {
+        Button { kind = job.kind } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(job.kind.rawValue).font(.subheadline.weight(.medium)).lineLimit(2)
+                ZStack {
+                    if let report = ready[job]?.first {
+                        GraphBuilderPreview(report: report, isThumbnail: true)
+                            .frame(width: 544, height: 235)
+                            .scaleEffect(0.31)
+                            .frame(width: 169, height: 77)
+                            .clipped()
+                            .accessibilityHidden(true)
+                    } else if issues[job] != nil {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 77, maxHeight: 77)
+                .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 5))
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.32), in: .rect(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(job.kind.rawValue)
+        .help(issues[job] ?? job.kind.rawValue)
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let kind {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(kind.fields, id: \.self) { field in columnField(field, kind: kind) }
+                    graphOptions(kind)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: kind.fields.count > 3 ? 230 : 188)
+            Divider()
+            if let report = selectedReport {
+                GraphBuilderPreview(report: report).id(report.id)
+                if selectedReports.count > 1 {
+                    Picker("Вариант", selection: $savedIndex) {
+                        ForEach(selectedReports.indices, id: \.self) { index in
+                            Text(selectedReports[index].inputs.joined(separator: " · ")).tag(index)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 9)
+                }
+            } else if let issue = jobs.first.flatMap({ issues[$0] }) {
+                ContentUnavailableView("График не построен", systemImage: "exclamationmark.circle", description: Text(issue))
+            } else if !jobs.isEmpty {
+                ProgressView("Построение графика").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView("Заполните поля графика", systemImage: "chart.xyaxis.line")
+            }
+        }
+    }
+
+    private func columnField(_ field: Field, kind: Kind) -> some View {
+        let ids = input.columns[field, default: []]
+        let maximum = kind.interval(for: field).upperBound
+        return HStack(spacing: 7) {
+            Text(field.rawValue).font(.callout).frame(width: 135, alignment: .leading)
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(ids, id: \.self) { id in
+                        HStack(spacing: 3) {
+                            Text(sheet.columns.first(where: { $0.id == id })?.name ?? id).font(.callout)
+                            Button {
+                                input.columns[field]?.removeAll { $0 == id }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Убрать \(id)")
+                        }
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.quaternary, in: .capsule)
+                        .draggable(id)
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let moving = items.first, moving != id, ids.contains(moving) else { return false }
+                            var reordered = ids.filter { $0 != moving }
+                            guard let destination = reordered.firstIndex(of: id) else { return false }
+                            reordered.insert(moving, at: destination)
+                            input.columns[field] = reordered
+                            return true
+                        }
+                    }
+                    if ids.isEmpty {
+                        Text(kind.interval(for: field).lowerBound == 0 ? "Необязательно" : "Выберите столбец")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if editedField == field {
+                TextField("Имя или номер", text: $fieldText)
+                    .frame(width: 116)
+                    .onSubmit { enter(field, maximum: maximum) }
+            }
+            Menu {
+                Button("Ввести имя или номер…") { editedField = field; fieldText = "" }
+                Divider()
+                ForEach(sheet.columns.filter { field.accepts($0) && !ids.contains($0.id) }) { column in
+                    Button("\(column.id)  \(column.name)") { assign(column.id, to: field, maximum: maximum) }
+                }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .accessibilityLabel("Добавить · \(field.rawValue)")
+            .fixedSize()
+        }
+        .padding(.vertical, 2)
+        .dropDestination(for: String.self) { columns, _ in
+            for column in columns { assign(column, to: field, maximum: maximum) }
+            return !columns.isEmpty
+        }
+    }
+
+    @ViewBuilder private func graphOptions(_ kind: Kind) -> some View {
+        if kind.showsStatistic && (kind == .line || input.columns[.summary]?.isEmpty == false) {
+            Picker("Показатель", selection: $input.statistic) {
+                ForEach(HeatmapAnalysis.Statistic.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .fixedSize()
+        }
+        if kind.showsOverlay, (input.columns[.measurements]?.count ?? 0) > 1 {
+            Toggle("Наложить ряды", isOn: $input.overlay)
+        }
+        switch kind {
+        case .probability:
+            Picker("Распределение", selection: $input.distribution) {
+                ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.fixedSize()
+        case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
+        case .pie: Toggle("Кольцевая диаграмма", isOn: $input.ring)
+        case .pareto: Toggle("Накопительный процент", isOn: $input.cumulative)
+        case .interval:
+            HStack {
+                Text("Уровень доверия, %")
+                TextField("Уровень доверия", value: $input.confidence, format: .number)
+                    .labelsHidden().frame(width: 90)
+            }
+        default: EmptyView()
+        }
+    }
+
+    private func configure(_ newKind: Kind?) {
+        input = newKind.flatMap { candidates[$0] } ?? GraphBuilder.Input()
+        savedIndex = 0
+        editedField = nil
+        fieldIssue = nil
+    }
+
+    private func toggle(_ id: String, on: Bool) {
+        if on {
+            if !chosenColumns.contains(id) { chosenColumns.append(id) }
+        } else {
+            chosenColumns.removeAll { $0 == id }
+        }
+    }
+
+    private func enter(_ field: Field, maximum: Int) {
+        let text = fieldText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let column = sheet.columns.first(where: { $0.id.caseInsensitiveCompare(text) == .orderedSame })
+                ?? sheet.columns.first(where: { $0.name.caseInsensitiveCompare(text) == .orderedSame }) else {
+            fieldIssue = "Столбец не найден."
+            return
+        }
+        assign(column.id, to: field, maximum: maximum)
+        if fieldIssue == nil { editedField = nil }
+    }
+
+    private func assign(_ id: String, to field: Field, maximum: Int) {
+        guard let selected = sheet.columns.first(where: { $0.id == id }), field.accepts(selected) else {
+            fieldIssue = "Тип столбца не подходит для поля «\(field.rawValue)»."
+            return
+        }
+        let ids = input.columns[field, default: []]
+        if ids.contains(id) {
+            fieldIssue = nil
+            return
+        }
+        if maximum == 1 {
+            input.columns[field] = [id]
+        } else {
+            guard ids.count < maximum else { fieldIssue = "Допустимо столбцов: \(maximum)."; return }
+            input.columns[field] = ids + [id]
+        }
+        if let kind {
+            for role in kind.fields where role != field { input.columns[role]?.removeAll { $0 == id } }
+        }
+        fieldIssue = nil
+    }
+
+    private func prepare(_ request: Request) async {
+        ready = [:]
+        issues = [:]
+        drawing = !request.jobs.isEmpty
+        savedIndex = 0
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        for job in request.jobs {
+            do {
+                try Task.checkCancellation()
+                let output = try await SessionCommands.executeInBackground(job.command, workbook: book, sheetID: sheet.id)
+                try Task.checkCancellation()
+                if let issue = output.issue { issues[job] = issue }
+                else { ready[job] = output.reports }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                issues[job] = error.localizedDescription
+            }
+        }
+        drawing = false
+    }
+
+    private func create() {
+        guard let report = selectedReport, workspace.projectID == projectID,
+              !workspace.loading, workspace.sessionTask == nil, workspace.commitEditing(),
+              workspace.activeSheet?.id == sheet.id, workspace.activeSheet?.dataRevision == report.worksheetRevision else {
+            fieldIssue = "Исходный лист изменился. Дождитесь обновления графика."
+            return
+        }
+        workspace.addResult(report)
+        dismiss()
+    }
+}

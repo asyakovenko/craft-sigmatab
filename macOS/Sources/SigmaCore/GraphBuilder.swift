@@ -1,0 +1,219 @@
+import Foundation
+
+public enum GraphBuilder {
+    public enum Filter: String, CaseIterable, Sendable {
+        case all = "Все"
+        case distribution = "Распределения"
+        case relationship = "Связи"
+        case time = "Во времени"
+    }
+
+    public enum Field: String, CaseIterable, Sendable {
+        case measurements = "Измерения"
+        case response = "Ось Y"
+        case x = "Ось X"
+        case category = "Категория"
+        case secondCategory = "Категория строк"
+        case group = "Группировка"
+        case size = "Размер пузырька"
+        case summary = "Сводные значения"
+        case time = "Метки времени"
+
+        public func accepts(_ column: Column) -> Bool {
+            switch self {
+            case .measurements, .response, .size, .summary: column.kind == .numeric
+            case .x: column.kind == .numeric || column.kind == .dateSerial
+            case .category, .secondCategory, .group, .time: true
+            }
+        }
+    }
+
+    public enum Kind: String, CaseIterable, Hashable, Sendable {
+        case histogram = "Гистограмма"
+        case probability = "Вероятностный график"
+        case box = "Диаграмма размаха"
+        case interval = "Интервальный график"
+        case individual = "График отдельных значений"
+        case line = "Линейный график"
+        case pareto = "Диаграмма Парето"
+        case bar = "Столбчатая диаграмма"
+        case pie = "Круговая диаграмма"
+        case scatter = "Диаграмма рассеяния"
+        case binned = "Рассеяние с интервалами"
+        case bubble = "Пузырьковая диаграмма"
+        case matrix = "Матрица рассеяния"
+        case correlogram = "Коррелограмма"
+        case parallel = "Параллельные координаты"
+        case heatmap = "Тепловая карта"
+        case timeSeries = "Временной ряд"
+        case area = "Диаграмма с областями"
+
+        public var fields: [Field] {
+            switch self {
+            case .histogram, .probability, .box, .interval, .individual, .parallel: [.measurements, .group]
+            case .matrix, .correlogram: [.measurements]
+            case .scatter, .binned: [.response, .x, .group]
+            case .bubble: [.response, .x, .size, .group]
+            case .line: [.measurements, .category, .group]
+            case .bar, .pie, .pareto: [.category, .summary, .group]
+            case .heatmap: [.category, .secondCategory, .summary]
+            case .timeSeries: [.measurements, .time, .group]
+            case .area: [.measurements, .time]
+            }
+        }
+
+        public func interval(for field: Field) -> ClosedRange<Int> {
+            switch (self, field) {
+            case (.matrix, .measurements): 2...20
+            case (.parallel, .measurements), (.correlogram, .measurements): 2...30
+            case (_, .measurements): 1...30
+            case (.scatter, .response), (.binned, .response): 1...8
+            case (_, .response), (_, .x), (_, .size), (_, .category), (_, .secondCategory): 1...1
+            case (_, .summary), (_, .group), (_, .time): 0...1
+            }
+        }
+
+        public func belongs(to filter: Filter) -> Bool {
+            switch filter {
+            case .all: true
+            case .distribution: [.bar, .pareto, .box, .histogram, .interval, .individual, .line, .pie, .probability].contains(self)
+            case .relationship: ![.timeSeries, .histogram, .probability].contains(self)
+            case .time: self == .area || self == .timeSeries
+            }
+        }
+
+        public var showsOverlay: Bool { [.probability, .line, .timeSeries].contains(self) }
+        public var showsStatistic: Bool { [.bar, .line, .heatmap].contains(self) }
+    }
+
+    public struct Input: Hashable, Sendable {
+        public var columns: [Field: [String]] = [:]
+        public var statistic = HeatmapAnalysis.Statistic.mean
+        public var distribution = GroupedProbabilityPlot.Distribution.normal
+        public var overlay = false
+        public var fittedLine = false
+        public var ring = false
+        public var cumulative = true
+        public var confidence = 95.0
+
+        public init() {}
+
+        public func command(for kind: Kind, in sheet: Worksheet) -> String? {
+            let known = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+            var unique = Set<String>()
+            for field in kind.fields {
+                let ids = columns[field, default: []]
+                guard kind.interval(for: field).contains(ids.count),
+                      ids.allSatisfy({ id in
+                          guard let column = known[id], field.accepts(column),
+                                id.first == "C", id.dropFirst().allSatisfy(\.isNumber), id.count > 1 else { return false }
+                          return unique.insert(id).inserted
+                      }) else { return nil }
+            }
+            func ids(_ field: Field) -> [String] { columns[field, default: []] }
+            func list(_ field: Field) -> String { ids(field).joined(separator: " ") }
+            let values = list(.measurements), group = list(.group)
+            let category = list(.category), summary = list(.summary), x = list(.x), stamp = list(.time)
+            let xy = ids(.response).map { "\($0) * \(x)" }.joined(separator: " ")
+            var lines: [String]
+            switch kind {
+            case .histogram:
+                lines = ["HISTOGRAM " + values]
+                if !group.isEmpty { lines.append("SEPARATE " + group) }
+            case .probability:
+                lines = ["PPLOT " + values, distribution.rawValue]
+                if !group.isEmpty { lines.append("SYMBOL " + group) }
+            case .box, .interval, .individual:
+                let verb = kind == .box ? "BOXPLOT" : (kind == .interval ? "INTPLOT" : "INDPLOT")
+                let main = group.isEmpty ? values : "\(values) * \(group)"
+                lines = [verb + " " + main]
+                if kind == .interval {
+                    guard (1...99.99).contains(confidence) else { return nil }
+                    lines += ["INTBAR", "CIBAR \(confidence)"]
+                }
+            case .line:
+                lines = ["LPLOT \(statistic.rawValue)(\(values)) * \(category)"]
+                if !group.isEmpty { lines.append("GROUP " + group) }
+            case .pareto:
+                lines = ["PARETO " + category]
+                if !summary.isEmpty { lines.append("COUNTS " + summary) }
+                if !group.isEmpty { lines.append("BY " + group) }
+                if !cumulative { lines.append("NOCUMULATIVE") }
+            case .bar:
+                lines = ["NCHART " + category + (group.isEmpty ? "" : " " + group)]
+                if !summary.isEmpty { lines += ["FUNCTION " + summary, statistic.rawValue] }
+            case .pie:
+                lines = ["PIECHART " + (summary.isEmpty ? category : "\(summary) * \(category)")]
+                if !group.isEmpty { lines.append("PANEL " + group) }
+                if ring { lines.append("DONUT") }
+            case .scatter:
+                lines = ["PLOT " + xy]
+                let suffix = group.isEmpty ? "" : " " + group
+                if !group.isEmpty || fittedLine { lines.append("SYMBOL" + suffix) }
+                if fittedLine { lines.append("REGRESS" + suffix) }
+            case .binned:
+                lines = ["NPLOT " + xy, "BINNED"]
+                if !group.isEmpty { lines.append("MULTIPLE " + group) }
+            case .bubble:
+                lines = ["BUBBLEPLOT " + xy, "BSIZE " + list(.size)]
+                if !group.isEmpty { lines.append("BSYMBOL " + group) }
+            case .matrix:
+                lines = ["MATRIXPLOT " + values]
+            case .correlogram:
+                lines = ["GCORRELATION " + values, "R"]
+            case .parallel:
+                lines = ["PARPLOT " + values]
+                if !group.isEmpty { lines.append("GROUP " + group) }
+            case .heatmap:
+                lines = [summary.isEmpty ? "HMAP" : "HMAP " + summary,
+                         "RVARIABLE " + list(.secondCategory), "CVARIABLE " + category,
+                         summary.isEmpty ? "N" : statistic.rawValue]
+            case .timeSeries, .area:
+                lines = [(kind == .area ? "ARGRAPH " : "TSPLOT ") + values]
+                if !stamp.isEmpty { lines.append("STAMP " + stamp) }
+                if !group.isEmpty { lines.append("GROUP " + group) }
+            }
+            if overlay, kind.showsOverlay, ids(.measurements).count > 1 { lines.append("OVERLAY") }
+            return lines.joined(separator: ";\n") + "."
+        }
+    }
+
+    public static func candidates(columns: [Column]) -> [Kind: Input] {
+        let numeric = columns.filter { $0.kind == .numeric }
+        let categories = columns.filter { $0.kind == .text }
+        return Dictionary(uniqueKeysWithValues: Kind.allCases.compactMap { kind -> (Kind, Input)? in
+            var input = Input()
+            func put(_ field: Field, _ source: [Column], maxCount: Int = 1) {
+                input.columns[field] = source.prefix(maxCount).map(\.id)
+            }
+            switch kind {
+            case .scatter, .binned, .bubble:
+                put(.response, numeric)
+                put(.x, Array(numeric.dropFirst()))
+                if kind == .bubble { put(.size, Array(numeric.dropFirst(2))) }
+                put(.group, categories)
+            case .bar, .pie, .pareto:
+                put(.category, categories.isEmpty ? columns : categories)
+                put(.group, Array(categories.dropFirst()))
+            case .heatmap:
+                let axes = categories.count >= 2 ? categories : columns
+                put(.category, axes)
+                put(.secondCategory, Array(axes.dropFirst()))
+            case .line:
+                if let category = categories.first ?? numeric.dropFirst().first {
+                    put(.category, [category])
+                    put(.measurements, numeric.filter { $0.id != category.id }, maxCount: 30)
+                    put(.group, Array(categories.dropFirst()))
+                }
+            default:
+                put(.measurements, numeric, maxCount: kind.interval(for: .measurements).upperBound)
+                if kind.fields.contains(.group) { put(.group, categories) }
+                if kind.fields.contains(.time) { put(.time, columns.filter { $0.kind == .dateSerial }) }
+            }
+            guard kind.fields.allSatisfy({ kind.interval(for: $0).contains(input.columns[$0, default: []].count) }) else {
+                return nil
+            }
+            return (kind, input)
+        })
+    }
+}

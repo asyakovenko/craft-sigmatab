@@ -71,6 +71,12 @@ struct CraftSigmaTabApp: App {
                     .keyboardShortcut("k", modifiers: .control)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
             }
+            CommandMenu("Графики") {
+                Button("Конструктор графиков…") {
+                    if workspace.commitEditing() { openWindow(id: "graph-builder") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading)
+            }
             CommandMenu("Данные") {
                 Menu("Укладка") {
                     Button("Столбцы…") {
@@ -284,6 +290,15 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window("Конструктор графиков", id: "graph-builder") {
+            if let sheet = workspace.activeSheet {
+                GraphBuilderDialog(workspace: workspace, sheet: sheet, projectID: workspace.projectID)
+                    .id("\(workspace.projectID)-\(sheet.id)")
+            } else {
+                ContentUnavailableView("Выберите исходный лист", systemImage: "tablecells")
+            }
+        }
+        .defaultSize(width: 1_030, height: 710)
         Window("Стандартизация столбцов", id: "standardize") {
             StandardizeDialog(workspace: workspace)
         }

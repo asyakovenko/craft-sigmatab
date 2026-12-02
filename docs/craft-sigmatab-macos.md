@@ -1197,6 +1197,14 @@ CONTOURPLOT C4 * C2 * C3;
 
 На FrozenDinnerPrep совпали все 48 узлов и уровни 0, 2, 4, 6 и 8. Границы зон совпали на 98,09% проверенных пикселей опубликованного графика. MPX и `.sigmatab` восстанавливают лист, сетку, точки и параметры в Craft. MPX хранит график в таблицах. Метод Акимы для нерегулярной сетки, численная сверка весов с оригиналом и отображение графика в Minitab для Windows остаются в очереди. [Численная сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/contour-plot/reference-comparison.log>)
 
+### Конструктор графиков
+
+Выберите «Графики → Конструктор графиков…» и отметьте исходные столбцы. В галерее появятся подходящие графики с предпросмотрами. Фильтр выделяет распределения, связи и графики во времени. Откройте график из галереи или выберите тип вручную.
+
+Добавляйте столбцы через список, перетаскиванием или по имени и номеру. Изменения параметров пересчитывают предпросмотр. Если расчёт создал несколько вариантов, выберите нужный. Кнопка «Создать график» добавляет выбранный отчёт к исходному листу. Проект `.sigmatab` или MPX сохраняет результат штатным способом. [Руководство Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/graph-builder/overview/)
+
+В комплекте Minitab 22.6 через REA найден 21 тип Graph Builder. В Craft подключены 18 типов. Для Variability Chart, Wafer Plot и Tabulated Statistics требуются собственные реализации. Сверка полного набора параметров остаётся в плане. [Реестр типов](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/graph-builder/minitab-22.6-candidates.json>) · [Сверка сохранения графика](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/graph-builder/project-comparison.log>)
+
 ### Трёхмерная диаграмма рассеяния
 
 В группе «Графики» выберите оси X, Y и отклики Z. Для каждого отклика строится отдельный график наблюдений. До трёх столбцов выделяют группы цветами и маркерами. Линии проекции идут к плоскости XY, XZ или YZ с выбранным базовым значением. График поворачивается мышью или командами меню «Поворот». [Простой график Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/3d-scatterplot/before-you-start/example/) · [Группировка в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/3d-scatterplot/create-the-graph/3d-scatterplot-with-groups/)

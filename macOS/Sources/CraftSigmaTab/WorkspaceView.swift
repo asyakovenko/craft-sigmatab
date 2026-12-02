@@ -405,6 +405,20 @@ struct WorkspaceView: View {
     }
 }
 
+struct GraphBuilderPreview: View {
+    let report: AnalysisRun
+    var isThumbnail = false
+
+    var body: some View {
+        ResultView(run: report, source: nil, outdated: false, sheets: [], optimizerModels: [],
+                   addResult: { _ in }, addSheet: { _, _ in }, storePrediction: { _, _ in },
+                   storeAnalysisColumns: { _ in }, storeAnalysisMatrix: { _, _ in }, chooseARIMA: { _ in },
+                   editFishbone: { _, _, _ in }, annotateFishbone: { _ in }, fitScreeningModel: {},
+                   backToSheet: {}, isGraphPreview: true)
+        .allowsHitTesting(!isThumbnail)
+    }
+}
+
 private struct ResultView: View {
     @State private var showsExperimentChecklist = false
     private struct FishboneEdit: Identifiable {
@@ -432,13 +446,14 @@ private struct ResultView: View {
     let annotateFishbone: ([Fishbone.Ellipse]) -> Void
     let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
+    var isGraphPreview = false
 
     var body: some View {
         let verb = run.minitabCommandLines?.first?.prefix(while: \.isLetter).uppercased() ?? ""
         let isFishbone = verb.count >= 4 && "FISHBONE".hasPrefix(verb)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                header
+                if !isGraphPreview { header }
                 capabilityAndGageResults
                 reliabilityAndExperimentResults
                 distributionAndComparisonResults
@@ -447,7 +462,7 @@ private struct ResultView: View {
                 regressionResults
                 experimentActions
                 storedGraphsAndTables
-                metrics
+                if !isGraphPreview { metrics }
             }
             .frame(maxWidth: isFishbone ? .infinity : (run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
                    run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
@@ -684,7 +699,8 @@ private struct ResultView: View {
     @ViewBuilder
     private var timeSeriesResults: some View {
         if let timeSeries = run.timeSeriesPlot {
-            TimeSeriesPlotView(result: timeSeries, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            TimeSeriesPlotView(result: timeSeries, store: outdated || isGraphPreview ? nil : storeAnalysisColumns,
+                               allowExport: !isGraphPreview).id(run.id)
         }
         if let average = run.movingAverage {
             MovingAverageView(result: average, store: outdated ? nil : storeAnalysisColumns).id(run.id)

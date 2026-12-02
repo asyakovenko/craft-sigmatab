@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct TimeSeriesPlotView: View {
     let result: TimeSeriesPlot.Result
     var store: (([Column]) -> Void)? = nil
+    var allowExport = true
     @State private var facetIndex = 0
     @State private var seriesPage = 0
     @State private var exportIssue: String?
@@ -58,7 +59,7 @@ struct TimeSeriesPlotView: View {
                         }
                     }.fixedSize()
                 }
-                Button("Сохранить PNG", action: save)
+                if allowExport { Button("Сохранить PNG", action: save) }
             }
             if let exportIssue { Text(exportIssue).foregroundStyle(.red).font(.callout) }
             if comparesFacets {
