@@ -652,6 +652,7 @@ struct AnalysisInspector: View {
     @State private var groupA: Cell?
     @State private var groupB: Cell?
     @State private var equalVariance = false
+    @State private var oneSampleColumns: Set<String> = []
     @State private var testOneSampleMean = false
     @State private var null = "0"
     @State private var confidence = "95"
@@ -1525,7 +1526,7 @@ struct AnalysisInspector: View {
                     methodPicker
                     if method.isTest {
                         Picker("Входные данные", selection: $tSampleLayout) {
-                            Text(method == .one ? "Один столбец" : "Два столбца").tag(TwoSampleInputs.Layout.separate)
+                            Text(method == .one ? "Один или несколько столбцов" : "Два столбца").tag(TwoSampleInputs.Layout.separate)
                             if method == .independent {
                                 Text("Один столбец и группы").tag(TwoSampleInputs.Layout.stacked)
                             }
@@ -1535,6 +1536,8 @@ struct AnalysisInspector: View {
                     if usesTSummary {
                         tSummaryFields($firstTSummary, title: method == .paired ? "Парные разности" : (method == .one ? "Выборка" : "Первая выборка"))
                         if method == .independent { tSummaryFields($secondTSummary, title: "Вторая выборка") }
+                    } else if method == .one {
+                        selectVariables("Выборки", in: $oneSampleColumns)
                     } else {
                         primaryInputFields
                         if method == .paired || method == .mannWhitney || (method == .independent && !useGroups) {
@@ -1647,6 +1650,7 @@ struct AnalysisInspector: View {
             if value != .individualsOnly && individualEstimator == "SRMSSD" { individualEstimator = "AMR" }
             error = nil
             updateColumns()
+            if value == .one, oneSampleColumns.isEmpty, let firstID { oneSampleColumns.insert(firstID) }
             applyDesignDefaults(for: value)
             if value == .fullyNested, nestedResponses.isEmpty,
                let first = numeric.first(where: { !orderedNestedFactors.contains($0.id) }) {
@@ -2878,6 +2882,7 @@ struct AnalysisInspector: View {
         if !otherNumeric.contains(where: { $0.id == logisticTrialsID }) { logisticTrialsID = otherNumeric.first?.id }
         if !otherNumeric.contains(where: { $0.id == logisticFrequencyID }) { logisticFrequencyID = nil }
         updateLogisticInputs()
+        oneSampleColumns.formIntersection(numeric.map(\.id))
         histogramColumns.formIntersection(numeric.map(\.id))
         histogramGroups = histogramGroups.map { id in sheet.columns.contains { $0.id == id } ? id : nil }
         if !numeric.contains(where: { $0.id == histogramBoundaryColumnID }) { histogramBoundaryColumnID = nil }
@@ -4088,7 +4093,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
-        if usesTSummary { runTSummary(); return }
+        if usesTSummary || method == .one { runTCommand(); return }
         if method == .oneZ { runOneZ(); return }
         if method == .twoPoissonRates { runTwoPoissonRates(); return }
         if method == .onePoissonRate { runOnePoissonRate(); return }
@@ -5316,7 +5321,7 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func runTSummary() {
+    private func runTCommand() {
         do {
             func arguments(_ sample: TSampleSummary) throws -> String {
                 let n = try integer(sample.count, name: "Объём выборки")
@@ -5325,13 +5330,23 @@ struct AnalysisInspector: View {
                 return "\(n) \(mean) \(deviation)"
             }
             let verb = method == .paired ? "PAIR" : (method == .independent ? "TWOT" : "ONET")
-            var samples = try arguments(firstTSummary)
-            if method == .independent { samples += " " + (try arguments(secondTSummary)) }
+            var samples: String
+            if usesTSummary {
+                samples = try arguments(firstTSummary)
+                if method == .independent { samples += " " + (try arguments(secondTSummary)) }
+            } else {
+                let columns = numeric.filter { oneSampleColumns.contains($0.id) }
+                guard !columns.isEmpty else { throw SigmaError.invalid("Выберите столбцы для t-теста.") }
+                samples = columns.map(\.id).joined(separator: " ")
+            }
             let direction = alternative == .twoSided ? 0 : (alternative == .less ? -1 : 1)
             let level = try number(confidence, name: "Уровень доверия")
             var lines = ["\(verb) \(samples)", "CONFIDENCE \(level)", "ALTERNATIVE \(direction)"]
             if testsMean { lines.append("TEST " + String(try number(null, name: "H₀"))) }
             if method == .independent && equalVariance { lines.append("POOLED") }
+            if !usesTSummary {
+                lines += TTestPlots.Kind.allCases.filter(tTestGraphKinds.contains).map(\.rawValue)
+            }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }
@@ -6211,7 +6226,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .oneZ, .oneProportion, .twoProportions, .crossTabulation, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .one, .oneZ, .oneProportion, .twoProportions, .crossTabulation, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
@@ -6275,20 +6290,15 @@ struct AnalysisInspector: View {
                        AnalysisMetric(model == .binomial ? "Доля дефектных изделий" : "Дефекты на единицу", result.rate),
                        AnalysisMetric("Наблюдаемый разброс", result.observed),
                        AnalysisMetric("Ожидаемый разброс", result.expected)]
-        case .one, .paired, .independent:
-            let target = testsMean ? try number(null, name: "H₀") : 0
+        case .paired, .independent:
+            let target = try number(null, name: "H₀")
             let level = try number(confidence, name: "Уровень доверия")
-            let hypothesis = method == .one ? "μ" : "Δ"
-            parameters = testsMean ? ["H₀ \(hypothesis) = \(target)", "H₁ \(hypothesis) \(alternative.symbol) \(target)"] : []
+            parameters = ["H₀ Δ = \(target)", "H₁ Δ \(alternative.symbol) \(target)"]
             parameters.append("Доверие \(level.formatted())%")
             let result: TTestResult
             var sampleLabels: [String] = []
             let samples: [(label: String, values: [Double?])]
-            if method == .one {
-                let values = first.numbers
-                result = try Statistics.oneSample(values, null: target, confidence: level / 100, alternative: alternative)
-                samples = [(first.name, values)]
-            } else if useGroups {
+            if useGroups {
                 guard let label = labels.first(where: { $0.id == labelID }),
                       let groupA, let groupB, groupA != groupB else {
                     throw SigmaError.invalid("Укажите две разные группы.")
@@ -6322,11 +6332,11 @@ struct AnalysisInspector: View {
             }
             if method == .independent { sampleLabels = samples.map(\.label) }
             tTestTables = result.reportTables(sampleLabels: sampleLabels, paired: method == .paired, confidence: level / 100)
-            metrics = result.metrics(paired: method == .paired, hypothesisTest: testsMean)
+            metrics = result.metrics(paired: method == .paired)
             var graphs = tTestGraphKinds
             if method == .independent { graphs.remove(.histogram) }
             tTestPlots = try TTestPlots.make(kinds: graphs, samples: samples, confidence: level / 100,
-                                             alternative: alternative, result: result, reference: testsMean ? target : nil)
+                                             alternative: alternative, result: result, reference: target)
         }
         var run = AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
