@@ -519,7 +519,7 @@ TEXT	subcommand	1161	26	unverified
 TITLE	subcommand	1162	26	unverified
 TOGAGE	command	726	26	session_command_subset
 TOLINTERVALS	command	722	26	session_command_subset
-TONE	command	1003	26	unverified
+TONE	command	1003	26	session_command_subset
 TOST	command	1004	26	unverified
 TOST	command	984	26	unverified
 TPAIRED	subcommand	1005	26	session_command_subset
@@ -591,4 +591,4 @@ XTABS	command	975	28	session_command_subset
 XWORD	command	54	28	unverified
 ZMRCHART	command	490	28	session_command_subset
 ZONE	command	477	28	session_command_subset
-ZONE	subcommand	1010	28	unverified
+ZONE	subcommand	1010	28	session_command_subset

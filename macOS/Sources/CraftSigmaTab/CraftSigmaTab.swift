@@ -83,6 +83,13 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "graphical-summary") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
+                Menu("Мощность и объём выборки") {
+                    ForEach([TestPower.Method.oneZ, .oneT], id: \.rawValue) { method in
+                        Button(method.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
+                        }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Таблицы") {
                     Button(CategoricalGoodness.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "categorical-goodness") }
@@ -345,6 +352,8 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        powerWindow(.oneZ)
+        powerWindow(.oneT)
         acceptanceWindow(.xbarR)
         acceptanceWindow(.xbarS)
         acceptanceWindow(.imr)
@@ -422,6 +431,13 @@ struct CraftSigmaTabApp: App {
             CalculatorDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+    }
+
+    private func powerWindow(_ method: TestPower.Method) -> some Scene {
+        Window(method.title, id: "POWER-" + method.rawValue) {
+            TestPowerDialog(method: method, workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
     }
 
     private func acceptanceWindow(_ kind: AcceptanceControlChart.Kind) -> some Scene {

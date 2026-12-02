@@ -41,7 +41,7 @@ struct TestPowerFields: View {
         Text("Заполните два поля. Пустое поле будет рассчитано.")
             .font(.caption)
             .foregroundStyle(.secondary)
-        field(method == .paired ? "Число пар" : "Наблюдений в каждой группе", hint: "10:50/10", value: $form.sizes)
+        field(method.sizeLabel, hint: "10:50/10", value: $form.sizes)
         field(method.effectLabel, hint: method == .proportions ? "0,55" : "1", value: $form.effects)
         field("Целевая мощность", hint: "0,8 0,9 0,95", value: $form.targets)
         Divider()
@@ -62,6 +62,46 @@ struct TestPowerFields: View {
             TextField(title, text: value, prompt: Text(hint))
                 .textFieldStyle(.roundedBorder)
         }
+    }
+}
+
+struct TestPowerDialog: View {
+    let method: TestPower.Method
+    @Bindable var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var form = TestPowerForm(targets: "")
+    @State private var errorText: String?
+    @State private var submitted = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TestPowerFields(method: method, form: $form)
+            if let message = errorText ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) {
+                Text(message).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Отмена") { dismiss() }
+                Button("Выполнить") {
+                    do {
+                        let lines = try form.commands(for: method) { input, label in
+                            let token = input.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+                            guard let value = Double(token), value.isFinite else {
+                                throw SigmaError.invalid("Введите число в поле «\(label)».")
+                            }
+                            return value
+                        }
+                        errorText = nil
+                        submitted = true
+                        workspace.runSession(lines.joined(separator: ";\n") + ".", action: method.title)
+                    } catch { errorText = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
+        }.padding(18).frame(minWidth: 360)
+            .onChange(of: workspace.sessionTask == nil) { _, finished in
+                if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
+            }
     }
 }
 

@@ -2,6 +2,31 @@ import XCTest
 @testable import SigmaCore
 
 final class TestPowerTests: XCTestCase {
+    func testOneSamplePublishedPowerAndMinimumSize() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
+        for (command, sigma, difference, size, expected) in [("ZONE", 2.6, 1.5, 32, 0.903816),
+                                                              ("TONE", 150, 100, 26, 0.904254)] {
+            let prefix = "POWER;\n\(command);\nSIGMA \(sigma);\n"
+            let program = prefix + "DIFFERENCE \(difference);\nPOWER 0.9;\nGPCURVE;\nSSAMPLE C2.\n"
+                + prefix + "DIFFERENCE \(difference);\nSAMPLE \(size - 1).\n"
+                + prefix + "SAMPLE \(size);\nPOWER \(expected);\nALTERNATIVE -1."
+            let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.reports.count, 3)
+            let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+            let first = try XCTUnwrap(tables.first?.rows.first)
+            XCTAssertEqual(first[1].number, Double(size))
+            XCTAssertEqual(try XCTUnwrap(first[3].number), expected, accuracy: 5e-7)
+            XCTAssertEqual(result.workbook.sheets[0].columns.last?.sampleNumbers, [Double(size)])
+            XCTAssertEqual(TestPower.curves(in: tables).first?.name, "n = \(size)")
+            let prior = try XCTUnwrap(result.reports.dropFirst().first?.minitabTables?.first?.rows.first?.last?.number)
+            XCTAssertLessThan(prior, 0.9)
+            let left = try XCTUnwrap(result.reports.last?.minitabTables?.first?.rows.first)
+            XCTAssertLessThan(try XCTUnwrap(left[0].number), 0)
+            XCTAssertEqual(try XCTUnwrap(left[3].number), expected, accuracy: 1e-9)
+        }
+    }
+
     func testGreenBeltSampleSizesAndWorksheetStorage() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Green Belt")
         let program = """

@@ -2,10 +2,13 @@ import Foundation
 
 public enum TestPower {
     public enum Method: String, CaseIterable, Sendable {
+        case oneZ = "ZONE", oneT = "TONE"
         case independent = "TTWO", paired = "TPAIRED", proportions = "PTWO"
 
         public var title: String {
             switch self {
+            case .oneZ: "Мощность одновыборочного Z-теста"
+            case .oneT: "Мощность одновыборочного t-теста"
             case .independent: "Мощность двухвыборочного t-теста"
             case .paired: "Мощность парного t-теста"
             case .proportions: "Мощность теста двух долей"
@@ -14,8 +17,17 @@ public enum TestPower {
 
         public var effectLabel: String { self == .proportions ? "Сравниваемая доля" : "Разность" }
 
+        public var sizeLabel: String {
+            switch self {
+            case .oneZ, .oneT: "Объём выборки"
+            case .paired: "Число пар"
+            case .proportions, .independent: "Наблюдений в группе"
+            }
+        }
+
         public var referenceLabel: String {
             switch self {
+            case .oneZ, .oneT: "Стандартное отклонение"
             case .independent: "Общее стандартное отклонение"
             case .paired: "Стандартное отклонение парных разностей"
             case .proportions: "Базовая доля"
@@ -51,8 +63,13 @@ public enum TestPower {
 
         func report(in sheet: Worksheet) -> AnalysisRun {
             let parameter = method.referenceLabel + " = " + Cell.number(reference).text
-            let sampling = method == .paired ? "Объём указан в парах" : "Объём указан для каждой группы"
-            let headers = [method.effectLabel, method == .paired ? "Число пар" : "Наблюдений в группе",
+            let sampling: String
+            switch method {
+            case .paired: sampling = "Объём указан в парах"
+            case .oneT, .oneZ: sampling = "Одна выборка"
+            case .independent, .proportions: sampling = "Объём указан для каждой группы"
+            }
+            let headers = [method.effectLabel, method.sizeLabel,
                            "Целевая мощность", "Фактическая мощность"]
             let values = rows.map { row -> [Cell] in
                 [.number(row.effect), .number(Double(row.size)), row.target.map(Cell.number) ?? .missing, .number(row.power)]
@@ -106,9 +123,10 @@ public enum TestPower {
         guard activeCounts.count == 2, activeCounts.reduce(1, *) <= 1_000 else {
             throw SigmaError.invalid("Укажите два из трёх параметров — объём, эффект, мощность — и до 1000 сочетаний.")
         }
-        guard (sizes + additionalSizes).allSatisfy({ (2...largestSample).contains($0) }),
+        let minimum = method == .oneZ ? 1 : 2
+        guard (sizes + additionalSizes).allSatisfy({ (minimum...largestSample).contains($0) }),
               targets.allSatisfy({ $0 > 0 && $0 < 1 }) else {
-            throw SigmaError.invalid("Объём должен быть целым числом от 2 до \(largestSample), мощность — между 0 и 1.")
+            throw SigmaError.invalid("Объём должен быть целым числом от \(minimum) до \(largestSample), мощность — между 0 и 1.")
         }
         let baseline = method == .proportions ? reference : 0
         guard effects.allSatisfy({ effect in
@@ -138,7 +156,18 @@ public enum TestPower {
                 return alternative == .less ? lower : (alternative == .greater ? upper : min(1, upper + lower))
             }
 
-            let groups = method == .paired ? 1.0 : 2.0
+            if method == .oneZ {
+                let shift = effect / reference * sqrt(Double(size))
+                let upper = erfc((z - shift) / sqrt(2)) / 2
+                let lower = erfc((z + shift) / sqrt(2)) / 2
+                switch alternative {
+                case .greater: return upper
+                case .less: return lower
+                case .twoSided: return min(1, upper + lower)
+                }
+            }
+
+            let groups = method == .independent ? 2.0 : 1.0
             let df = groups * Double(size - 1)
             let cutoff: Double
             if let cached = critical[size] {
@@ -162,7 +191,7 @@ public enum TestPower {
         }
 
         func minimumSize(effect: Double, target: Double) throws -> Row {
-            var lower = 2, upper = 2
+            var lower = minimum, upper = minimum
             while try power(upper, effect: effect) < target {
                 guard upper < largestSample else {
                     throw SigmaError.invalid("Заданная мощность недостижима при объёме до \(largestSample).")

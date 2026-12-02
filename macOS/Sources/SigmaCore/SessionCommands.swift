@@ -6981,7 +6981,7 @@ public enum SessionCommands {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         guard command.main.tokens.count == 1, let first = clauses.first, first.tokens.count == 1, !first.tokens[0].quoted,
               let method = TestPower.Method(rawValue: first.verb) ?? (first.verb == "TPAI" ? .paired : nil) else {
-            throw SigmaError.invalid("После POWER укажите TTWO, TPAIRED или PTWO.")
+            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED или PTWO.")
         }
         var reference: Double?
         var alpha = 0.05
