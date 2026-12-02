@@ -134,6 +134,7 @@ public enum SessionCommands {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
+        case outlierTest = "OUTLIER"
         case normality = "NORMTEST", stem = "STEM-AND-LEAF", tally = "TALLY", covariance = "COVARIANCE", correlation = "CORRELATION"
         case crossTabulation = "XTABS"
         case walsh = "WALSH", difference = "WDIFF", slope = "WSLOPE"
@@ -1653,6 +1654,9 @@ public enum SessionCommands {
         if verb == .stem {
             return ([try stem(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .outlierTest {
+            return try outlierTest(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .normality {
             return try normality(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -1728,7 +1732,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3398,6 +3402,129 @@ public enum SessionCommands {
         if !overlay { return 1 }
         guard let inputs = try? expandColumns(Array(main.tokens.dropFirst())), !inputs.isEmpty else { return nil }
         return inputs.count
+    }
+
+    private static func outlierTest(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                    cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let input = try expandColumns(arguments).map { try column($0, in: sheet) }
+        guard !input.isEmpty, input.allSatisfy({ $0.kind == .numeric }), Set(input.map(\.id)).count == input.count else {
+            throw SigmaError.invalid("Для OUTLIER выберите один или несколько числовых столбцов.")
+        }
+        var by: [Column] = [], storage: [Token] = [], seen = Set<String>()
+        var alpha = 0.05
+        var alternative = Alternative.twoSided
+        let options = ["BY", "GRUBBS", "DIXON", "ALPHA", "ALTERNATIVE", "GOUTLIERPLOT",
+                       "NODEFAULT", "TMETHOD", "TTEST", "TOUTLIER", "SINDICATOR"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для OUTLIER.")
+            guard !clause.tokens[0].quoted,
+                  let key = options.first(where: { $0 == clause.verb || String($0.prefix(4)) == clause.verb }),
+                  seen.insert(key).inserted else { throw invalid }
+            switch key {
+            case "BY":
+                by = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !by.isEmpty, Set(by.map(\.id)).count == by.count else { throw invalid }
+            case "ALPHA":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value > 0, value < 1 else { throw invalid }
+                alpha = value
+            case "ALTERNATIVE":
+                guard args.count == 1 else { throw invalid }
+                switch try scalarArgument(args[0], sheet: sheet) {
+                case -1: alternative = .less
+                case 0: alternative = .twoSided
+                case 1: alternative = .greater
+                default: throw invalid
+                }
+            case "SINDICATOR":
+                storage = try expandColumns(args)
+                guard storage.count == input.count else { throw invalid }
+            case "DIXON":
+                throw SigmaError.invalid("В OUTLIER пока доступен критерий Граббса. Критерии Диксона ещё не реализованы.")
+            default:
+                guard args.isEmpty else { throw invalid }
+            }
+        }
+
+        let label: String
+        switch alternative {
+        case .less: label = "Выбросом является наименьшее значение"
+        case .greater: label = "Выбросом является наибольшее значение"
+        case .twoSided: label = "Выбросом является наименьшее или наибольшее значение"
+        }
+        let parameters = ["Критерий Граббса", label, "α = \(Cell.number(alpha).text)"]
+        let sources = input.map(\.id) + by.map(\.id)
+        let showDefaults = !seen.contains("NODEFAULT")
+        var resultRows: [[Cell]] = [], detectedRows: [[Cell]] = []
+        var plots: [MinitabProjectTable] = [], indicators: [Column] = []
+        var plotBudget = WorkbookReading.maxCells
+        for column in input {
+            try cancellation()
+            var groups: [[Cell]: [OutlierTest.Observation]] = [:]
+            let length = column.dataRowCount
+            var flags = storage.isEmpty ? [] : [Cell](repeating: .number(0), count: length)
+            for (row, cell) in column.values.prefix(length).enumerated() {
+                if row.isMultiple(of: 1024) { try cancellation() }
+                guard let value = cell.number else { continue }
+                let key = by.map { group in row < group.values.count ? group.values[row] : Cell.missing }
+                guard !key.contains(.missing), !key.contains(.text("")) else { continue }
+                groups[key, default: []].append(.init(index: row, value: value))
+            }
+            guard !groups.isEmpty else { throw SigmaError.invalid("В столбце «\(column.name)» нет наблюдений для проверки.") }
+            for key in groups.keys.sorted(by: { $0.lexicographicallyPrecedes($1, by: Cell.levelPrecedes) }) {
+                guard let observations = groups[key] else { continue }
+                let result = try OutlierTest.grubbs(observations, alternative: alternative, cancellation: cancellation)
+                let identity = [Cell.text(column.name)] + key
+                let outlier = result.outlier(alpha: alpha)
+                resultRows.append(identity + [Double(result.count), result.mean, result.deviation, result.minimum,
+                                               result.maximum, result.statistic, result.p].map(Cell.number))
+                if let outlier {
+                    detectedRows.append(identity + [.number(Double(outlier.index + 1)), .number(outlier.value)])
+                    if !storage.isEmpty { flags[outlier.index] = .number(1) }
+                }
+                if seen.contains("GOUTLIERPLOT") {
+                    plotBudget -= observations.count * OutlierTest.graphHeaders.count
+                    guard plotBudget >= 0 else { throw Statistics.rangeError }
+                    let title = ([column.name] + zip(by, key).map { $0.0.displayText(for: $0.1) }).joined(separator: " · ")
+                    let rows = observations.map {
+                        [Cell.number(Double($0.index + 1)), .number($0.value), .number($0.index == outlier?.index ? 1 : 0)]
+                    }
+                    plots.append(.init(section: OutlierTest.graphSection, title: title,
+                                       headers: OutlierTest.graphHeaders, rows: rows))
+                }
+            }
+            if !storage.isEmpty {
+                indicators.append(Column(id: "", name: "Outlier · " + column.name, kind: .numeric, values: flags))
+            }
+        }
+        var tables: [MinitabProjectTable] = []
+        let columns = ["Переменная"] + by.map(\.name)
+        if showDefaults || seen.contains("TMETHOD") {
+            tables.append(.init(section: nil, title: "Метод", headers: ["Параметр", "Значение"], rows: [
+                [.text("Нулевая гипотеза"), .text("Все наблюдения принадлежат одной нормальной совокупности")],
+                [.text("Альтернативная гипотеза"), .text(label)],
+                [.text("Уровень значимости"), .text(Cell.number(alpha).text)]
+            ]))
+        }
+        if showDefaults || seen.contains("TTEST") {
+            tables.append(.init(section: nil, title: "Критерий Граббса",
+                                headers: columns + ["N", "Среднее", "Стандартное отклонение", "Минимум", "Максимум", "G", "p-value"],
+                                rows: resultRows))
+        }
+        if (showDefaults || seen.contains("TOUTLIER")), !detectedRows.isEmpty {
+            tables.append(.init(section: nil, title: "Выбросы", headers: columns + ["Строка", "Значение"], rows: detectedRows))
+        }
+        try cancellation()
+        let original = sheet
+        let written = storage.isEmpty ? [] : try store(indicators, in: &sheet, at: storage[...])
+        let sameInputs = Set(written).isDisjoint(with: sources)
+        var report = AnalysisRun(title: OutlierTest.title, worksheet: original.name, worksheetID: original.id,
+                                 worksheetRevision: sameInputs ? sheet.dataRevision : original.dataRevision,
+                                 inputs: input.map(\.name) + by.map(\.name), parameters: parameters, metrics: [])
+        report.minitabTables = tables + plots
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        report.minitabSourceColumns = sources
+        return ([report], written.last)
     }
 
     private static func normality(_ command: Command, arguments: [Token], sheet: inout Worksheet,

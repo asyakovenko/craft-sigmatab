@@ -81,6 +81,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case twoVariances = "Сравнение двух дисперсий"
     case equalVariances = "Проверка равенства дисперсий"
     case normality = "Проверка нормальности"
+    case outlierTest = "Проверка на выбросы"
     case onePoissonRate = "Интенсивность событий по Пуассону"
     case twoPoissonRates = "Сравнение пуассоновских интенсивностей"
     case mannWhitney = "Критерий Манна–Уитни"
@@ -516,6 +517,12 @@ struct AnalysisInspector: View {
     @State private var oneProportion = OneProportionInputs()
     @State private var proportions = TwoSampleInputs()
     @State private var oneVariance = VarianceInputs()
+    @State private var outlierColumns = Set<String>()
+    @State private var outlierGroups = Set<String>()
+    @State private var outlierAlpha = "0,05"
+    @State private var outlierAlternative = Alternative.twoSided
+    @State private var outlierGraph = true
+    @State private var outlierStorage = ""
     @State private var normalityMethod = NormalityTest.Method.andersonDarling
     @State private var normalityScale = NormalityTest.Scale.percent
     @State private var transposeInputs = Set<String>()
@@ -1375,6 +1382,8 @@ struct AnalysisInspector: View {
             field("Шаг между строками", text: $stemIncrement, hint: "Автоматически")
         } else if method == .normality {
             normalityFields
+        } else if method == .outlierTest {
+            outlierFields
         } else if method == .oneProportion {
             oneProportionFields
         } else if method == .twoProportions {
@@ -1663,6 +1672,7 @@ struct AnalysisInspector: View {
             error = nil
             updateColumns()
             if value == .one, oneSampleColumns.isEmpty, let firstID { oneSampleColumns.insert(firstID) }
+            if value == .outlierTest, outlierColumns.isEmpty, let firstID { outlierColumns.insert(firstID) }
             applyDesignDefaults(for: value)
             if value == .fullyNested, nestedResponses.isEmpty,
                let first = numeric.first(where: { !orderedNestedFactors.contains($0.id) }) {
@@ -2896,6 +2906,8 @@ struct AnalysisInspector: View {
         updateLogisticInputs()
         oneSampleColumns.formIntersection(numeric.map(\.id))
         scatterGroups.formIntersection(sheet.columns.map(\.id))
+        outlierGroups.formIntersection(sheet.columns.map(\.id))
+        outlierColumns.formIntersection(numeric.map(\.id))
         histogramColumns.formIntersection(numeric.map(\.id))
         histogramGroups = histogramGroups.map { id in sheet.columns.contains { $0.id == id } ? id : nil }
         if !numeric.contains(where: { $0.id == histogramBoundaryColumnID }) { histogramBoundaryColumnID = nil }
@@ -3066,6 +3078,26 @@ struct AnalysisInspector: View {
             Picker("Метод расчёта", selection: $onePoissonRate.normalApproximation) {
                 Text("Точный").tag(false)
                 Text("Нормальное приближение").tag(true)
+            }
+        }
+    }
+
+    private var outlierFields: some View {
+        Group {
+            selectVariables("Переменные", in: $outlierColumns)
+            DisclosureGroup("Группы") {
+                selectVariables("Группировать по", in: $outlierGroups,
+                                candidates: sheet.columns.filter { !outlierColumns.contains($0.id) })
+            }
+            field("Уровень значимости", text: $outlierAlpha, hint: "0,05")
+            Picker("Проверяемый выброс", selection: $outlierAlternative) {
+                Text("Наименьшее или наибольшее значение").tag(Alternative.twoSided)
+                Text("Наименьшее значение").tag(Alternative.less)
+                Text("Наибольшее значение").tag(Alternative.greater)
+            }
+            Toggle("График выбросов", isOn: $outlierGraph)
+            DisclosureGroup("Сохранение индикаторов") {
+                field("Выходные столбцы", text: $outlierStorage, hint: "C4 C5")
             }
         }
     }
@@ -4325,6 +4357,7 @@ struct AnalysisInspector: View {
             return
         }
         if method == .normality { runNormality(); return }
+        if method == .outlierTest { runOutlierTest(); return }
         if method == .oneProportion { runOneProportion(); return }
         if method == .twoProportions { runTwoProportions(); return }
         if method == .histogram { runHistogram(); return }
@@ -5001,6 +5034,30 @@ struct AnalysisInspector: View {
             if input.histograms && input.layout != .summary { lines.append("GHISTOGRAM") }
             if input.individualPlot && input.layout != .summary { lines.append("GINDPLOT") }
             runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func runOutlierTest() {
+        do {
+            let responses = numeric.filter { outlierColumns.contains($0.id) }.map(\.id)
+            guard !responses.isEmpty else { throw SigmaError.invalid("Выберите числовые столбцы.") }
+            let by = sheet.columns.filter { outlierGroups.contains($0.id) && !outlierColumns.contains($0.id) }.map(\.id)
+            let alpha = try number(outlierAlpha, name: "Уровень значимости")
+            let direction = outlierAlternative == .twoSided ? 0 : (outlierAlternative == .less ? -1 : 1)
+            var command = ["OUTLIER " + responses.joined(separator: " "), "ALPHA \(alpha)", "ALTERNATIVE \(direction)"]
+            if !by.isEmpty { command.append("BY " + by.joined(separator: " ")) }
+            if outlierGraph { command.append("GOUTLIERPLOT") }
+            let destinations = outlierStorage.uppercased().split(whereSeparator: \.isWhitespace)
+            if destinations.isEmpty {
+                runAnalysisCommand(command)
+            } else {
+                guard destinations.count == responses.count, Set(destinations).count == destinations.count,
+                      destinations.allSatisfy({ $0.first == "C" && Int($0.dropFirst()).map { (1...2048).contains($0) } == true }) else {
+                    throw SigmaError.invalid("Укажите по одному номеру выходного столбца C на каждую переменную.")
+                }
+                command.append("SINDICATOR " + destinations.joined(separator: " "))
+                onWorksheetCommand(command.joined(separator: ";\n") + ".", OutlierTest.title)
+            }
         } catch { self.error = error.localizedDescription }
     }
 
@@ -6252,7 +6309,7 @@ struct AnalysisInspector: View {
         var tTestPlots: TTestPlots?
 
         switch method {
-        case .one, .oneZ, .oneProportion, .twoProportions, .crossTabulation, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
+        case .one, .oneZ, .oneProportion, .twoProportions, .crossTabulation, .oneVariance, .twoVariances, .onePoissonRate, .twoPoissonRates, .normality, .outlierTest, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .timeSeriesPlot, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .nonnormalSixpack, .normalTolerance, .nonnormalTolerance, .toleranceSampleSize, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision,
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")

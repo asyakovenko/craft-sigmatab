@@ -946,6 +946,11 @@ private struct ResultView: View {
             if let distribution { ProbabilityDistributionPlotView(plot: distribution).id(run.id) }
             let marginal = MarginalPlot(tables: tables)
             if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
+            let outliers = tables.indices.compactMap { index in
+                OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
+            }
+            let outlierIndices = Set(outliers.map(\.index))
+            ForEach(outliers, id: \.index) { OutlierPlotView(plot: $0.plot, accent: accent) }
             let fishbone = Fishbone(tables: tables)
             let fishboneTableIndex = fishbone == nil ? nil : tables.indices.first { Fishbone.isTable(tables[$0]) }
             if let fishbone {
@@ -1012,6 +1017,7 @@ private struct ResultView: View {
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
+                if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }
                 if dotIndices.contains(index) { return false }
