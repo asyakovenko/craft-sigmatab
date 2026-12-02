@@ -6980,8 +6980,8 @@ public enum SessionCommands {
                                   cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         guard command.main.tokens.count == 1, let first = clauses.first, first.tokens.count == 1, !first.tokens[0].quoted,
-              let method = TestPower.Method(rawValue: first.verb) ?? (first.verb == "TPAI" ? .paired : nil) else {
-            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE или PTWO.")
+              let method = TestPower.Method.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) else {
+            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE, PTWO, ONERATE или TWORATE.")
         }
         var reference: Double?
         var alpha = 0.05
@@ -6991,11 +6991,12 @@ public enum SessionCommands {
         var drawCurve = false
         var writes: [(key: String, column: Token)] = []
         var used = Set<String>()
+        var lengths = method.usesRates ? [1.0] : []
         let referenceKey = method.referenceKey
-        let effectKey = method.usesProportions ? "PCOMPARE" : "DIFFERENCE"
-        let storeEffect = method.usesProportions ? "SPCOMPARE" : "SDIFFERENCE"
+        let effectKey = method.effectKey
+        let storeEffect = method == .twoRates ? "SCOMPARE" : "S" + effectKey
         let keys = ["ALPHA", "ALTERNATIVE", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
-                    referenceKey, effectKey, storeEffect]
+                    referenceKey, effectKey, storeEffect] + (method.usesRates ? ["LENGTH"] : [])
         for clause in clauses.dropFirst() {
             let args = Array(clause.tokens.dropFirst())
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для POWER \(method.rawValue).")
@@ -7007,6 +7008,9 @@ public enum SessionCommands {
                 return value
             }
             switch key {
+            case "LENGTH":
+                guard (1...(method == .twoRates ? 2 : 1)).contains(args.count) else { throw invalid }
+                lengths = try args.map(number)
             case "ALPHA", "ALTERNATIVE", referenceKey:
                 guard args.count == 1 else { throw invalid }
                 let value = try number(args[0])
@@ -7038,7 +7042,7 @@ public enum SessionCommands {
         guard let reference else { throw SigmaError.invalid("Для \(method.rawValue) требуется \(referenceKey).") }
         let result = try TestPower.calculate(method: method, reference: reference, alpha: alpha, alternative: alternative,
                                              sizes: sizes, effects: effects, targets: targets, draw: drawCurve || !extraSizes.isEmpty,
-                                             additionalSizes: extraSizes, cancellation: cancellation)
+                                             additionalSizes: extraSizes, lengths: lengths, cancellation: cancellation)
         var report = result.report(in: sheet)
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         let ids = try writes.map { try destination($0.column, in: &sheet) }

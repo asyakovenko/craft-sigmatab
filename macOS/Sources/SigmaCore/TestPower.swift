@@ -3,10 +3,13 @@ import Foundation
 public enum TestPower {
     public enum Method: String, CaseIterable, Sendable {
         case oneZ = "ZONE", oneT = "TONE", oneProportion = "PONE"
+        case oneRate = "ONERATE", twoRates = "TWORATE"
         case independent = "TTWO", paired = "TPAIRED", proportions = "PTWO"
 
         public var title: String {
             switch self {
+            case .oneRate: "Мощность теста одной интенсивности Пуассона"
+            case .twoRates: "Мощность теста двух интенсивностей Пуассона"
             case .oneZ: "Мощность одновыборочного Z-теста"
             case .oneProportion: "Мощность теста одной доли"
             case .oneT: "Мощность одновыборочного t-теста"
@@ -18,21 +21,33 @@ public enum TestPower {
 
         public var usesProportions: Bool { self == .oneProportion || self == .proportions }
 
+        public var usesRates: Bool { self == .oneRate || self == .twoRates }
+
+        public var effectKey: String {
+            if usesRates { return "RCOMPARE" }
+            return usesProportions ? "PCOMPARE" : "DIFFERENCE"
+        }
+
         public var referenceKey: String {
             switch self {
+            case .oneRate: "RNULL"
+            case .twoRates: "RBASELINE"
             case .oneProportion: "PNULL"
             case .proportions: "PBASELINE"
             default: "SIGMA"
             }
         }
 
-        public var effectLabel: String { usesProportions ? "Сравниваемая доля" : "Разность" }
+        public var effectLabel: String {
+            if usesRates { return "Сравниваемая интенсивность" }
+            return usesProportions ? "Сравниваемая доля" : "Разность"
+        }
 
         public var sizeLabel: String {
             switch self {
-            case .oneZ, .oneT, .oneProportion: "Объём выборки"
+            case .oneZ, .oneT, .oneProportion, .oneRate: "Объём выборки"
             case .paired: "Число пар"
-            case .proportions, .independent: "Наблюдений в группе"
+            case .proportions, .independent, .twoRates: "Наблюдений в группе"
             }
         }
 
@@ -41,6 +56,8 @@ public enum TestPower {
             case .oneZ, .oneT: "Стандартное отклонение"
             case .independent: "Общее стандартное отклонение"
             case .paired: "Стандартное отклонение парных разностей"
+            case .oneRate: "Гипотетическая интенсивность"
+            case .twoRates: "Базовая интенсивность"
             case .oneProportion: "Гипотетическая доля"
             case .proportions: "Базовая доля"
             }
@@ -70,6 +87,7 @@ public enum TestPower {
         let reference: Double
         let alpha: Double
         let alternative: Alternative
+        let lengths: [Double]
         let rows: [Row]
         let curves: [Curve]
 
@@ -78,8 +96,8 @@ public enum TestPower {
             let sampling: String
             switch method {
             case .paired: sampling = "Объём указан в парах"
-            case .oneT, .oneZ, .oneProportion: sampling = "Одна выборка"
-            case .independent, .proportions: sampling = "Объём указан для каждой группы"
+            case .oneT, .oneZ, .oneProportion, .oneRate: sampling = "Одна выборка"
+            case .independent, .proportions, .twoRates: sampling = "Объём указан для каждой группы"
             }
             let headers = [method.effectLabel, method.sizeLabel,
                            "Целевая мощность", "Фактическая мощность"]
@@ -92,10 +110,22 @@ public enum TestPower {
             case .greater: alternativeLabel = "Односторонний тест · больше"
             case .less: alternativeLabel = "Односторонний тест · меньше"
             }
+            var parameters = [parameter, "α = " + Cell.number(alpha).text, alternativeLabel, sampling]
+            if method.usesRates {
+                parameters.append("Период наблюдения: " + lengths.map { Cell.number($0).text }.joined(separator: ", "))
+                if (lengths.last ?? 1) != 1 {
+                    parameters.append("Среднее при базовой интенсивности = " + Cell.number(reference * (lengths.last ?? 1)).text)
+                }
+            }
             var result = AnalysisRun(title: method.title, worksheet: sheet.name, worksheetID: sheet.id,
                                      worksheetRevision: sheet.dataRevision, inputs: [],
-                                     parameters: [parameter, "α = " + Cell.number(alpha).text, alternativeLabel, sampling], metrics: [])
+                                     parameters: parameters, metrics: [])
             var tables = [MinitabProjectTable(section: nil, title: nil, headers: headers, rows: values)]
+            if let length = lengths.first, length != 1 {
+                tables.append(MinitabProjectTable(section: nil, title: "Среднее число событий за период",
+                    headers: [method.effectLabel, "Среднее число событий"],
+                    rows: rows.map { [.number($0.effect), .number($0.effect * length)] }))
+            }
             tables += curves.map { curve in
                 MinitabProjectTable(section: TestPower.curveSection, title: curve.name, headers: [curve.effectLabel, "Мощность"],
                                     rows: curve.points.map { [.number($0.effect), .number($0.power)] })
@@ -126,27 +156,32 @@ public enum TestPower {
     }
 
     static func calculate(method: Method, reference: Double, alpha: Double, alternative: Alternative,
-                          sizes: [Int], effects: [Double], targets: [Double], draw: Bool, additionalSizes: [Int],
+                          sizes: [Int], effects: [Double], targets: [Double], draw: Bool, additionalSizes: [Int], lengths: [Double],
                           cancellation: () throws -> Void) throws -> Result {
         guard reference.isFinite, reference > 0, !method.usesProportions || reference < 1, alpha > 0, alpha < 1 else {
             throw SigmaError.invalid("Проверьте уровень значимости, стандартное отклонение или базовую долю.")
         }
+        let t1 = lengths.first ?? 1, t2 = lengths.last ?? 1
+        guard lengths.allSatisfy({ $0 > 0 && $0.isFinite }) else {
+            throw SigmaError.invalid("Период наблюдения должен быть положительным.")
+        }
+        let comparison = method.usesProportions || method.usesRates
         let activeCounts = [sizes.count, effects.count, targets.count].filter { $0 > 0 }
         guard activeCounts.count == 2, activeCounts.reduce(1, *) <= 1_000 else {
             throw SigmaError.invalid("Укажите два из трёх параметров — объём, эффект, мощность — и до 1000 сочетаний.")
         }
-        let minimum = method == .oneZ || method == .oneProportion ? 1 : 2
+        let minimum = method == .oneZ || method == .oneProportion || method.usesRates ? 1 : 2
         guard (sizes + additionalSizes).allSatisfy({ (minimum...largestSample).contains($0) }),
               targets.allSatisfy({ $0 > 0 && $0 < 1 }) else {
             throw SigmaError.invalid("Объём должен быть целым числом от \(minimum) до \(largestSample), мощность — между 0 и 1.")
         }
-        let baseline = method.usesProportions ? reference : 0
+        let baseline = comparison ? reference : 0
         guard effects.allSatisfy({ effect in
-            guard effect.isFinite, !method.usesProportions || (0...1).contains(effect) else { return false }
+            guard effect.isFinite, !method.usesRates || effect > 0, !method.usesProportions || (0...1).contains(effect) else { return false }
             switch alternative {
             case .greater: return effect > baseline
             case .less: return effect < baseline
-            case .twoSided: return method.usesProportions ? effect != baseline : effect > baseline
+            case .twoSided: return comparison ? effect != baseline : effect > baseline
             }
         }) else { throw SigmaError.invalid("Эффект должен отличаться от исходного значения в заданном направлении.") }
 
@@ -158,10 +193,17 @@ public enum TestPower {
         func power(_ size: Int, effect: Double) throws -> Double {
             try cancellation()
             if effect == baseline { return alpha }
-            if method.usesProportions {
+            if comparison {
                 let cutoff: Double
                 let error: Double
-                if method == .oneProportion {
+                if method == .oneRate {
+                    cutoff = z * sqrt(reference / t1)
+                    error = sqrt(effect / t1)
+                } else if method == .twoRates {
+                    // Pooled null rate times (1/t1 + 1/t2) simplifies to the cross-weighted sum.
+                    cutoff = z * sqrt(effect / t2 + reference / t1)
+                    error = sqrt(effect / t1 + reference / t2)
+                } else if method == .oneProportion {
                     cutoff = z * sqrt(reference * (1 - reference))
                     error = sqrt(effect * (1 - effect))
                 } else {
@@ -170,6 +212,7 @@ public enum TestPower {
                     error = sqrt(effect * (1 - effect) + reference * (1 - reference))
                 }
                 let signal = sqrt(Double(size)) * (effect - reference)
+                guard cutoff.isFinite, error.isFinite, signal.isFinite else { throw Statistics.rangeError }
                 func tail(_ distance: Double) -> Double {
                     if error == 0 { return distance < 0 ? 1 : (distance == 0 ? 0.5 : 0) }
                     return erfc(distance / error / sqrt(2)) / 2
@@ -236,11 +279,11 @@ public enum TestPower {
             }
             let directions: [Double]
             if alternative == .less { directions = [-1] }
-            else { directions = method.usesProportions && alternative == .twoSided ? [1, -1] : [1] }
+            else { directions = comparison && alternative == .twoSided ? [1, -1] : [1] }
             let outcomes = try directions.compactMap { direction -> Row? in
                 var lo = 0.0, hi = method.usesProportions ? (direction > 0 ? 1 - baseline : baseline) : reference
                 func effect(_ distance: Double) -> Double { baseline + direction * distance }
-                if method.usesProportions {
+                if method.usesProportions || (method.usesRates && direction < 0) {
                     guard try power(size, effect: effect(hi)) >= target else { return nil }
                 } else {
                     while try power(size, effect: effect(hi)) < target {
@@ -282,9 +325,9 @@ public enum TestPower {
             let upper = rows.map(\.effect).max() ?? baseline
             let halfWidth = max(abs(lower - baseline), abs(upper - baseline))
             let width = halfWidth < Double.greatestFiniteMagnitude / 2 ? halfWidth * 1.6 : halfWidth
-            let left = alternative == .greater || (alternative == .twoSided && !method.usesProportions) ? baseline
-                : (method.usesProportions ? max(0, baseline - width) : -width)
-            let right = alternative == .less ? baseline : (method.usesProportions ? min(1, baseline + width) : width)
+            let left = alternative == .greater || (alternative == .twoSided && !comparison) ? baseline
+                : (comparison ? max(0, baseline - width) : -width)
+            let right = alternative == .less ? baseline : (method.usesProportions ? min(1, baseline + width) : baseline + width)
             let coordinates = Set((0...48).map { index in
                 let fraction = Double(index) / 48
                 return left * (1 - fraction) + right * fraction
@@ -296,6 +339,6 @@ public enum TestPower {
                 curves.append(.init(name: "n = \(size)", effectLabel: method.effectLabel, points: points))
             }
         }
-        return .init(method: method, reference: reference, alpha: alpha, alternative: alternative, rows: rows, curves: curves)
+        return .init(method: method, reference: reference, alpha: alpha, alternative: alternative, lengths: lengths, rows: rows, curves: curves)
     }
 }

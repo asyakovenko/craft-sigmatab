@@ -3,6 +3,7 @@ import SigmaCore
 import SwiftUI
 
 struct TestPowerForm {
+    var observationLengths = ""
     var sigma = ""
     var baseline = ""
     var sizes = ""
@@ -13,13 +14,13 @@ struct TestPowerForm {
     var curve = true
 
     func commands(for method: TestPower.Method, number: (String, String) throws -> Double) throws -> [String] {
-        let fractions = method.usesProportions
-        let reference = try number(fractions ? baseline : sigma, method.referenceLabel)
+        let comparison = method.usesProportions || method.usesRates
+        let reference = try number(comparison ? baseline : sigma, method.referenceLabel)
         let risk = try number(alpha, "Уровень значимости")
         let direction = alternative == .less ? -1 : (alternative == .greater ? 1 : 0)
         var lines = ["POWER", method.rawValue, "\(method.referenceKey) \(reference)",
                      "ALPHA \(risk)", "ALTERNATIVE \(direction)"]
-        let fields = [("SAMPLE", sizes, "Объём выборки"), (fractions ? "PCOMPARE" : "DIFFERENCE", effects, method.effectLabel),
+        let fields = [("SAMPLE", sizes, "Объём выборки"), (method.effectKey, effects, method.effectLabel),
                       ("POWER", targets, "Целевая мощность")]
         for (keyword, text, label) in fields {
             let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -27,6 +28,10 @@ struct TestPowerForm {
                 let values = try ToleranceSampleSize.expandList(parts) { try number($0, label) }
                 lines.append(keyword + " " + values.map { String($0) }.joined(separator: " "))
             }
+        }
+        if method.usesRates {
+            let periods = try observationLengths.split(whereSeparator: \.isWhitespace).map { try number(String($0), "Период наблюдения") }
+            if !periods.isEmpty { lines.append("LENGTH " + periods.map { String($0) }.joined(separator: " ")) }
         }
         if curve { lines.append("GPCURVE") }
         return lines
@@ -46,7 +51,11 @@ struct TestPowerFields: View {
         field("Целевая мощность", hint: "0,8 0,9 0,95", value: $form.targets)
         Divider()
         field(method.referenceLabel, hint: method.usesProportions ? "0,45" : "3",
-              value: method.usesProportions ? $form.baseline : $form.sigma)
+              value: method.usesProportions || method.usesRates ? $form.baseline : $form.sigma)
+        if method.usesRates {
+            field(method == .twoRates ? "Периоды наблюдения групп" : "Период наблюдения",
+                  hint: method == .twoRates ? "1 1" : "1", value: $form.observationLengths)
+        }
         field("Уровень значимости", hint: "0,05", value: $form.alpha)
         Picker("Альтернатива", selection: $form.alternative) {
             Text("Не равно").tag(Alternative.twoSided)

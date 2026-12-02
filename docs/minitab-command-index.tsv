@@ -364,7 +364,7 @@ ODBC	command	40	21	unverified
 OLAB	subcommand	1131	21	unverified
 OLOGISTIC	command	214	21	unverified
 ONERATE	command	156	21	session_command_subset
-ONERATE	subcommand	991	21	unverified
+ONERATE	subcommand	991	21	session_command_subset
 ONET	command	149	21	session_command_subset
 ONEV	command	158	21	session_command_subset
 ONEVARIANCE	command	993	21	unverified
@@ -538,7 +538,7 @@ TSWINT	command	966	26	session_command_subset
 TTWO	subcommand	1006	26	session_command_subset
 TWARRANTY	command	825	26	session_command_subset
 TWORATE	command	157	26	session_command_subset
-TWORATE	subcommand	1008	26	unverified
+TWORATE	subcommand	1008	26	session_command_subset
 TWOSAMPLE	command	151	26	session_command_subset
 TWOT	command	150	26	session_command_subset
 TWOVARIANCE	subcommand	1009	26	unverified

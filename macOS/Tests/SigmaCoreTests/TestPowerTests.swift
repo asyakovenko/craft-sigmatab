@@ -2,6 +2,37 @@ import XCTest
 @testable import SigmaCore
 
 final class TestPowerTests: XCTestCase {
+    func testPoissonRatePowerAndExposure() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Rates")
+        let one = "POWER;\nONERATE;\nRNULL 15;\nALTERNATIVE -1;\n"
+        let two = "POWER;\nTWORATE;\nRBASELINE 35;\n"
+        let unequal = "POWER;\nTWORATE;\nRBASELINE 15;\nALTERNATIVE -1;\nLENGTH 2 3;\n"
+        let program = one + "RCOMPARE 13;\nSAMPLE 25 30;\nSPOWER C2.\n"
+            + two + "RCOMPARE 32 38;\nPOWER 0.9;\nGPCURVE;\nSSAMPLE C3.\n"
+            + unequal + "RCOMPARE 13;\nSAMPLE 30.\n"
+            + unequal + "POWER 0.9408288633336394;\nSAMPLE 30;\nSCOMPARE C4.\n"
+            + two + "SAMPLE 86;\nPOWER 0.9."
+        let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 5)
+        let tables = try result.reports.map { try XCTUnwrap($0.minitabTables) }
+        let storage = result.workbook.sheets[0].columns
+        for (cell, expected) in zip(storage[1].sampleNumbers, [0.842947, 0.898200]) {
+            XCTAssertEqual(try XCTUnwrap(cell), expected, accuracy: 5e-7)
+        }
+        XCTAssertEqual(storage[2].sampleNumbers, [79, 86])
+        XCTAssertEqual(TestPower.curves(in: tables[1]).count, 2)
+        XCTAssertEqual(try XCTUnwrap(tables[2].first?.rows.first?[3].number), 0.9408288633336394, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(storage[3].values.first?.number), 13, accuracy: 1e-10)
+        let solved = tables[4][0].rows.compactMap { $0[0].number }
+        XCTAssertTrue(solved.contains { $0 < 35 })
+        XCTAssertTrue(solved.contains { $0 > 35 })
+        for invalid in ["LENGTH 0", "LENGTH 1 2", "RCOMPARE 0"] {
+            let output = try SessionCommands.execute(one + invalid + ";\nSAMPLE 30;\nPOWER 0.8.", workbook: book, sheetID: 0)
+            XCTAssertNotNil(output.issue)
+        }
+    }
+
     func testOneProportionPublishedValuesAndInverseCalculations() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
         let prefix = "POWER;\nPONE;\nPNULL 0.065;\n"
