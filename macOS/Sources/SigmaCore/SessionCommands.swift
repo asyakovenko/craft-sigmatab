@@ -161,7 +161,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
-        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT"
+        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX"
         case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
         case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
@@ -1916,6 +1916,9 @@ public enum SessionCommands {
         if verb == .waferPlot {
             return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .controlBoxCox {
+            return try controlBoxCox(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .symmetry {
             let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
             guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else {
@@ -2026,7 +2029,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -10915,6 +10918,61 @@ public enum SessionCommands {
         }
         guard !values.isEmpty, missing || values.allSatisfy({ $0 != nil }) else { throw error }
         return values
+    }
+
+    private static func controlBoxCox(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                      cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let invalid = SigmaError.invalid("Проверьте переменные, подгруппы и параметры BOXCOX.")
+        var across: [Token] = [], storage: [Token] = [], lambdas: [Double] = []
+        var used = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            guard let key = ["RSUB","LAMBDA","STORE"].first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  used.insert(key).inserted, clause.tokens.count > 1 else { throw invalid }
+            let tokens = try expandColumns(Array(clause.tokens.dropFirst()))
+            switch key {
+            case "RSUB": across = tokens
+            case "STORE": storage = tokens
+            default:
+                for token in tokens {
+                    if let value = try scalarArgument(token, sheet: sheet) { lambdas.append(value) }
+                    else {
+                        let source = try column(token, in: sheet)
+                        guard source.kind == .numeric, !source.sampleNumbers.isEmpty else { throw invalid }
+                        for value in source.sampleNumbers {
+                            guard let value else { throw invalid }
+                            lambdas.append(value)
+                        }
+                    }
+                }
+            }
+        }
+        let grouping: NormalCapability.Grouping
+        let sources: [Column]
+        if !across.isEmpty {
+            guard arguments.isEmpty else { throw invalid }
+            grouping = .acrossRows
+            sources = try across.map { try column($0, in: sheet) }
+        } else {
+            guard arguments.count >= 2, let group = arguments.last else { throw invalid }
+            if let size = try scalarArgument(group, sheet: sheet) {
+                guard let n = Int(exactly: size), n >= 1 else { throw invalid }
+                grouping = .size(n)
+            } else { grouping = .identifiers(try column(group, in: sheet)) }
+            sources = try expandColumns(Array(arguments.dropLast())).map { try column($0, in: sheet) }
+        }
+        let series = across.isEmpty ? sources.map { [$0] } : [sources]
+        guard !series.isEmpty, storage.isEmpty || storage.count == sources.count,
+              lambdas.isEmpty || lambdas.count == 1 || lambdas.count == series.count else { throw invalid }
+        var reports: [AnalysisRun] = [], outputs: [Column] = []
+        for (i, columns) in series.enumerated() {
+            let fixed = lambdas.count <= 1 ? lambdas.first : lambdas[i]
+            let (report, output) = try ControlBoxCox.fit(columns, grouping: grouping, fixed: fixed, storing: !storage.isEmpty,
+                                                         sheet: sheet, command: command.text, cancellation: cancellation)
+            if let report { reports.append(report) }
+            outputs += output
+        }
+        let saved = storage.isEmpty ? nil : try store(outputs, in: &sheet, at: storage[...]).first
+        return (reports, saved)
     }
 
     private static func boxCoxTimeSeries(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

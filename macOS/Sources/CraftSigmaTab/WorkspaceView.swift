@@ -1048,6 +1048,10 @@ private struct ResultView: View {
                     }
                 }
             }
+            let boxCoxProfile = tables.first { $0.section == ControlBoxCox.section }
+            if let boxCoxProfile, let summary = tables.first(where: { $0.section == ControlBoxCox.summarySection }) {
+                ControlBoxCoxView(table: boxCoxProfile, summary: summary)
+            }
             let symmetryPoints = tables.first { $0.section == SymmetryPlot.pointsSection }
             let symmetryHistogram = tables.first { $0.section == SymmetryPlot.histogramSection }
             if let symmetryPoints, let symmetryHistogram {
@@ -1074,12 +1078,13 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
+                if tables[index].section == ControlBoxCox.section { return false }
                 if symmetryPoints != nil && symmetryHistogram != nil,
                    [SymmetryPlot.pointsSection, SymmetryPlot.histogramSection].contains(tables[index].section ?? "") { return false }
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }

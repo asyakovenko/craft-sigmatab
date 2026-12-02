@@ -91,6 +91,11 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "tabulated-statistics") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
+                Menu("Контрольные карты") {
+                    Button(ControlBoxCox.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "control-box-cox") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
                 Menu("Инструменты качества") {
                     Button(SymmetryPlot.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "symmetry-plot") }
@@ -323,6 +328,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(ControlBoxCox.title, id: "control-box-cox") {
+            ControlBoxCoxDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.defaultSize(width: 470, height: 350)
         Window(SymmetryPlot.title, id: "symmetry-plot") {
             SymmetryPlotDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")

@@ -2328,3 +2328,18 @@ P- и U-карты сохраняют пропуски на исходных п�
 ## Факториалы, сочетания и размещения
 
 В калькуляторе выберите «Функции → Арифметика» для вычисления факториала, числа сочетаний или размещений. Для десяти участников и трёх мест `COMBINATIONS(10,3)` даёт 120 вариантов состава группы, а `PERMUTATIONS(10,3)` даёт 720 вариантов распределения мест. Аргументы могут быть целыми константами или числовыми столбцами. [Сочетания в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/arithmetic-calculator-functions/combinations-function/) · [Размещения в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/calculations-data-generation-and-matrices/calculator/calculator-functions/arithmetic-calculator-functions/permutations-function/).
+
+## Преобразование Бокса — Кокса для контрольных карт
+
+В меню «Статистика → Контрольные карты → Преобразование Бокса — Кокса» выберите числовой столбец и укажите размер подгруппы. Для индивидуальных наблюдений введите 1. Вместо размера можно указать столбец идентификаторов. Для подгрупп, записанных по строкам, переключите расположение данных и выберите столбцы измерений.
+
+На листе SolarEnergyProcess команда ниже строит профиль стандартного отклонения для Energy и записывает преобразованные наблюдения в C3. В отчёте показаны оценка λ, границы 95%-го интервала в пределах исследованного диапазона и допустимое округление. Для явного выбора степени добавьте подкоманду `LAMBDA` и укажите выходной столбец через `STORE`. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/control-charts/how-to/box-cox-transformation/before-you-start/example/)
+
+```text
+BOXCOX 'Energy' 1;
+STORE C3.
+```
+
+## График симметрии
+
+В меню «Статистика → Инструменты качества → График симметрии» выберите переменные. Команда `SYMPLOT C1 C2.` строит для каждого столбца отдельный график расстояний наблюдений от медианы и гистограмму. Подкоманда `TITLE` задаёт заголовок.

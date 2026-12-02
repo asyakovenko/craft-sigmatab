@@ -35,7 +35,7 @@ BCTREE	command	854	12	unverified
 BFFACTORIAL	command	297	12	session_command_subset
 BFIT	command	211	12	session_command_subset
 BGFACTORIAL	command	313	12	session_command_subset
-BOXCOX	command	434	12	unverified
+BOXCOX	command	434	12	session_command_subset
 BOXPLOT	command	1048	12	session_command_subset
 BREAK	command	1201	12	unverified
 BREG	command	179	12	session_command_subset
@@ -501,7 +501,7 @@ SUBTITLE	subcommand	1156	25	unverified
 SUM	command	78	25	session_command_subset
 SURFACEPLOT	command	1069	25	session_command_subset
 SYMBOL	subcommand	1157	25	unverified
-SYMPLOT	command	434	25	unverified
+SYMPLOT	command	434	25	session_command_subset
 TABLE	command	971	25	unverified
 TABLE	subcommand	1158	21	unverified
 TABLE	subcommand	1158	25	unverified
