@@ -41,7 +41,7 @@ enum SessionSyntax {
             break
         }
         if input.uppercased().hasPrefix("FORMAT(") { input.insert(" ", at: input.index(input.startIndex, offsetBy: 6)) }
-        if let verb = ["LPLOT", "LPLO"].first(where: { input.uppercased().hasPrefix($0 + "(") }) {
+        if let verb = ["LPLOT", "LPLO", "CONTOURPLOT", "CONT"].first(where: { input.uppercased().hasPrefix($0 + "(") }) {
             input.insert(" ", at: input.index(input.startIndex, offsetBy: verb.count))
         }
         let wordLength = input.prefix { !$0.isWhitespace }.count
@@ -52,7 +52,7 @@ enum SessionSyntax {
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["LREGRESSION", "LREG"].contains(command) ? "=*"
-            : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "LPLOT", "LPLO", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
+            : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "LPLOT", "LPLO", "CONTOURPLOT", "CONT", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
             : ["PROBIT", "PROB"].contains(command) ? "=" : ""
         if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
             var quote: Character?

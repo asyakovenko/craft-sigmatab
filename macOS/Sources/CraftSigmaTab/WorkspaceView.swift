@@ -968,6 +968,9 @@ private struct ResultView: View {
             }
             let parallelIndices = Set(parallelPlots.map(\.index))
             ForEach(parallelPlots, id: \.index) { ParallelCoordinatesView(plot: $0.plot) }
+            let contours = ContourPlot.plots(in: tables)
+            let contourIndices = Set(contours.flatMap { [$0.index, $0.index + 1, $0.index + 2] })
+            ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
             }
@@ -1028,7 +1031,7 @@ private struct ResultView: View {
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
             if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
-               parallelPlots.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+               parallelPlots.isEmpty, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
@@ -1043,6 +1046,7 @@ private struct ResultView: View {
                 if binnedIndices.contains(index) { return false }
                 if correlogramIndices.contains(index) { return false }
                 if parallelIndices.contains(index) { return false }
+                if contourIndices.contains(index) { return false }
                 if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }

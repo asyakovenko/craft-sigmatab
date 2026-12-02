@@ -44,6 +44,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case bubblePlot = "Пузырьковая диаграмма"
     case linePlot = "Линейный график"
     case areaGraph = "Диаграмма с областями"
+    case contourPlot = "Контурный график"
     case parallelCoordinates = "Параллельные координаты"
     case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
@@ -615,6 +616,19 @@ struct AnalysisInspector: View {
     @State private var areaLegend = true
     @State private var areaLower = ""
     @State private var areaUpper = ""
+    @State private var contourX: String?
+    @State private var contourY: String?
+    @State private var contourResponses = Set<String>()
+    @State private var contourLevels = ""
+    @State private var contourLevelCount = ""
+    @State private var contourMeshX = ""
+    @State private var contourMeshY = ""
+    @State private var contourPower = ""
+    @State private var contourStandardize = true
+    @State private var contourAreas = true
+    @State private var contourLines = false
+    @State private var contourSymbols = false
+    @State private var contourLegend = true
     @State private var parallelAxes: [String] = []
     @State private var parallelLabels: String?
     @State private var parallelGroup: String?
@@ -1095,7 +1109,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .areaGraph && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .areaGraph && $0 != .contourPlot && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1106,7 +1120,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .areaGraph, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .areaGraph, .contourPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1428,6 +1442,31 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var contourPlotFields: some View {
+        Group {
+            columnPicker("Ось X", selection: $contourX, columns: numeric, emptyLabel: "Выберите X")
+            columnPicker("Ось Y", selection: $contourY, columns: numeric, emptyLabel: "Выберите Y")
+            selectVariables("Отклики Z", in: $contourResponses,
+                            candidates: numeric.filter { $0.id != contourX && $0.id != contourY })
+            DisclosureGroup("Уровни и отображение") {
+                field("Уровни Z", text: $contourLevels, hint: "Например, 0 2 4 6 8")
+                if contourLevels.trimmingCharacters(in: .whitespaces).isEmpty {
+                    field("Число уровней", text: $contourLevelCount, hint: "Автоматически")
+                }
+                Toggle("Закрашивать зоны", isOn: $contourAreas)
+                Toggle("Показывать контурные линии", isOn: $contourLines)
+                Toggle("Показывать исходные точки", isOn: $contourSymbols)
+                Toggle("Показывать шкалу уровней", isOn: $contourLegend)
+            }
+            DisclosureGroup("Нерегулярная сетка") {
+                field("Узлы X", text: $contourMeshX, hint: "15")
+                field("Узлы Y", text: $contourMeshY, hint: "15")
+                field("Степень веса", text: $contourPower, hint: "2")
+                Toggle("Стандартизовать X и Y", isOn: $contourStandardize)
+            }
+        }
+    }
+
     private var areaGraphFields: some View {
         let columns = inputColumns
         let selected = Binding(get: { Set(areaSeries) }, set: { (ids: Set<String>) in
@@ -1575,6 +1614,8 @@ struct AnalysisInspector: View {
             linePlotFields
         } else if method == .areaGraph {
             areaGraphFields
+        } else if method == .contourPlot {
+            contourPlotFields
         } else if method == .parallelCoordinates {
             parallelCoordinatesFields
         } else if method == .correlogram {
@@ -4505,6 +4546,10 @@ struct AnalysisInspector: View {
             runAreaGraph()
             return
         }
+        if method == .contourPlot {
+            runContourPlot()
+            return
+        }
         if method == .parallelCoordinates {
             runParallelCoordinates()
             return
@@ -5755,6 +5800,41 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func runContourPlot() {
+        do {
+            let ids = Set(numeric.map(\.id))
+            guard let x = contourX, let y = contourY, x != y, ids.contains(x), ids.contains(y) else {
+                throw SigmaError.invalid("Выберите разные числовые столбцы X и Y.")
+            }
+            let responses = numeric.filter { $0.id != x && $0.id != y && contourResponses.contains($0.id) }
+            guard !responses.isEmpty, contourAreas || contourLines || contourSymbols else {
+                throw SigmaError.invalid("Выберите отклики Z и хотя бы один способ отображения.")
+            }
+            let responseIDs = responses.map(\.id).joined(separator: " ")
+            var lines = ["CONTOURPLOT (\(responseIDs)) * \(y) * \(x)"]
+            let levels = try contourLevels.split(whereSeparator: \.isWhitespace).map { token -> String in
+                guard let value = try optionalNumber(String(token), name: "Уровень Z") else {
+                    throw SigmaError.invalid("Укажите числовые уровни Z через пробел.")
+                }
+                return String(value)
+            }
+            if !levels.isEmpty {
+                lines.append("LEVELS " + levels.joined(separator: " "))
+            } else if let count = try optionalNumber(contourLevelCount, name: "Число уровней") {
+                lines.append("NLEVELS \(count)")
+            }
+            if let count = try optionalNumber(contourMeshX, name: "Узлы X") { lines.append("NMESH 1 \(count)") }
+            if let count = try optionalNumber(contourMeshY, name: "Узлы Y") { lines.append("NMESH 2 \(count)") }
+            if let power = try optionalNumber(contourPower, name: "Степень веса") { lines.append("POWER \(power)") }
+            if !contourStandardize { lines.append("NOSTANDARDIZE") }
+            if contourAreas { lines.append("AREA") }
+            if contourLines { lines.append("CONNECT") }
+            if contourSymbols { lines.append("SYMBOL") }
+            if !contourLegend { lines.append("NOLEGEND") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func runAreaGraph() {
         do {
             let source = sheet
@@ -6737,7 +6817,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .contourPlot, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

@@ -80,7 +80,7 @@ COFFSET	subcommand	1101	16	unverified
 COMPARE	command	242	13	session_command_subset
 CONCATENATE	command	120	13	session_command_subset
 CONNECT	subcommand	1085	13	unverified
-CONTOURPLOT	command	1065	13	unverified
+CONTOURPLOT	command	1065	13	session_command_subset
 CONVERT	command	122	13	unverified
 COPY	command	131	13	session_command_subset
 CORRELATION	command	161	13	session_command_subset

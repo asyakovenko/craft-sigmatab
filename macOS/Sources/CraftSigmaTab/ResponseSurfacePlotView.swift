@@ -197,16 +197,7 @@ struct ResponseSurfacePlotView: View {
         .monospacedDigit()
     }
 
-    private struct Point {
-        let x: Double
-        let y: Double
-        let z: Double
-
-        func crossing(_ other: Point, at limit: Double) -> Point {
-            let portion = (limit - z) / (other.z - z)
-            return Point(x: x + (other.x - x) * portion, y: y + (other.y - y) * portion, z: limit)
-        }
-    }
+    private typealias Point = ContourMeshVertex
 
     private var mesh: [[Point?]] {
         let last = Double(grid.values.count - 1)
@@ -218,18 +209,6 @@ struct ResponseSurfacePlotView: View {
                                   z: span > 0 ? ($0 - bounds.lowerBound) / span : 0.5) }
             }
         }
-    }
-
-    private func clip(_ polygon: [Point], at limit: Double, keepingAbove: Bool) -> [Point] {
-        guard var previous = polygon.last else { return [] }
-        var result: [Point] = []
-        func inside(_ point: Point) -> Bool { keepingAbove ? point.z >= limit : point.z <= limit }
-        for point in polygon {
-            if inside(previous) != inside(point) { result.append(previous.crossing(point, at: limit)) }
-            if inside(point) { result.append(point) }
-            previous = point
-        }
-        return result
     }
 
     private func drawContour(_ context: GraphicsContext, size: CGSize) {
@@ -250,7 +229,8 @@ struct ResponseSurfacePlotView: View {
                     for band in 0..<bands {
                         let low = Double(band) / Double(bands)
                         let high = Double(band + 1) / Double(bands)
-                        let segment = clip(clip(triangle, at: low, keepingAbove: true), at: high, keepingAbove: false)
+                        let above = Point.clip(triangle, at: low, keepingAbove: true)
+                        let segment = Point.clip(above, at: high, keepingAbove: false)
                         if let first = segment.first {
                             fills[band].move(to: screen(first))
                             for vertex in segment.dropFirst() { fills[band].addLine(to: screen(vertex)) }

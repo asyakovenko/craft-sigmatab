@@ -48,6 +48,7 @@ public enum SessionCommands {
             case correlations(SeriesCorrelations.Result)
             case dotPlot(AnalysisRun, format: FileFormat, dpi: Double?)
             case timeSeries(TimeSeriesPlot.Result)
+            case contours([ContourPlot])
             case attributeCapability([AttributeCapability.Result], dpi: Double?)
             case nonparametricCapability(NonparametricCapability.Result, format: RasterFormat, dpi: Double?)
             case nonnormalCapability([NonnormalCapability.Result], format: RasterFormat, dpi: Double?)
@@ -159,6 +160,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
+        case contourPlot = "CONTOURPLOT"
         case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -781,6 +783,13 @@ public enum SessionCommands {
                 let (graphs, exports) = try linePlot(command, sheet: sheet, cancellation: cancellation)
                 reports += graphs
                 graphExports += exports
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .contourPlot {
+                let (plots, export) = try contourPlots(command, sheet: sheet, cancellation: cancellation)
+                reports += plots
+                if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -1756,7 +1765,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .contourPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3225,6 +3234,170 @@ public enum SessionCommands {
         run.minitabSourceColumns = (inputs + groups).map(\.id)
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return run
+    }
+
+    private static func contourPlots(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], GraphExport?) {
+        let groups = try command.main.tokens.dropFirst().split(omittingEmptySubsequences: false) {
+            !$0.quoted && $0.value == "*"
+        }.map(columnBlocks)
+        guard groups.count == 3, groups[0].count == 1,
+              let vertical = groups[1].first, groups[1].count == 1, vertical.count == 1,
+              let horizontal = groups[2].first, groups[2].count == 1, horizontal.count == 1 else {
+            throw SigmaError.invalid("Укажите CONTOURPLOT Столбец_Z * Столбец_Y * Столбец_X.")
+        }
+        let x = try column(horizontal[0], in: sheet), y = try column(vertical[0], in: sheet)
+        let responses = try groups[0][0].map { try column($0, in: sheet) }
+        guard (1...300).contains(responses.count), Set(responses.map(\.id)).count == responses.count else {
+            throw SigmaError.invalid("Укажите до 300 разных столбцов Z.")
+        }
+        let length = x.dataRowCount
+        var settings = ContourPlot.Settings()
+        var include: Bool?, selection: Set<Int>?, axis: Int?, path: String?
+        var display = false
+        let keys = ["DISTANCE", "APOLYNOMIAL", "POWER", "NOSTANDARDIZE", "NMESH", "LEVELS", "NLEVELS",
+                    "AREA", "CONNECT", "SYMBOL", "COLOR", "SCALE", "MIN", "MAX", "LOGS", "LOGE",
+                    "AXLABEL", "REFERENCE", "MGRID", "NOGRID", "NOMGRID", "LEGEND", "NOLEGEND", "NOFRAME",
+                    "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE", "INCLUDE", "EXCLUDE", "ROWS", "WHERE", "GSAVE", "PNGC"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для CONTOURPLOT.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw invalid }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            func numbers(_ values: [Token]) throws -> [Double] {
+                if values.count == 1, try scalarArgument(values[0], sheet: sheet) == nil {
+                    let source = try column(values[0], in: sheet)
+                    guard source.kind == .numeric else { throw invalid }
+                    return source.sampleNumbers.compactMap { $0 }
+                }
+                return try values.map(number)
+            }
+            switch key {
+            case "POWER", "NLEVELS", "SCALE":
+                guard args.count == 1 else { throw invalid }
+                let value = try seriesInteger(args[0], sheet: sheet)
+                if key == "POWER" {
+                    guard (1...12).contains(value) else { throw invalid }
+                    settings.distancePower = value
+                } else if key == "NLEVELS" {
+                    guard (2...11).contains(value) else { throw invalid }
+                    settings.levelCount = value
+                    settings.levels = nil
+                } else {
+                    guard (1...2).contains(value) else { throw invalid }
+                    axis = value
+                }
+            case "NMESH":
+                guard args.count == 2 else { throw invalid }
+                let direction = try seriesInteger(args[0], sheet: sheet)
+                let count = try seriesInteger(args[1], sheet: sheet)
+                guard (1...2).contains(direction), (2...200).contains(count) else { throw invalid }
+                if direction == 1 { settings.xMesh = count } else { settings.yMesh = count }
+            case "LEVELS":
+                settings.levels = try numbers(args).sorted()
+                settings.levelCount = nil
+            case "COLOR":
+                let values = try numbers(args)
+                let colors = values.compactMap(Int.init(exactly:))
+                guard (1...12).contains(colors.count), colors.count == values.count,
+                      colors.allSatisfy(BubblePlot.validColor) else { throw invalid }
+                settings.colors = colors
+            case "MIN", "MAX", "LOGS", "LOGE":
+                guard let axis else { throw invalid }
+                var selected = axis == 1 ? settings.x : settings.y
+                if key == "LOGE" {
+                    guard args.isEmpty else { throw invalid }
+                    selected.logBase = exp(1)
+                } else {
+                    guard args.count == 1 else { throw invalid }
+                    let value = try number(args[0])
+                    if key == "MIN" { selected.minimum = value }
+                    else if key == "MAX" { selected.maximum = value }
+                    else {
+                        guard (2...10).contains(value) else { throw invalid }
+                        selected.logBase = value
+                    }
+                }
+                if axis == 1 { settings.x = selected } else { settings.y = selected }
+            case "AXLABEL", "REFERENCE":
+                guard args.count >= 2 else { throw invalid }
+                let direction = try seriesInteger(args[0], sheet: sheet)
+                guard (1...2).contains(direction) else { throw invalid }
+                var selected = direction == 1 ? settings.x : settings.y
+                if key == "AXLABEL" {
+                    guard args.count == 2, args[1].quoted else { throw invalid }
+                    selected.label = args[1].value
+                } else {
+                    selected.references += try numbers(Array(args.dropFirst()))
+                }
+                if direction == 1 { settings.x = selected } else { settings.y = selected }
+            case "MGRID", "NOGRID", "NOMGRID":
+                let axes = try args.map { try seriesInteger($0, sheet: sheet) }
+                guard axes.allSatisfy({ (1...2).contains($0) }) else { throw invalid }
+                if axes.isEmpty || axes.contains(1) { settings.x.grid = key == "MGRID" }
+                if axes.isEmpty || axes.contains(2) { settings.y.grid = key == "MGRID" }
+            case "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE":
+                guard args.count == 1, args[0].quoted else { throw invalid }
+                switch key {
+                case "TITLE": settings.title = args[0].value
+                case "WTITLE": settings.windowTitle = args[0].value
+                case "SUBTITLE": settings.subtitle = args[0].value
+                default: settings.footnote = args[0].value
+                }
+            case "ROWS", "WHERE":
+                guard let mode = include, selection == nil, !args.isEmpty else { throw invalid }
+                let selected: Set<Int>
+                if key == "WHERE" {
+                    guard args.count == 1, args[0].quoted else { throw invalid }
+                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    guard values.kind == .numeric else { throw invalid }
+                    selected = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) == 0 ? nil : $0 + 1 })
+                } else {
+                    selected = try plotRows(args, length: length, in: sheet, invalid: invalid)
+                }
+                selection = mode ? selected : Set(1...max(1, length)).subtracting(selected)
+                include = nil
+            case "GSAVE":
+                guard args.count == 1, args[0].quoted,
+                      !args[0].value.trimmingCharacters(in: .whitespaces).isEmpty,
+                      ["", "png"].contains((args[0].value as NSString).pathExtension.lowercased()) else { throw invalid }
+                path = args[0].value
+            default:
+                guard args.isEmpty else { throw invalid }
+                switch key {
+                case "DISTANCE": settings.polynomial = false
+                case "APOLYNOMIAL": settings.polynomial = true
+                case "NOSTANDARDIZE": settings.standardize = false
+                case "AREA", "CONNECT", "SYMBOL":
+                    if !display { display = true; settings.showsArea = false }
+                    if key == "AREA" { settings.showsArea = true }
+                    if key == "CONNECT" { settings.showsLines = true }
+                    if key == "SYMBOL" { settings.showsSymbols = true }
+                case "INCLUDE", "EXCLUDE":
+                    guard include == nil, selection == nil else { throw invalid }
+                    include = key == "INCLUDE"
+                case "LEGEND", "NOLEGEND": settings.showsLegend = key == "LEGEND"
+                case "NOFRAME": settings.showsFrame = false
+                case "PNGC": guard path != nil else { throw invalid }
+                default: throw invalid
+                }
+            }
+        }
+        guard include == nil else { throw SigmaError.invalid("После отбора CONTOURPLOT укажите ROWS или WHERE.") }
+        var plots: [ContourPlot] = [], reports: [AnalysisRun] = []
+        var budget = WorkbookReading.maxCells
+        for response in responses {
+            let plot = try ContourPlot.make(x: x, y: y, z: response, selection: selection, settings: settings, cancellation: cancellation)
+            budget -= (plot.xs.count + 1) * (plot.ys.count + 1) + 4 * plot.samples.count + 1
+            guard budget >= 0 else { throw Statistics.rangeError }
+            plots.append(plot)
+            reports.append(try plot.report(in: sheet, sourceColumns: [response, y, x], command: command.text))
+        }
+        return (reports, path.map { GraphExport(path: $0, plot: .contours(plots)) })
     }
 
     private static func parallelCoordinates(_ command: Command, arguments: [Token], sheet: Worksheet,
