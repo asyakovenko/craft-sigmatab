@@ -5,47 +5,110 @@ import SwiftUI
 struct FactorialEffectsPlotView: View {
     let tables: [MinitabProjectTable]
 
+    var settings: MinitabProjectTable? = nil
+
     var body: some View {
         let values = tables.flatMap { $0.rows.compactMap { $0[2].number } }
-        let lower = values.min() ?? 0, upper = values.max() ?? 1
-        let padding = lower == upper ? max(1, abs(lower) * 0.05) : 0
-        let domain = (lower - padding)...(upper + padding)
+        let options = settings?.rows.first
+        let raw = options?.count == 6
+        let main = raw && options?[1].text == "MAIN"
+        let reference = main ? options?[2].number : nil
+        let observed = values + [reference].compactMap { $0 }
+        let lo = observed.min() ?? 0, hi = observed.max() ?? 1
+        let padding = lo == hi ? max(1, abs(lo) * 0.05) : (raw ? (hi - lo) * 0.08 : 0)
+        let fixedMin = raw ? options?[3].number : nil, fixedMax = raw ? options?[4].number : nil
+        let lower = fixedMin ?? min(lo - padding, fixedMax.map { $0 - max(1, padding) } ?? lo)
+        let upper = fixedMax ?? max(hi + padding, fixedMin.map { $0 + max(1, padding) } ?? hi)
+        let domain = min(lower, upper)...max(lower, upper)
         VStack(alignment: .leading, spacing: 20) {
-            ForEach(tables.indices, id: \.self) { index in
-                panel(tables[index], domain: domain)
+            if raw, let title = settings?.title {
+                VStack(spacing: 2) {
+                    Text(title).font(.headline)
+                    Text("Средние по данным").font(.caption)
+                }.frame(maxWidth: .infinity)
+            }
+            if raw, let factors = settings?.rows.map({ $0[0].text }), factors.count > 2, !main {
+                horizontalPanels {
+                    Grid {
+                        ForEach(factors.indices, id: \.self) { i in
+                            GridRow {
+                                ForEach(factors.indices, id: \.self) { j in
+                                    if i == j { Text(factors[i]) }
+                                    else if let table = tables.first(where: { $0.headers.prefix(2).elementsEqual([factors[j], factors[i]]) }) {
+                                        panel(table, domain: domain).frame(width: 240)
+                                    } else { Color.clear.frame(width: 40, height: 1) }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if main {
+                horizontalPanels {
+                    HStack {
+                        ForEach(tables.indices, id: \.self) { index in
+                            panel(tables[index], domain: domain, reference: reference).frame(width: 250)
+                        }
+                    }
+                }
+            } else {
+                ForEach(tables.indices, id: \.self) { index in panel(tables[index], domain: domain) }
             }
         }
     }
 
-    private func panel(_ table: MinitabProjectTable, domain: ClosedRange<Double>) -> some View {
+    private func horizontalPanels<Panels: View>(@ViewBuilder content: () -> Panels) -> some View {
+        ViewThatFits(in: .horizontal) {
+            content().fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal) { content() }
+        }
+    }
+
+    private func panel(_ table: MinitabProjectTable, domain: ClosedRange<Double>, reference: Double? = nil) -> some View {
         let axis = table.headers[0], legend = table.headers[1], measure = table.headers[2]
         var seen = Set<String>()
         let levels = table.rows.map { $0[0].text }.filter { seen.insert($0).inserted }
         let grouped = !legend.isEmpty
         return VStack(alignment: .leading, spacing: 6) {
-            Text(table.title ?? axis).font(.headline)
-            if let section = table.section {
+            if settings == nil || !grouped { Text(table.title ?? axis).font(.headline) }
+            if settings == nil, let section = table.section {
                 Text(section.replacingOccurrences(of: "FACPLOT · ", with: ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Chart {
+            let chart = Chart {
+                if let reference {
+                    RuleMark(y: .value("Общая средняя", reference)).lineStyle(StrokeStyle(dash: [5, 4])).foregroundStyle(.secondary)
+                }
                 ForEach(table.rows.indices, id: \.self) { index in
                     if let mean = table.rows[index][2].number {
                         let level = table.rows[index][0].text, series = table.rows[index][1].text
-                        LineMark(x: .value(axis, level), y: .value(measure, mean), series: .value(legend, series))
+                        let line = LineMark(x: .value(axis, level), y: .value(measure, mean), series: .value(legend, series))
                             .foregroundStyle(by: .value(legend, series))
-                        PointMark(x: .value(axis, level), y: .value(measure, mean))
+                        let point = PointMark(x: .value(axis, level), y: .value(measure, mean))
                             .foregroundStyle(by: .value(legend, series))
+                        if settings != nil && grouped {
+                            line.lineStyle(by: .value(legend, series))
+                            point.symbol(by: .value(legend, series))
+                        } else {
+                            line
+                            point
+                        }
                     }
                 }
             }
             .chartXScale(domain: levels)
+            .chartYAxis { AxisMarks(position: settings == nil ? .trailing : .leading) }
             .chartYScale(domain: domain, range: .plotDimension(padding: 10))
             .chartXAxisLabel(axis)
-            .chartYAxisLabel(measure)
+            .chartYAxisLabel(settings == nil ? measure : "Среднее")
+            .chartLegend(position: settings == nil ? .bottom : .trailing)
             .chartLegend(grouped ? .visible : .hidden)
             .frame(height: 205)
             .accessibilityLabel(table.title ?? axis)
+            if settings != nil {
+                chart
+                    .chartForegroundStyleScale(range: [Color.blue, .red, .green, .purple, .orange, .brown, .cyan])
+                    .chartSymbolScale(range: [BasicChartSymbolShape.circle, .square, .diamond, .triangle, .plus, .cross])
+            } else { chart }
         }
     }
 }

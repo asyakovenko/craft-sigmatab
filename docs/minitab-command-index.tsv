@@ -214,7 +214,7 @@ INDIVIDUAL	subcommand	1109	17	unverified
 INDPLOT	command	1053	17	session_command_subset
 INFO	command	107	17	session_command_subset
 INTBAR	subcommand	1110	17	unverified
-INTERACT	command	255	17	unverified
+INTERACT	command	255	17	session_command_subset
 INTLAB	subcommand	1112	17	unverified
 INTPLOT	command	251	17	session_command_subset
 INVCDF	command	95	17	session_command_subset
@@ -249,7 +249,7 @@ MACHART	command	576	18	session_command_subset
 MACRO	command	1192	15	unverified
 MACRO	command	1192	16	unverified
 MACRO	command	1192	18	unverified
-MAIN	command	254	18	unverified
+MAIN	command	254	18	session_command_subset
 MANN-WHITNEY	command	980	18	session_command_subset
 MANOVA	command	245	18	unverified
 MARGPLOT	command	1030	18	session_command_subset

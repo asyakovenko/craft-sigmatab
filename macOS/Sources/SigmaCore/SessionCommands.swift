@@ -242,6 +242,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case mainEffects = "MAIN", interactionEffects = "INTERACT"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
@@ -2009,6 +2010,9 @@ public enum SessionCommands {
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .mainEffects || verb == .interactionEffects {
+            return ([try rawEffectsPlot(command, sheet: sheet, interaction: verb == .interactionEffects, cancellation: cancellation)], nil)
+        }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
@@ -2057,7 +2061,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8873,6 +8877,40 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func rawEffectsPlot(_ command: Command, sheet: Worksheet, interaction: Bool,
+                                       cancellation: () throws -> Void) throws -> AnalysisRun {
+        let factors = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        var response: Column?, lower: Double?, upper: Double?, title: String?, window: String?
+        let keys = ["RESPONSE", "YMIN", "YMAX", "TITLE", "WTITLE"] + (interaction ? ["FULL"] : [])
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) графика средних.")
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            if key == "FULL" { guard args.isEmpty else { throw error }; continue }
+            guard args.count == 1, let arg = args.first else { throw error }
+            switch key {
+            case "RESPONSE": response = try column(arg, in: sheet)
+            case "YMIN", "YMAX":
+                guard let value = try scalarArgument(arg, sheet: sheet), value.isFinite else { throw error }
+                if key == "YMIN" { lower = value } else { upper = value }
+            default:
+                guard arg.quoted else { throw error }
+                if key == "TITLE" { title = arg.value } else { window = arg.value }
+            }
+        }
+        guard let response else { throw SigmaError.invalid("Укажите столбец отклика в RESPONSE.") }
+        let inputs = [response] + factors
+        var report = AnalysisRun(title: window ?? (interaction ? RawEffectsPlot.interactionTitle : RawEffectsPlot.mainTitle),
+            worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), metrics: [])
+        report.minitabTables = try RawEffectsPlot.tables(response: response, factors: factors, interaction: interaction,
+            full: seen.contains("FULL"), title: title, lower: lower, upper: upper, cancellation: cancellation)
+        report.minitabSourceColumns = inputs.map(\.id)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return report
     }
 
     private static func factorialPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

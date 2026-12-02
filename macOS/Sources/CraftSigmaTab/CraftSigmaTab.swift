@@ -83,6 +83,10 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "graphical-summary") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
+                Menu("Дисперсионный анализ") {
+                    Button(RawEffectsPlot.mainTitle + "…") { if workspace.commitEditing() { openWindow(id: "MAIN") } }
+                    Button(RawEffectsPlot.interactionTitle + "…") { if workspace.commitEditing() { openWindow(id: "INTERACT") } }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Мощность и объём выборки") {
                     Button("Объём выборки для оценивания…") {
                         if workspace.commitEditing() { openWindow(id: "SSCI") }
@@ -373,6 +377,8 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        rawEffectsWindow(interaction: false)
+        rawEffectsWindow(interaction: true)
         Window(ToleranceSampleSize.title, id: "SSTI") {
             ToleranceSampleSizeDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -476,6 +482,13 @@ struct CraftSigmaTabApp: App {
             CalculatorDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+    }
+
+    private func rawEffectsWindow(interaction: Bool) -> some Scene {
+        Window(interaction ? RawEffectsPlot.interactionTitle : RawEffectsPlot.mainTitle, id: interaction ? "INTERACT" : "MAIN") {
+            RawEffectsDialog(interaction: interaction, workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
     }
 
     private func equivalencePowerWindow(_ design: EquivalencePowerDesign) -> some Scene {
