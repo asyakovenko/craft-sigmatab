@@ -162,6 +162,7 @@ public enum SessionCommands {
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
         case variabilityChart = "NMVARCHART"
+        case waferPlot = "WAFERPLOT"
         case contourPlot = "CONTOURPLOT"
         case scatter3D = "PLTX"
         case surfacePlot3D = "SURFACEPLOT"
@@ -267,7 +268,8 @@ public enum SessionCommands {
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
 
         init?(_ input: String) {
-            if let full = Self(rawValue: input) { self = full }
+            if input == "WAFER" { self = .waferPlot }
+            else if let full = Self(rawValue: input) { self = full }
             else if let short = Self.allCases.first(where: { $0.rawValue.prefix(4) == input }) { self = short }
             else { return nil }
         }
@@ -1684,6 +1686,9 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .waferPlot {
+            return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .variabilityChart {
             return (try variabilityCharts(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
@@ -1780,7 +1785,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3684,6 +3689,110 @@ public enum SessionCommands {
             reports.append(try plot.report(in: sheet, sourceColumns: [response, y, x], command: command.text))
         }
         return (reports, path.map { GraphExport(path: $0, plot: .contours(plots)) })
+    }
+
+    private static func waferPlots(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                   cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let parts = arguments.split(omittingEmptySubsequences: false) { !$0.quoted && $0.value == "*" }
+        guard parts.count == 3, parts.allSatisfy({ $0.count == 1 }) else {
+            throw SigmaError.invalid("Укажите WAFERPLOT Отклик * Y * X.")
+        }
+        let inputs = try parts.map { try column($0.first!, in: sheet) }
+        var options = WaferPlot.Options()
+        var group: Column?
+        var statistic: WaferPlot.Statistic?, palette: WaferPlot.Gradient?
+        var axis: Int?, seen = Set<String>(), axes = Set<Int>(), sides = Set<Int>()
+        let keys = ["PANEL", "SEPARATE", "NODTITLE", "NOSEPSUBTITLE", "SYMBOL", "NOBORDER", "ECOLOR",
+                    "GRADIENT", "DIVERGING", "SEQUENTIAL", "TURBO", "INFERNO", "PLASMA", "MAGMA", "VIRIDIS",
+                    "GMINIMUM", "GMAXIMUM", "AXLABEL", "ADISPLAY"] + WaferPlot.Statistic.allCases.map(\.rawValue)
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для WAFERPLOT.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  key == "AXLABEL" || key == "ADISPLAY" || seen.insert(key).inserted else { throw invalid }
+            func number(_ argument: Token) throws -> Double {
+                guard let value = try scalarArgument(argument, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            switch key {
+            case "PANEL", "SEPARATE":
+                guard group == nil, args.count == 1 else { throw invalid }
+                group = try column(args[0], in: sheet)
+                options.panels = key == "PANEL"
+            case "SYMBOL", "GRADIENT", "NODTITLE", "NOSEPSUBTITLE":
+                guard args.isEmpty else { throw invalid }
+                if key == "NODTITLE" { options.defaultTitle = false }
+                if key == "NOSEPSUBTITLE" { options.panelSubtitle = false }
+            case "NOBORDER", "ECOLOR":
+                guard seen.contains("SYMBOL"), !(seen.contains("NOBORDER") && seen.contains("ECOLOR")) else { throw invalid }
+                if key == "NOBORDER" {
+                    guard args.isEmpty else { throw invalid }
+                } else {
+                    guard args.count == 1, let code = Int(exactly: try number(args[0])), (0...129).contains(code) else { throw invalid }
+                    options.border = code
+                }
+            case "DIVERGING", "SEQUENTIAL", "TURBO", "INFERNO", "PLASMA", "MAGMA", "VIRIDIS":
+                guard seen.contains("GRADIENT"), palette == nil else { throw invalid }
+                if key == "DIVERGING" {
+                    guard args.count <= 1 else { throw invalid }
+                    palette = .diverging
+                    options.center = try args.first.map(number)
+                } else if key == "SEQUENTIAL" {
+                    guard args.count <= 1 else { throw invalid }
+                    let sign = try args.first.map(number) ?? 1
+                    guard sign == 1 || sign == -1 else { throw invalid }
+                    palette = sign == 1 ? .ascending : .descending
+                } else {
+                    guard args.isEmpty else { throw invalid }
+                    palette = WaferPlot.Gradient(rawValue: key)
+                }
+            case "GMINIMUM", "GMAXIMUM":
+                guard seen.contains("GRADIENT"), args.count == 1 else { throw invalid }
+                let value = try number(args[0])
+                if key == "GMINIMUM" { options.minimum = value } else { options.maximum = value }
+            case "AXLABEL":
+                guard (1...2).contains(args.count), let chosen = Int(exactly: try number(args[0])),
+                      (1...2).contains(chosen), axes.insert(chosen).inserted else { throw invalid }
+                axis = chosen
+                if let label = args.dropFirst().first {
+                    let value: String
+                    if label.quotedTextValue { value = label.value }
+                    else {
+                        let text = try column(label, in: sheet)
+                        guard text.kind == .text, let first = text.values.first(where: { $0 != .missing }) else { throw invalid }
+                        value = first.text
+                    }
+                    if chosen == 1 { options.xLabel = value } else { options.yLabel = value }
+                }
+            case "ADISPLAY":
+                guard let axis, sides.insert(axis).inserted, args.count == 1,
+                      let value = Int(exactly: try number(args[0])), let side = WaferPlot.AxisSide(rawValue: value) else { throw invalid }
+                if axis == 1 { options.xSide = side } else { options.ySide = side }
+            default:
+                guard let function = WaferPlot.Statistic(rawValue: key), statistic == nil else { throw invalid }
+                statistic = function
+                switch function {
+                case .percentile:
+                    guard args.count == 1 else { throw invalid }
+                    options.percentile = try number(args[0])
+                case .between:
+                    guard args.count == 2 else { throw invalid }
+                    options.first = try number(args[0])
+                    options.second = try number(args[1])
+                case .equal:
+                    guard !args.isEmpty else { throw invalid }
+                    options.equality = try args.map(number)
+                default:
+                    guard args.isEmpty else { throw invalid }
+                }
+            }
+        }
+        guard let statistic else { throw SigmaError.invalid("Укажите один показатель Wafer Plot, например FMEAN.") }
+        options.statistic = statistic
+        options.gradient = palette ?? .diverging
+        return try WaferPlot.reports(in: sheet, response: inputs[0], x: inputs[2], y: inputs[1], group: group, options: options,
+                                     command: command.text, cancellation: cancellation)
     }
 
     private static func variabilityCharts(_ command: Command, arguments: [Token], sheet: Worksheet,

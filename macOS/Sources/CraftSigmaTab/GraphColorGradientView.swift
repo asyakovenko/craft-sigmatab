@@ -2,7 +2,7 @@ import SigmaCore
 import SwiftUI
 
 extension GraphColorGradient {
-    private var stops: [SIMD3<Double>] {
+    var stops: [SIMD3<Double>] {
         let blue = SIMD3(0.07, 0.33, 0.57)
         let light = SIMD3(0.89, 0.91, 0.93)
         return switch self {
@@ -15,7 +15,10 @@ extension GraphColorGradient {
     var colors: [Color] { stops.map(Self.color) }
 
     func color(at fraction: Double) -> Color {
-        let stops = stops
+        Self.color(at: fraction, stops: stops)
+    }
+
+    static func color(at fraction: Double, stops: [SIMD3<Double>]) -> Color {
         let position = max(0, min(1, fraction)) * Double(stops.count - 1)
         let left = min(Int(position), stops.count - 2)
         let offset = position - Double(left)

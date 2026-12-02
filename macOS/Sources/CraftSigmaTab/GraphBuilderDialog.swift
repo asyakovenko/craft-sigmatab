@@ -209,7 +209,7 @@ struct GraphBuilderDialog: View {
                 if selectedReports.count > 1 {
                     Picker("Вариант", selection: $savedIndex) {
                         ForEach(selectedReports.indices, id: \.self) { index in
-                            Text(kind == .variability ? selectedReports[index].title
+                            Text(kind == .variability || kind == .wafer ? selectedReports[index].title
                                  : selectedReports[index].inputs.joined(separator: " · ")).tag(index)
                         }
                     }
@@ -270,7 +270,7 @@ struct GraphBuilderDialog: View {
             Menu {
                 Button("Ввести имя или номер…") { editedField = field; fieldText = "" }
                 Divider()
-                ForEach(sheet.columns.filter { field.accepts($0) && !ids.contains($0.id) }) { column in
+                ForEach(sheet.columns.filter { kind.accepts($0, for: field) && !ids.contains($0.id) }) { column in
                     Button("\(column.id)  \(column.name)") { assign(column.id, to: field, maximum: maximum) }
                 }
             } label: {
@@ -302,6 +302,8 @@ struct GraphBuilderDialog: View {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
             }.fixedSize()
         case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
+        case .wafer:
+            WaferPlotFields(options: $input.wafer, grouped: input.columns[.group]?.isEmpty == false)
         case .variability:
             VariabilityChartSettingsFields(settings: $input.variability,
                                            factorNames: input.columns[.factors, default: []].compactMap { id in
@@ -346,7 +348,7 @@ struct GraphBuilderDialog: View {
     }
 
     private func assign(_ id: String, to field: Field, maximum: Int) {
-        guard let selected = sheet.columns.first(where: { $0.id == id }), field.accepts(selected) else {
+        guard let kind, let selected = sheet.columns.first(where: { $0.id == id }), kind.accepts(selected, for: field) else {
             fieldIssue = "Тип столбца не подходит для поля «\(field.rawValue)»."
             return
         }
@@ -361,9 +363,7 @@ struct GraphBuilderDialog: View {
             guard ids.count < maximum else { fieldIssue = "Допустимо столбцов: \(maximum)."; return }
             input.columns[field] = ids + [id]
         }
-        if let kind {
-            for role in kind.fields where role != field { input.columns[role]?.removeAll { $0 == id } }
-        }
+        for role in kind.fields where role != field { input.columns[role]?.removeAll { $0 == id } }
         fieldIssue = nil
     }
 
@@ -397,7 +397,7 @@ struct GraphBuilderDialog: View {
             fieldIssue = "Исходный лист изменился. Дождитесь обновления графика."
             return
         }
-        if kind == .variability {
+        if kind == .variability || kind == .wafer {
             for result in selectedReports { workspace.addResult(result) }
             workspace.selection = .result(report.id)
         } else {

@@ -989,6 +989,8 @@ private struct ResultView: View {
             ForEach(parallelPlots, id: \.index) { ParallelCoordinatesView(plot: $0.plot) }
             let variability = VariabilityChart(tables: tables)
             if let variability { VariabilityChartView(plot: variability, accent: accent).id(run.id) }
+            let wafer = WaferPlot(tables: tables)
+            if let wafer { WaferPlotView(plot: wafer).id(run.id) }
             let contours = ContourPlot.plots(in: tables)
             let contourIndices = Set(contours.flatMap { [$0.index, $0.index + 1, $0.index + 2] })
             ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
@@ -1055,7 +1057,7 @@ private struct ResultView: View {
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
             if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
-               parallelPlots.isEmpty, variability == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
@@ -1071,6 +1073,7 @@ private struct ResultView: View {
                 if correlogramIndices.contains(index) { return false }
                 if parallelIndices.contains(index) { return false }
                 if variability != nil, VariabilityChart.isInternalTable(tables[index]) || isGraphPreview { return false }
+                if wafer != nil, WaferPlot.isPlotTable(tables[index]) { return false }
                 if contourIndices.contains(index) || scatter3DIndices.contains(index) { return false }
                 if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }

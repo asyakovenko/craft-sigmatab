@@ -19,10 +19,11 @@ public enum GraphBuilder {
         case summary = "Сводные значения"
         case time = "Метки времени"
         case factors = "Факторы"
+        case value = "Отклик"
 
         public func accepts(_ column: Column) -> Bool {
             switch self {
-            case .measurements, .response, .size, .summary: column.kind == .numeric
+            case .measurements, .response, .size, .summary, .value: column.kind == .numeric
             case .x: column.kind == .numeric || column.kind == .dateSerial
             case .category, .secondCategory, .group, .time, .factors: true
             }
@@ -46,6 +47,7 @@ public enum GraphBuilder {
         case correlogram = "Коррелограмма"
         case parallel = "Параллельные координаты"
         case heatmap = "Тепловая карта"
+        case wafer = "Карта полупроводниковой пластины"
         case timeSeries = "Временной ряд"
         case area = "Диаграмма с областями"
         case variability = "Диаграмма вариабельности"
@@ -59,6 +61,7 @@ public enum GraphBuilder {
             case .line: [.measurements, .category, .group]
             case .bar, .pie, .pareto: [.category, .summary, .group]
             case .heatmap: [.category, .secondCategory, .summary]
+            case .wafer: [.value, .response, .x, .group]
             case .timeSeries: [.measurements, .time, .group]
             case .area: [.measurements, .time]
             case .variability: [.measurements, .factors, .group]
@@ -71,11 +74,16 @@ public enum GraphBuilder {
             case (.parallel, .measurements), (.correlogram, .measurements): 2...30
             case (_, .measurements): 1...30
             case (.scatter, .response), (.binned, .response): 1...8
-            case (_, .response), (_, .x), (_, .size), (_, .category), (_, .secondCategory): 1...1
+            case (_, .response), (_, .x), (_, .size), (_, .category), (_, .secondCategory), (_, .value): 1...1
             case (.variability, .group): 0...30
             case (_, .factors): 1...8
             case (_, .summary), (_, .group), (_, .time): 0...1
             }
+        }
+
+        public func accepts(_ column: Column, for field: Field) -> Bool {
+            if self == .wafer && field == .x { return column.kind == .numeric }
+            return field.accepts(column)
         }
 
         public func belongs(to filter: Filter) -> Bool {
@@ -101,6 +109,7 @@ public enum GraphBuilder {
         public var cumulative = true
         public var confidence = 95.0
         public var variability = VariabilityChart.Settings()
+        public var wafer = WaferPlot.Options()
 
         public init() {}
 
@@ -111,7 +120,7 @@ public enum GraphBuilder {
                 let ids = columns[field, default: []]
                 guard kind.interval(for: field).contains(ids.count),
                       ids.allSatisfy({ id in
-                          guard let column = known[id], field.accepts(column),
+                          guard let column = known[id], kind.accepts(column, for: field),
                                 id.first == "C", id.dropFirst().allSatisfy(\.isNumber), id.count > 1 else { return false }
                           return unique.insert(id).inserted
                       }) else { return nil }
@@ -174,6 +183,10 @@ public enum GraphBuilder {
                 lines = [summary.isEmpty ? "HMAP" : "HMAP " + summary,
                          "RVARIABLE " + list(.secondCategory), "CVARIABLE " + category,
                          summary.isEmpty ? "N" : statistic.rawValue]
+            case .wafer:
+                guard let commands = wafer.commandLines(response: list(.value), x: x, y: list(.response),
+                                                         group: ids(.group).first) else { return nil }
+                lines = commands
             case .variability:
                 lines = variability.commandLines(responses: ids(.measurements), factors: ids(.factors),
                                                  by: ids(.group), fromBuilder: true)
@@ -208,6 +221,22 @@ public enum GraphBuilder {
                 let axes = categories.count >= 2 ? categories : columns
                 put(.category, axes)
                 put(.secondCategory, Array(axes.dropFirst()))
+            case .wafer:
+                if let x = numeric.first(where: { $0.name.caseInsensitiveCompare("X") == .orderedSame }),
+                   let y = numeric.first(where: { $0.name.caseInsensitiveCompare("Y") == .orderedSame }) {
+                    let rest = numeric.filter { $0.id != x.id && $0.id != y.id }
+                    let knownGroup = rest.first { ["lot", "wafer", "партия"].contains($0.name.lowercased()) }
+                    let response = rest.first { $0.id != knownGroup?.id } ?? rest.first
+                    put(.value, [response].compactMap { $0 })
+                    put(.response, [y])
+                    put(.x, [x])
+                    put(.group, categories + rest.filter { $0.id != response?.id })
+                } else {
+                    put(.value, numeric)
+                    put(.response, Array(numeric.dropFirst()))
+                    put(.x, Array(numeric.dropFirst(2)))
+                    put(.group, categories + Array(numeric.dropFirst(3)))
+                }
             case .variability:
                 if let response = numeric.first {
                     let remaining = columns.filter { $0.id != response.id }

@@ -115,7 +115,7 @@ public enum HeatmapAnalysis {
         return column.kind == .text ? missing + ordered + implicit : ordered + implicit + missing
     }
 
-    private static func summarize(_ cells: [Cell], by statistic: Statistic) throws -> Double? {
+    static func summarize(_ cells: [Cell], by statistic: Statistic) throws -> Double? {
         let present = cells.filter { $0 != .missing }
         if statistic == .count { return Double(present.count) }
         if statistic == .missing { return Double(cells.count - present.count) }
