@@ -243,6 +243,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case orthogonalRegression = "OREG"
         case balancedANOVA = "ANOVA"
         case generalMANOVA = "MANOVA"
         case analysisOfMeans = "ANOM"
@@ -1373,7 +1374,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -2021,6 +2022,7 @@ public enum SessionCommands {
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
@@ -2070,7 +2072,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8886,6 +8888,69 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func orthogonalRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], String?) {
+        let source = sheet, main = Array(command.main.tokens.dropFirst())
+        guard main.count == 2 else { throw SigmaError.invalid("Для OREG укажите отклик Y и предиктор X.") }
+        let response = try column(main[0], in: source), predictor = try column(main[1], in: source)
+        var ratio = 1.0, confidence = 95.0, standardized = false
+        var predictions = [Cell](), variables = [Column](), plots = Set<MovingAverage.ResidualPlot>()
+        var seen = Set<String>(), outputs = [(String,Token)]()
+        let keys = ["VARRATIO","CONFIDENCE","PREDICT","RTYPE","GFOURPACK","GVARIABLE","GFLINE","LSFIT"]
+            + OrthogonalRegression.storageOptions + Array(OrthogonalRegression.resultOptions) + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        for clause in command.subcommands {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры подкоманды \(clause.verb) для OREG.")
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }), seen.insert(key).inserted else { throw error }
+            switch key {
+            case "VARRATIO", "CONFIDENCE", "RTYPE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: source) else { throw error }
+                if key == "VARRATIO" { ratio = value }
+                else if key == "CONFIDENCE" { confidence = value }
+                else {
+                    guard value == 1 || value == 2 else { throw error }
+                    standardized = value == 2
+                }
+            case "PREDICT":
+                guard !args.isEmpty else { throw error }
+                for token in args {
+                    if let value = try scalarArgument(token, sheet: source) { predictions.append(.number(value)) }
+                    else {
+                        let col = try column(token, in: source)
+                        guard col.kind == .numeric else { throw error }
+                        predictions += col.values.prefix(col.dataRowCount)
+                    }
+                    guard predictions.count <= WorkbookReading.maxCells / 3 else { throw Statistics.rangeError }
+                }
+            case "GVARIABLE":
+                guard !args.isEmpty else { throw error }
+                variables = try expandColumns(args).map { try column($0, in: source) }
+                guard variables.allSatisfy({ $0.kind != .text }), Set(variables.map(\.id)).count == variables.count else { throw error }
+            case let option where OrthogonalRegression.storageOptions.contains(option):
+                guard args.count == 1 else { throw error }
+                outputs.append((key,args[0]))
+            default:
+                guard args.isEmpty else { throw error }
+                if key == "GFOURPACK" { plots.formUnion(MovingAverage.ResidualPlot.allCases) }
+                if let plot = MovingAverage.ResidualPlot(rawValue: key) { plots.insert(plot) }
+            }
+        }
+        var result = try OrthogonalRegression.fit(response: response,predictor: predictor,ratio: ratio,confidence: confidence,
+            predictions: predictions,options: seen,plots: plots,variables: variables,standardized: standardized,sheet: source,cancellation: cancellation)
+        var ids = [String](), columns = [Column]()
+        for (key,token) in outputs {
+            guard let values = result.storage[key] else { throw SigmaError.invalid("Для сохранения прогнозов укажите PREDICT.") }
+            ids.append(try destination(token, in: &sheet))
+            columns.append(Column(id:key,name:key,kind:.numeric,values:values,storedRowCount:values.count))
+        }
+        if let length = columns.map({ $0.values.count }).max() {
+            for i in columns.indices { columns[i].values += Array(repeating:.missing,count:length-columns[i].values.count) }
+            try sheet.storeNumericColumns(columns, replacing: ids)
+        }
+        result.run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return ([result.run], ids.last)
     }
 
     private static func balancedANOVA(_ command: Command, general: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)

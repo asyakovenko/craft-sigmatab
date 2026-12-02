@@ -83,6 +83,9 @@ struct CraftSigmaTabApp: App {
                         if workspace.commitEditing() { openWindow(id: "graphical-summary") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
+                Menu("Регрессия") {
+                    Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Дисперсионный анализ") {
                     Button(AnalysisOfMeans.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOM") } }
                     Button(GeneralMANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "MANOVA") } }
@@ -380,6 +383,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(OrthogonalRegression.title, id: "OREG") {
+            OrthogonalRegressionDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window(GeneralMANOVA.title, id: "MANOVA") {
             BalancedANOVADialog(workspace: workspace, general: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")

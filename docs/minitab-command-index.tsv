@@ -372,7 +372,7 @@ ONEWAY	command	220		session_command_subset
 ONEWAY	command	994	21	session_command_subset
 ONEZ	command	148	21	session_command_subset
 OPTDES	command	363	21	unverified
-OREG	command	193	21	unverified
+OREG	command	193	21	session_command_subset
 OUTFILE	command	41	20	unverified
 OUTFILE	command	41	21	unverified
 OUTLIER	command	166	21	session_command_subset
