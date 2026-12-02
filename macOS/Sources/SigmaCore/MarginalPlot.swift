@@ -15,16 +15,17 @@ public struct MarginalPlot {
     }
 
     public enum Margins: Int, CaseIterable {
-        case both, x, y
+        case both, x, y, none
         public var title: String {
             switch self {
             case .both: "Оси X и Y"
             case .x: "Только X"
             case .y: "Только Y"
+            case .none: "Без распределений"
             }
         }
-        public var showsX: Bool { self != .y }
-        public var showsY: Bool { self != .x }
+        public var showsX: Bool { self == .both || self == .x }
+        public var showsY: Bool { self == .both || self == .y }
     }
 
     public struct Point {
@@ -55,6 +56,7 @@ public struct MarginalPlot {
     private static let referenceHeader = ["Значение"]
     public let points: [Point]
     public let style: Style
+    public let margins: Margins
     public let x: Axis
     public let y: Axis
 
@@ -134,6 +136,7 @@ public struct MarginalPlot {
         guard let x = axis(true, values: points.map(\.x), visible: margins.showsX),
               let y = axis(false, values: points.map(\.y), visible: margins.showsY) else { return nil }
         self.style = style
+        self.margins = margins
         self.x = x
         self.y = y
         self.points = points

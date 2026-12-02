@@ -388,7 +388,7 @@ PDIAGNOSTIC	command	543	22	ui_subset_no_session_command
 PGOODNESS	command	167	22	unverified
 PGROWTH	command	800	22	session_command_subset
 PIECHART	command	1058	22	session_command_subset
-PLOT	command	1020	22	unverified
+PLOT	command	1020	22	session_command_subset
 PLS	command	195	22	unverified
 PLTX	command	1068	22	unverified
 POLYGON	subcommand	1136	22	unverified

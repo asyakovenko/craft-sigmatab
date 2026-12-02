@@ -153,7 +153,7 @@ public enum SessionCommands {
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
         case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
-        case marginalPlot = "MARGPLOT"
+        case marginalPlot = "MARGPLOT", scatterPlot = "PLOT"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
@@ -1629,8 +1629,8 @@ public enum SessionCommands {
         if verb == .distributionPlot {
             return (try distributionPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
-        if verb == .marginalPlot {
-            return ([try marginalPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        if verb == .marginalPlot || verb == .scatterPlot {
+            return (try xyPlots(command, verb: verb, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
         if verb == .pieChart {
             return (try pieCharts(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
@@ -1728,7 +1728,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2776,14 +2776,41 @@ public enum SessionCommands {
         }
     }
 
-    private static func marginalPlot(_ command: Command, arguments: [Token], sheet: Worksheet,
-                                     cancellation: () throws -> Void) throws -> AnalysisRun {
-        guard arguments.count == 3, arguments[1].value == "*", !arguments[1].quoted else {
-            throw SigmaError.invalid("Запишите MARGPLOT Столбец_Y * Столбец_X.")
+    private static func xyPlots(_ command: Command, verb: Verb, arguments: [Token], sheet: Worksheet,
+                                cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let invalid = SigmaError.invalid("Запишите \(verb.rawValue) Столбец_Y * Столбец_X.")
+        if verb == .marginalPlot {
+            guard arguments.count == 3, arguments[1].value == "*", !arguments[1].quoted else { throw invalid }
+            return [try xyPlot(command, verb: verb, y: column(arguments[0], in: sheet),
+                               x: column(arguments[2], in: sheet), sheet: sheet, cancellation: cancellation)]
         }
-        let y = try column(arguments[0], in: sheet)
-        let x = try column(arguments[2], in: sheet)
+        let groups = try arguments.split(omittingEmptySubsequences: false, whereSeparator: { !$0.quoted && $0.value == "*" })
+            .map(columnBlocks)
+        guard groups.count >= 2, groups.first?.count == 1, groups.last?.count == 1,
+              groups.dropFirst().dropLast().allSatisfy({ $0.count == 2 }) else { throw invalid }
+        var reports: [AnalysisRun] = []
+        var remaining = WorkbookReading.maxCells
+        for (left, right) in zip(groups, groups.dropFirst()) {
+            let ys = try left[left.count - 1].map { try column($0, in: sheet) }
+            let xs = try right[0].map { try column($0, in: sheet) }
+            for y in ys {
+                for x in xs {
+                    try cancellation()
+                    let report = try xyPlot(command, verb: verb, y: y, x: x, sheet: sheet, cancellation: cancellation)
+                    remaining -= (report.minitabTables ?? []).reduce(0) { $0 + $1.headers.count * $1.rows.count }
+                    guard remaining >= 0 else { throw Statistics.rangeError }
+                    reports.append(report)
+                }
+            }
+        }
+        return reports
+    }
+
+    private static func xyPlot(_ command: Command, verb: Verb, y: Column, x: Column, sheet: Worksheet,
+                               cancellation: () throws -> Void) throws -> AnalysisRun {
         var options = MarginalPlot.Options()
+        let scatter = verb == .scatterPlot
+        if scatter { options.margins = .none }
         var title: String?
         var frequency: Column?
         var selection: (exclude: Bool, rows: Set<Int>)?
@@ -2791,25 +2818,27 @@ public enum SessionCommands {
         var used = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
-            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MARGPLOT.")
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
             guard !clause.tokens[0].quoted else { throw invalid }
             let repeatable = ["AXLABEL", "REFERENCE", "MGRID", "NOMGRID", "NOGRID"].contains(clause.verb)
             guard repeatable || used.insert(clause.verb).inserted else { throw invalid }
             guard pendingExclusion == nil || ["ROWS", "WHERE"].contains(clause.verb) else { throw invalid }
             switch clause.verb {
             case "OPTION":
-                guard args.count == 1, let style = MarginalPlot.Style(rawValue: try seriesInteger(args[0], sheet: sheet)) else { throw invalid }
+                guard !scatter, args.count == 1, let style = MarginalPlot.Style(rawValue: try seriesInteger(args[0], sheet: sheet)) else { throw invalid }
                 options.style = style
             case "MARGIN":
-                guard args.count == 1, let side = MarginalPlot.Margins(rawValue: try seriesInteger(args[0], sheet: sheet)),
-                      side != .both else { throw invalid }
+                guard !scatter, args.count == 1, let side = MarginalPlot.Margins(rawValue: try seriesInteger(args[0], sheet: sheet)),
+                      side == .x || side == .y else { throw invalid }
                 options.margins = side
             case "FREQUENCY":
                 guard args.count == 1 else { throw invalid }
                 frequency = try column(args[0], in: sheet)
-            case "TITLE":
+            case "TITLE", "WTITLE":
                 guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
                 title = args[0].value
+            case "SYMBOL":
+                guard scatter, args.isEmpty else { throw invalid }
             case "AXLABEL":
                 guard args.count == 2 else { throw invalid }
                 let axis = try seriesInteger(args[0], sheet: sheet)
@@ -2861,7 +2890,7 @@ public enum SessionCommands {
             }
         }
         guard pendingExclusion == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
-        var run = AnalysisRun(title: title ?? MarginalPlot.title, worksheet: sheet.name, worksheetID: sheet.id,
+        var run = AnalysisRun(title: title ?? (scatter ? "Диаграмма рассеяния" : MarginalPlot.title), worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: [y.name, x.name], metrics: [])
         run.minitabTables = try MarginalPlot.tables(x: x, y: y, frequency: frequency, selectedRows: selection?.rows,
                                                     exclude: selection?.exclude ?? false, options: options, cancellation: cancellation)

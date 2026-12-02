@@ -39,6 +39,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case probabilityPlot = "Вероятностный график"
     case distributionPlot = "График распределения вероятностей"
     case marginalPlot = "Рассеяние с распределениями"
+    case scatterPlot = "Диаграмма рассеяния"
     case pieChart = "Круговая диаграмма"
     case dotPlot = "Точечная диаграмма"
     case matrixPlot = "Матрица диаграмм рассеяния"
@@ -962,7 +963,7 @@ struct AnalysisInspector: View {
     }
     private var inputColumns: [Column] {
         if method == .seriesLag || method == .transpose || method == .tally || method == .pieChart { return sheet.columns }
-        if method == .timeSeriesPlot || method == .stem || method == .marginalPlot { return sheet.columns.filter { $0.kind != .text } }
+        if method == .timeSeriesPlot || method == .stem || method == .marginalPlot || method == .scatterPlot { return sheet.columns.filter { $0.kind != .text } }
         if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
         if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
         return numeric
@@ -1027,7 +1028,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1038,7 +1039,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1221,11 +1222,13 @@ struct AnalysisInspector: View {
         Group {
             columnPicker("Ось Y", selection: $marginalY, columns: inputColumns, emptyLabel: "Выберите столбец")
             columnPicker("Ось X", selection: $marginalX, columns: inputColumns, emptyLabel: "Выберите столбец")
-            Picker("Вид распределений", selection: $marginalStyle) {
-                ForEach(MarginalPlot.Style.allCases, id: \.self) { style in Text(style.title).tag(style) }
-            }
-            Picker("Распределения по", selection: $marginalAxes) {
-                ForEach(MarginalPlot.Margins.allCases, id: \.self) { axes in Text(axes.title).tag(axes) }
+            if method == .marginalPlot {
+                Picker("Вид распределений", selection: $marginalStyle) {
+                    ForEach(MarginalPlot.Style.allCases, id: \.self) { style in Text(style.title).tag(style) }
+                }
+                Picker("Распределения по", selection: $marginalAxes) {
+                    ForEach([MarginalPlot.Margins.both, .x, .y], id: \.self) { axes in Text(axes.title).tag(axes) }
+                }
             }
             columnPicker("Столбец частот", selection: $marginalFrequency, columns: numeric, emptyLabel: "Без частот")
         }
@@ -1304,7 +1307,7 @@ struct AnalysisInspector: View {
             Toggle("Доверительные границы 95%", isOn: $probabilityPlotIntervals)
         } else if method == .distributionPlot {
             distributionPlotFields
-        } else if method == .marginalPlot {
+        } else if method == .marginalPlot || method == .scatterPlot {
             marginalPlotFields
         } else if method == .pieChart {
             pieChartFields
@@ -4186,14 +4189,18 @@ struct AnalysisInspector: View {
             } catch { self.error = error.localizedDescription }
             return
         }
-        if method == .marginalPlot {
+        if method == .marginalPlot || method == .scatterPlot {
             guard let y = marginalY, let x = marginalX,
                   inputColumns.contains(where: { $0.id == y }), inputColumns.contains(where: { $0.id == x }) else {
                 error = "Выберите столбцы для осей X и Y."
                 return
             }
-            var lines = ["MARGPLOT \(y) * \(x)", "OPTION \(marginalStyle.rawValue)"]
-            if marginalAxes != .both { lines.append("MARGIN \(marginalAxes.rawValue)") }
+            let command = method == .scatterPlot ? "PLOT" : "MARGPLOT"
+            var lines = ["\(command) \(y) * \(x)"]
+            if method == .marginalPlot {
+                lines.append("OPTION \(marginalStyle.rawValue)")
+                if marginalAxes != .both { lines.append("MARGIN \(marginalAxes.rawValue)") }
+            }
             if let frequency = marginalFrequency { lines.append("FREQUENCY \(frequency)") }
             runAnalysisCommand(lines)
             return
@@ -6230,7 +6237,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics
