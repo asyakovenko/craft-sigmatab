@@ -145,7 +145,8 @@ public enum MinitabProjectWriting {
             if let settings = TwoProportions.exportSettings(run) { tables.append(settings) }
             if let tSettings { tables.append(tSettings) }
             let stratifiedSeries = run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
-            if let stratifiedSeries, stratifiedSeries.options.categoricalLinePlot != true, run.minitabTables == nil {
+            if let stratifiedSeries, stratifiedSeries.options.categoricalLinePlot != true,
+               stratifiedSeries.options.area == nil, run.minitabTables == nil {
                 try stratifiedSeries.validate()
                 tables.append(MinitabTimeSeriesWriting.strataTable(stratifiedSeries))
             }

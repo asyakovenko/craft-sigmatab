@@ -1,6 +1,8 @@
 import Foundation
 
 public enum TimeSeriesPlot {
+    public static let areaTitle = "Диаграмма с областями"
+
     public enum Layout: String, CaseIterable, Codable, Sendable {
         case separate, overlay, panels
 
@@ -64,6 +66,31 @@ public enum TimeSeriesPlot {
         public var label: String { self == .fits ? "Сглаженные значения" : "Остатки" }
     }
 
+    public struct AreaOptions: Codable, Equatable, Sendable {
+        public var orderByVariation = false
+        public var separatePanels = false
+        public var lowerY: Double?
+        public var upperY: Double?
+        public var fillColors: [Int] = []
+        public var edgeColors: [Int] = []
+        public var edgeWidths: [Double] = []
+
+        public init() {}
+
+        fileprivate func isValid(seriesCount: Int) -> Bool {
+            [fillColors.count, edgeColors.count, edgeWidths.count].allSatisfy { $0 <= seriesCount }
+                && (fillColors + edgeColors).allSatisfy(BubblePlot.validColor)
+                && edgeWidths.allSatisfy { $0.isFinite && $0 > 0 }
+                && (lowerY?.isFinite ?? true) && (upperY?.isFinite ?? true)
+                && (lowerY ?? -.infinity) < (upperY ?? .infinity)
+        }
+    }
+
+    public struct AreaBand: Equatable, Sendable {
+        public let base: Double
+        public let total: Double
+    }
+
     public struct Options: Codable, Equatable, Sendable {
         public var layout: Layout = .separate
         public var timeAxis = TimeSeriesAxis.Settings()
@@ -88,6 +115,7 @@ public enum TimeSeriesPlot {
         public var secondaryY: SecondaryAxis?
         public var categoricalLinePlot: Bool?
         public var seriesLegendTitle: String?
+        public var area: AreaOptions?
 
         public init() {}
 
@@ -131,6 +159,20 @@ public enum TimeSeriesPlot {
             options.secondaryY?.columnIDs.contains(series[index].id) ?? false
         }
 
+        public func areaBands(at row: Int) -> [AreaBand?] {
+            guard options.area != nil, (0..<rowCount).contains(row) else { return [] }
+            var bands = Array<AreaBand?>(repeating: nil, count: series.count)
+            var total = 0.0
+            for index in series.indices.reversed() {
+                let values = series[index].values
+                guard values.indices.contains(row), let amount = values[row].number else { break }
+                let base = total
+                total += amount
+                bands[index] = AreaBand(base: base, total: total)
+            }
+            return bands
+        }
+
         public func yDomain(indices: [Int], facet: Facet, secondary: Bool) -> ClosedRange<Double>? {
             let selected = (options.commonY ? Array(series.indices) : indices)
                 .filter { usesSecondaryScale($0) == secondary }
@@ -141,21 +183,33 @@ public enum TimeSeriesPlot {
                 lower = min(lower, value)
                 upper = max(upper, value)
             }
-            for index in selected {
-                let original = series[index].values
+            if options.area != nil {
                 for row in rows {
-                    if options.connect || options.symbols || options.project,
-                       row < original.count, let value = original[row].number {
-                        include(value)
+                    for band in areaBands(at: row).compactMap({ $0 }) {
+                        include(band.base)
+                        include(band.total)
                     }
-                    for smoother in smoothers ?? [] {
-                        if let value = smoother.values[index][row] { include(value) }
+                }
+            } else {
+                for index in selected {
+                    let original = series[index].values
+                    for row in rows {
+                        if options.connect || options.symbols || options.project,
+                           row < original.count, let value = original[row].number {
+                            include(value)
+                        }
+                        for smoother in smoothers ?? [] {
+                            if let value = smoother.values[index][row] { include(value) }
+                        }
                     }
                 }
             }
             guard lower.isFinite, upper.isFinite else { return nil }
             let references = secondary ? options.secondaryY?.references ?? [] : options.yReferences
             for value in references { include(value) }
+            lower = options.area?.lowerY ?? lower
+            upper = options.area?.upperY ?? upper
+            guard lower <= upper else { return nil }
             return lower...upper
         }
 
@@ -180,14 +234,16 @@ public enum TimeSeriesPlot {
             }
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        public func report(in sheet: Worksheet, sourceColumns: [String]? = nil) -> AnalysisRun {
             var parameters = grouping.isEmpty ? [] : ["Группировка · " + grouping.joined(separator: ", ")]
             if smoothers?.contains(where: \.interpolated) == true {
                 parameters.append("LOWESS с интерполяцией между локальными оценками")
             }
-            return AnalysisRun(title: options.windowTitle ?? options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: series.map(\.name),
-                               parameters: parameters, metrics: [], timeSeriesPlot: self)
+            var run = AnalysisRun(title: options.windowTitle ?? options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: series.map(\.name),
+                                  parameters: parameters, metrics: [], timeSeriesPlot: self)
+            run.minitabSourceColumns = sourceColumns
+            return run
         }
 
         func validate() throws {
@@ -195,7 +251,7 @@ public enum TimeSeriesPlot {
             let smootherCount = smoothers?.count ?? 0
             guard rowCount > 0, (1...2_048).contains(series.count), smootherCount <= 16,
                   rowCount <= WorkbookReading.maxCells / series.count / (smootherCount + 1),
-                  options.valid, options.connect || options.symbols || options.project || smootherCount > 0,
+                  options.valid, options.connect || options.symbols || options.project || smootherCount > 0 || options.area != nil,
                   (options.secondaryY == nil || options.layout == .overlay),
                   options.secondaryY?.valid(for: Set(series.map(\.id))) ?? true,
                   smoothers?.allSatisfy({ $0.valid(rowCount: rowCount, seriesCount: series.count) }) ?? true, options.timeAxis.isValid(observations: rowCount, through: rowCount),
@@ -218,6 +274,26 @@ public enum TimeSeriesPlot {
                     prior = row
                 }
             }
+            try validateAreaStack()
+        }
+
+        fileprivate func validateAreaStack(cancellation: () throws -> Void = {}) throws {
+            guard let area = options.area else { return }
+            guard area.isValid(seriesCount: series.count), options.layout == .overlay, options.secondaryY == nil,
+                  grouping.isEmpty, smoothers?.isEmpty != false, series.allSatisfy({ $0.values.count == rowCount }) else {
+                throw SigmaError.invalid("Проверьте длины рядов, шкалу и параметры ARGRAPH.")
+            }
+            var found = false
+            for facet in facets {
+                for row in facet.rows {
+                    if row.isMultiple(of: 256) { try cancellation() }
+                    for band in areaBands(at: row).compactMap({ $0 }) {
+                        guard band.total.isFinite, band.total != WorkbookReading.minitabMissingNumber else { throw Statistics.rangeError }
+                        found = true
+                    }
+                }
+            }
+            guard found else { throw SigmaError.invalid("В выбранных строках ARGRAPH нет значений нижнего ряда.") }
         }
     }
 
@@ -229,7 +305,7 @@ public enum TimeSeriesPlot {
         guard count > 0, (1...2_048).contains(columns.count), smoothing.count <= 16,
               count <= WorkbookReading.maxCells / columns.count / (smoothing.count + 1),
               settings.valid, seriesIDs.count == columns.count,
-              settings.connect || settings.symbols || settings.project || !smoothing.isEmpty else {
+              settings.connect || settings.symbols || settings.project || !smoothing.isEmpty || settings.area != nil else {
             throw SigmaError.invalid("Выберите ряды и параметры графика.")
         }
         if let secondary = settings.secondaryY {
@@ -253,7 +329,8 @@ public enum TimeSeriesPlot {
         }
         var options = settings
         options.timeAxis = try settings.timeAxis.snapshot(observations: count, through: count)
-        let series = try columns.map { column in
+        if options.area != nil, options.yTitle == nil { options.yTitle = "Значение" }
+        var series = try columns.map { column in
             try cancellation()
             guard column.kind != .text, column.dataRowCount <= column.values.count else {
                 throw SigmaError.invalid("Для графика выберите числовые столбцы или столбцы дат и времени.")
@@ -265,6 +342,19 @@ public enum TimeSeriesPlot {
             }
             return Column(id: column.id, name: column.name, kind: column.kind, values: Array(values),
                           storedRowCount: settings.categoricalLinePlot == true ? values.count : nil, dateDisplay: column.dateDisplay)
+        }
+        if settings.area?.orderByVariation == true {
+            let deviations = try series.map { column -> Double in
+                try cancellation()
+                let values = column.values.compactMap(\.number)
+                guard values.count > 1, let maximum = values.lazy.map(abs).max(), maximum > 0 else { return 0 }
+                let scaled = values.map { $0 / maximum }
+                let deviation = sqrt(try Statistics.sampleVariance(scaled, center: Statistics.center(scaled))) * maximum
+                guard deviation.isFinite else { throw Statistics.rangeError }
+                return deviation
+            }
+            series = series.indices.sorted { deviations[$0] == deviations[$1] ? $0 < $1 : deviations[$0] > deviations[$1] }
+                .map { series[$0] }
         }
 
         var identities: [[Cell]: Int] = [:]
@@ -298,9 +388,11 @@ public enum TimeSeriesPlot {
             try smooth($0, series: series, facets: facets, rowCount: count, options: options,
                        originalIndex: options.preserveGaps || !panels.isEmpty, cancellation: cancellation)
         }
-        return Result(options: options, rowCount: count, series: series, grouping: grouping.map(\.name),
-                      groupNames: groups, groupIDs: groupIDs, facets: facets,
-                      smoothers: smoothers.isEmpty ? nil : smoothers)
+        let result = Result(options: options, rowCount: count, series: series, grouping: grouping.map(\.name),
+                            groupNames: groups, groupIDs: groupIDs, facets: facets,
+                            smoothers: smoothers.isEmpty ? nil : smoothers)
+        try result.validateAreaStack(cancellation: cancellation)
+        return result
     }
 
     private static func orderedKeys(_ keys: some Collection<[Cell]>, by columns: [Column]) -> [[Cell]] {

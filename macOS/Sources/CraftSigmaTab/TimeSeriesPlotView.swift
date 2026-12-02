@@ -13,7 +13,10 @@ struct TimeSeriesPlotView: View {
     private let facetsPerPage = 9
 
     private var facet: TimeSeriesPlot.Facet { result.facets[facetIndex] }
-    private var comparesFacets: Bool { result.series.count == 1 && result.facets.count > 1 }
+    private var comparesFacets: Bool {
+        guard result.facets.count > 1 else { return false }
+        return result.options.area.map { !$0.separatePanels } ?? (result.series.count == 1)
+    }
     private var visibleFacets: ArraySlice<TimeSeriesPlot.Facet> {
         result.facets.dropFirst(facetIndex).prefix(facetsPerPage)
     }
@@ -89,7 +92,8 @@ struct TimeSeriesPlotView: View {
         }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = result.options.categoricalLinePlot == true ? "Line Plot.png" : "Time Series.png"
+        panel.nameFieldStringValue = result.options.area != nil ? "Area Graph.png"
+            : result.options.categoricalLinePlot == true ? "Line Plot.png" : "Time Series.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try data.write(to: url, options: .atomic)
@@ -106,6 +110,12 @@ struct TimeSeriesPlotView: View {
             throw SigmaError.invalid("GSAVE сохраняет до 300 графиков за одну команду.")
         }
         let url = SessionGraphFile.url(for: export.path, beside: project)
+        if let area = result.options.area, !area.separatePanels, result.facets.count > 1 {
+            try SessionGraphFile.write(to: [url]) { _ in
+                TimeSeriesFacetGrid(result: result, facets: result.facets[...]).pngData()
+            }
+            return 1
+        }
         let count = result.facets.count * figuresPerFacet
         let destinations = (0..<count).map { index in
             if count == 1 { return url }
@@ -131,18 +141,21 @@ struct TimeSeriesFacetGrid: View {
     let facets: ArraySlice<TimeSeriesPlot.Facet>
 
     var body: some View {
+        let indices = result.options.area == nil ? [0] : Array(result.series.indices)
         VStack(alignment: .leading, spacing: 10) {
             if let subtitle = result.options.subtitle { Text(subtitle).foregroundStyle(.secondary) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12, alignment: .topLeading)], spacing: 12) {
                 ForEach(facets) { facet in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(facet.title).font(.headline).accessibilityAddTraits(.isHeader)
-                        TimeSeriesPanel(result: result, facet: facet, indices: [0], showTime: true)
+                        TimeSeriesPanel(result: result, facet: facet, indices: indices, showTime: true)
                             .frame(height: 172)
                     }
                 }
             }
-            if result.options.showLegend, let ids = result.groupIDs {
+            if result.options.showLegend, let area = result.options.area {
+                TimeSeriesLegend(ids: indices, names: result.series.map(\.name), band: true, area: area)
+            } else if result.options.showLegend, let ids = result.groupIDs {
                 let visible = Set(facets.lazy.flatMap(\.rows).map { ids[$0] }).sorted()
                 TimeSeriesLegend(ids: visible, names: result.groupNames, band: false,
                                  heading: result.grouping.joined(separator: " / "))
@@ -152,7 +165,7 @@ struct TimeSeriesFacetGrid: View {
     }
 
     @MainActor func pngData() -> Data? {
-        TimeSeriesFigure.pngData(title: result.options.title, content: self)
+        TimeSeriesFigure.pngData(title: result.options.title, content: self, scale: facets.count > 9 ? 1 : 2)
     }
 }
 
@@ -177,13 +190,14 @@ struct TimeSeriesFigure: View {
                 if columns.count == 1 { Text(result.series[columns[0]].name).font(.headline) }
                 TimeSeriesPanel(result: result, facet: facet, indices: columns,
                                 showTime: result.options.layout != .panels || index == charts.count - 1)
-                    .frame(height: charts.count > 1 ? 238 : 320)
+                    .frame(height: result.options.area != nil ? 235 : charts.count > 1 ? 238 : 320)
             }
             if result.options.showLegend, let overlaid = charts.first, overlaid.count > 1 {
                 let names = result.series.enumerated().map { index, column in
                     result.usesSecondaryScale(index) ? column.name + " · правая ось" : column.name
                 }
-                TimeSeriesLegend(ids: overlaid, names: names, band: false, heading: result.options.seriesLegendTitle ?? "")
+                TimeSeriesLegend(ids: overlaid, names: names, band: result.options.area != nil,
+                                 heading: result.options.seriesLegendTitle ?? "", area: result.options.area)
             }
             if result.options.showLegend, let smoothers = result.smoothers {
                 ForEach(smoothers.indices, id: \.self) { index in
@@ -208,6 +222,11 @@ struct TimeSeriesFigure: View {
     }
 
     static func color(_ index: Int) -> Color { colors[index % colors.count] }
+
+    static func areaColor(_ index: Int, options: TimeSeriesPlot.AreaOptions) -> Color {
+        let colors = options.fillColors
+        return colors.indices.contains(index) ? GraphSessionColor.color(colors[index]) ?? color(index) : color(index)
+    }
 
     static func seriesDash(_ index: Int) -> [CGFloat] { index.isMultiple(of: 2) ? [] : [5, 3] }
 
@@ -241,6 +260,7 @@ private struct TimeSeriesLegend: View {
     let names: [String]
     let band: Bool
     var heading = ""
+    var area: TimeSeriesPlot.AreaOptions?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -258,7 +278,11 @@ private struct TimeSeriesLegend: View {
         ForEach(ids.prefix(16), id: \.self) { id in
             HStack(spacing: 5) {
                 let color = TimeSeriesFigure.color(id)
-                if band {
+                if let area {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(TimeSeriesFigure.areaColor(id, options: area).opacity(0.62))
+                        .frame(width: 17, height: 9).accessibilityHidden(true)
+                } else if band {
                     Capsule().fill(color.opacity(0.38)).frame(width: 19, height: 8).accessibilityHidden(true)
                 } else {
                     Path { path in
@@ -349,7 +373,7 @@ private struct TimeSeriesPanel: View {
             return
         }
         func x(_ position: Int) -> CGFloat {
-            if options.categoricalLinePlot == true, length == 1 { return frame.midX }
+            if length == 1 && (options.categoricalLinePlot == true || options.area != nil) { return frame.midX }
             return frame.minX + frame.width * CGFloat(position - 1) / CGFloat(max(1, length - 1))
         }
         func position(_ offset: Int, _ row: Int) -> Int { result.usesOriginalIndex ? row + 1 : offset + 1 }
@@ -442,7 +466,7 @@ private struct TimeSeriesPanel: View {
             }
             let dash = StrokeStyle(lineWidth: 1, dash: [5, 3])
             if let left {
-                for value in options.yReferences {
+                for value in options.yReferences where left.domain.contains(value) {
                     context.stroke(horizontal(left.y(value, in: frame)), with: .color(.orange), style: dash)
                 }
             }
@@ -456,9 +480,12 @@ private struct TimeSeriesPanel: View {
             }
         }
 
+        if let area = options.area, let left {
+            drawAreaStack(area, context: context, frame: frame, yScale: left, x: x)
+        }
         let groupedRows = Dictionary(grouping: facet.rows.enumerated()) { result.groupIDs?[$0.element] ?? 0 }
         let visibleGroups = groupedRows.keys.sorted()
-        for index in indices {
+        for index in indices where options.area == nil {
             guard let yScale = result.usesSecondaryScale(index) ? right : left else { continue }
             let data = result.series[index].values
             let color = TimeSeriesFigure.color(index)
@@ -544,6 +571,46 @@ private struct TimeSeriesPanel: View {
             let caption = inspection.count > 92 ? String(inspection.prefix(91)) + "…" : inspection
             context.draw(Text(caption).font(.caption2).foregroundStyle(.primary),
                          at: CGPoint(x: frame.midX, y: 10))
+        }
+    }
+
+    private func drawAreaStack(_ area: TimeSeriesPlot.AreaOptions, context: GraphicsContext, frame: CGRect,
+                               yScale: YProjection, x: (Int) -> CGFloat) {
+        let rows = facet.rows.map { (row: $0, bands: result.areaBands(at: $0)) }
+        var plot = context
+        plot.clip(to: Path(frame))
+        for index in indices.reversed() {
+            let tint = TimeSeriesFigure.areaColor(index, options: area)
+            let edge = area.edgeColors.indices.contains(index) ? GraphSessionColor.color(area.edgeColors[index]) ?? tint : tint
+            let width = area.edgeWidths.indices.contains(index) ? area.edgeWidths[index] : 1.1
+            var upper: [CGPoint] = [], lower: [CGPoint] = []
+            var previous: Int?
+            func finishBand() {
+                guard let start = upper.first, let end = lower.first else { return }
+                if upper.count == 1 {
+                    let point = CGRect(x: start.x - 1.5, y: min(start.y, end.y), width: 3, height: max(1, abs(start.y - end.y)))
+                    plot.fill(Path(point), with: .color(tint.opacity(0.62)))
+                } else {
+                    var line = Path()
+                    line.addLines(upper)
+                    var fill = line
+                    for point in lower.reversed() { fill.addLine(to: point) }
+                    fill.closeSubpath()
+                    plot.fill(fill, with: .color(tint.opacity(0.62)), style: FillStyle(eoFill: true))
+                    plot.stroke(line, with: .color(edge), lineWidth: width)
+                }
+                upper.removeAll(keepingCapacity: true)
+                lower.removeAll(keepingCapacity: true)
+            }
+            for (offset, sample) in rows.enumerated() {
+                if let previous, result.options.preserveGaps, sample.row != previous + 1 { finishBand() }
+                previous = sample.row
+                guard let band = sample.bands[index] else { finishBand(); continue }
+                let horizontal = x(result.usesOriginalIndex ? sample.row + 1 : offset + 1)
+                upper.append(CGPoint(x: horizontal, y: yScale.y(band.total, in: frame)))
+                lower.append(CGPoint(x: horizontal, y: yScale.y(band.base, in: frame)))
+            }
+            finishBand()
         }
     }
 }

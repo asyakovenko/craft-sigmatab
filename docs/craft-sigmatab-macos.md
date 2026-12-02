@@ -1182,6 +1182,21 @@ LPLOT C1-C36;
 
 На FiberStrength сверены 12 средних для сочетаний оператора и станка. На GasolineFormulations сверены 324 значения девяти профилей. Craft открывает исходные листы MWX. При повторном открытии MPX и `.sigmatab` в Craft восстанавливаются листы, значения, ряды и параметры графиков. MPX содержит снимок графика Craft. Графические аннотации, пользовательские пределы шкал и открытие этого графика в Windows Minitab требуют отдельной работы. [Численная сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/line-plot/project-comparison.log>)
 
+### Диаграмма с областями
+
+В группе «Графики» выберите «Диаграмма с областями» и укажите ряды одинаковой длины. Первый выбранный ряд расположен сверху. Толщина слоя показывает значение его ряда, а граница слоя — сумму этого и всех нижних рядов. При сортировке по вариации ряд с наибольшим выборочным стандартным отклонением оказывается сверху. [Порядок слоёв в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/area/#change-the-stack-order-on-an-area-graph)
+
+~~~text
+ARGRAPH C1-C3;
+  MONTH;
+  YEAR;
+  START 1 2022.
+~~~
+
+`ORDER` сортирует слои по вариации. Команда поддерживает индекс, календарь, часы и метки времени из столбцов, панели `PANEL` и отдельные графики `SEPARATE`, отбор строк и сохранение пропусков времени `GAPS`. Через `SCALE 2` задаются пределы Y, через `AREA` — цвета заливки и параметры границы. `GSAVE` сохраняет PNG. [Справочник команд, с. 1063–1065](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+На EmploymentTrends за 60 месяцев сверены 180 границ. MPX и `.sigmatab` сохраняют лист, ряды и параметры графика для повторного открытия в Craft. Для MPX используется снимок Craft. Аннотации, рисунки заливки и отображение области в Windows Minitab остаются отдельными задачами. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/area-graph/example/) · [Эталон](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/area-graph/reference-comparison.log>)
+
 ### Параллельные координаты
 
 В группе «Графики» выберите «Параллельные координаты» и укажите не менее двух числовых столбцов одинаковой длины. Каждая ось соответствует столбцу, а каждая линия — строке или набору средних для группы. Подписи строк и цвета групп помогают выбрать профиль. Порядок осей определяется порядком выбора столбцов. Наведение на линию показывает исходные значения. [Параметры Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/graph-builder/parallel-coordinates-plot/)

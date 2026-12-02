@@ -43,6 +43,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case binnedScatterPlot = "Диаграмма рассеяния по интервалам"
     case bubblePlot = "Пузырьковая диаграмма"
     case linePlot = "Линейный график"
+    case areaGraph = "Диаграмма с областями"
     case parallelCoordinates = "Параллельные координаты"
     case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
@@ -607,6 +608,13 @@ struct AnalysisInspector: View {
     @State private var matrixBoundaryLabels = false
     @State private var correlationInputs = Set<String>()
     @State private var linePlot = LinePlotForm()
+    @State private var areaSeries: [String] = []
+    @State private var areaAxis = TimeSeriesAxisFields.Form()
+    @State private var areaOptions = TimeSeriesPlot.AreaOptions()
+    @State private var areaPanels = Set<String>()
+    @State private var areaLegend = true
+    @State private var areaLower = ""
+    @State private var areaUpper = ""
     @State private var parallelAxes: [String] = []
     @State private var parallelLabels: String?
     @State private var parallelGroup: String?
@@ -1022,7 +1030,7 @@ struct AnalysisInspector: View {
     }
     private var inputColumns: [Column] {
         if method == .seriesLag || method == .transpose || method == .tally || method == .pieChart { return sheet.columns }
-        if method == .timeSeriesPlot || method == .stem || method == .marginalPlot || method == .scatterPlot { return sheet.columns.filter { $0.kind != .text } }
+        if method == .timeSeriesPlot || method == .areaGraph || method == .stem || method == .marginalPlot || method == .scatterPlot { return sheet.columns.filter { $0.kind != .text } }
         if usesDateInput { return sheet.columns.filter { $0.kind == .dateSerial } }
         if method.usesBinaryResponse, !logisticGrouped { return sheet.columns.filter { $0.kind != .dateSerial } }
         return numeric
@@ -1087,7 +1095,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .areaGraph && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1098,7 +1106,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .areaGraph, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1420,6 +1428,33 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var areaGraphFields: some View {
+        let columns = inputColumns
+        let selected = Binding(get: { Set(areaSeries) }, set: { (ids: Set<String>) in
+            areaSeries.removeAll { !ids.contains($0) }
+            let previous = Set(areaSeries)
+            areaSeries += columns.map(\.id).filter { ids.contains($0) && !previous.contains($0) }
+        })
+        return Group {
+            selectVariables("Ряды", in: selected, candidates: columns)
+            if areaSeries.count > 1 {
+                Toggle("Сортировать слои по вариации", isOn: $areaOptions.orderByVariation)
+                if !areaOptions.orderByVariation {
+                    Text("Сверху вниз · " + areaSeries.compactMap { id in columns.first { $0.id == id }?.name }.joined(separator: " → "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            TimeSeriesAxisFields(sheet: sheet, form: $areaAxis)
+            DisclosureGroup("Группы и шкала Y") {
+                selectVariables("Разделить по группам", in: $areaPanels, candidates: sheet.columns)
+                if !areaPanels.isEmpty { Toggle("Отдельные графики", isOn: $areaOptions.separatePanels) }
+                Toggle("Показывать легенду", isOn: $areaLegend)
+                field("Нижняя граница Y", text: $areaLower, hint: "Автоматически")
+                field("Верхняя граница Y", text: $areaUpper, hint: "Автоматически")
+            }
+        }
+    }
+
     private var parallelCoordinatesFields: some View {
         let axes = Binding(get: { Set(parallelAxes) }, set: { (selected: Set<String>) in
             parallelAxes.removeAll { !selected.contains($0) }
@@ -1538,6 +1573,8 @@ struct AnalysisInspector: View {
             bubbleFields
         } else if method == .linePlot {
             linePlotFields
+        } else if method == .areaGraph {
+            areaGraphFields
         } else if method == .parallelCoordinates {
             parallelCoordinatesFields
         } else if method == .correlogram {
@@ -4464,6 +4501,10 @@ struct AnalysisInspector: View {
             catch { self.error = error.localizedDescription }
             return
         }
+        if method == .areaGraph {
+            runAreaGraph()
+            return
+        }
         if method == .parallelCoordinates {
             runParallelCoordinates()
             return
@@ -5714,6 +5755,37 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func runAreaGraph() {
+        do {
+            let source = sheet
+            let series = areaSeries.compactMap { id in inputColumns.first { $0.id == id } }
+            guard !series.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один ряд для графика.") }
+            let panels = source.columns.filter { areaPanels.contains($0.id) }
+            var area = areaOptions
+            area.lowerY = try optionalNumber(areaLower, name: "Нижняя граница Y")
+            area.upperY = try optionalNumber(areaUpper, name: "Верхняя граница Y")
+            var options = TimeSeriesPlot.Options()
+            options.area = area
+            options.timeAxis = try areaAxis.axis(in: source)
+            options.title = TimeSeriesPlot.areaTitle
+            options.layout = .overlay
+            options.connect = false
+            options.symbols = false
+            options.showLegend = areaLegend
+            let timeColumns: [Column]
+            if case .stamps(let columns) = options.timeAxis.scale { timeColumns = columns } else { timeColumns = [] }
+            let sources = (series + timeColumns + panels).map(\.id).reduce(into: [String]()) { ids, id in
+                if !ids.contains(id) { ids.append(id) }
+            }
+            let settings = options
+            startAnalysis {
+                try TimeSeriesPlot.build(series, options: settings, panels: panels,
+                                         cancellation: { try Task.checkCancellation() })
+                    .report(in: source, sourceColumns: sources)
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func runParallelCoordinates() {
         let numericIDs = Set(numeric.map(\.id))
         let axes = parallelAxes.filter(numericIDs.contains)
@@ -6665,7 +6737,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

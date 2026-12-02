@@ -15,7 +15,7 @@ ANOM	command	224	11	unverified
 ANOVA	command	225	11	unverified
 ARDECISION	command	756	11	session_command_subset
 AREA	subcommand	1072	11	unverified
-ARGRAPH	command	1063	11	unverified
+ARGRAPH	command	1063	11	session_command_subset
 ARIMA	command	934	11	session_command_subset
 ARTMODEL	command	888	11	unverified
 ARTPREDICT	command	891	11	unverified

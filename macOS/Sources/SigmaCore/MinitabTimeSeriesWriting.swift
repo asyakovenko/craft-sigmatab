@@ -2,7 +2,7 @@ import Foundation
 
 enum MinitabTimeSeriesWriting {
     static func usesSnapshot(_ plot: TimeSeriesPlot.Result) -> Bool {
-        plot.options.categoricalLinePlot == true
+        plot.options.categoricalLinePlot == true || plot.options.area != nil
             || !plot.grouping.isEmpty || plot.facets.count > 1 || plot.facets.first?.title.isEmpty == false
     }
 

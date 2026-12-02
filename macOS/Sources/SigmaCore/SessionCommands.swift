@@ -153,6 +153,7 @@ public enum SessionCommands {
         case multipleCorrespondence = "MCA"
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
+        case areaGraph = "ARGRAPH"
         case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT", scatterPlot = "PLOT", binnedScatterPlot = "NPLOT"
         case bubblePlot = "BUBBLEPLOT"
@@ -759,16 +760,19 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if verb == .timeSeriesPlot {
+            if verb == .timeSeriesPlot || verb == .areaGraph {
                 let source = sheet
                 var draft = sheet
-                let (result, path, column) = try timeSeriesPlot(command, in: &draft, cancellation: cancellation)
+                let (result, path, column, sources) = try timeSeriesPlot(command, area: verb == .areaGraph,
+                                                                        in: &draft, cancellation: cancellation)
                 if draft != sheet {
                     try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
                     if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                     lastColumnID = column
                 }
-                reports.append(result.report(in: source))
+                var report = result.report(in: source, sourceColumns: sources)
+                if verb == .areaGraph { report.minitabCommandLines = command.text.components(separatedBy: .newlines) }
+                reports.append(report)
                 if let path { graphExports.append(GraphExport(path: path, plot: .timeSeries(result))) }
                 history.append(Record(text: command.text, worksheet: source.name))
                 return
@@ -1756,7 +1760,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+        case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -12122,9 +12126,10 @@ public enum SessionCommands {
         return (reports, exports)
     }
 
-    private static func timeSeriesPlot(_ command: Command, in sheet: inout Worksheet, cancellation: () throws -> Void)
-        throws -> (TimeSeriesPlot.Result, String?, String?) {
-        enum Block { case smoother, scale, secondaryAttribute }
+    private static func timeSeriesPlot(_ command: Command, area: Bool, in sheet: inout Worksheet,
+                                       cancellation: () throws -> Void)
+        throws -> (TimeSeriesPlot.Result, String?, String?, [String]?) {
+        enum Block { case smoother, scale, secondaryAttribute, areaStyle }
         var block: Block?
         var lowess: [PlotSmoother] = []
         var secondaryIDs: [String]?
@@ -12133,6 +12138,13 @@ public enum SessionCommands {
         let series = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
         let length = series.map(\.dataRowCount).max() ?? 0
         var options = TimeSeriesPlot.Options()
+        if area {
+            options.area = .init()
+            options.title = TimeSeriesPlot.areaTitle
+            options.layout = .overlay
+            options.connect = false
+            options.symbols = false
+        }
         var axis = TimeScaleClauses()
         var used = Set<String>()
         var grouping: [Column] = [], facets: [Column] = []
@@ -12140,11 +12152,12 @@ public enum SessionCommands {
         var include: Bool?
         var specifiedDisplay = false
         var path: String?
-        let flags = ["OVERLAY", "GAPS", "NOMISS", "SAME", "LEGEND", "NOLEGEND", "NOFRAME",
+        let flags = ["GAPS", "NOMISS", "SAME", "LEGEND", "NOLEGEND", "NOFRAME",
                      "MGRID", "NOGRID", "NOMGRID", "INCLUDE", "EXCLUDE"]
-        let keywords = flags + ["GROUP", "PANEL", "SEPARATE", "CONNECT", "SYMBOL", "PROJECT", "ROWS", "WHERE",
-                                "TITLE", "SUBTITLE", "FOOTNOTE", "AXLABEL", "REFERENCE", "WTITLE", "GSAVE", "PNGC",
-                                "LOWESS", "F", "NSTEPS", "FITS", "RESIDUALS", "SCALE", "SECSCALE"]
+        let keywords = flags + ["PANEL", "SEPARATE", "ROWS", "WHERE", "TITLE", "SUBTITLE", "FOOTNOTE",
+                                "AXLABEL", "REFERENCE", "WTITLE", "GSAVE", "PNGC", "SCALE"]
+            + (area ? ["ORDER", "AREA", "COLOR", "ECOLOR", "ESIZE", "MIN", "MAX", "NOEMPTY"]
+                : ["OVERLAY", "GROUP", "CONNECT", "SYMBOL", "PROJECT", "LOWESS", "F", "NSTEPS", "FITS", "RESIDUALS", "SECSCALE"])
         let repeatable = ["REFERENCE", "AXLABEL", "MGRID", "NOGRID", "NOMGRID", "INCLUDE", "EXCLUDE", "ROWS", "WHERE",
                           "LOWESS", "F", "NSTEPS", "FITS", "RESIDUALS", "SCALE", "SECSCALE"]
         let lines = command.subcommands.filter { !$0.tokens.isEmpty }
@@ -12154,7 +12167,7 @@ public enum SessionCommands {
             block = nil
             let next = lines.dropFirst(index + 1).first
             let onSecondary = next?.tokens.count == 1 && ["SECSCALE", "SECS"].contains(next?.verb ?? "")
-            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для TSPLOT.")
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для \(area ? "ARGRAPH" : "TSPLOT").")
             guard !line.tokens[0].quoted else { throw invalid }
             if try axis.read(line, in: sheet, invalid: invalid) { continue }
             guard let key = keywords.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
@@ -12172,6 +12185,41 @@ public enum SessionCommands {
             case "SCALE":
                 guard args.count == 1, try seriesInteger(args[0], sheet: sheet) == 2 else { throw invalid }
                 block = .scale
+            case "MIN", "MAX":
+                guard context == .scale, args.count == 1,
+                      let value = try scalarArgument(args[0], sheet: sheet), value.isFinite else { throw invalid }
+                if key == "MIN" { options.area?.lowerY = value }
+                else { options.area?.upperY = value }
+                block = .scale
+            case "ORDER", "AREA", "NOEMPTY":
+                guard args.isEmpty else { throw invalid }
+                if key == "ORDER" { options.area?.orderByVariation = true }
+                else if key == "AREA" { block = .areaStyle }
+            case "COLOR", "ECOLOR", "ESIZE":
+                guard context == .areaStyle, !args.isEmpty else { throw invalid }
+                let values: [Double]
+                if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
+                    let column = try column(args[0], in: sheet)
+                    let numbers = column.sampleNumbers
+                    values = numbers.compactMap { $0 }
+                    guard column.kind == .numeric, numbers.count == values.count else { throw invalid }
+                } else {
+                    values = try args.map {
+                        guard let value = try scalarArgument($0, sheet: sheet) else { throw invalid }
+                        return value
+                    }
+                }
+                guard (1...series.count).contains(values.count), values.allSatisfy(\.isFinite) else { throw invalid }
+                if key == "ESIZE" {
+                    guard values.allSatisfy({ $0 > 0 }) else { throw invalid }
+                    options.area?.edgeWidths = values
+                } else {
+                    let colors = values.compactMap(Int.init(exactly:))
+                    guard colors.count == values.count, colors.allSatisfy(BubblePlot.validColor) else { throw invalid }
+                    if key == "COLOR" { options.area?.fillColors = colors }
+                    else { options.area?.edgeColors = colors }
+                }
+                block = .areaStyle
             case "SECSCALE":
                 if args.isEmpty {
                     guard context == .secondaryAttribute else { throw invalid }
@@ -12233,10 +12281,11 @@ public enum SessionCommands {
                 }
             case "PANEL", "SEPARATE":
                 if args.isEmpty {
-                    if key == "PANEL" { options.layout = .panels }
+                    if key == "PANEL", !area { options.layout = .panels }
                 } else {
                     facets = try expandColumns(args).map { try column($0, in: sheet) }
                 }
+                if area, key == "SEPARATE" { options.area?.separatePanels = true }
             case "OVERLAY":
                 guard args.isEmpty else { throw invalid }
                 options.layout = .overlay
@@ -12328,7 +12377,12 @@ public enum SessionCommands {
             }
         }
         if !outputs.isEmpty { try sheet.storeAnalysisColumns(outputs, replacing: ids) }
-        return (result, path, ids.last)
+        let timeColumns: [Column]
+        if case .stamps(let columns) = options.timeAxis.scale { timeColumns = columns } else { timeColumns = [] }
+        let sources = area ? (series + timeColumns + facets).map(\.id).reduce(into: [String]()) { ids, id in
+            if !ids.contains(id) { ids.append(id) }
+        } : nil
+        return (result, path, ids.last, sources)
     }
 
     private static func binLocations(_ args: [Token], sheet: Worksheet, invalid: AtLine) throws -> [Double] {
