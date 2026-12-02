@@ -451,6 +451,7 @@ private struct ResultView: View {
     var body: some View {
         let verb = run.minitabCommandLines?.first?.prefix(while: \.isLetter).uppercased() ?? ""
         let isFishbone = verb.count >= 4 && "FISHBONE".hasPrefix(verb)
+        let isGraphicalSummary = run.minitabTables?.contains { $0.section == GraphicalSummary.boxTitle } == true
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if !isGraphPreview { header }
@@ -464,7 +465,7 @@ private struct ResultView: View {
                 storedGraphsAndTables
                 if !isGraphPreview { metrics }
             }
-            .frame(maxWidth: isFishbone ? .infinity : (run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
+            .frame(maxWidth: (isFishbone || isGraphicalSummary) ? .infinity : (run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
                    run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
                    run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840), alignment: .leading)
             .padding(26)
