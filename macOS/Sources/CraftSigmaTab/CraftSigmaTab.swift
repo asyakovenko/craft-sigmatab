@@ -81,6 +81,9 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Таблицы") {
+                    Button(CategoricalGoodness.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "categorical-goodness") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     Button("Описательная статистика…") {
                         if workspace.commitEditing() { openWindow(id: "tabulated-statistics") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -315,6 +318,11 @@ struct CraftSigmaTabApp: App {
             VariabilityChartDialog(workspace: workspace)
         }
         .defaultSize(width: 470, height: 510)
+        Window(CategoricalGoodness.title, id: "categorical-goodness") {
+            CategoricalGoodnessDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
+        .windowResizability(.contentSize)
         Window(PoissonGoodness.title, id: "poisson-goodness") {
             PoissonGoodnessDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
