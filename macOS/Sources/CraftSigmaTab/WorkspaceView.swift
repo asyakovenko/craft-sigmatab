@@ -1048,6 +1048,11 @@ private struct ResultView: View {
                     }
                 }
             }
+            let symmetryPoints = tables.first { $0.section == SymmetryPlot.pointsSection }
+            let symmetryHistogram = tables.first { $0.section == SymmetryPlot.histogramSection }
+            if let symmetryPoints, let symmetryHistogram {
+                SymmetryPlotView(distances: symmetryPoints, histogram: symmetryHistogram)
+            }
             let fittedHistograms = tables.indices.compactMap { index in
                 FittedHistogram(table: tables[index]).map { (index: index, plot: $0) }
             }
@@ -1069,12 +1074,14 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
+                if symmetryPoints != nil && symmetryHistogram != nil,
+                   [SymmetryPlot.pointsSection, SymmetryPlot.histogramSection].contains(tables[index].section ?? "") { return false }
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }

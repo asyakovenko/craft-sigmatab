@@ -92,6 +92,9 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Инструменты качества") {
+                    Button(SymmetryPlot.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "symmetry-plot") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     Button(VariabilityChart.multiVariTitle + "…") {
                         if workspace.commitEditing() { openWindow(id: "multi-vari-chart") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -320,6 +323,11 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(SymmetryPlot.title, id: "symmetry-plot") {
+            SymmetryPlotDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
+        .defaultSize(width: 420, height: 320)
         Window(VariabilityChart.multiVariTitle, id: "multi-vari-chart") {
             VariabilityChartDialog(workspace: workspace, multiVari: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
