@@ -2813,6 +2813,8 @@ public enum SessionCommands {
         if scatter { options.margins = .none }
         var title: String?
         var frequency: Column?
+        var symbolColumns: [Column]?
+        var regressionColumns: [Column]?
         var selection: (exclude: Bool, rows: Set<Int>)?
         var pendingExclusion: Bool?
         var used = Set<String>()
@@ -2837,8 +2839,12 @@ public enum SessionCommands {
             case "TITLE", "WTITLE":
                 guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
                 title = args[0].value
-            case "SYMBOL":
-                guard scatter, args.isEmpty else { throw invalid }
+            case "SYMBOL", "REGRESS":
+                guard scatter else { throw invalid }
+                let groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard groups.count <= 3, Set(groups.map(\.id)).count == groups.count else { throw invalid }
+                if clause.verb == "SYMBOL" { symbolColumns = groups }
+                else { regressionColumns = groups }
             case "AXLABEL":
                 guard args.count == 2 else { throw invalid }
                 let axis = try seriesInteger(args[0], sheet: sheet)
@@ -2890,11 +2896,19 @@ public enum SessionCommands {
             }
         }
         guard pendingExclusion == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
+        if let symbolColumns, let regressionColumns, !symbolColumns.isEmpty, !regressionColumns.isEmpty,
+           symbolColumns.map(\.id) != regressionColumns.map(\.id) {
+            throw SigmaError.invalid("Для значков и групповых линий укажите один и тот же набор столбцов группировки.")
+        }
+        options.groupColumns = (symbolColumns?.isEmpty == false ? symbolColumns : regressionColumns) ?? []
+        options.regress = regressionColumns != nil
+        options.regressByGroup = regressionColumns?.isEmpty == false
+        options.showsSymbols = symbolColumns != nil || !options.regress
         var run = AnalysisRun(title: title ?? (scatter ? "Диаграмма рассеяния" : MarginalPlot.title), worksheet: sheet.name, worksheetID: sheet.id,
-                              worksheetRevision: sheet.dataRevision, inputs: [y.name, x.name], metrics: [])
+                              worksheetRevision: sheet.dataRevision, inputs: [y.name, x.name] + options.groupColumns.map(\.name), metrics: [])
         run.minitabTables = try MarginalPlot.tables(x: x, y: y, frequency: frequency, selectedRows: selection?.rows,
                                                     exclude: selection?.exclude ?? false, options: options, cancellation: cancellation)
-        run.minitabSourceColumns = [y.id, x.id] + (frequency.map { [$0.id] } ?? [])
+        run.minitabSourceColumns = [y.id, x.id] + options.groupColumns.map(\.id) + (frequency.map { [$0.id] } ?? [])
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return run
     }

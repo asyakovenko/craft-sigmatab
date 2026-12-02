@@ -540,6 +540,8 @@ struct AnalysisInspector: View {
     @State private var marginalX: String?
     @State private var marginalY: String?
     @State private var marginalFrequency: String?
+    @State private var scatterGroups = Set<String>()
+    @State private var scatterRegression = false
     @State private var marginalStyle = MarginalPlot.Style.histogram
     @State private var marginalAxes = MarginalPlot.Margins.both
     @State private var pieChartForm = PieChartForm()
@@ -1228,6 +1230,13 @@ struct AnalysisInspector: View {
                 }
                 Picker("Распределения по", selection: $marginalAxes) {
                     ForEach([MarginalPlot.Margins.both, .x, .y], id: \.self) { axes in Text(axes.title).tag(axes) }
+                }
+            }
+            if method == .scatterPlot {
+                Toggle("Линия регрессии", isOn: $scatterRegression)
+                DisclosureGroup("Группы") {
+                    selectVariables("Столбцы группировки", in: $scatterGroups,
+                                    candidates: sheet.columns.filter { $0.id != marginalX && $0.id != marginalY })
                 }
             }
             columnPicker("Столбец частот", selection: $marginalFrequency, columns: numeric, emptyLabel: "Без частот")
@@ -2886,6 +2895,7 @@ struct AnalysisInspector: View {
         if !otherNumeric.contains(where: { $0.id == logisticFrequencyID }) { logisticFrequencyID = nil }
         updateLogisticInputs()
         oneSampleColumns.formIntersection(numeric.map(\.id))
+        scatterGroups.formIntersection(sheet.columns.map(\.id))
         histogramColumns.formIntersection(numeric.map(\.id))
         histogramGroups = histogramGroups.map { id in sheet.columns.contains { $0.id == id } ? id : nil }
         if !numeric.contains(where: { $0.id == histogramBoundaryColumnID }) { histogramBoundaryColumnID = nil }
@@ -4200,6 +4210,15 @@ struct AnalysisInspector: View {
             if method == .marginalPlot {
                 lines.append("OPTION \(marginalStyle.rawValue)")
                 if marginalAxes != .both { lines.append("MARGIN \(marginalAxes.rawValue)") }
+            } else {
+                let groups = sheet.columns.filter { scatterGroups.contains($0.id) && $0.id != x && $0.id != y }
+                guard groups.count <= 3 else {
+                    error = "Выберите не более трёх столбцов группировки."
+                    return
+                }
+                let suffix = groups.isEmpty ? "" : " " + groups.map(\.id).joined(separator: " ")
+                if !groups.isEmpty || scatterRegression { lines.append("SYMBOL" + suffix) }
+                if scatterRegression { lines.append("REGRESS" + suffix) }
             }
             if let frequency = marginalFrequency { lines.append("FREQUENCY \(frequency)") }
             runAnalysisCommand(lines)

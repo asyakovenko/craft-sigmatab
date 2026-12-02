@@ -57,6 +57,15 @@ struct MarginalPlotView: View {
             }
             .frame(height: top.visible ? 325 : 275)
             .accessibilityLabel("\(plot.y.name) по оси Y, \(plot.x.name) по оси X")
+            if !plot.groupLabels.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    if let title = plot.groupTitle { Text(title).foregroundStyle(.secondary) }
+                    ViewThatFits(in: .horizontal) {
+                        groupLegend.fixedSize(horizontal: true, vertical: false)
+                        ScrollView(.horizontal) { groupLegend }
+                    }
+                }.font(.caption)
+            }
             Text("\(plot.points.reduce(0) { $0 + $1.count }) наблюдений")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -100,15 +109,42 @@ struct MarginalPlotView: View {
         RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", t))
     }
 
-    private func scatter(in frame: CGRect) -> some View {
-        Canvas { context, _ in
-            var marks = Path()
-            for point in plot.points {
-                let x = frame.minX + frame.width * marginalCoordinate(point.x, in: plot.x.domain)
-                let y = frame.maxY - frame.height * marginalCoordinate(point.y, in: plot.y.domain)
-                marks.addEllipse(in: CGRect(x: x - 2.6, y: y - 2.6, width: 5.2, height: 5.2))
+    private var groupLegend: some View {
+        HStack(spacing: 12) {
+            ForEach(plot.groupLabels.indices, id: \.self) { index in
+                Label(plot.groupLabels[index], systemImage: "circle.fill")
+                    .foregroundStyle(seriesColor(index))
             }
-            context.fill(marks, with: .color(accent.opacity(0.88)))
+        }
+    }
+
+    private func seriesColor(_ group: Int) -> Color {
+        let colors: [Color] = [accent, .orange, .indigo, .pink, .green, .purple, .blue, .brown]
+        return colors[group % colors.count]
+    }
+
+    private func scatter(in frame: CGRect) -> some View {
+        let xDomain = plot.x.domain, yDomain = plot.y.domain
+        return Canvas { context, _ in
+            func position(_ x: Double, _ y: Double) -> CGPoint {
+                CGPoint(x: frame.minX + frame.width * marginalCoordinate(x, in: xDomain),
+                        y: frame.maxY - frame.height * marginalCoordinate(y, in: yDomain))
+            }
+            for line in plot.regressionLines {
+                var path = Path()
+                path.move(to: position(line.xStart, line.yStart))
+                path.addLine(to: position(line.xEnd, line.yEnd))
+                context.stroke(path, with: .color(line.group.map(seriesColor) ?? (plot.groupLabels.isEmpty ? accent : .primary)), lineWidth: 1.5)
+            }
+            guard plot.showsSymbols else { return }
+            var marks = Array(repeating: Path(), count: max(1, plot.groupLabels.count))
+            for point in plot.points {
+                let p = position(point.x, point.y)
+                marks[point.group].addEllipse(in: CGRect(x: p.x - 2.6, y: p.y - 2.6, width: 5.2, height: 5.2))
+            }
+            for (group, path) in marks.enumerated() {
+                context.fill(path, with: .color(seriesColor(group).opacity(0.88)))
+            }
         }
         .accessibilityHidden(true)
     }

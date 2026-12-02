@@ -50,6 +50,28 @@ final class MarginalPlotTests: XCTestCase {
         XCTAssertTrue(invalid.reports.isEmpty)
     }
 
+    func testScatterGroupsKeepSymbolsAndWeightedRegressionSeparate() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Type,Weight\n1,2,A,1\n3,6,A,1\n5,0,A,0\n2,5,B,2\n3,3,B,1\n3,8,B,3\n4,*,B,1".utf8), name: "Groups")
+        let output = try SessionCommands.execute("PLOT C2*C1;\nSYMBOL C3;\nREGRESS C3;\nFREQUENCY C4.",
+                                                 workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let report = try XCTUnwrap(output.reports.first)
+        XCTAssertEqual(report.minitabSourceColumns, ["C2", "C1", "C3", "C4"])
+        let plot = try XCTUnwrap(report.minitabTables.flatMap(MarginalPlot.init))
+        XCTAssertEqual(plot.groupLabels, ["A", "B"])
+        XCTAssertEqual(plot.points.map(\.group), [0, 0, 1, 1, 1])
+        XCTAssertEqual(plot.regressionLines.map(\.group), [0, 1])
+        XCTAssertEqual(plot.regressionLines.map(\.xEnd), [3, 3])
+        XCTAssertEqual(plot.regressionLines[0].yEnd, 6, accuracy: 1e-12)
+        XCTAssertEqual(plot.regressionLines[1].yStart, 5, accuracy: 1e-12)
+        XCTAssertEqual(plot.regressionLines[1].yEnd, 6.75, accuracy: 1e-12)
+        XCTAssertTrue(plot.showsSymbols)
+        let onlyLine = try SessionCommands.execute("PLOT C2*C1;\nREGRESS.", workbook: book, sheetID: 0)
+        let restored = try XCTUnwrap(onlyLine.reports.first?.minitabTables.flatMap(MarginalPlot.init))
+        XCTAssertFalse(restored.showsSymbols)
+        XCTAssertEqual(restored.regressionLines.count, 1)
+    }
+
     func testWeightedCompletePairsAndAxisChoicesRoundTrip() throws {
         let workbook = try DelimitedWorkbook.read(Data("Time,Recovery,Count\n1,5,2\n2,4,3\n3,*,1\n4,2,0\n5,1,1".utf8), name: "Marginal")
         let command = """

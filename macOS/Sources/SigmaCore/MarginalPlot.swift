@@ -32,6 +32,15 @@ public struct MarginalPlot {
         public let x: Double
         public let y: Double
         public let count: Int
+        public let group: Int
+    }
+
+    public struct RegressionLine {
+        public let group: Int?
+        public let xStart: Double
+        public let yStart: Double
+        public let xEnd: Double
+        public let yEnd: Double
     }
 
     public struct Axis {
@@ -47,6 +56,7 @@ public struct MarginalPlot {
 
     private enum Section: String, CaseIterable {
         case scatter = "MARGPLOT · Наблюдения"
+        case groups = "PLOT · Группы", regression = "PLOT · Линии регрессии"
         case x = "MARGPLOT · Распределение X", y = "MARGPLOT · Распределение Y"
         case xReferences = "MARGPLOT · Опорные линии X", yReferences = "MARGPLOT · Опорные линии Y"
     }
@@ -54,7 +64,12 @@ public struct MarginalPlot {
     private static let binsHeader = ["Нижняя граница", "Верхняя граница", "Частота"]
     private static let boxHeader = ["Нижний ус", "Q1", "Медиана", "Q3", "Верхний ус", "Выброс"]
     private static let referenceHeader = ["Значение"]
+    private static let regressionHeaders = ["Группа", "X начала", "Y начала", "X конца", "Y конца"]
     public let points: [Point]
+    public let groupLabels: [String]
+    public let groupTitle: String?
+    public let regressionLines: [RegressionLine]
+    public let showsSymbols: Bool
     public let style: Style
     public let margins: Margins
     public let x: Axis
@@ -70,19 +85,48 @@ public struct MarginalPlot {
             guard let key = table.section.flatMap(Section.init(rawValue:)) else { continue }
             guard parts.updateValue(table, forKey: key) == nil else { return nil }
         }
-        guard let scatter = parts[.scatter], scatter.headers.count == 3,
-              (1...WorkbookReading.maxCells / 3).contains(scatter.rows.count),
-              let settings = scatter.title?.split(separator: " "), settings.count == 6,
+        let grouping = parts[.groups]
+        let labels = grouping?.rows.compactMap { row -> String? in
+            guard row.count == 1, case .text(let label) = row[0], !label.isEmpty else { return nil }
+            return label
+        } ?? []
+        guard grouping == nil || (grouping?.headers == ["Группа"] && labels.count == grouping?.rows.count && !labels.isEmpty) else { return nil }
+        let width = grouping == nil ? 3 : 4
+        guard let scatter = parts[.scatter], scatter.headers.count == width,
+              (1...WorkbookReading.maxCells / width).contains(scatter.rows.count),
+              let settings = scatter.title?.split(separator: " "), settings.count == 6 || settings.count == 7,
               let styleCode = Int(settings[0]), let style = Style(rawValue: styleCode),
               let sideCode = Int(settings[1]), let margins = Margins(rawValue: sideCode) else { return nil }
+        let symbols = settings.count == 6 || settings[6] == "1"
+        guard settings.count == 6 || settings[6] == "0" || settings[6] == "1",
+              margins == .none || (grouping == nil && parts[.regression] == nil && settings.count == 6) else { return nil }
         let points = scatter.rows.compactMap { row -> Point? in
-            guard row.count == 3, let x = row[0].number, x.isFinite, let y = row[1].number, y.isFinite,
+            guard row.count == width, let x = row[0].number, x.isFinite, let y = row[1].number, y.isFinite,
                   let raw = row[2].number, let count = Int(exactly: raw), (1...WorkbookReading.maxCells).contains(count) else { return nil }
-            return .init(x: x, y: y, count: count)
+            if grouping == nil { return .init(x: x, y: y, count: count, group: 0) }
+            guard let rawGroup = row[3].number, let group = Int(exactly: rawGroup), labels.indices.contains(group) else { return nil }
+            return .init(x: x, y: y, count: count, group: group)
         }
         guard points.count == scatter.rows.count else { return nil }
-        let total = points.reduce(0) { $0 + $1.count }
-        guard total <= WorkbookReading.maxCells else { return nil }
+        var total = 0
+        for point in points {
+            guard point.count <= WorkbookReading.maxCells - total else { return nil }
+            total += point.count
+        }
+        let fits = parts[.regression]
+        let lines = fits?.rows.compactMap { row -> RegressionLine? in
+            guard row.count == 5, let firstX = row[1].number, let firstY = row[2].number,
+                  let lastX = row[3].number, let lastY = row[4].number,
+                  firstX.isFinite, firstY.isFinite, lastX.isFinite, lastY.isFinite, lastX > firstX else { return nil }
+            var group: Int?
+            if row[0] != .missing {
+                guard let raw = row[0].number, let index = Int(exactly: raw), labels.indices.contains(index) else { return nil }
+                group = index
+            }
+            return .init(group: group, xStart: firstX, yStart: firstY, xEnd: lastX, yEnd: lastY)
+        } ?? []
+        guard fits == nil || (fits?.headers == Self.regressionHeaders && fits?.rows.count == lines.count
+                             && Set(lines.map(\.group)).count == lines.count), symbols || !lines.isEmpty else { return nil }
 
         func axis(_ horizontal: Bool, values: [Double], visible: Bool) -> Axis? {
             let panel = parts[horizontal ? .x : .y]
@@ -133,18 +177,26 @@ public struct MarginalPlot {
                          bins: bins, box: box, grid: grid & 1 != 0, minorGrid: grid & 2 != 0, references: references)
         }
 
-        guard let x = axis(true, values: points.map(\.x), visible: margins.showsX),
-              let y = axis(false, values: points.map(\.y), visible: margins.showsY) else { return nil }
+        guard let x = axis(true, values: points.map(\.x) + lines.flatMap { [$0.xStart, $0.xEnd] }, visible: margins.showsX),
+              let y = axis(false, values: points.map(\.y) + lines.flatMap { [$0.yStart, $0.yEnd] }, visible: margins.showsY) else { return nil }
         self.style = style
         self.margins = margins
         self.x = x
         self.y = y
         self.points = points
+        self.groupLabels = labels
+        self.groupTitle = grouping?.title
+        self.regressionLines = lines
+        self.showsSymbols = symbols
     }
 
     struct Options {
         var style = Style.histogram
         var margins = Margins.both
+        var groupColumns: [Column] = []
+        var regress = false
+        var regressByGroup = false
+        var showsSymbols = true
         var xLabel: String?
         var yLabel: String?
         var xGrid = true
@@ -153,6 +205,44 @@ public struct MarginalPlot {
         var yMinorGrid = false
         var xReferences: [Double] = []
         var yReferences: [Double] = []
+    }
+
+    private static func regression(_ points: [Point], cancellation: () throws -> Void) throws -> RegressionLine? {
+        guard let first = points.first else { return nil }
+        var low = first.x, high = first.x, yScale = 0.0
+        for (index, point) in points.enumerated() {
+            if index.isMultiple(of: 1024) { try cancellation() }
+            low = min(low, point.x)
+            high = max(high, point.x)
+            yScale = max(yScale, abs(point.y))
+        }
+        guard let coding = LinearRegressionModel.InputCoding(low: low, high: high) else { return nil }
+        let scale = yScale == 0 ? 1 : yScale
+        let origin = first.y / scale
+        func x(_ point: Point) -> Double { (point.x - coding.midpoint) / coding.halfSpan }
+        func y(_ point: Point) -> Double { point.y / scale - origin }
+        let total = Double(points.reduce(0) { $0 + $1.count })
+        var meanX = 0.0, meanY = 0.0
+        for (index, point) in points.enumerated() {
+            if index.isMultiple(of: 1024) { try cancellation() }
+            let weight = Double(point.count) / total
+            meanX += x(point) * weight
+            meanY += y(point) * weight
+        }
+        var xx = 0.0, xy = 0.0
+        for (index, point) in points.enumerated() {
+            if index.isMultiple(of: 1024) { try cancellation() }
+            let dx = x(point) - meanX
+            let weight = Double(point.count) / total
+            xx += dx * dx * weight
+            xy += dx * (y(point) - meanY) * weight
+        }
+        guard xx > 0 else { return nil }
+        let slope = xy / xx
+        let start = (origin + meanY + slope * ((low - coding.midpoint) / coding.halfSpan - meanX)) * scale
+        let end = (origin + meanY + slope * ((high - coding.midpoint) / coding.halfSpan - meanX)) * scale
+        guard start.isFinite, end.isFinite else { throw Statistics.rangeError }
+        return .init(group: nil, xStart: low, yStart: start, xEnd: high, yEnd: end)
     }
 
     static func tables(x: Column, y: Column, frequency: Column?, selectedRows: Set<Int>?, exclude: Bool,
@@ -165,6 +255,10 @@ public struct MarginalPlot {
         let xs = x.sampleNumbers, ys = y.sampleNumbers, counts = frequency?.sampleNumbers
         var total = 0
         var points: [Point] = []
+        var groups: [[Cell]: Int] = [:]
+        var labels: [String] = []
+        let grouping = !options.groupColumns.isEmpty
+        let width = grouping ? 4 : 3
         for row in 0..<length {
             if row.isMultiple(of: 1024) { try cancellation() }
             if let selectedRows, selectedRows.contains(row + 1) == exclude { continue }
@@ -181,23 +275,74 @@ public struct MarginalPlot {
                 count = 1
             }
             if count == 0 { continue }
-            guard count <= WorkbookReading.maxCells - total, points.count < WorkbookReading.maxCells / 3 else {
+            guard count <= WorkbookReading.maxCells - total, points.count < WorkbookReading.maxCells / width else {
                 throw Statistics.rangeError
             }
             total += count
-            points.append(.init(x: x, y: y, count: count))
+            var group = 0
+            if grouping {
+                let levels = options.groupColumns.map { column in
+                    let value = row < column.values.count ? column.values[row] : Cell.missing
+                    return value == .text("") ? .missing : value
+                }
+                if let index = groups[levels] { group = index }
+                else {
+                    group = labels.count
+                    groups[levels] = group
+                    labels.append(zip(options.groupColumns, levels).map { column, value in
+                        let label = value == .missing || value == .text("") ? "*" : column.displayText(for: value)
+                        return options.groupColumns.count > 1 ? "\(column.name)=\(label)" : label
+                    }.joined(separator: ", "))
+                }
+            }
+            points.append(.init(x: x, y: y, count: count, group: group))
         }
         guard !points.isEmpty else { throw SigmaError.invalid("Для графика нужна хотя бы одна полная пара X и Y.") }
+        if grouping {
+            let orders = options.groupColumns.map {
+                Dictionary(($0.levelOrder ?? []).enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+            }
+            let ordered = groups.keys.sorted { a, b in
+                guard let index = a.indices.first(where: { a[$0] != b[$0] }) else { return false }
+                if a[index] == .missing || b[index] == .missing { return a[index] != .missing }
+                let aRank = orders[index][a[index]] ?? Int.max, bRank = orders[index][b[index]] ?? Int.max
+                return aRank == bRank ? Cell.levelPrecedes(a[index], b[index]) : aRank < bRank
+            }
+            let permutation = ordered.compactMap { groups[$0] }
+            labels = permutation.map { labels[$0] }
+            var newIndex = Array(repeating: 0, count: labels.count)
+            for (i, old) in permutation.enumerated() { newIndex[old] = i }
+            points = points.map { .init(x: $0.x, y: $0.y, count: $0.count, group: newIndex[$0.group]) }
+        }
         func dateCode(_ column: Column) -> String {
             column.kind == .dateSerial ? (column.dateDisplay ?? .date).rawValue : "-"
         }
         let xGrid = (options.xGrid ? 1 : 0) + (options.xMinorGrid ? 2 : 0)
         let yGrid = (options.yGrid ? 1 : 0) + (options.yMinorGrid ? 2 : 0)
-        let settings = [String(options.style.rawValue), String(options.margins.rawValue), dateCode(x), dateCode(y),
-                        String(xGrid), String(yGrid)].joined(separator: " ")
-        var tables = [MinitabProjectTable(section: Section.scatter.rawValue, title: settings,
-                                         headers: [options.xLabel ?? x.name, options.yLabel ?? y.name, "Частота"],
-                                         rows: points.map { [.number($0.x), .number($0.y), .number(Double($0.count))] })]
+        var codes = [String(options.style.rawValue), String(options.margins.rawValue), dateCode(x), dateCode(y), String(xGrid), String(yGrid)]
+        if !options.showsSymbols { codes.append("0") }
+        var tables = [MinitabProjectTable(section: Section.scatter.rawValue, title: codes.joined(separator: " "),
+                                         headers: [options.xLabel ?? x.name, options.yLabel ?? y.name, "Частота"] + (grouping ? ["Группа"] : []),
+                                         rows: points.map { point in
+            let row: [Cell] = [.number(point.x), .number(point.y), .number(Double(point.count))]
+            return grouping ? row + [.number(Double(point.group))] : row
+        })]
+        if grouping {
+            tables.append(.init(section: Section.groups.rawValue, title: options.groupColumns.map(\.name).joined(separator: ", "),
+                                headers: ["Группа"], rows: labels.map { [.text($0)] }))
+        }
+        if options.regress {
+            let samples = options.regressByGroup ? Dictionary(grouping: points, by: \.group) : [0: points]
+            let fits = try samples.keys.sorted().compactMap { index -> [Cell]? in
+                guard let sample = samples[index], let line = try regression(sample, cancellation: cancellation) else { return nil }
+                return [options.regressByGroup ? .number(Double(index)) : .missing,
+                        .number(line.xStart), .number(line.yStart), .number(line.xEnd), .number(line.yEnd)]
+            }
+            guard !fits.isEmpty else {
+                throw SigmaError.invalid("Для линии регрессии нужны как минимум два различных значения X в одной группе.")
+            }
+            tables.append(.init(section: Section.regression.rawValue, title: nil, headers: regressionHeaders, rows: fits))
+        }
         func panel(_ section: Section, coordinate: KeyPath<Point, Double>) throws -> MinitabProjectTable {
             try cancellation()
             let values = points.flatMap { Array(repeating: $0[keyPath: coordinate], count: $0.count) }
