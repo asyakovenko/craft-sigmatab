@@ -377,6 +377,7 @@ PACF	command	956	21	session_command_subset
 PAIR	command	152	21	session_command_subset
 PANEL	subcommand	1134	21	unverified
 PARETO	command	430	21	session_command_subset
+PARPLOT	command	1062		session_command_subset
 PAUSE	command	1204	22	unverified
 PAUSE	command	1204	23	unverified
 PBDESIGN	command	259	22	session_command_subset

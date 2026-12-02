@@ -157,6 +157,7 @@ public enum SessionCommands {
         case marginalPlot = "MARGPLOT", scatterPlot = "PLOT", binnedScatterPlot = "NPLOT"
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
+        case parallelCoordinates = "PARPLOT"
         case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -1658,6 +1659,9 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .parallelCoordinates {
+            return ([try parallelCoordinates(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
+        }
         if verb == .correlation {
             return (try correlation(command, variables: expandColumns(arguments), sheet: &sheet, cancellation: cancellation), nil)
         }
@@ -1748,7 +1752,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3216,6 +3220,62 @@ public enum SessionCommands {
                                                    gradient: gradient, showsValues: used.contains("R"), cancellation: cancellation)
         run.minitabSourceColumns = (inputs + groups).map(\.id)
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return run
+    }
+
+    private static func parallelCoordinates(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                            cancellation: () throws -> Void) throws -> AnalysisRun {
+        let axes = try expandColumns(arguments).map { try column($0, in: sheet) }
+        var labels: Column?, group: Column?, mean = false
+        var panels: [Column] = [], scale: ParallelCoordinates.Scale?
+        var seen = Set<String>()
+        let keys = ["RLABEL", "GROUP", "MEAN", "MULTIPLE", "INDEPENDENT", "SCALE", "MINMAX", "STANDARD", "SHARED", "SORT"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для PARPLOT.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw invalid }
+            switch key {
+            case "RLABEL", "GROUP", "MEAN":
+                guard args.count == 1 else { throw invalid }
+                let selected = try column(args[0], in: sheet)
+                if key == "RLABEL" {
+                    guard !mean else { throw invalid }
+                    labels = selected
+                } else {
+                    guard group == nil, key != "MEAN" || labels == nil else { throw invalid }
+                    mean = key == "MEAN"
+                    group = selected
+                }
+            case "MULTIPLE":
+                panels = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !panels.isEmpty else { throw invalid }
+            case "INDEPENDENT":
+                guard args.isEmpty, !panels.isEmpty else { throw invalid }
+            case "SCALE":
+                guard args.count == 1, try scalarArgument(args[0], sheet: sheet) == 2 else { throw invalid }
+            case "SORT":
+                guard args.isEmpty else { throw invalid }
+            default:
+                guard args.isEmpty, seen.contains("SCALE"), scale == nil,
+                      let choice = ParallelCoordinates.Scale(rawValue: key) else { throw invalid }
+                scale = choice
+            }
+        }
+        let reports = try ParallelCoordinates.tables(inputs: axes, labels: labels, group: group, mean: mean,
+                                                      panels: panels, independent: seen.contains("INDEPENDENT"),
+                                                      scale: scale ?? .minmax, sort: seen.contains("SORT"),
+                                                      cancellation: cancellation)
+        let sources = (axes + [labels, group].compactMap { $0 } + panels).reduce(into: [Column]()) { list, column in
+            if !list.contains(where: { $0.id == column.id }) { list.append(column) }
+        }
+        guard !reports.isEmpty else { throw SigmaError.invalid("В выбранных строках PARPLOT нет профилей.") }
+        var run = AnalysisRun(title: ParallelCoordinates.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
+        run.minitabSourceColumns = sources.map(\.id)
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabTables = reports
         return run
     }
 

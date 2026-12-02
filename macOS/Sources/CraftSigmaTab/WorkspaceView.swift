@@ -963,6 +963,11 @@ private struct ResultView: View {
             }
             let correlogramIndices = Set(correlograms.map(\.index))
             ForEach(correlograms, id: \.index) { CorrelogramView(plot: $0.plot) }
+            let parallelPlots = tables.indices.compactMap { index in
+                ParallelCoordinates(table: tables[index]).map { (index: index, plot: $0) }
+            }
+            let parallelIndices = Set(parallelPlots.map(\.index))
+            ForEach(parallelPlots, id: \.index) { ParallelCoordinatesView(plot: $0.plot) }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
             }
@@ -1023,7 +1028,7 @@ private struct ResultView: View {
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
             if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
-               run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+               parallelPlots.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
@@ -1037,6 +1042,7 @@ private struct ResultView: View {
                 if bubbleIndices.contains(index) { return false }
                 if binnedIndices.contains(index) { return false }
                 if correlogramIndices.contains(index) { return false }
+                if parallelIndices.contains(index) { return false }
                 if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }

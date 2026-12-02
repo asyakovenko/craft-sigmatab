@@ -43,6 +43,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case binnedScatterPlot = "Диаграмма рассеяния по интервалам"
     case bubblePlot = "Пузырьковая диаграмма"
     case linePlot = "Линейный график"
+    case parallelCoordinates = "Параллельные координаты"
     case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
     case dotPlot = "Точечная диаграмма"
@@ -606,6 +607,14 @@ struct AnalysisInspector: View {
     @State private var matrixBoundaryLabels = false
     @State private var correlationInputs = Set<String>()
     @State private var linePlot = LinePlotForm()
+    @State private var parallelAxes: [String] = []
+    @State private var parallelLabels: String?
+    @State private var parallelGroup: String?
+    @State private var parallelMean = false
+    @State private var parallelPanels = Set<String>()
+    @State private var parallelIndependent = false
+    @State private var parallelScale = ParallelCoordinates.Scale.minmax
+    @State private var parallelSort = false
     @State private var correlogramInputs = Set<String>()
     @State private var correlogramGroups = Set<String>()
     @State private var correlogramIndependent = false
@@ -1078,7 +1087,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1089,7 +1098,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1411,6 +1420,36 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var parallelCoordinatesFields: some View {
+        let axes = Binding(get: { Set(parallelAxes) }, set: { (selected: Set<String>) in
+            parallelAxes.removeAll { !selected.contains($0) }
+            parallelAxes += numeric.map(\.id).filter { selected.contains($0) && !parallelAxes.contains($0) }
+        })
+        let categories = sheet.columns.filter { $0.kind != .dateSerial }
+        return Group {
+            selectVariables("Переменные", in: axes, candidates: numeric)
+            if parallelAxes.count > 1 {
+                Text("Оси · " + parallelAxes.compactMap { id in numeric.first { $0.id == id }?.name }.joined(separator: " → "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            columnPicker("Цвет по группам", selection: $parallelGroup, columns: categories, emptyLabel: "Без группировки")
+            if parallelGroup != nil { Toggle("Показывать средние групп", isOn: $parallelMean) }
+            if parallelGroup == nil || !parallelMean {
+                columnPicker("Подписи строк", selection: $parallelLabels, columns: categories, emptyLabel: "По номеру строки")
+            }
+            Picker("Шкала Y", selection: $parallelScale) {
+                ForEach(ParallelCoordinates.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            if parallelScale != .minmax { Toggle("Сортировать оси по вариации", isOn: $parallelSort) }
+            DisclosureGroup("Отдельные графики") {
+                selectVariables("Панели по группам", in: $parallelPanels, candidates: categories)
+                if parallelPanels.count > 1 {
+                    Toggle("По каждому столбцу отдельно", isOn: $parallelIndependent)
+                }
+            }
+        }
+    }
+
     private var correlogramFields: some View {
         Group {
             selectVariables("Числовые столбцы", in: $correlogramInputs, candidates: numeric)
@@ -1499,6 +1538,8 @@ struct AnalysisInspector: View {
             bubbleFields
         } else if method == .linePlot {
             linePlotFields
+        } else if method == .parallelCoordinates {
+            parallelCoordinatesFields
         } else if method == .correlogram {
             correlogramFields
         } else if method == .pieChart {
@@ -4423,6 +4464,10 @@ struct AnalysisInspector: View {
             catch { self.error = error.localizedDescription }
             return
         }
+        if method == .parallelCoordinates {
+            runParallelCoordinates()
+            return
+        }
         if method == .correlogram {
             runCorrelogram()
             return
@@ -5669,6 +5714,31 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func runParallelCoordinates() {
+        let numericIDs = Set(numeric.map(\.id))
+        let axes = parallelAxes.filter(numericIDs.contains)
+        guard axes.count >= 2 else {
+            error = "Выберите не менее двух числовых столбцов."
+            return
+        }
+        let categories = sheet.columns.filter { $0.kind != .dateSerial }.map(\.id)
+        let group = parallelGroup.flatMap { categories.contains($0) ? $0 : nil }
+        let mean = parallelMean && group != nil
+        var lines = ["PARPLOT " + axes.joined(separator: " ")]
+        if let group { lines.append((mean ? "MEAN " : "GROUP ") + group) }
+        if !mean, let labels = parallelLabels, categories.contains(labels) { lines.append("RLABEL " + labels) }
+        let panels = categories.filter(parallelPanels.contains)
+        if !panels.isEmpty {
+            lines.append("MULTIPLE " + panels.joined(separator: " "))
+            if panels.count > 1 && parallelIndependent { lines.append("INDEPENDENT") }
+        }
+        if parallelScale != .minmax {
+            lines += ["SCALE 2", parallelScale.rawValue]
+            if parallelSort { lines.append("SORT") }
+        }
+        runAnalysisCommand(lines)
+    }
+
     private func runCorrelogram() {
         let inputs = numeric.filter { correlogramInputs.contains($0.id) }
         guard inputs.count >= 2 else {
@@ -6595,7 +6665,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics
