@@ -6981,7 +6981,7 @@ public enum SessionCommands {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         guard command.main.tokens.count == 1, let first = clauses.first, first.tokens.count == 1, !first.tokens[0].quoted,
               let method = TestPower.Method.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) else {
-            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE, PTWO, ONERATE или TWORATE.")
+            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE, PTWO, ONERATE, TWORATE, ONEVARIANCE или TWOVARIANCE.")
         }
         var reference: Double?
         var alpha = 0.05
@@ -6991,23 +6991,40 @@ public enum SessionCommands {
         var drawCurve = false
         var writes: [(key: String, column: Token)] = []
         var used = Set<String>()
+        var variance = TestPower.VarianceOptions()
         var lengths = method.usesRates ? [1.0] : []
         let referenceKey = method.referenceKey
         let effectKey = method.effectKey
         let storeEffect = method == .twoRates ? "SCOMPARE" : "S" + effectKey
-        let keys = ["ALPHA", "ALTERNATIVE", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
-                    referenceKey, effectKey, storeEffect] + (method.usesRates ? ["LENGTH"] : [])
+        var keys = ["ALPHA", "ALTERNATIVE", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
+                    effectKey, storeEffect] + (method.usesRates ? ["LENGTH"] : [])
+        keys += method.usesRatios ? ["STDEVIATION"] : [referenceKey]
+        if method == .twoVariances { keys += ["LEVENE", "FTEST", "BONETT"] }
         for clause in clauses.dropFirst() {
             let args = Array(clause.tokens.dropFirst())
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для POWER \(method.rawValue).")
             guard !clause.tokens[0].quoted,
-                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  let key = keys.first(where: { ($0 == "STDEVIATION" && clause.verb == "STDEV") || $0 == clause.verb || $0.prefix(4) == clause.verb }),
                   used.insert(key).inserted else { throw invalid }
             func number(_ token: Token) throws -> Double {
                 guard !token.quoted, let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
                 return value
             }
             switch key {
+            case "STDEVIATION":
+                guard args.isEmpty else { throw invalid }
+                variance.standardDeviation = true
+            case "LEVENE", "FTEST", "BONETT":
+                guard used.insert("VARIANCE TEST").inserted else { throw invalid }
+                if key == "BONETT" {
+                    guard args.count == 1 else { throw invalid }
+                    let kurtosis = try number(args[0])
+                    guard kurtosis >= 1 else { throw invalid }
+                    variance.test = .bonett(kurtosis)
+                } else {
+                    guard args.isEmpty else { throw invalid }
+                    variance.test = key == "LEVENE" ? .levene : .fisher
+                }
             case "LENGTH":
                 guard (1...(method == .twoRates ? 2 : 1)).contains(args.count) else { throw invalid }
                 lengths = try args.map(number)
@@ -7039,10 +7056,10 @@ public enum SessionCommands {
                 writes.append((key, args[0]))
             }
         }
-        guard let reference else { throw SigmaError.invalid("Для \(method.rawValue) требуется \(referenceKey).") }
+        guard let reference = method.usesRatios ? 1.0 : reference else { throw SigmaError.invalid("Для \(method.rawValue) требуется \(referenceKey).") }
         let result = try TestPower.calculate(method: method, reference: reference, alpha: alpha, alternative: alternative,
                                              sizes: sizes, effects: effects, targets: targets, draw: drawCurve || !extraSizes.isEmpty,
-                                             additionalSizes: extraSizes, lengths: lengths, cancellation: cancellation)
+                                             additionalSizes: extraSizes, lengths: lengths, variance: variance, cancellation: cancellation)
         var report = result.report(in: sheet)
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         let ids = try writes.map { try destination($0.column, in: &sheet) }

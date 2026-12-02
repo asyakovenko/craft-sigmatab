@@ -4,6 +4,8 @@ import SwiftUI
 
 struct TestPowerForm {
     var observationLengths = ""
+    var standardDeviation = true
+    var useFTest = false
     var sigma = ""
     var baseline = ""
     var sizes = ""
@@ -15,11 +17,17 @@ struct TestPowerForm {
 
     func commands(for method: TestPower.Method, number: (String, String) throws -> Double) throws -> [String] {
         let comparison = method.usesProportions || method.usesRates
-        let reference = try number(comparison ? baseline : sigma, method.referenceLabel)
         let risk = try number(alpha, "Уровень значимости")
         let direction = alternative == .less ? -1 : (alternative == .greater ? 1 : 0)
-        var lines = ["POWER", method.rawValue, "\(method.referenceKey) \(reference)",
+        var lines = ["POWER", method.rawValue,
                      "ALPHA \(risk)", "ALTERNATIVE \(direction)"]
+        if method.usesRatios {
+            if standardDeviation { lines.append("STDEVIATION") }
+            if method == .twoVariances { lines.append(useFTest ? "FTEST" : "LEVENE") }
+        } else {
+            let reference = try number(comparison ? baseline : sigma, method.referenceLabel)
+            lines.append("\(method.referenceKey) \(reference)")
+        }
         let fields = [("SAMPLE", sizes, "Объём выборки"), (method.effectKey, effects, method.effectLabel),
                       ("POWER", targets, "Целевая мощность")]
         for (keyword, text, label) in fields {
@@ -46,12 +54,26 @@ struct TestPowerFields: View {
         Text("Заполните два поля. Пустое поле будет рассчитано.")
             .font(.caption)
             .foregroundStyle(.secondary)
+        if method.usesRatios {
+            Picker("Отношение", selection: $form.standardDeviation) {
+                Text("Стандартных отклонений").tag(true)
+                Text("Дисперсий").tag(false)
+            }
+        }
         field(method.sizeLabel, hint: "10:50/10", value: $form.sizes)
         field(method.effectLabel, hint: method.usesProportions ? "0,55" : "1", value: $form.effects)
         field("Целевая мощность", hint: "0,8 0,9 0,95", value: $form.targets)
         Divider()
-        field(method.referenceLabel, hint: method.usesProportions ? "0,45" : "3",
+        if method == .twoVariances {
+            Picker("Метод", selection: $form.useFTest) {
+                Text("Критерий Левена").tag(false)
+                Text("F-тест").tag(true)
+            }
+        }
+        if !method.usesRatios {
+            field(method.referenceLabel, hint: method.usesProportions ? "0,45" : "3",
               value: method.usesProportions || method.usesRates ? $form.baseline : $form.sigma)
+        }
         if method.usesRates {
             field(method == .twoRates ? "Периоды наблюдения групп" : "Период наблюдения",
                   hint: method == .twoRates ? "1 1" : "1", value: $form.observationLengths)

@@ -2,6 +2,40 @@ import XCTest
 @testable import SigmaCore
 
 final class TestPowerTests: XCTestCase {
+    func testVariancePowerUnitsMethodsAndInversion() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Variance")
+        let one = "POWER;\nONEVARIANCE;\n"
+        let two = "POWER;\nTWOVARIANCE;\n"
+        let program = one + "STDEV;\nRATIO 0.8;\nSAMPLE 50 100;\nGPCURVE.\n"
+            + one + "RATIO 0.64;\nPOWER 0.86515;\nSSAMPLE C2.\n"
+            + two + "SAMPLE 50;\nPOWER 0.9;\nSRATIO C3.\n"
+            + two + "FTEST;\nRATIO 1.5;\nSAMPLE 50.\n"
+            + two + "BONETT 3;\nRATIO 1.5;\nSAMPLE 50.\n"
+            + one + "STDEV;\nALTERNATIVE -1;\nRATIO 0.8;\nSAMPLE 50.\n"
+            + two + "FTEST;\nALTERNATIVE 1;\nRATIO 1.5;\nSAMPLE 50."
+        let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let tables = try result.reports.map { try XCTUnwrap($0.minitabTables) }
+        guard tables.count == 7 else { return XCTFail("Expected seven power reports") }
+        func value(_ run: Int, _ row: Int, _ column: Int) throws -> Double {
+            try XCTUnwrap(tables[run][0].rows[row][column].number)
+        }
+        XCTAssertEqual(try value(0, 0, 3), 0.539065, accuracy: 5e-7)
+        XCTAssertEqual(try value(0, 1, 3), 0.865153, accuracy: 5e-7)
+        XCTAssertEqual(TestPower.curves(in: tables[0]).count, 2)
+        XCTAssertEqual(result.workbook.sheets[0].columns[1].sampleNumbers, [100])
+        XCTAssertEqual(try value(2, 0, 0), 2.83320, accuracy: 5e-6)
+        XCTAssertEqual(try value(2, 1, 0), 0.35296, accuracy: 5e-6)
+        XCTAssertEqual(try value(3, 0, 3), 0.28796543788099843, accuracy: 1e-9)
+        XCTAssertEqual(try value(4, 0, 3), 0.2875674554927281, accuracy: 1e-9)
+        XCTAssertEqual(try value(5, 0, 3), 0.6779834548655719, accuracy: 1e-9)
+        XCTAssertEqual(try value(6, 0, 3), 0.40495578897830864, accuracy: 1e-9)
+        for invalid in ["BONETT 0.9", "FTEST;\nLEVENE", "SIGMA 2"] {
+            let rejected = try SessionCommands.execute(two + invalid + ";\nRATIO 2;\nSAMPLE 50.", workbook: book, sheetID: 0)
+            XCTAssertNotNil(rejected.issue)
+        }
+    }
+
     func testPoissonRatePowerAndExposure() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Rates")
         let one = "POWER;\nONERATE;\nRNULL 15;\nALTERNATIVE -1;\n"

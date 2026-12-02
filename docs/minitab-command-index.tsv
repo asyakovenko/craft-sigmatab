@@ -367,7 +367,7 @@ ONERATE	command	156	21	session_command_subset
 ONERATE	subcommand	991	21	session_command_subset
 ONET	command	149	21	session_command_subset
 ONEV	command	158	21	session_command_subset
-ONEVARIANCE	command	993	21	unverified
+ONEVARIANCE	command	993	21	session_command_subset
 ONEWAY	command	220		session_command_subset
 ONEWAY	command	994	21	unverified
 ONEZ	command	148	21	session_command_subset
@@ -541,7 +541,7 @@ TWORATE	command	157	26	session_command_subset
 TWORATE	subcommand	1008	26	session_command_subset
 TWOSAMPLE	command	151	26	session_command_subset
 TWOT	command	150	26	session_command_subset
-TWOVARIANCE	subcommand	1009	26	unverified
+TWOVARIANCE	subcommand	1009	26	session_command_subset
 TWOVARIANCES	command	159	26	session_command_subset
 UCHART	command	565	26	session_command_subset
 UDIAGNOSTIC	command	570	26	ui_subset_no_session_command
