@@ -48,7 +48,7 @@ BSCREEN	command	269	12	session_command_subset
 BTFT	command	97	12	unverified
 BTPR	command	98	12	unverified
 BTTM	command	100	12	unverified
-BUBBLEPLOT	command	1028	12	unverified
+BUBBLEPLOT	command	1028	12	session_command_subset
 BWCAPA	command	636	12	session_command_subset
 BWCHART	command	449	12	unverified
 BWSIXPAC	command	700	12	session_command_subset

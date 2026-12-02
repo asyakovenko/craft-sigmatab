@@ -155,6 +155,7 @@ public enum SessionCommands {
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
         case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT", scatterPlot = "PLOT", binnedScatterPlot = "NPLOT"
+        case bubblePlot = "BUBBLEPLOT"
         case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -1631,7 +1632,7 @@ public enum SessionCommands {
         if verb == .distributionPlot {
             return (try distributionPlot(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
-        if verb == .marginalPlot || verb == .scatterPlot {
+        if verb == .marginalPlot || verb == .scatterPlot || verb == .bubblePlot {
             return (try xyPlots(command, verb: verb, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
         if verb == .binnedScatterPlot {
@@ -1739,7 +1740,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2790,7 +2791,7 @@ public enum SessionCommands {
     private static func xyPlots(_ command: Command, verb: Verb, arguments: [Token], sheet: Worksheet,
                                 cancellation: () throws -> Void) throws -> [AnalysisRun] {
         let invalid = SigmaError.invalid("Запишите \(verb.rawValue) Столбец_Y * Столбец_X.")
-        if verb == .marginalPlot {
+        if verb == .marginalPlot || verb == .bubblePlot {
             guard arguments.count == 3, arguments[1].value == "*", !arguments[1].quoted else { throw invalid }
             return [try xyPlot(command, verb: verb, y: column(arguments[0], in: sheet),
                                x: column(arguments[2], in: sheet), sheet: sheet, cancellation: cancellation)]
@@ -2906,8 +2907,12 @@ public enum SessionCommands {
     private static func xyPlot(_ command: Command, verb: Verb, y: Column, x: Column, sheet: Worksheet,
                                cancellation: () throws -> Void) throws -> AnalysisRun {
         var options = MarginalPlot.Options()
-        let scatter = verb == .scatterPlot
+        let isBubble = verb == .bubblePlot
+        let scatter = verb == .scatterPlot || isBubble
         if scatter { options.margins = .none }
+        var bubbles = BubblePlot.Options()
+        var sizeColumn: Column?, colorColumn: Column?
+        var currentAxis: Int?
         var title: String?
         var frequency: Column?
         var symbolColumns: [Column]?
@@ -2920,6 +2925,7 @@ public enum SessionCommands {
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
             guard !clause.tokens[0].quoted else { throw invalid }
             let repeatable = ["AXLABEL", "REFERENCE", "MGRID", "NOMGRID", "NOGRID"].contains(clause.verb)
+                || (isBubble && ["SCALE", "MIN", "MAX", "LOGS", "LOGE"].contains(clause.verb))
             guard repeatable || used.insert(clause.verb).inserted else { throw invalid }
             guard pendingExclusion == nil || ["ROWS", "WHERE"].contains(clause.verb) else { throw invalid }
             switch clause.verb {
@@ -2927,17 +2933,23 @@ public enum SessionCommands {
                 guard !scatter, args.count == 1, let style = MarginalPlot.Style(rawValue: try seriesInteger(args[0], sheet: sheet)) else { throw invalid }
                 options.style = style
             case "MARGIN":
+                if isBubble {
+                    guard used.contains("PANEL"), args.count == 1, let margin = try scalarArgument(args[0], sheet: sheet),
+                          (0...0.25).contains(margin) else { throw invalid }
+                    bubbles.layout.margin = margin
+                    continue
+                }
                 guard !scatter, args.count == 1, let side = MarginalPlot.Margins(rawValue: try seriesInteger(args[0], sheet: sheet)),
                       side == .x || side == .y else { throw invalid }
                 options.margins = side
             case "FREQUENCY":
-                guard args.count == 1 else { throw invalid }
+                guard !isBubble, args.count == 1 else { throw invalid }
                 frequency = try column(args[0], in: sheet)
             case "TITLE", "WTITLE":
                 guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
                 title = args[0].value
             case "SYMBOL", "REGRESS":
-                guard scatter else { throw invalid }
+                guard verb == .scatterPlot else { throw invalid }
                 let groups = try expandColumns(args).map { try column($0, in: sheet) }
                 guard groups.count <= 3, Set(groups.map(\.id)).count == groups.count else { throw invalid }
                 if clause.verb == "SYMBOL" { symbolColumns = groups }
@@ -2972,6 +2984,90 @@ public enum SessionCommands {
                     if axes.isEmpty || axes.contains(1) { options.xMinorGrid = clause.verb == "MGRID" }
                     if axes.isEmpty || axes.contains(2) { options.yMinorGrid = clause.verb == "MGRID" }
                 }
+            case "BSIZE":
+                guard isBubble, args.count == 1 else { throw invalid }
+                sizeColumn = try column(args[0], in: sheet)
+            case "BSYMBOL":
+                guard isBubble else { throw invalid }
+                let groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard groups.count <= 3, Set(groups.map(\.id)).count == groups.count else { throw invalid }
+                symbolColumns = groups
+            case "BSCALE":
+                guard isBubble, !used.contains("NOSCALE"), args.count == 1,
+                      let size = try scalarArgument(args[0], sheet: sheet), size > 0, size <= 100 else { throw invalid }
+                bubbles.maximumSize = size
+            case "NOSCALE":
+                guard isBubble, !used.contains("BSCALE"), args.isEmpty else { throw invalid }
+                bubbles.usesSymbolSizes = true
+            case "COLOR":
+                guard isBubble, !args.isEmpty else { throw invalid }
+                if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
+                    colorColumn = try column(args[0], in: sheet)
+                }
+                let values = try colorColumn?.sampleNumbers.compactMap { $0 } ?? args.map {
+                    guard let number = try scalarArgument($0, sheet: sheet) else { throw invalid }
+                    return number
+                }
+                bubbles.colorCodes = try values.map {
+                    guard let code = Int(exactly: $0), BubblePlot.validColor(code) else { throw invalid }
+                    return code
+                }
+                guard !bubbles.colorCodes.isEmpty else { throw invalid }
+            case "PANEL":
+                guard isBubble else { throw invalid }
+                bubbles.panels = try expandColumns(args).map { try column($0, in: sheet) }
+                guard bubbles.panels.count <= 2, Set(bubbles.panels.map(\.id)).count == bubbles.panels.count else { throw invalid }
+            case "RC":
+                guard isBubble, used.contains("PANEL"), args.count == 2 else { throw invalid }
+                bubbles.layout.rows = try seriesInteger(args[0], sheet: sheet)
+                bubbles.layout.columns = try seriesInteger(args[1], sheet: sheet)
+                guard bubbles.layout.isValid(for: 1) else { throw invalid }
+            case "SCALE":
+                guard isBubble, args.count == 1 else { throw invalid }
+                let axis = try seriesInteger(args[0], sheet: sheet)
+                guard (1...2).contains(axis) else { throw invalid }
+                currentAxis = axis
+            case "MIN", "MAX", "LOGS", "LOGE":
+                guard isBubble, let axis = currentAxis else { throw invalid }
+                var settings = axis == 1 ? bubbles.x : bubbles.y
+                if clause.verb == "LOGE" {
+                    guard args.isEmpty, settings.logBase == nil else { throw invalid }
+                    settings.logBase = exp(1)
+                } else {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw invalid }
+                    switch clause.verb {
+                    case "MIN":
+                        guard settings.minimum == nil else { throw invalid }
+                        settings.minimum = value
+                    case "MAX":
+                        guard settings.maximum == nil else { throw invalid }
+                        settings.maximum = value
+                    default:
+                        guard settings.logBase == nil, (2...10).contains(value), Int(exactly: value) != nil else { throw invalid }
+                        settings.logBase = value
+                    }
+                }
+                if axis == 1 { bubbles.x = settings } else { bubbles.y = settings }
+            case "DATLAB", "ROWNUM", "YVALUE":
+                guard isBubble else { throw invalid }
+                if clause.verb == "DATLAB" {
+                    guard args.count <= 1 else { throw invalid }
+                    if let argument = args.first { bubbles.label = try column(argument, in: sheet) }
+                    else { bubbles.labelsY = true }
+                } else {
+                    guard used.contains("DATLAB"), args.isEmpty, bubbles.label == nil,
+                          !(used.contains("YVALUE") && used.contains("ROWNUM")) else { throw invalid }
+                    bubbles.labelsRow = clause.verb == "ROWNUM"
+                    bubbles.labelsY = !bubbles.labelsRow
+                }
+            case "SUBTITLE", "FOOTNOTE":
+                guard isBubble, args.count == 1, args[0].quoted else { throw invalid }
+                if clause.verb == "SUBTITLE" { bubbles.subtitle = args[0].value }
+                else { bubbles.footnote = args[0].value }
+            case "LEGEND", "NOLEGEND", "NOMISS", "NOEMPTY", "NOALTERNATE":
+                guard isBubble, args.isEmpty, !(used.contains("LEGEND") && used.contains("NOLEGEND")) else { throw invalid }
+                if clause.verb == "NOLEGEND" { bubbles.showsLegend = false }
+                if clause.verb == "NOMISS" { bubbles.omitMissing = true }
             case "INCLUDE", "EXCLUDE":
                 guard args.isEmpty, selection == nil else { throw invalid }
                 pendingExclusion = clause.verb == "EXCLUDE"
@@ -3001,6 +3097,17 @@ public enum SessionCommands {
         options.regress = regressionColumns != nil
         options.regressByGroup = regressionColumns?.isEmpty == false
         options.showsSymbols = symbolColumns != nil || !options.regress
+        if isBubble {
+            guard let sizeColumn else { throw SigmaError.invalid("Добавьте BSIZE со столбцом размеров пузырьков.") }
+            let sources = [y, x, sizeColumn] + options.groupColumns + bubbles.panels + [bubbles.label, colorColumn].compactMap { $0 }
+            var run = AnalysisRun(title: title ?? BubblePlot.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
+            run.minitabTables = try BubblePlot.tables(x: x, y: y, size: sizeColumn, selection: selection,
+                                                     scatter: options, options: bubbles, cancellation: cancellation)
+            run.minitabSourceColumns = sources.map(\.id)
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            return run
+        }
         var run = AnalysisRun(title: title ?? (scatter ? "Диаграмма рассеяния" : MarginalPlot.title), worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: [y.name, x.name] + options.groupColumns.map(\.name), metrics: [])
         run.minitabTables = try MarginalPlot.tables(x: x, y: y, frequency: frequency, selectedRows: selection?.rows,

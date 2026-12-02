@@ -41,6 +41,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case marginalPlot = "Рассеяние с распределениями"
     case scatterPlot = "Диаграмма рассеяния"
     case binnedScatterPlot = "Диаграмма рассеяния по интервалам"
+    case bubblePlot = "Пузырьковая диаграмма"
     case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
     case dotPlot = "Точечная диаграмма"
@@ -568,6 +569,17 @@ struct AnalysisInspector: View {
     @State private var binnedSameX = false
     @State private var binnedSameY = false
     @State private var binnedSameGradient = false
+    @State private var bubbleX: String?
+    @State private var bubbleY: String?
+    @State private var bubbleSize: String?
+    @State private var bubbleGroups = Set<String>()
+    @State private var bubblePanels = Set<String>()
+    @State private var bubbleMaximum = "20"
+    @State private var bubbleUsesSymbolSizes = false
+    @State private var bubbleLegend = true
+    @State private var bubbleRowLabels = false
+    @State private var bubbleLogX = false
+    @State private var bubbleLogY = false
     @State private var marginalFrequency: String?
     @State private var scatterGroups = Set<String>()
     @State private var scatterRegression = false
@@ -1064,7 +1076,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1075,7 +1087,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1329,6 +1341,29 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var bubbleFields: some View {
+        let columns = sheet.columns.filter { $0.kind != .text }
+        return Group {
+            columnPicker("Ось Y", selection: $bubbleY, columns: columns, emptyLabel: "Выберите столбец")
+            columnPicker("Ось X", selection: $bubbleX, columns: columns, emptyLabel: "Выберите столбец")
+            columnPicker("Размер пузырька", selection: $bubbleSize, columns: columns, emptyLabel: "Выберите столбец")
+            DisclosureGroup("Группы и панели") {
+                selectVariables("Цвет по группам", in: $bubbleGroups, candidates: sheet.columns)
+                selectVariables("Разделить по панелям", in: $bubblePanels, candidates: sheet.columns)
+                if !bubbleGroups.isEmpty { Toggle("Показывать легенду", isOn: $bubbleLegend) }
+            }
+            DisclosureGroup("Размеры и шкалы") {
+                Toggle("Использовать заданные размеры символов", isOn: $bubbleUsesSymbolSizes)
+                if !bubbleUsesSymbolSizes {
+                    field("Максимальный размер", text: $bubbleMaximum, hint: "20")
+                }
+                Toggle("Логарифмическая ось X", isOn: $bubbleLogX)
+                Toggle("Логарифмическая ось Y", isOn: $bubbleLogY)
+                Toggle("Подписывать номера строк", isOn: $bubbleRowLabels)
+            }
+        }
+    }
+
     private var correlogramFields: some View {
         Group {
             selectVariables("Числовые столбцы", in: $correlogramInputs, candidates: numeric)
@@ -1413,6 +1448,8 @@ struct AnalysisInspector: View {
             marginalPlotFields
         } else if method == .binnedScatterPlot {
             binnedScatterFields
+        } else if method == .bubblePlot {
+            bubbleFields
         } else if method == .correlogram {
             correlogramFields
         } else if method == .pieChart {
@@ -4328,6 +4365,10 @@ struct AnalysisInspector: View {
             runBinnedScatter()
             return
         }
+        if method == .bubblePlot {
+            runBubblePlot()
+            return
+        }
         if method == .correlogram {
             runCorrelogram()
             return
@@ -5547,6 +5588,33 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func runBubblePlot() {
+        do {
+            let inputs = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            guard let x = bubbleX, let y = bubbleY, let size = bubbleSize,
+                  inputs.contains(x), inputs.contains(y), inputs.contains(size) else {
+                throw SigmaError.invalid("Выберите столбцы X, Y и размеров пузырьков.")
+            }
+            let groups = sheet.columns.filter { bubbleGroups.contains($0.id) }.map(\.id)
+            let panels = sheet.columns.filter { bubblePanels.contains($0.id) }.map(\.id)
+            guard groups.count <= 3, panels.count <= 2 else {
+                throw SigmaError.invalid("Выберите не более трёх столбцов группировки и двух столбцов для панелей.")
+            }
+            var lines = ["BUBBLEPLOT \(y) * \(x)", "BSIZE \(size)"]
+            if !groups.isEmpty { lines.append("BSYMBOL " + groups.joined(separator: " ")) }
+            if bubbleUsesSymbolSizes { lines.append("NOSCALE") }
+            else if let limit = try optionalNumber(bubbleMaximum, name: "Максимальный размер"), limit != 20 {
+                lines.append("BSCALE \(limit)")
+            }
+            if !panels.isEmpty { lines.append("PANEL " + panels.joined(separator: " ")) }
+            if !bubbleLegend { lines.append("NOLEGEND") }
+            if bubbleLogX { lines += ["SCALE 1", "LOGS 10"] }
+            if bubbleLogY { lines += ["SCALE 2", "LOGS 10"] }
+            if bubbleRowLabels { lines += ["DATLAB", "ROWNUM"] }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func runCorrelogram() {
         let inputs = numeric.filter { correlogramInputs.contains($0.id) }
         guard inputs.count >= 2 else {
@@ -6473,7 +6541,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

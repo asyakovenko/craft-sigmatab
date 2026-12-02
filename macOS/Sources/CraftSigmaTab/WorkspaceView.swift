@@ -944,7 +944,16 @@ private struct ResultView: View {
             if !factorialPlots.isEmpty { FactorialEffectsPlotView(tables: factorialPlots).id(run.id) }
             let distribution = ProbabilityDistributionPlot(tables: tables)
             if let distribution { ProbabilityDistributionPlotView(plot: distribution).id(run.id) }
-            let marginal = MarginalPlot(tables: tables)
+            let bubbles = BubblePlot.panels(in: tables)
+            let bubbleIndices = Set(bubbles.flatMap { Array($0.range) })
+            if !bubbles.isEmpty {
+                panelGrid(count: bubbles.count, layout: bubbles.count > 1 ? bubbles.first?.plot.layout : nil) { index in
+                    let panel = bubbles[index].plot
+                    if let title = panel.panel { Text(title).font(.subheadline) }
+                    MarginalPlotView(plot: panel.scatter, accent: accent, bubbles: panel)
+                }
+            }
+            let marginal = bubbles.isEmpty ? MarginalPlot(tables: tables) : nil
             if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
             let binned = BinnedScatterPlot.plots(in: tables)
             let binnedIndices = Set(binned.flatMap { [$0.index, $0.index + 1] })
@@ -1013,7 +1022,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -1025,6 +1034,7 @@ private struct ResultView: View {
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
+                if bubbleIndices.contains(index) { return false }
                 if binnedIndices.contains(index) { return false }
                 if correlogramIndices.contains(index) { return false }
                 if outlierIndices.contains(index) { return false }

@@ -168,12 +168,8 @@ public struct MarginalPlot {
             // A reference outside the observed range remains visible.
             minimum = min(minimum, references.min() ?? minimum)
             maximum = max(maximum, references.max() ?? maximum)
-            let span = maximum - minimum
-            let radius = span == 0 ? max(0.5, minimum.ulp * 4) : span / 24
-            let low = minimum - radius
-            let high = maximum + radius
-            guard low.isFinite, high.isFinite, high > low, (high - low).isFinite else { return nil }
-            return .init(name: scatter.headers[horizontal ? 0 : 1], dateDisplay: date, domain: low...high,
+            guard let domain = Self.paddedDomain(minimum: minimum, maximum: maximum) else { return nil }
+            return .init(name: scatter.headers[horizontal ? 0 : 1], dateDisplay: date, domain: domain,
                          bins: bins, box: box, grid: grid & 1 != 0, minorGrid: grid & 2 != 0, references: references)
         }
 
@@ -188,6 +184,14 @@ public struct MarginalPlot {
         self.groupTitle = grouping?.title
         self.regressionLines = lines
         self.showsSymbols = symbols
+    }
+
+    static func paddedDomain(minimum: Double, maximum: Double) -> ClosedRange<Double>? {
+        let span = maximum - minimum
+        let radius = span == 0 ? max(0.5, minimum.ulp * 4) : span / 24
+        let low = minimum - radius, high = maximum + radius
+        guard low.isFinite, high.isFinite, high > low, (high - low).isFinite else { return nil }
+        return low...high
     }
 
     struct Options {

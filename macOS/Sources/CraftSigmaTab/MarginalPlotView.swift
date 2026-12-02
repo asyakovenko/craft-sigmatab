@@ -5,6 +5,7 @@ import SwiftUI
 struct MarginalPlotView: View {
     let plot: MarginalPlot
     let accent: Color
+    var bubbles: BubblePlot? = nil
 
     private var top: Margin { Margin(axis: plot.x, style: plot.style, horizontal: true, accent: accent) }
     private var right: Margin { Margin(axis: plot.y, style: plot.style, horizontal: false, accent: accent) }
@@ -14,6 +15,8 @@ struct MarginalPlotView: View {
     var body: some View {
         let top = top, right = right
         VStack(alignment: .leading, spacing: 6) {
+            if let subtitle = bubbles?.subtitle { Text(subtitle).font(.subheadline) }
+            if let bubbles { Text("Размер · \(bubbles.sizeLabel)").font(.caption).foregroundStyle(.secondary) }
             Chart {
                 grid
                 if top.visible { top }
@@ -28,8 +31,10 @@ struct MarginalPlotView: View {
             .chartXAxis {
                 AxisMarks(values: Self.ticks) { value in
                     AxisTick()
-                    AxisValueLabel {
-                        if let t = value.as(Double.self) { Text(label(plot.x, position: t)) }
+                    if let t = value.as(Double.self) {
+                        AxisValueLabel(anchor: t == 0 ? .topLeading : t == 1 ? .topTrailing : .top) {
+                            Text(label(plot.x, position: t, scale: bubbles?.x))
+                        }
                     }
                 }
             }
@@ -37,7 +42,7 @@ struct MarginalPlotView: View {
                 AxisMarks(position: .leading, values: Self.ticks) { value in
                     AxisTick()
                     AxisValueLabel {
-                        if let t = value.as(Double.self) { Text(label(plot.y, position: t)) }
+                        if let t = value.as(Double.self) { Text(label(plot.y, position: t, scale: bubbles?.y)) }
                     }
                 }
             }
@@ -57,7 +62,7 @@ struct MarginalPlotView: View {
             }
             .frame(height: top.visible ? 325 : 275)
             .accessibilityLabel("\(plot.y.name) по оси Y, \(plot.x.name) по оси X")
-            if !plot.groupLabels.isEmpty {
+            if !plot.groupLabels.isEmpty, bubbles?.showsLegend != false {
                 HStack(alignment: .top, spacing: 10) {
                     if let title = plot.groupTitle { Text(title).foregroundStyle(.secondary) }
                     ViewThatFits(in: .horizontal) {
@@ -69,6 +74,7 @@ struct MarginalPlotView: View {
             Text("\(plot.points.reduce(0) { $0 + $1.count }) наблюдений")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let footnote = bubbles?.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
             if top.dotsPerMarker > 1 || right.dotsPerMarker > 1 {
                 Text("Наблюдений на точку").font(.caption).foregroundStyle(.secondary)
                 if top.dotsPerMarker > 1 { Text("По оси X до \(top.dotsPerMarker)").font(.caption) }
@@ -92,11 +98,11 @@ struct MarginalPlotView: View {
             ForEach(Self.minorTicks, id: \.self) { value in horizontal(value).foregroundStyle(.secondary.opacity(0.1)) }
         }
         ForEach(plot.x.references.indices, id: \.self) { index in
-            vertical(marginalCoordinate(plot.x.references[index], in: plot.x.domain))
+            vertical(bubbles?.x.position(plot.x.references[index]) ?? marginalCoordinate(plot.x.references[index], in: plot.x.domain))
                 .foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
         }
         ForEach(plot.y.references.indices, id: \.self) { index in
-            horizontal(marginalCoordinate(plot.y.references[index], in: plot.y.domain))
+            horizontal(bubbles?.y.position(plot.y.references[index]) ?? marginalCoordinate(plot.y.references[index], in: plot.y.domain))
                 .foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
         }
     }
@@ -120,15 +126,41 @@ struct MarginalPlotView: View {
 
     private func seriesColor(_ group: Int) -> Color {
         let colors: [Color] = [accent, .orange, .indigo, .pink, .green, .purple, .blue, .brown]
+        if let bubbles, bubbles.groupColors.indices.contains(group) {
+            let style = bubbles.groupColors[group]
+            return style.code.flatMap(GraphSessionColor.color) ?? colors[style.index % colors.count]
+        }
         return colors[group % colors.count]
     }
 
     private func scatter(in frame: CGRect) -> some View {
         let xDomain = plot.x.domain, yDomain = plot.y.domain
+        let bubbles = self.bubbles
         return Canvas { context, _ in
             func position(_ x: Double, _ y: Double) -> CGPoint {
-                CGPoint(x: frame.minX + frame.width * marginalCoordinate(x, in: xDomain),
-                        y: frame.maxY - frame.height * marginalCoordinate(y, in: yDomain))
+                CGPoint(x: frame.minX + frame.width * (bubbles?.x.position(x) ?? marginalCoordinate(x, in: xDomain)),
+                        y: frame.maxY - frame.height * (bubbles?.y.position(y) ?? marginalCoordinate(y, in: yDomain)))
+            }
+            if let bubbles {
+                var context = context
+                context.clip(to: Path(frame))
+                for index in plot.points.indices {
+                    let point = plot.points[index]
+                    let center = position(point.x, point.y)
+                    let diameter = bubbles.diameterFraction(bubbles.points[index]) * frame.width
+                    guard center.x.isFinite, center.y.isFinite, diameter > 0 else { continue }
+                    let circle = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
+                                        width: diameter, height: diameter)
+                    context.fill(Path(ellipseIn: circle), with: .color(seriesColor(point.group).opacity(0.46)))
+                }
+                for index in plot.points.indices {
+                    guard let label = bubbles.points[index].label else { continue }
+                    let point = plot.points[index]
+                    let center = position(point.x, point.y)
+                    guard center.x.isFinite, center.y.isFinite else { continue }
+                    context.draw(Text(label).font(.caption2), at: center)
+                }
+                return
             }
             for line in plot.regressionLines {
                 var path = Path()
@@ -149,8 +181,8 @@ struct MarginalPlotView: View {
         .accessibilityHidden(true)
     }
 
-    private func label(_ axis: MarginalPlot.Axis, position: Double) -> String {
-        let value = axis.domain.lowerBound * (1 - position) + axis.domain.upperBound * position
+    private func label(_ axis: MarginalPlot.Axis, position: Double, scale: BubblePlot.Axis?) -> String {
+        let value = scale?.value(at: position) ?? (axis.domain.lowerBound * (1 - position) + axis.domain.upperBound * position)
         if let display = axis.dateDisplay {
             let date = Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: display)
             return date.displayText(for: .number(value))
