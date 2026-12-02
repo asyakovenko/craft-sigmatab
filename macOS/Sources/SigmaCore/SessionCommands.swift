@@ -162,6 +162,7 @@ public enum SessionCommands {
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
         case variabilityChart = "NMVARCHART"
+        case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
         case table = "TABLE"
         case waferPlot = "WAFERPLOT"
@@ -1689,6 +1690,45 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .poissonGoodness {
+            let variables = try expandColumns(arguments).map { try column($0, in: sheet) }
+            var frequencies: [Column] = [], means: [Double] = [], seen = Set<String>(), meanSource: Column?
+            for clause in command.subcommands where !clause.tokens.isEmpty {
+                let args = Array(clause.tokens.dropFirst())
+                let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для PGOODNESS.")
+                guard let key = ["FREQUENCY", "MEAN", "GBAR", "GCHISQ", "PARETO", "RTABLE"].first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                      seen.insert(key).inserted else { throw invalid }
+                switch key {
+                case "FREQUENCY":
+                    frequencies = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard frequencies.count == variables.count else { throw invalid }
+                case "MEAN":
+                    if args.count == 1, let source = try find(args[0], in: sheet) {
+                        guard source.kind == .numeric else { throw invalid }
+                        meanSource = source
+                        means = try source.values.prefix(source.dataRowCount).map {
+                            guard let value = $0.number else { throw invalid }
+                            return value
+                        }
+                    } else {
+                        means = try args.map { guard let value = try scalarArgument($0, sheet: sheet) else { throw invalid }; return value }
+                    }
+                    guard !means.isEmpty, means.count == 1 || means.count == variables.count else { throw invalid }
+                default:
+                    guard args.isEmpty else { throw invalid }
+                }
+            }
+            guard !variables.isEmpty, !seen.contains("PARETO") || seen.contains("GCHISQ") else {
+                throw SigmaError.invalid("Укажите переменные для PGOODNESS. PARETO применяется с GCHISQ.")
+            }
+            let reports = try variables.enumerated().map { i, source in
+                var report = try PoissonGoodness.report(sheet: sheet, variable: source, frequency: frequencies.isEmpty ? nil : frequencies[i],
+                    specifiedMean: means.isEmpty ? nil : means[means.count == 1 ? 0 : i], command: command.text, cancellation: cancellation)
+                if let meanSource, report.minitabSourceColumns?.contains(meanSource.id) == false { report.minitabSourceColumns?.append(meanSource.id) }
+                return report
+            }
+            return (reports, nil)
+        }
         if verb == .graphicalSummary {
             let responses = try expandColumns(arguments).map { try column($0, in: sheet) }
             var groups: [Column] = [], confidence = 95.0
@@ -1899,7 +1939,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")

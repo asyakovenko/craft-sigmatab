@@ -956,6 +956,9 @@ private struct ResultView: View {
                 && (run.oneWayANOVA == nil || !OneWayANOVA.isExportTable($0))
         }),
            !tables.isEmpty {
+            if let table = tables.first(where: { $0.title == PoissonGoodness.countsTitle && $0.headers.count == 5 }) {
+                PoissonGoodnessView(table: table, command: run.minitabCommandLines ?? [])
+            }
             let ecdf = EmpiricalCDF(tables: tables)
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
