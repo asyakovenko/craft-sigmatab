@@ -4,11 +4,17 @@ public enum PowerDesign: String, CaseIterable {
     case factorial = "FFDESIGN"
     case plackettBurman = "PBDESIGN"
 
+    case general = "FDESIGN"
+
     public var title: String {
-        self == .factorial ? "Мощность двухуровневого факторного плана" : "Мощность плана Плакетта — Бермана"
+        switch self {
+        case .factorial: "Мощность двухуровневого факторного плана"
+        case .plackettBurman: "Мощность плана Плакетта — Бермана"
+        case .general: "Мощность общего полного факторного плана"
+        }
     }
 
-    func report(factors: Int, corners: Int, options: [String: [Double]], sheet: Worksheet,
+    func report(counts: [Int], options: [String: [Double]], sheet: Worksheet,
                 cancellation: () throws -> Void) throws -> AnalysisRun {
         let invalid = SigmaError.invalid("Проверьте число факторов, угловых точек, параметры модели и списки для POWER.")
         func integers(_ key: String, min: Int) throws -> [Int] {
@@ -17,18 +23,42 @@ public enum PowerDesign: String, CaseIterable {
                 return i
             }
         }
-        let cornerChoices = self == .factorial ? TwoLevelFactorial.runChoices(factors: factors) : PlackettBurman.runChoices(factors: factors)
-        guard cornerChoices.contains(corners),
-              let sigma = options["SIGMA"]?.first, sigma > 0 else { throw invalid }
+        let levels = try integers("NLEVELS", min: 2)
+        let factors: Int, corners: Int, parameters: Int
+        let order = try integers("TORDER", min: 1).first ?? levels.count
+        if self == .general {
+            factors = levels.count
+            guard (2...15).contains(factors), (1...factors).contains(order) else { throw invalid }
+            var runs = 1
+            var coefficients = [1] + Array(repeating: 0, count: order)
+            for level in levels {
+                guard runs <= Int.max / 1_000_000 / level else { throw invalid }
+                runs *= level
+                // Coefficient j of the product of (1 + (levels - 1)x) gives the df for order j.
+                for j in stride(from: order, through: 1, by: -1) {
+                    coefficients[j] += coefficients[j-1] * (level - 1)
+                }
+            }
+            corners = runs
+            parameters = coefficients.reduce(0, +)
+        } else {
+            guard counts.count == 2 else { throw invalid }
+            factors = counts[0]
+            corners = counts[1]
+            let choices = self == .factorial ? TwoLevelFactorial.runChoices(factors: factors) : PlackettBurman.runChoices(factors: factors)
+            guard choices.contains(corners) else { throw invalid }
+            parameters = self == .factorial ? corners : factors + 1
+        }
+        guard let sigma = options["SIGMA"]?.first, sigma > 0 else { throw invalid }
         let alpha = options["ALPHA"]?.first ?? 0.05
         let blocks = try integers("BLOCKS", min: 1).first ?? 1
         let omitted = try integers("OMIT", min: 0).first ?? 0
-        let parameters = self == .factorial ? corners : factors + 1
+
         guard alpha > 0, alpha < 1, omitted < parameters - 1,
-              self == .factorial || (blocks == 1 && options["FITB"] == nil) else { throw invalid }
+              self != .plackettBurman || (blocks == 1 && options["FITB"] == nil) else { throw invalid }
         let reps = try integers("REPS", min: 1)
-        var centers = try integers("CPBLOCK", min: 0)
-        let effects = options["EFFECT"] ?? [], powers = options["POWER"] ?? []
+        var centers = self == .general ? [0] : try integers("CPBLOCK", min: 0)
+        let effects = options[self == .general ? "MAXDIFFERENCE" : "EFFECT"] ?? [], powers = options["POWER"] ?? []
         guard effects.allSatisfy({ $0 >= 0 }), powers.allSatisfy({ $0 > alpha && $0 < 1 }) else { throw invalid }
         if centers.isEmpty && [reps.isEmpty, effects.isEmpty, powers.isEmpty].contains(true) { centers = [0] }
         guard [reps.isEmpty, centers.isEmpty, effects.isEmpty, powers.isEmpty].filter({ $0 }).count == 1 else { throw invalid }
@@ -38,6 +68,8 @@ public enum PowerDesign: String, CaseIterable {
             combinations *= count
         }
         let extraReps = try integers("NSIZE", min: 1), extraCenters = try integers("NCTRPT", min: 0)
+        let largestLevel = levels.max() ?? 2
+        let numerator = Double(largestLevel - 1)
         var critical = [Int: Double]()
         func probability(_ r: Int, _ c: Int, _ e: Double) throws -> Double? {
             try cancellation()
@@ -45,15 +77,16 @@ public enum PowerDesign: String, CaseIterable {
             while b != 0 { (a, b) = (b, a % b) }
             let fraction = blocks / a
             guard fraction.nonzeroBitCount == 1, corners % fraction == 0 else { return nil }
+            let fittedBlocks = self == .general ? r : blocks
             let df = corners * r + blocks * c - parameters + omitted + fraction - 1
-                - (options["FITB"] != nil ? blocks - 1 : 0) - (c > 0 && options["FITC"] != nil ? 1 : 0)
+                - (options["FITB"] != nil ? fittedBlocks - 1 : 0) - (c > 0 && options["FITC"] != nil ? 1 : 0)
             guard df > 0 else { return nil }
             if e == 0 { return alpha }
             if critical[df] == nil {
-                critical[df] = 1 / (try ContinuousDistribution.fisher.calculate("INVCDF", x: alpha, first: Double(df), second: 1, third: 0))
+                critical[df] = 1 / (try ContinuousDistribution.fisher.calculate("INVCDF", x: alpha, first: Double(df), second: numerator, third: 0))
             }
-            let lambda = Double(corners * r) * pow(e / (2 * sigma), 2)
-            return try ContinuousDistribution.fisher.calculate("SF", x: critical[df]!, first: 1, second: Double(df), third: lambda)
+            let lambda = (Double(corners * r) / Double(largestLevel)) * pow(e / sigma, 2) / 2
+            return try ContinuousDistribution.fisher.calculate("SF", x: critical[df]!, first: numerator, second: Double(df), third: lambda)
         }
         var rows = [[Cell]](), curves = [MinitabProjectTable]()
         var designs = [(Int, Int)](), maximumEffect = 0.0
@@ -64,6 +97,7 @@ public enum PowerDesign: String, CaseIterable {
         }
         let draw = options["GPCURVE"] != nil || !extraReps.isEmpty || !extraCenters.isEmpty
         for r in reps.isEmpty ? [0] : reps {
+            if self == .general && r == 1 && parameters == corners { continue }
             for c in centers.isEmpty ? [0] : centers {
                 for e in effects.isEmpty ? [0] : effects {
                     for target in powers.isEmpty ? [0] : powers {
@@ -108,6 +142,8 @@ public enum PowerDesign: String, CaseIterable {
                 }
             }
         }
+        guard !rows.isEmpty else { throw SigmaError.invalid("Недостаточно степеней свободы ошибки. Увеличьте число повторов или уменьшите порядок взаимодействий.") }
+        let effectLabel = self == .general ? "Максимальная разность" : "Эффект"
         if draw {
             for (r,c) in designs {
                 for rr in [r] + extraReps { for cc in [c] + extraCenters { try remember(rr,cc) } }
@@ -119,14 +155,23 @@ public enum PowerDesign: String, CaseIterable {
                     guard let p = try probability(r,c,e) else { throw invalid }
                     return [.number(e), .number(p)]
                 }
-                curves.append(MinitabProjectTable(section: TestPower.curveSection, title: "Повторы = \(r), центральные точки на блок = \(c)",
-                                                  headers: ["Эффект","Мощность"], rows: points))
+                curves.append(MinitabProjectTable(section: TestPower.curveSection, title: self == .general ? "Повторы = \(r)" : "Повторы = \(r), центральные точки на блок = \(c)",
+                                                  headers: [effectLabel,"Мощность"], rows: points))
             }
         }
+        let details = self == .general
+            ? ["Уровни факторов = " + levels.map(String.init).joined(separator: ", "), "Порядок модели = \(order)",
+               options["FITB"] == nil ? "Без блокирования" : "Блокирование по повторам"]
+            : ["Факторы = \(factors)", "Угловые точки = \(corners)", "Блоки = \(blocks)", "Исключено членов = \(omitted)"]
         var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
-                                 inputs: [], parameters: ["Факторы = \(factors)", "Угловые точки = \(corners)", "Блоки = \(blocks)",
-                                                         "σ = \(sigma)", "α = \(alpha)", "Исключено членов = \(omitted)"], metrics: [])
-        report.minitabTables = [MinitabProjectTable(section: nil, title: nil, headers: ["Центральные точки на блок", "Эффект", "Повторы", "Опыты", "Целевая мощность", "Фактическая мощность"], rows: rows)] + curves
+                                 inputs: [], parameters: details + ["σ = \(sigma)", "α = \(alpha)"], metrics: [])
+        var headers = ["Центральные точки на блок", effectLabel, "Повторы", "Опыты", "Целевая мощность", "Фактическая мощность"]
+        if self == .general {
+            let indices = effects.isEmpty ? [2,3,5,1] : (powers.isEmpty ? [1,2,3,5] : [1,2,3,4,5])
+            headers = indices.map { headers[$0] }
+            rows = rows.map { row in indices.map { row[$0] } }
+        }
+        report.minitabTables = [MinitabProjectTable(section: nil, title: nil, headers: headers, rows: rows)] + curves
         report.minitabSourceColumns = []
         return report
     }

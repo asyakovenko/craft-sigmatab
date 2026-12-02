@@ -84,14 +84,14 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Мощность и объём выборки") {
+                    ForEach([TestPower.Method.oneZ, .oneT, .independent, .paired, .oneProportion, .proportions, .oneRate, .twoRates, .oneVariance, .twoVariances, .oneWay], id: \.rawValue) { method in
+                        Button(method.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
+                        }
+                    }
                     ForEach(PowerDesign.allCases, id: \.rawValue) { design in
                         Button(design.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "POWER-" + design.rawValue) }
-                        }
-                    }
-                    ForEach([TestPower.Method.oneZ, .oneT, .oneProportion, .oneRate, .twoRates, .oneVariance, .twoVariances, .oneWay], id: \.rawValue) { method in
-                        Button(method.title + "…") {
-                            if workspace.commitEditing() { openWindow(id: "POWER-" + method.rawValue) }
                         }
                     }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -359,6 +359,9 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.smallestExtreme)
         powerWindow(.oneZ)
         powerWindow(.oneT)
+        powerWindow(.independent)
+        powerWindow(.paired)
+        powerWindow(.proportions)
         powerWindow(.oneProportion)
         powerWindow(.oneRate)
         powerWindow(.twoRates)
@@ -367,6 +370,7 @@ struct CraftSigmaTabApp: App {
         powerWindow(.oneWay)
         designPowerWindow(.factorial)
         designPowerWindow(.plackettBurman)
+        designPowerWindow(.general)
         acceptanceWindow(.xbarR)
         acceptanceWindow(.xbarS)
         acceptanceWindow(.imr)

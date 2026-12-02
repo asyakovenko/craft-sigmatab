@@ -153,7 +153,7 @@ FACPLOT	command	277	15	session_command_subset
 FACTOR	command	912	15	session_command_subset
 FDATE/TIME	command	137	15	unverified
 FDESIGN	command	279	15	session_command_subset
-FDESIGN	subcommand	989	15	unverified
+FDESIGN	subcommand	989	15	session_command_subset
 FFACTORIAL	command	289	15	session_command_subset
 FFCUBE	command	341	15	unverified
 FFDESIGN	command	280	15	session_command_subset

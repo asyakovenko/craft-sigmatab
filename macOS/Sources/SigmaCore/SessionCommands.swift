@@ -6982,17 +6982,19 @@ public enum SessionCommands {
         if command.main.tokens.count == 1, let first = clauses.first, !first.tokens[0].quoted,
            let design = PowerDesign.allCases.first(where: { $0.rawValue == first.verb || $0.rawValue.prefix(4) == first.verb }) {
             let invalid = SigmaError.invalid("Укажите число факторов и угловых точек для " + design.rawValue + ".")
-            guard first.tokens.count == 3 else { throw invalid }
+            let argumentCount = design == .general ? 0 : 2
+            guard first.tokens.count == argumentCount + 1 else { throw invalid }
             let counts = try first.tokens.dropFirst().compactMap { token -> Int? in
                 guard !token.quoted, let value = try scalarArgument(token, sheet: sheet) else { return nil }
                 return Int(exactly: value)
             }
-            guard counts.count == 2 else { throw invalid }
+            guard counts.count == argumentCount else { throw invalid }
             var options = [String: [Double]](), storage = [(String, Token)](), seen = Set<String>()
-            let fields = ["SCPBLOCK", "SEFFECT", "SREPLICATES", "SPOWER"]
-            let flags = ["FITC", "GPCURVE"] + (design == .factorial ? ["FITB"] : [])
-            let scalars = ["SIGMA", "ALPHA", "OMIT"] + (design == .factorial ? ["BLOCKS"] : [])
-            let keys = fields + flags + scalars + ["REPS", "EFFECT", "POWER", "CPBLOCK", "NSIZE", "NCTRPT"]
+            let fields = design == .general ? ["STOTALRUNS", "SMAXDIFFERENCE", "SREPLICATES", "SPOWER"] : ["SCPBLOCK", "SEFFECT", "SREPLICATES", "SPOWER"]
+            let flags = ["GPCURVE"] + (design == .general ? ["FITB"] : (design == .factorial ? ["FITC", "FITB"] : ["FITC"]))
+            let scalars = ["SIGMA", "ALPHA"] + (design == .general ? ["TORDER"] : (design == .factorial ? ["OMIT", "BLOCKS"] : ["OMIT"]))
+            let keys = fields + flags + scalars + ["REPS", "POWER", "NSIZE"] +
+                (design == .general ? ["MAXDIFFERENCE", "NLEVELS"] : ["EFFECT", "CPBLOCK", "NCTRPT"])
             for clause in clauses.dropFirst() {
                 let args = Array(clause.tokens.dropFirst())
                 let error = AtLine(number: clause.number, detail: "Проверьте параметры " + clause.verb + ".")
@@ -7014,13 +7016,15 @@ public enum SessionCommands {
                     options[key] = values
                 }
             }
-            var report = try design.report(factors: counts[0], corners: counts[1], options: options, sheet: sheet, cancellation: cancellation)
+            var report = try design.report(counts: counts, options: options, sheet: sheet, cancellation: cancellation)
             report.minitabCommandLines = command.text.components(separatedBy: .newlines)
             let ids = try storage.map { try destination($0.1, in: &sheet) }
-            if !ids.isEmpty, let rows = report.minitabTables?.first?.rows {
-                let columns = storage.map { key, _ in
-                    let index = key == "SPOWER" ? 5 : fields.firstIndex(of: key)!
-                    return Column(id: "", name: key, kind: .numeric, values: rows.map { $0[index] })
+            if !ids.isEmpty, let table = report.minitabTables?.first {
+                let labels = ["SPOWER": "Фактическая мощность", "SREPLICATES": "Повторы", "SCPBLOCK": "Центральные точки на блок",
+                              "SEFFECT": "Эффект", "SMAXDIFFERENCE": "Максимальная разность", "STOTALRUNS": "Опыты"]
+                let columns = try storage.map { key, _ in
+                    guard let label = labels[key], let index = table.headers.firstIndex(of: label) else { throw invalid }
+                    return Column(id: "", name: key, kind: .numeric, values: table.rows.map { $0[index] })
                 }
                 try sheet.storeAnalysisColumns(columns, replacing: ids)
             }

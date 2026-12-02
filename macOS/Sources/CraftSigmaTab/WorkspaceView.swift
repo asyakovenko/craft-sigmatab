@@ -1142,7 +1142,7 @@ private struct ResultView: View {
                     })
                 }
             }
-            if !curves.isEmpty { TestPowerChart(curves: curves).id(run.id) }
+            if !curves.isEmpty { TestPowerChart(curves: curves, results: run.minitabTables?.first).id(run.id) }
         }
     }
 

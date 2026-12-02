@@ -143,6 +143,28 @@ final class TestPowerTests: XCTestCase {
         }
     }
 
+    func testGeneralFactorialPowerUsesLargestFactorAndModelOrder() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Factorial")
+        func table(_ input: String) throws -> [[Cell]] {
+            let result = try SessionCommands.execute("POWER;\nFDESIGN;\n" + input + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first?.minitabTables?.first?.rows)
+        }
+        let blocked = try table("NLEVELS 3 3;\nSIGMA 0.15;\nFITB;\nPOWER 0.9;\nMAXDIFFERENCE 0.4")
+        XCTAssertEqual(blocked.first?[1].number, 2)
+        XCTAssertEqual(blocked.first?[2].number, 18)
+        XCTAssertEqual(try XCTUnwrap(blocked.first?.last?.number), 0.930521, accuracy: 5e-7)
+        let base = "NLEVELS 4 3 3;\nSIGMA 1.8;\nREPS 1 3;\n"
+        let reduced = try table(base + "TORDER 2;\nPOWER 0.9")
+        XCTAssertEqual(reduced.count, 2)
+        for (row, expected) in zip(reduced, [3.77758, 1.88781]) {
+            XCTAssertEqual(try XCTUnwrap(row.last?.number), expected, accuracy: 5e-6)
+        }
+        let saturated = try table(base + "TORDER 3;\nMAXDIFFERENCE 2")
+        XCTAssertEqual(saturated.count, 1)
+        XCTAssertEqual(try XCTUnwrap(saturated.first?.last?.number), 0.930642, accuracy: 5e-7)
+    }
+
     func testFactorialDesignPowerAndInversePlanning() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "DOE")
         for (model, cornerCount, expected) in [("FFDESIGN 5 8;\nOMIT 2", 8, [0.229128, 0.533156, 0.735391, 0.858431]),

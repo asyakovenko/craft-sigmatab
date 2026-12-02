@@ -150,11 +150,25 @@ struct TestPowerDialog: View {
 
 struct TestPowerChart: View {
     let curves: [TestPower.Curve]
+    let results: MinitabProjectTable?
+
+    private var calculatedPoints: [(effect: Double, power: Double)] {
+        guard let results, let label = curves.first?.effectLabel,
+              let x = results.headers.firstIndex(of: label),
+              let y = results.headers.firstIndex(of: "Фактическая мощность") else { return [] }
+        return results.rows.compactMap { row in
+            guard row.indices.contains(x), row.indices.contains(y),
+                  let effect = row[x].number, let power = row[y].number,
+                  effect.isFinite, (0...1).contains(power) else { return nil }
+            return (effect, power)
+        }
+    }
 
     var body: some View {
         let title = curves.first?.effectLabel ?? "Эффект"
         let low = curves.compactMap { $0.points.first?.effect }.min() ?? 0
         let high = curves.compactMap { $0.points.last?.effect }.max() ?? 1
+        let markers = calculatedPoints
         if low < high, (high - low).isFinite {
             Chart {
                 ForEach(curves.indices, id: \.self) { index in
@@ -165,6 +179,10 @@ struct TestPowerChart: View {
                                  series: .value("Объём", curve.name))
                             .foregroundStyle(by: .value("Объём", curve.name))
                     }
+                }
+                ForEach(markers.indices, id: \.self) { index in
+                    PointMark(x: .value(title, markers[index].effect), y: .value("Мощность", markers[index].power))
+                        .foregroundStyle(.primary)
                 }
             }
             .chartXScale(domain: low...high)
@@ -189,37 +207,103 @@ struct DesignPowerDialog: View {
     @State private var submitted = false
     @State private var error: String?
 
+    private enum Detail: String, Identifiable {
+        case design = "План", options = "Параметры", graph = "График"
+        var id: Self { self }
+    }
+
+    @State private var detail: Detail?
+    @State private var draftText = ""
+    @State private var draftToggle = false
+
     var body: some View {
         Form {
-            field("FACTORS", "Число факторов")
-            field("CORNERS", "Угловые точки на повтор")
+            if design == .general {
+                field("NLEVELS", "Число уровней каждого фактора")
+            } else {
+                field("FACTORS", "Число факторов")
+                field("CORNERS", "Угловые точки на повтор")
+            }
             Text("Оставьте пустым поле, которое требуется рассчитать.").font(.caption)
             field("REPS", "Повторы")
-            field("EFFECT", "Эффект")
+            if design == .general { field("MAXDIFFERENCE", "Максимальная разность средних") }
+            else { field("EFFECT", "Эффект") }
             field("POWER", "Целевая мощность")
-            field("CPBLOCK", "Центральные точки на блок")
+            if design != .general { field("CPBLOCK", "Центральные точки на блок") }
             field("SIGMA", "Стандартное отклонение")
-            field("ALPHA", "Уровень значимости")
-            field("OMIT", "Число исключаемых членов модели")
-            Toggle("Включить центральные точки в модель", isOn: $fitCenters)
+            if design == .general {
+                HStack {
+                    Button("План…") { edit(.design) }
+                    Button("Параметры…") { edit(.options) }
+                    Button("График…") { edit(.graph) }
+                }
+            } else {
+                field("ALPHA", "Уровень значимости")
+                field("OMIT", "Число исключаемых членов модели")
+                Toggle("Включить центральные точки в модель", isOn: $fitCenters)
+            }
             if design == .factorial {
                 field("BLOCKS", "Число блоков")
                 Toggle("Включить блоки в модель", isOn: $fitBlocks)
             }
-            Toggle("Кривые мощности", isOn: $curve)
+            if design != .general { Toggle("Кривые мощности", isOn: $curve) }
             if let message = error ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) {
                 Text(message).foregroundStyle(.red)
             }
             HStack {
+                if design == .general {
+                    Link("Справка", destination: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/power-and-sample-size/how-to/linear-models/power-and-sample-size-for-general-full-factorial-design/before-you-start/overview/")!)
+                }
                 Spacer()
                 Button("Отмена") { dismiss() }
                 Button("Выполнить", action: calculate).keyboardShortcut(.defaultAction)
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
             }
         }.padding(18).frame(width: 475)
+            .sheet(item: $detail) { item in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(item.rawValue).font(.headline)
+                    switch item {
+                    case .design:
+                        TextField("Максимальный порядок взаимодействий", text: $draftText)
+                        Toggle("Блокирование по повторам", isOn: $draftToggle)
+                    case .options:
+                        TextField("Уровень значимости", text: $draftText)
+                    case .graph:
+                        Toggle("Показывать кривые мощности", isOn: $draftToggle)
+                        TextField("Повторы для дополнительных кривых", text: $draftText).disabled(!draftToggle)
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Отмена") { detail = nil }.keyboardShortcut(.cancelAction)
+                        Button("OK") {
+                            switch item {
+                            case .design: fields["TORDER"] = draftText; fitBlocks = draftToggle
+                            case .options: fields["ALPHA"] = draftText
+                            case .graph: fields["NSIZE"] = draftText; curve = draftToggle
+                            }
+                            detail = nil
+                        }.keyboardShortcut(.defaultAction)
+                    }
+                }.padding(18).frame(width: 390)
+            }
             .onChange(of: workspace.sessionTask == nil) { _, finished in
                 if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
             }
+    }
+
+    private func edit(_ item: Detail) {
+        switch item {
+        case .design:
+            draftText = fields["TORDER"] ?? ""
+            draftToggle = fitBlocks
+        case .options:
+            draftText = fields["ALPHA"] ?? ""
+        case .graph:
+            draftText = fields["NSIZE"] ?? ""
+            draftToggle = curve
+        }
+        detail = item
     }
 
     private func field(_ key: String, _ label: String) -> some View {
@@ -230,6 +314,7 @@ struct DesignPowerDialog: View {
         do {
             var values = [String: String]()
             for (key, input) in fields {
+                if key == "NSIZE" && !curve { continue }
                 let parts = input.replacingOccurrences(of: ",", with: ".").split(whereSeparator: \.isWhitespace).map(String.init)
                 if parts.isEmpty { continue }
                 let numbers = try ToleranceSampleSize.expandList(parts) {
@@ -238,10 +323,16 @@ struct DesignPowerDialog: View {
                 }
                 values[key] = numbers.map { String($0) }.joined(separator: " ")
             }
-            guard let factors = values.removeValue(forKey: "FACTORS"), let corners = values.removeValue(forKey: "CORNERS") else {
-                throw SigmaError.invalid("Укажите число факторов и угловых точек.")
+            var method = design.rawValue
+            if design == .general {
+                values.removeValue(forKey: "CPBLOCK")
+            } else {
+                guard let factors = values.removeValue(forKey: "FACTORS"), let corners = values.removeValue(forKey: "CORNERS") else {
+                    throw SigmaError.invalid("Укажите число факторов и угловых точек.")
+                }
+                method += " " + factors + " " + corners
             }
-            var lines = ["POWER", design.rawValue + " " + factors + " " + corners]
+            var lines = ["POWER", method]
             for key in values.keys.sorted() { lines.append(key + " " + values[key]!) }
             if fitCenters { lines.append("FITC") }
             if fitBlocks { lines.append("FITB") }
