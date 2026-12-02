@@ -25,7 +25,7 @@
 
 На 2 декабря 2026 года в ресурсе главного меню Minitab 22.6 найдено 521 конечное действие. Для 281 действия сопоставлен хотя бы один путь в Craft (53,9%). Для 102 отдельная реализация не найдена, ещё 138 соответствий требуют проверки. Из 417 различных имён основных команд распознаны 235 (56,4%). Эти доли характеризуют доступность входов. Полный паритет параметров, интерфейса и форматов остаётся открытым. [Реестр с разбивкой по функциям](</Users/ayakovenko/Documents/REA/Minitab-22/20261202-craft-inventory/20261202_Покрытие_Minitab_22.6_Craft_SigmaTab.xlsx>)
 
-В [индексе](minitab-command-index.tsv) 514 уникальных идентификаторов команд и подкоманд, распределённых по 586 записям. Основа — алфавитный указатель на страницах 11–28 PDF, полученного 25 ноября 2026 года, SHA-256 `0048c248f17a8a7fb6a334eff4f5dccbfb95de1a6c5b662e800719ad69bb69e1`. Совпадающее имя может обозначать разные действия. Для таких строк сохранены тип и страница определения. Вариант `ONEWAY` для анализа добавлен по оглавлению на с. 220. `ui_subset_no_session_command` отмечает наличие части соответствующего сценария в интерфейсе Craft SigmaTab. Статус `session_command_subset` означает, что команда выполняется в пределах описанных ниже параметров. Полный состав функций интерфейса, варианты параметров и соответствие каждой строки именно выпуску 22.6 ещё требуют сверки. [Справочник команд](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+В [индексе](minitab-command-index.tsv) 515 уникальных идентификаторов команд и подкоманд, распределённых по 587 записям. Основа — алфавитный указатель на страницах 11–28 PDF, полученного 25 ноября 2026 года, SHA-256 `0048c248f17a8a7fb6a334eff4f5dccbfb95de1a6c5b662e800719ad69bb69e1`. Совпадающее имя может обозначать разные действия. Для таких строк сохранены тип и страница определения. Вариант `ONEWAY` для анализа добавлен по оглавлению на с. 220, `NPLOT` — по определению на с. 1022. `ui_subset_no_session_command` отмечает наличие части соответствующего сценария в интерфейсе Craft SigmaTab. Статус `session_command_subset` означает, что команда выполняется в пределах описанных ниже параметров. Полный состав функций интерфейса, варианты параметров и соответствие каждой строки именно выпуску 22.6 ещё требуют сверки. [Справочник команд](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
 
 ## Проверка сборки
 
@@ -1133,6 +1133,21 @@ DPLOT;
 На официальном примере `FlashRecoveryTime.MWX` проверены две линии по 20 точкам. Наклоны для New и Old равны −2,6992075443 и −3,8990757437. После открытия MPX и `.sigmatab` в Craft сохранились точки, группы и линии с оценками на концах диапазонов X. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/scatterplot/before-you-start/example-of-a-scatterplot-with-regression-and-groups/) · [Сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/marginal-plot/scatter-regression-comparison.log>) · [Ресурс диалога 22.6](</Users/ayakovenko/Documents/REA/Minitab-22/20261202-craft-inventory/sources/.rsrc/1033/MDF/SCATTERDATASOURCE4.MDF>)
 
 На официальном примере `BodyFatPercentage.MWX` после открытия MPX и `.sigmatab` в Craft проверены все 92 пары координат BMI и %Fat. Диаграмма восстановлена из таблицы наблюдений. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/scatterplot/before-you-start/example-of-a-simple-scatterplot/) · [Сверка файлов](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/marginal-plot/scatter-simple-comparison.log>) · [Инвентаризация MWX через REA](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/marginal-plot/scatter-simple-artifact.evidence.json>)
+
+### Диаграмма рассеяния по интервалам
+
+В группе «Графики» выберите «Диаграмма рассеяния по интервалам». Задайте пары числовых осей или постройте график для каждого сочетания выбранных X и Y. Цвет прямоугольника показывает частоту или среднее третьей переменной. При наведении видны границы ячейки, число наблюдений и значение. Форма поддерживает панели по каждому столбцу группировки или сочетаниям групп, логарифмические оси и общие шкалы. [Параметры Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/binned-scatterplot/create-the-graph/enter-your-data/)
+
+```text
+NPLOT C2 * C1;
+  BINNED;
+  GRADIENT;
+  SEQUENTIAL 1.
+```
+
+`MEAN C3` задаёт цвет по среднему. `MULTIPLE C…` задаёт группировку, `INDEPENDENT` создаёт панели отдельно для каждого столбца. После `SCALE 1` или `SCALE 2` можно выбрать основание логарифма через `LOGSK`. `DIVERGING` принимает центр цветовой шкалы, `SEQUENTIAL` — направление, `SAME 1 2 3` задаёт общие шкалы X, Y и цвета. [Справочник команд, с. 1022–1023](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+На Debt проверены частоты для 108 376 наблюдений, на Diamonds — средние для 53 940 наблюдений. Сетки 82 × 100 и 97 × 94 совпали по заполненности с опубликованными графиками. После открытия обоих форматов в Craft восстановились исходные листы, ячейки и шкалы. MPX хранит данные для графика в таблицах. Общие правила выбора шагов, границы на других наборах и открытие экспортированных проектов в Windows Minitab ещё требуют сверки. [Образцы и метод сверки](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/binned-scatterplot/sources.md>) · [Проверка проектов](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/binned-scatterplot/project-comparison.log>)
 
 ### Рассеяние с распределениями
 

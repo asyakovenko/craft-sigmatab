@@ -350,6 +350,7 @@ NOTRANSPOSE	subcommand	1164	21	unverified
 NOTRANSPOSE	subcommand	1164	26	unverified
 NPCAPA	command	668	21	session_command_subset
 NPCHART	command	554	21	session_command_subset
+NPLOT	command	1022		session_command_subset
 NTGAGE	command	742	21	session_command_subset
 NUMERIC	command	124	21	session_command_subset
 OADESIGN	command	414	21	unverified

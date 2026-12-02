@@ -40,6 +40,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case distributionPlot = "График распределения вероятностей"
     case marginalPlot = "Рассеяние с распределениями"
     case scatterPlot = "Диаграмма рассеяния"
+    case binnedScatterPlot = "Диаграмма рассеяния по интервалам"
     case pieChart = "Круговая диаграмма"
     case dotPlot = "Точечная диаграмма"
     case matrixPlot = "Матрица диаграмм рассеяния"
@@ -547,6 +548,25 @@ struct AnalysisInspector: View {
     @State private var separatesDistributions = false
     @State private var marginalX: String?
     @State private var marginalY: String?
+    private struct BinnedPair: Identifiable {
+        let id = UUID()
+        var x: String?
+        var y: String?
+    }
+    @State private var binnedPairs = [BinnedPair()]
+    @State private var binnedAllPairs = false
+    @State private var binnedX = Set<String>()
+    @State private var binnedY = Set<String>()
+    @State private var binnedGroups = Set<String>()
+    @State private var binnedIndependent = false
+    @State private var binnedMean: String?
+    @State private var binnedGradient = BinnedScatterPlot.Gradient.diverging
+    @State private var binnedCenter = ""
+    @State private var binnedLogX = false
+    @State private var binnedLogY = false
+    @State private var binnedSameX = false
+    @State private var binnedSameY = false
+    @State private var binnedSameGradient = false
     @State private var marginalFrequency: String?
     @State private var scatterGroups = Set<String>()
     @State private var scatterRegression = false
@@ -1038,7 +1058,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1049,7 +1069,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1262,6 +1282,47 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var binnedScatterFields: some View {
+        Group {
+            Picker("Сопоставление осей", selection: $binnedAllPairs) {
+                Text("Заданные пары").tag(false)
+                Text("Все сочетания X и Y").tag(true)
+            }
+            if binnedAllPairs {
+                selectVariables("Столбцы Y", in: $binnedY, candidates: numeric)
+                selectVariables("Столбцы X", in: $binnedX, candidates: numeric)
+            } else {
+                ForEach($binnedPairs) { $pair in
+                    columnPicker("Ось Y", selection: $pair.y, columns: numeric, emptyLabel: "Выберите столбец")
+                    columnPicker("Ось X", selection: $pair.x, columns: numeric, emptyLabel: "Выберите столбец")
+                    if binnedPairs.count > 1 {
+                        Button("Удалить пару", systemImage: "minus.circle") {
+                            binnedPairs.removeAll { $0.id == pair.id }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                Button("Добавить пару", systemImage: "plus.circle") { binnedPairs.append(.init()) }
+                    .buttonStyle(.borderless)
+            }
+            columnPicker("Цвет ячейки", selection: $binnedMean, columns: numeric, emptyLabel: "По частоте")
+            Picker("Цветовая шкала", selection: $binnedGradient) {
+                ForEach(BinnedScatterPlot.Gradient.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            if binnedGradient == .diverging { field("Центр шкалы", text: $binnedCenter, hint: "Автоматически") }
+            DisclosureGroup("Группы") {
+                selectVariables("Столбцы группировки", in: $binnedGroups, candidates: sheet.columns)
+                if binnedGroups.count > 1 { Toggle("Группировать по каждому столбцу отдельно", isOn: $binnedIndependent) }
+            }
+            DisclosureGroup("Шкалы") {
+                Toggle("Логарифмическая ось X", isOn: $binnedLogX)
+                Toggle("Логарифмическая ось Y", isOn: $binnedLogY)
+                Toggle("Общая ось X", isOn: $binnedSameX)
+                Toggle("Общая ось Y", isOn: $binnedSameY)
+                Toggle("Общая цветовая шкала", isOn: $binnedSameGradient)
+            }
+        }
+    }
+
     @ViewBuilder private var primaryInputFields: some View {
         if method.isRareEventChart { rareEventInput }
         if method == .oneZ {
@@ -1326,6 +1387,8 @@ struct AnalysisInspector: View {
             distributionPlotFields
         } else if method == .marginalPlot || method == .scatterPlot {
             marginalPlotFields
+        } else if method == .binnedScatterPlot {
+            binnedScatterFields
         } else if method == .pieChart {
             pieChartFields
         } else if method == .matrixPlot {
@@ -4235,6 +4298,10 @@ struct AnalysisInspector: View {
             } catch { self.error = error.localizedDescription }
             return
         }
+        if method == .binnedScatterPlot {
+            runBinnedScatter()
+            return
+        }
         if method == .marginalPlot || method == .scatterPlot {
             guard let y = marginalY, let x = marginalX,
                   inputColumns.contains(where: { $0.id == y }), inputColumns.contains(where: { $0.id == x }) else {
@@ -5450,6 +5517,45 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func runBinnedScatter() {
+        do {
+            let valid = Set(numeric.map(\.id))
+            let invalid = SigmaError.invalid("Выберите числовые столбцы для осей X и Y.")
+            let arguments: String
+            if binnedAllPairs {
+                let xs = numeric.filter { binnedX.contains($0.id) }.map(\.id)
+                let ys = numeric.filter { binnedY.contains($0.id) }.map(\.id)
+                guard !xs.isEmpty, !ys.isEmpty else { throw invalid }
+                arguments = "(\(ys.joined(separator: " "))) * (\(xs.joined(separator: " ")))"
+            } else {
+                arguments = try binnedPairs.map { pair in
+                    guard let x = pair.x, let y = pair.y, valid.contains(x), valid.contains(y) else { throw invalid }
+                    return "\(y) * \(x)"
+                }.joined(separator: " ")
+            }
+            var lines = ["NPLOT " + arguments, "BINNED"]
+            if let mean = binnedMean, valid.contains(mean) { lines.append("MEAN " + mean) }
+            let groups = sheet.columns.filter { binnedGroups.contains($0.id) }.map(\.id)
+            if !groups.isEmpty {
+                lines.append("MULTIPLE " + groups.joined(separator: " "))
+                if groups.count > 1, binnedIndependent { lines.append("INDEPENDENT") }
+            }
+            if binnedLogX { lines += ["SCALE 1", "LOGSK 10"] }
+            if binnedLogY { lines += ["SCALE 2", "LOGSK 10"] }
+            lines.append("GRADIENT")
+            if binnedGradient == .diverging {
+                if let center = try optionalNumber(binnedCenter, name: "Центр шкалы") {
+                    lines.append("DIVERGING \(center)")
+                }
+            } else { lines.append("SEQUENTIAL \(binnedGradient.rawValue)") }
+            let shared = zip([binnedSameX, binnedSameY, binnedSameGradient], [1, 2, 3]).compactMap { enabled, axis in
+                enabled ? String(axis) : nil
+            }
+            if !shared.isEmpty { lines.append("SAME " + shared.joined(separator: " ")) }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func runPrincipalComponents() {
         do {
             let selected = numeric.filter { pcaColumns.contains($0.id) }
@@ -6318,7 +6424,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

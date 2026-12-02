@@ -154,7 +154,7 @@ public enum SessionCommands {
         case lag = "LAG", differences = "DIFFERENCES", multipleLags = "MLAG", movingAverage = "MA"
         case timeSeriesPlot = "TSPLOT", trend = "TREND", singleExponential = "SES", doubleExponential = "DES"
         case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
-        case marginalPlot = "MARGPLOT", scatterPlot = "PLOT"
+        case marginalPlot = "MARGPLOT", scatterPlot = "PLOT", binnedScatterPlot = "NPLOT"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
         case barChart = "NCHART", classicBarChart = "CHART"
@@ -1633,6 +1633,9 @@ public enum SessionCommands {
         if verb == .marginalPlot || verb == .scatterPlot {
             return (try xyPlots(command, verb: verb, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .binnedScatterPlot {
+            return (try binnedScatterPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
+        }
         if verb == .pieChart {
             return (try pieCharts(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
@@ -1732,7 +1735,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .pieChart, .dotPlot, .matrixPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2788,26 +2791,112 @@ public enum SessionCommands {
             return [try xyPlot(command, verb: verb, y: column(arguments[0], in: sheet),
                                x: column(arguments[2], in: sheet), sheet: sheet, cancellation: cancellation)]
         }
+        var reports: [AnalysisRun] = []
+        var remaining = WorkbookReading.maxCells
+        try forEachXYPair(arguments, sheet: sheet, invalid: invalid) { x, y in
+            try cancellation()
+            let report = try xyPlot(command, verb: verb, y: y, x: x, sheet: sheet, cancellation: cancellation)
+            remaining -= (report.minitabTables ?? []).reduce(0) { $0 + $1.headers.count * $1.rows.count }
+            guard remaining >= 0 else { throw Statistics.rangeError }
+            reports.append(report)
+        }
+        return reports
+    }
+
+    private static func forEachXYPair(_ arguments: [Token], sheet: Worksheet, invalid: SigmaError,
+                                      body: (Column, Column) throws -> Void) throws {
         let groups = try arguments.split(omittingEmptySubsequences: false, whereSeparator: { !$0.quoted && $0.value == "*" })
             .map(columnBlocks)
         guard groups.count >= 2, groups.first?.count == 1, groups.last?.count == 1,
               groups.dropFirst().dropLast().allSatisfy({ $0.count == 2 }) else { throw invalid }
-        var reports: [AnalysisRun] = []
-        var remaining = WorkbookReading.maxCells
         for (left, right) in zip(groups, groups.dropFirst()) {
             let ys = try left[left.count - 1].map { try column($0, in: sheet) }
             let xs = try right[0].map { try column($0, in: sheet) }
             for y in ys {
-                for x in xs {
-                    try cancellation()
-                    let report = try xyPlot(command, verb: verb, y: y, x: x, sheet: sheet, cancellation: cancellation)
-                    remaining -= (report.minitabTables ?? []).reduce(0) { $0 + $1.headers.count * $1.rows.count }
-                    guard remaining >= 0 else { throw Statistics.rangeError }
-                    reports.append(report)
-                }
+                for x in xs { try body(x, y) }
             }
         }
-        return reports
+    }
+
+    private static func binnedScatterPlots(_ command: Command, arguments: [Token], sheet: Worksheet,
+                                           cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        if clauses.isEmpty {
+            return try xyPlots(command, verb: .scatterPlot, arguments: arguments, sheet: sheet, cancellation: cancellation)
+        }
+        let invalid = SigmaError.invalid("Запишите NPLOT Столбец_Y * Столбец_X и добавьте BINNED.")
+        var pairs: [(x: Column, y: Column)] = []
+        var remaining = WorkbookReading.maxCells
+        try forEachXYPair(arguments, sheet: sheet, invalid: invalid) { x, y in
+            try cancellation()
+            remaining -= max(1, x.values.count, x.storedRowCount ?? 0)
+            guard remaining >= 0 else { throw Statistics.rangeError }
+            pairs.append((x: x, y: y))
+        }
+        var options = BinnedScatterPlot.Options()
+        let keys = ["BINNED", "MEAN", "SCALE", "LOGSK", "MULTIPLE", "INDEPENDENT", "GRADIENT", "DIVERGING", "SEQUENTIAL", "SAME"]
+        var seen = Set<String>(), axis: Int?
+        for clause in clauses {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для NPLOT.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || String($0.prefix(4)) == clause.verb }),
+                  ["SCALE", "LOGSK"].contains(key) || seen.insert(key).inserted else { throw error }
+            switch key {
+            case "MEAN":
+                guard args.count == 1 else { throw error }
+                let column = try column(args[0], in: sheet)
+                guard column.kind == .numeric else { throw error }
+                options.mean = column
+            case "SCALE":
+                guard args.count == 1 else { throw error }
+                let chosen = try seriesInteger(args[0], sheet: sheet)
+                guard (1...2).contains(chosen) else { throw error }
+                axis = chosen
+            case "LOGSK":
+                guard let chosen = axis, options.log[chosen] == nil, args.count == 1,
+                      let base = try scalarArgument(args[0], sheet: sheet), (2...10).contains(base) else { throw error }
+                options.log[chosen] = base
+                axis = nil
+            case "MULTIPLE":
+                options.groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !options.groups.isEmpty, Set(options.groups.map(\.id)).count == options.groups.count else { throw error }
+            case "INDEPENDENT":
+                guard args.isEmpty, !options.groups.isEmpty else { throw error }
+                options.independent = true
+            case "DIVERGING", "SEQUENTIAL":
+                guard seen.contains("GRADIENT"), !(seen.contains("DIVERGING") && seen.contains("SEQUENTIAL")),
+                      args.count <= 1 else { throw error }
+                if key == "DIVERGING" {
+                    if let argument = args.first {
+                        guard let center = try scalarArgument(argument, sheet: sheet) else { throw error }
+                        options.center = center
+                    }
+                } else {
+                    let direction = try args.first.map { try seriesInteger($0, sheet: sheet) } ?? 1
+                    guard direction != 0, let gradient = BinnedScatterPlot.Gradient(rawValue: direction) else { throw error }
+                    options.gradient = gradient
+                }
+            case "SAME":
+                let axes = try args.map { try seriesInteger($0, sheet: sheet) }
+                options.same = Set(axes)
+                guard !axes.isEmpty, axes.count == options.same.count,
+                      axes.allSatisfy({ (1...3).contains($0) }) else { throw error }
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard seen.contains("BINNED") else { throw invalid }
+        let reports = try BinnedScatterPlot.make(pairs, options: options, cancellation: cancellation)
+        return zip(pairs, reports).map { pair, plots in
+            let sources = [pair.y, pair.x] + [options.mean].compactMap { $0 } + options.groups
+            var run = AnalysisRun(title: BinnedScatterPlot.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
+            run.minitabTables = plots.flatMap { $0.tables() }
+            run.minitabSourceColumns = sources.map(\.id)
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            return run
+        }
     }
 
     private static func xyPlot(_ command: Command, verb: Verb, y: Column, x: Column, sheet: Worksheet,
