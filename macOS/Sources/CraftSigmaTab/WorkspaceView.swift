@@ -968,6 +968,9 @@ private struct ResultView: View {
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
             if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot).id(run.id) }
+            if let stability = tables.first(where: { $0.section == StabilityStudy.plotSection }) {
+                StabilityShelfLifePlot(table: stability)
+            }
             if let orthogonal = tables.first(where: { $0.section == OrthogonalRegression.plotSection }) {
                 OrthogonalRegressionPlot(table: orthogonal)
             }
@@ -1113,7 +1116,7 @@ private struct ResultView: View {
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
-                if tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
+                if tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
                 if rawOptions != nil, !rawPanels.isEmpty, [RawEffectsPlot.optionsSection, RawEffectsPlot.panelSection].contains(tables[index].section ?? "") { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }

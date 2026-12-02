@@ -86,6 +86,7 @@ struct CraftSigmaTabApp: App {
                 Menu("Регрессия") {
                     Menu("Исследование стабильности") {
                         Button(StabilityWorksheetDialog.title + "…") { if workspace.commitEditing() { openWindow(id: "SSWORKSHEET") } }
+                        Button("Исследование стабильности…") { if workspace.commitEditing() { openWindow(id: "SHELFLIFE") } }
                     }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -386,6 +387,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window("Исследование стабильности", id: "SHELFLIFE") {
+            StabilityStudyDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window(StabilityWorksheetDialog.title, id: "SSWORKSHEET") {
             StabilityWorksheetDialog(workspace: workspace)
                 .id(workspace.projectID)

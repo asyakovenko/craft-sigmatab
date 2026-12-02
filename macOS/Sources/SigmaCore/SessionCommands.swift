@@ -233,6 +233,7 @@ public enum SessionCommands {
         case acceptanceSampling = "AASA"
         case variableAcceptanceSampling = "VASAMPLING"
         case acceptanceDecision = "ARDECISION"
+        case shelfLife = "SHELFLIFE"
         case stabilityWorksheet = "SSWORKSHEET"
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
@@ -2030,6 +2031,7 @@ public enum SessionCommands {
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .shelfLife { return ([try shelfLife(command, sheet: sheet, cancellation: cancellation)], nil) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
@@ -2080,7 +2082,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -9512,6 +9514,28 @@ public enum SessionCommands {
             TwoLevelFactorial.Factor($1, low: factorLevels[2 * $0], high: factorLevels[2 * $0 + 1])
         }
         return (try TwoLevelFactorial.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func shelfLife(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        let keys = ["TIME", "RESPONSE", "BATCH", "LSPEC", "USPEC", "CONFIDENCE", "PVALUE", "ONESPEC", "BPERCENT", "GSHELFLIFE"]
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Задайте отклик и срок подкомандами RESPONSE и TIME.") }
+        var cols = [String:Column](), values = [String:Double](), seen = Set<String>()
+        for clause in command.subcommands {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте параметр " + clause.verb + " для модели фиксированных партий SHELFLIFE.")
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }), seen.insert(key).inserted else { throw error }
+            if key == "ONESPEC" || key == "GSHELFLIFE" { guard args.isEmpty else { throw error }; continue }
+            guard args.count == 1 else { throw error }
+            if ["TIME", "RESPONSE", "BATCH"].contains(key) { cols[key] = try column(args[0], in: sheet) }
+            else {
+                guard let n = try scalarArgument(args[0], sheet: sheet), n.isFinite, key != "BPERCENT" || n == 50 else { throw error }
+                values[key] = n
+            }
+        }
+        guard let x = cols["TIME"], let y = cols["RESPONSE"] else { throw SigmaError.invalid("Нужны RESPONSE и TIME.") }
+        return try StabilityStudy.analyze(time: x, response: y, batch: cols["BATCH"], lower: values["LSPEC"], upper: values["USPEC"],
+                                          confidence: values["CONFIDENCE"] ?? 95, alpha: values["PVALUE"] ?? 0.25,
+                                          oneSpec: seen.contains("ONESPEC"), graph: seen.contains("GSHELFLIFE"), sheet: sheet, cancellation: cancellation)
     }
 
     private static func stabilityWorksheet(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
