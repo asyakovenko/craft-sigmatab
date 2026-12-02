@@ -639,12 +639,20 @@ struct AnalysisInspector: View {
     @State private var mewmaARL = ""
     @State private var mewmaMeans = ""
     @State private var heatmapCenter = ""
-    @State private var grouped = false
+    private struct TSampleSummary {
+        var count = ""
+        var mean = ""
+        var deviation = ""
+    }
+    @State private var tSampleLayout = TwoSampleInputs.Layout.separate
+    @State private var firstTSummary = TSampleSummary()
+    @State private var secondTSummary = TSampleSummary()
     @State private var labelID: String?
     @State private var friedmanBlockID: String?
     @State private var groupA: Cell?
     @State private var groupB: Cell?
     @State private var equalVariance = false
+    @State private var testOneSampleMean = false
     @State private var null = "0"
     @State private var confidence = "95"
     @State private var tTestGraphKinds: Set<TTestPlots.Kind> = []
@@ -962,7 +970,7 @@ struct AnalysisInspector: View {
     private var rateLabel: String { method.usesBinomialInputs ? "Историческая доля" : "Историческая частота" }
     private var labels: [Column] { sheet.columns.filter { $0.kind != .dateSerial && $0.id != firstID } }
     private var friedmanBlocks: [Column] { labels.filter { $0.id != labelID } }
-    private var useGroups: Bool { method == .independent && grouped }
+    private var useGroups: Bool { method == .independent && tSampleLayout == .stacked }
     private var predictorColumns: [Column] {
         if method == .poisson {
             return sheet.columns.filter { $0.id != firstID && $0.id != poissonFrequencyID && $0.id != regressionWeightID }
@@ -1515,18 +1523,23 @@ struct AnalysisInspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     methodPicker
-                    if method == .independent {
-                        Picker("Входные данные", selection: $grouped) {
-                            Text("Два столбца").tag(false)
-                            Text("По группам").tag(true)
+                    if method.isTest {
+                        Picker("Входные данные", selection: $tSampleLayout) {
+                            Text(method == .one ? "Один столбец" : "Два столбца").tag(TwoSampleInputs.Layout.separate)
+                            if method == .independent {
+                                Text("Один столбец и группы").tag(TwoSampleInputs.Layout.stacked)
+                            }
+                            Text("Сводные данные").tag(TwoSampleInputs.Layout.summary)
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
                     }
-
-                    primaryInputFields
-                    if method == .paired || method == .mannWhitney || (method == .independent && !grouped) {
-                        columnPicker("Второй столбец", selection: $secondID, columns: otherNumeric)
+                    if usesTSummary {
+                        tSummaryFields($firstTSummary, title: method == .paired ? "Парные разности" : (method == .one ? "Выборка" : "Первая выборка"))
+                        if method == .independent { tSummaryFields($secondTSummary, title: "Вторая выборка") }
+                    } else {
+                        primaryInputFields
+                        if method == .paired || method == .mannWhitney || (method == .independent && !useGroups) {
+                            columnPicker("Второй столбец", selection: $secondID, columns: otherNumeric)
+                        }
                     }
                     if method == .kruskalWallis || method == .moodMedian {
                         columnPicker("Столбец групп", selection: $labelID, columns: labels)
@@ -1545,7 +1558,8 @@ struct AnalysisInspector: View {
                         groupPicker("Вторая группа", selection: $groupB)
                     }
                     if method == .independent { Toggle("Равные дисперсии", isOn: $equalVariance) }
-                    if method.isTest {
+                    if method == .one { Toggle("Проверять гипотезу", isOn: $testOneSampleMean) }
+                    if method.isTest && testsMean {
                         field(method == .one ? "Среднее при H₀" : "Разность при H₀", text: $null, hint: "0")
                     }
                     if method.isTest || method == .mannWhitney || (method.isMedianTest && !medianInterval) {
@@ -1562,7 +1576,7 @@ struct AnalysisInspector: View {
                             field("Уровень доверия, %", text: method == .mannWhitney ? $rankConfidence : $confidence, hint: "95")
                         }
                     }
-                    if method.isTest {
+                    if method.isTest && !usesTSummary {
                         GroupBox("Графики") {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(TTestPlots.Kind.allCases.filter { method != .independent || $0 != .histogram }, id: \.self) { kind in
@@ -1629,6 +1643,7 @@ struct AnalysisInspector: View {
         .onChange(of: firstID) { _, _ in logisticEvent = nil; updateColumns() }
         .onChange(of: labelID) { _, _ in updateGroups() }
         .onChange(of: method) { _, value in
+            if value != .independent && tSampleLayout == .stacked { tSampleLayout = .separate }
             if value != .individualsOnly && individualEstimator == "SRMSSD" { individualEstimator = "AMR" }
             error = nil
             updateColumns()
@@ -2947,12 +2962,25 @@ struct AnalysisInspector: View {
         if !friedmanBlocks.contains(where: { $0.id == friedmanBlockID }) { friedmanBlockID = friedmanBlocks.first?.id }
     }
 
+    private var testsMean: Bool { method != .one || testOneSampleMean }
+    private var usesTSummary: Bool { method.isTest && tSampleLayout == .summary }
+
     private var allowsNoInputColumn: Bool {
-        method == .heatmap || method == .barChart || method == .pareto || method == .fishbone || categoryPlotVerb != nil || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
+        usesTSummary || method == .heatmap || method == .barChart || method == .pareto || method == .fishbone || categoryPlotVerb != nil || method == .acceptanceSampling || method == .variableAcceptanceSampling || method == .toleranceSampleSize
             || method == .demonstrationTestPlan || method == .estimationTestPlan || method == .acceleratedTestPlan
             || method == .oneProportion || method == .twoProportions || method == .oneVariance || method == .twoVariances
             || method == .onePoissonRate || method == .twoPoissonRates || method == .oneZ
             || method == .distributionPlot || method.powerMethod != nil || (method == .normalTolerance && normalToleranceForm.input == .summary)
+    }
+
+    private func tSummaryFields(_ sample: Binding<TSampleSummary>, title: String) -> some View {
+        GroupBox(title) {
+            VStack(alignment: .leading, spacing: 8) {
+                field("Объём выборки", text: sample.count, hint: "20")
+                field("Среднее", text: sample.mean, hint: "3,5")
+                field("Стандартное отклонение", text: sample.deviation, hint: "1,2")
+            }
+        }
     }
 
     private var oneZFields: some View {
@@ -4060,6 +4088,7 @@ struct AnalysisInspector: View {
 
     private func run() {
         if let task = analysisTask { task.cancel(); return }
+        if usesTSummary { runTSummary(); return }
         if method == .oneZ { runOneZ(); return }
         if method == .twoPoissonRates { runTwoPoissonRates(); return }
         if method == .onePoissonRate { runOnePoissonRate(); return }
@@ -5287,6 +5316,26 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func runTSummary() {
+        do {
+            func arguments(_ sample: TSampleSummary) throws -> String {
+                let n = try integer(sample.count, name: "Объём выборки")
+                let mean = try number(sample.mean, name: "Среднее")
+                let deviation = try number(sample.deviation, name: "Стандартное отклонение")
+                return "\(n) \(mean) \(deviation)"
+            }
+            let verb = method == .paired ? "PAIR" : (method == .independent ? "TWOT" : "ONET")
+            var samples = try arguments(firstTSummary)
+            if method == .independent { samples += " " + (try arguments(secondTSummary)) }
+            let direction = alternative == .twoSided ? 0 : (alternative == .less ? -1 : 1)
+            let level = try number(confidence, name: "Уровень доверия")
+            var lines = ["\(verb) \(samples)", "CONFIDENCE \(level)", "ALTERNATIVE \(direction)"]
+            if testsMean { lines.append("TEST " + String(try number(null, name: "H₀"))) }
+            if method == .independent && equalVariance { lines.append("POOLED") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func runAnalysisCommand(_ lines: [String]) {
         let command = lines.joined(separator: ";\n") + "."
         let source = sheet
@@ -6158,7 +6207,7 @@ struct AnalysisInspector: View {
         var parameters: [String] = []
         var controlCharts: [ControlChartSeries]?
         var dispersionDiagnostic: AttributeDispersion?
-        var sampleStatistics: MinitabProjectTable?
+        var tTestTables: [MinitabProjectTable]?
         var tTestPlots: TTestPlots?
 
         switch method {
@@ -6227,12 +6276,13 @@ struct AnalysisInspector: View {
                        AnalysisMetric("Наблюдаемый разброс", result.observed),
                        AnalysisMetric("Ожидаемый разброс", result.expected)]
         case .one, .paired, .independent:
-            let target = try number(null, name: "H₀")
+            let target = testsMean ? try number(null, name: "H₀") : 0
             let level = try number(confidence, name: "Уровень доверия")
             let hypothesis = method == .one ? "μ" : "Δ"
-            parameters = ["H₀ \(hypothesis) = \(target)", "H₁ \(hypothesis) \(alternative.symbol) \(target)",
-                          "Доверие \(level.formatted())%"]
+            parameters = testsMean ? ["H₀ \(hypothesis) = \(target)", "H₁ \(hypothesis) \(alternative.symbol) \(target)"] : []
+            parameters.append("Доверие \(level.formatted())%")
             let result: TTestResult
+            var sampleLabels: [String] = []
             let samples: [(label: String, values: [Double?])]
             if method == .one {
                 let values = first.numbers
@@ -6261,7 +6311,7 @@ struct AnalysisInspector: View {
                                                                  confidence: level / 100, alternative: alternative)
                     result = analysis.result
                     samples = [(inputs[0], analysis.differences)]
-                    sampleStatistics = result.sampleStatisticsTable(labels: [first.name, second.name])
+                    sampleLabels = [first.name, second.name]
                 } else {
                     parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
                     let a = first.numbers, b = second.numbers
@@ -6270,18 +6320,19 @@ struct AnalysisInspector: View {
                     samples = [(first.name, a), (second.name, b)]
                 }
             }
-            if method == .independent { sampleStatistics = result.sampleStatisticsTable(labels: samples.map(\.label)) }
-            metrics = result.metrics(paired: method == .paired)
+            if method == .independent { sampleLabels = samples.map(\.label) }
+            tTestTables = result.reportTables(sampleLabels: sampleLabels, paired: method == .paired, confidence: level / 100)
+            metrics = result.metrics(paired: method == .paired, hypothesisTest: testsMean)
             var graphs = tTestGraphKinds
             if method == .independent { graphs.remove(.histogram) }
             tTestPlots = try TTestPlots.make(kinds: graphs, samples: samples, confidence: level / 100,
-                                             alternative: alternative, result: result, reference: target)
+                                             alternative: alternative, result: result, reference: testsMean ? target : nil)
         }
         var run = AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
                               metrics: metrics, controlCharts: controlCharts,
                               dispersionDiagnostic: dispersionDiagnostic)
-        run.minitabTables = sampleStatistics.map { [$0] }
+        run.minitabTables = tTestTables
         run.tTestPlots = tTestPlots
         return run
     }

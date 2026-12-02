@@ -1,6 +1,32 @@
 import Foundation
 
 extension TTestResult {
+    public func reportTables(sampleLabels: [String], paired: Bool, confidence: Double) -> [MinitabProjectTable] {
+        var tables = sampleStatisticsTable(labels: sampleLabels).map { [$0] } ?? []
+        guard let sampleDeviation else { return tables }
+
+        var headers = ["Среднее", "Стандартное отклонение", "Стандартная ошибка среднего"]
+        var row: [Cell] = [.number(estimate), .number(sampleDeviation), .number(standardError)]
+        if !paired {
+            headers.insert("N", at: 0)
+            row.insert(.number(Double(estimationCount)), at: 0)
+        }
+        let level = Cell.number(confidence * 100).text + "%"
+        if let lower, let upper {
+            headers.append("ДИ " + level)
+            row.append(.text("[" + Cell.number(lower).text + " … " + Cell.number(upper).text + "]"))
+        } else if let lower {
+            headers.append("Нижняя граница " + level)
+            row.append(.number(lower))
+        } else if let upper {
+            headers.append("Верхняя граница " + level)
+            row.append(.number(upper))
+        }
+        tables.append(.init(section: nil, title: paired ? "Оценка парной разности" : "Описательная статистика",
+                            headers: headers, rows: [row]))
+        return tables
+    }
+
     public func sampleStatisticsTable(labels: [String]) -> MinitabProjectTable? {
         guard sampleSummaries.count == 2, labels.count == 2 else { return nil }
         let rows = zip(labels, sampleSummaries).map { label, sample -> [Cell] in

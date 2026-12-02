@@ -71,6 +71,7 @@ public struct Summary: Sendable {
 }
 
 public struct TTestResult: Sendable {
+    var sampleDeviation: Double?
     var sampleSummaries: [(count: Int, mean: Double, variance: Double)] = []
     public let estimate: Double
     public let standardError: Double
@@ -137,7 +138,7 @@ public enum Statistics {
         let valid = try observations(data)
         let average = try center(valid)
         let varEstimate = try sampleVariance(valid, center: average)
-        return try inference(average, se: sqrt(varEstimate / Double(valid.count)),
+        return try inference(average, se: sqrt(varEstimate / Double(valid.count)), deviation: sqrt(varEstimate),
                              df: Double(valid.count - 1), count: valid.count, missing: data.count - valid.count,
                              null: null, confidence: confidence, alternative: alternative)
     }
@@ -145,7 +146,7 @@ public enum Statistics {
     static func oneSample(_ summary: (count: Int, mean: Double, stdev: Double), null: Double,
                           confidence: Double, alternative: Alternative) throws -> TTestResult {
         guard summary.count >= 2, summary.stdev > 0 else { throw variationError }
-        return try inference(summary.mean, se: summary.stdev / sqrt(Double(summary.count)),
+        return try inference(summary.mean, se: summary.stdev / sqrt(Double(summary.count)), deviation: summary.stdev,
                              df: Double(summary.count - 1), count: summary.count, missing: 0,
                              null: null, confidence: confidence, alternative: alternative)
     }
@@ -357,7 +358,7 @@ public enum Statistics {
             : sqrt(2 / df) * exp(lgamma((df + 1) / 2) - lgamma(df / 2))
     }
 
-    private static func inference(_ estimate: Double, se: Double, df: Double, count: Int, missing: Int,
+    private static func inference(_ estimate: Double, se: Double, deviation: Double? = nil, df: Double, count: Int, missing: Int,
                                   null: Double, confidence: Double, alternative: Alternative) throws -> TTestResult {
         guard confidence > 0, confidence < 1 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
         guard se.isFinite, se > 0 else { throw variationError }
@@ -383,7 +384,7 @@ public enum Statistics {
             p = try StudentT.survival(statistic, df: df)
         }
         guard (lower?.isFinite ?? true), (upper?.isFinite ?? true), p.isFinite else { throw rangeError }
-        return TTestResult(estimate: estimate, standardError: se, statistic: statistic, df: df, p: p,
+        return TTestResult(sampleDeviation: deviation, estimate: estimate, standardError: se, statistic: statistic, df: df, p: p,
                            lower: lower, upper: upper, estimationCount: count, missing: missing)
     }
 }

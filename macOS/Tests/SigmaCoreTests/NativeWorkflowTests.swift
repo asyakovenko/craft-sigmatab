@@ -200,6 +200,11 @@ final class NativeWorkflowTests: XCTestCase {
               GBOXPLOT.
             """, workbook: heart, sheetID: heart.sheets[0].id)
         XCTAssertNil(paired.issue)
+        let estimate = try XCTUnwrap(paired.reports.first?.minitabTables?.last)
+        XCTAssertEqual(estimate.title, "Оценка парной разности")
+        let row = try XCTUnwrap(estimate.rows.first)
+        XCTAssertEqual(try XCTUnwrap(row[1].number), 3.25414715159, accuracy: 1e-10)
+        XCTAssertEqual(estimate.headers.last, "ДИ 95%")
         let plots = try XCTUnwrap(paired.reports.first?.tTestPlots)
         XCTAssertEqual(plots.kinds, [.histogram, .individual, .boxplot])
         XCTAssertEqual(plots.reference, 0)
@@ -217,6 +222,7 @@ final class NativeWorkflowTests: XCTestCase {
         try MinitabProjectWriting.encode(project).write(to: file)
         let mpx = try WorkbookReading.openProject(file)
         XCTAssertEqual(mpx.runs.first?.tTestPlots, plots)
+        XCTAssertTrue(mpx.runs.first?.minitabTables?.contains(estimate) == true)
         XCTAssertEqual(mpx.workbook.minitabHistory, paired.history.map(\.text))
         let native = try XCTUnwrap(mpx.runs.first?.minitabGraphCommand)
         let histogram = try XCTUnwrap(mpx.runs.first?.minitabGraphs?.first?.histograms?.first)
@@ -560,6 +566,15 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(result.reports.count, 5)
         guard result.reports.count == 5 else { return }
         XCTAssertEqual(try metric("Наблюдения (N)", in: result.reports[0]), 3)
+        for (report, mean) in zip(result.reports.prefix(2), [2.0, 4.0]) {
+            let table = try XCTUnwrap(report.minitabTables?.first)
+            XCTAssertEqual(table.rows[0][0...1], [.number(3), .number(mean)])
+            XCTAssertEqual(try XCTUnwrap(table.rows[0][2].number), 1, accuracy: 1e-12)
+        }
+        let summary = try XCTUnwrap(result.reports[2].minitabTables?.first)
+        XCTAssertEqual(summary.rows[0][0...1], [.number(3), .number(4)])
+        XCTAssertEqual(summary.headers.last, "Нижняя граница 90%")
+        XCTAssertEqual(summary.rows[0].last?.number, try metric("Нижняя граница ДИ", in: result.reports[2]))
         XCTAssertEqual(try metric("Пары (N)", in: result.reports[2]), 20)
         XCTAssertEqual(try metric("Статистика t", in: result.reports[3]), -sqrt(6), accuracy: 1e-12)
         XCTAssertEqual(try metric("Статистика t", in: result.reports[4]), -sqrt(6), accuracy: 1e-12)
