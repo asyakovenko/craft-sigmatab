@@ -27,7 +27,7 @@ ATREGRESS	command	884	11	unverified
 AXLABEL	subcommand	1074	11	unverified
 BAR	subcommand	1076	12	unverified
 BASE	command	87	12	unverified
-BBDESIGN	command	343	12	unverified
+BBDESIGN	command	343	12	session_command_subset
 BCAPA	command	716	12	session_command_subset
 BCPREDICT	command	863	12	unverified
 BCTMODEL	command	861	12	unverified
@@ -44,7 +44,7 @@ BRPREDICT	command	851	12	unverified
 BRSREG	command	354	12	unverified
 BRTMODEL	command	849	12	unverified
 BRTREE	command	843	12	unverified
-BSCREEN	command	269	12	unverified
+BSCREEN	command	269	12	session_command_subset
 BTFT	command	97	12	unverified
 BTPR	command	98	12	unverified
 BTTM	command	100	12	unverified
@@ -56,7 +56,7 @@ CA	command	925	12	session_command_subset
 CALL	command	1202	13	unverified
 CALL	command	1202	23	unverified
 CAPA	command	648	13	session_command_subset
-CCDESIGN	command	345	13	unverified
+CCDESIGN	command	345	13	session_command_subset
 CCF	command	941	13	session_command_subset
 CCHART	command	571	13	session_command_subset
 CD	command	1204	13	unverified
@@ -78,7 +78,7 @@ CODE	command	120	13	unverified
 COFFSET	subcommand	1101	13	unverified
 COFFSET	subcommand	1101	16	unverified
 COMPARE	command	242	13	session_command_subset
-CONCATENATE	command	120	13	unverified
+CONCATENATE	command	120	13	session_command_subset
 CONNECT	subcommand	1085	13	unverified
 CONTOURPLOT	command	1065	13	unverified
 CONVERT	command	122	13	unverified
@@ -112,8 +112,8 @@ DO	command	1199	14	unverified
 DOT	subcommand	1094	14	unverified
 DOTPLOT	command	1034	14	session_command_subset
 DPLOT	command	1043	14	session_command_subset
-DROUND	command	123	14	unverified
-DSDESIGN	command	258	14	unverified
+DROUND	command	123	14	session_command_subset
+DSDESIGN	command	258	14	session_command_subset
 DSET	command	83	14	session_command_subset
 DTESTPLAN	command	757	14	session_command_subset
 DTYPE	command	1197	14	unverified
@@ -136,7 +136,7 @@ ENDMACRO	command	1192	16	unverified
 ENDMACRO	command	1192	18	unverified
 ENDWHILE	command	1199	15	unverified
 ENDWHILE	command	1199	27	unverified
-ERASE	command	114	15	ui_subset_no_session_command
+ERASE	command	114	15	session_command_subset
 ETESTPLAN	command	759	15	session_command_subset
 EVDESIGN	command	367	15	unverified
 EWMACHART	command	583	15	session_command_subset
@@ -207,7 +207,7 @@ INCLUDE	subcommand	1109	17	unverified
 INDICATOR	command	86	17	session_command_subset
 INDIVIDUAL	subcommand	1109	17	unverified
 INDPLOT	command	1053	17	session_command_subset
-INFO	command	107	17	unverified
+INFO	command	107	17	session_command_subset
 INTBAR	subcommand	1110	17	unverified
 INTERACT	command	255	17	unverified
 INTLAB	subcommand	1112	17	unverified
@@ -351,7 +351,7 @@ NOTRANSPOSE	subcommand	1164	26	unverified
 NPCAPA	command	668	21	session_command_subset
 NPCHART	command	554	21	session_command_subset
 NTGAGE	command	742	21	session_command_subset
-NUMERIC	command	124	21	unverified
+NUMERIC	command	124	21	session_command_subset
 OADESIGN	command	414	21	unverified
 OAPREDICT	command	420	21	unverified
 ODBC	command	40	21	unverified
@@ -378,7 +378,7 @@ PANEL	subcommand	1134	21	unverified
 PARETO	command	430	21	session_command_subset
 PAUSE	command	1204	22	unverified
 PAUSE	command	1204	23	unverified
-PBDESIGN	command	259	22	unverified
+PBDESIGN	command	259	22	session_command_subset
 PBDESIGN	subcommand	995	22	unverified
 PCA	command	911	22	session_command_subset
 PCAPA	command	719	22	session_command_subset
@@ -463,7 +463,7 @@ SAVE	command	45	24	unverified
 SCALE	subcommand	1149	24	unverified
 SCDESIGN	command	371	24	unverified
 SCHART	command	471	24	session_command_subset
-SCREEN	command	261	24	unverified
+SCREEN	command	261	24	session_command_subset
 SEPARATE	subcommand	1152	24	unverified
 SES	command	957	24	session_command_subset
 SET	command	1211	23	session_command_subset
@@ -507,7 +507,7 @@ TALLY	command	973	25	session_command_subset
 TBOXCOX	command	961	25	session_command_subset
 TCHART	command	627	25	ui_subset_no_session_command
 TCHISQUARE	command	974	25	unverified
-TEXT	command	125	26	unverified
+TEXT	command	125	26	session_command_subset
 TEXT	subcommand	1161	26	unverified
 TITLE	subcommand	1162	26	unverified
 TOGAGE	command	726	26	session_command_subset
@@ -580,7 +580,7 @@ XDREMOVE	command	62	28	unverified
 XPPOINT	command	54	28	unverified
 XRCHART	command	435	28	session_command_subset
 XSCHART	command	442	28	session_command_subset
-XTABS	command	975	28	unverified
+XTABS	command	975	28	session_command_subset
 XWORD	command	54	28	unverified
 ZMRCHART	command	490	28	unverified
 ZONE	command	477	28	session_command_subset
