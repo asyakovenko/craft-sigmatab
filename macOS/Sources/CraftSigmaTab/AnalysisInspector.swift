@@ -6257,9 +6257,11 @@ struct AnalysisInspector: View {
                 }
                 inputs = ["\(first.name) − \(second.name)"]
                 if method == .paired {
-                    let values = try Statistics.pairedDifferences(first.numbers, second.numbers)
-                    result = try Statistics.oneSample(values, null: target, confidence: level / 100, alternative: alternative)
-                    samples = [(inputs[0], values)]
+                    let analysis = try Statistics.pairedAnalysis(first.numbers, second.numbers, null: target,
+                                                                 confidence: level / 100, alternative: alternative)
+                    result = analysis.result
+                    samples = [(inputs[0], analysis.differences)]
+                    sampleStatistics = result.sampleStatisticsTable(labels: [first.name, second.name])
                 } else {
                     parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
                     let a = first.numbers, b = second.numbers
@@ -6268,7 +6270,7 @@ struct AnalysisInspector: View {
                     samples = [(first.name, a), (second.name, b)]
                 }
             }
-            sampleStatistics = result.sampleStatisticsTable(labels: samples.map(\.label))
+            if method == .independent { sampleStatistics = result.sampleStatisticsTable(labels: samples.map(\.label)) }
             metrics = result.metrics(paired: method == .paired)
             var graphs = tTestGraphKinds
             if method == .independent { graphs.remove(.histogram) }

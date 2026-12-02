@@ -522,6 +522,15 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(mpx.workbook.minitabHistory, paired.history.map(\.text))
         XCTAssertEqual(mpx.runs.first?.minitabCommandLines, ["PAIR C1 C2;", "TEST 0."])
         XCTAssertEqual(mpx.runs.first?.worksheetID, heart.sheets[0].id)
+        XCTAssertEqual(mpx.runs.first?.metrics, paired.reports.first?.metrics)
+        let table = try XCTUnwrap(mpx.runs.first?.minitabTables?.first)
+        XCTAssertEqual(table, paired.reports.first?.minitabTables?.first)
+        XCTAssertEqual(table.rows.map { $0[0] }, [.text("Before"), .text("After")])
+        for (row, expected) in zip(table.rows, [[20.0, 74.50, 4.51, 1.01], [20.0, 72.30, 4.05, 0.91]]) {
+            for (cell, target) in zip(row.dropFirst(), expected) {
+                XCTAssertEqual(try XCTUnwrap(cell.number), target, accuracy: 0.005)
+            }
+        }
     }
 
     func testTTestSessionSummariesAndAtomicStorage() throws {
@@ -615,6 +624,11 @@ final class NativeWorkflowTests: XCTestCase {
 
     func testMissingPairsPreserveAlignmentAndConstantSampleIsRejected() throws {
         let result = try Statistics.paired([10, nil, 7, 8], [6, 2, nil, 7])
+        let analysis = try Statistics.pairedAnalysis([10, nil, 7, 8], [6, 2, nil, 7], null: 0,
+                                                     confidence: 0.95, alternative: .twoSided)
+        let rows = try XCTUnwrap(analysis.result.sampleStatisticsTable(labels: ["До", "После"])).rows
+        XCTAssertEqual(rows.map { $0[1] }, [.number(2), .number(2)])
+        XCTAssertEqual(rows.map { $0[2] }, [.number(9), .number(6.5)])
         XCTAssertEqual(result.estimate, 2.5)
         XCTAssertEqual(result.estimationCount, 2)
         XCTAssertThrowsError(try Statistics.oneSample([3, 3], null: 0))

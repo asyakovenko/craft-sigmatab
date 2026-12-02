@@ -3940,10 +3940,11 @@ public enum SessionCommands {
                     inputs = ["\(first.name) · \(second.name): \(a.text) − \(b.text)"]
                     samples = [(a.text, valuesA), (b.text, valuesB)]
                 } else if paired {
-                    let values = try Statistics.pairedDifferences(first.numbers, second.numbers)
-                    result = try Statistics.oneSample(values, null: null, confidence: confidence, alternative: alternative)
+                    let analysis = try Statistics.pairedAnalysis(first.numbers, second.numbers, null: null,
+                                                                 confidence: confidence, alternative: alternative)
+                    result = analysis.result
                     inputs = ["\(first.name) − \(second.name)"]
-                    samples = [(inputs[0], values)]
+                    samples = [(inputs[0], analysis.differences)]
                 } else {
                     let valuesA = first.sampleNumbers, valuesB = second.sampleNumbers
                     result = try Statistics.twoSample(valuesA, valuesB, null: null,
@@ -3953,7 +3954,7 @@ public enum SessionCommands {
                 }
                 let plots = try TTestPlots.make(kinds: graphKinds, samples: samples, confidence: confidence,
                                                 alternative: alternative, result: result, reference: paired ? null : nil)
-                sampleStatistics = result.sampleStatisticsTable(labels: samples.map(\.label))
+                sampleStatistics = result.sampleStatisticsTable(labels: paired ? [first.name, second.name] : samples.map(\.label))
                 results = [(result, inputs, [first.id, second.id], plots)]
             }
         }

@@ -155,6 +155,23 @@ public enum Statistics {
         try oneSample(pairedDifferences(first, second), null: null, confidence: confidence, alternative: alternative)
     }
 
+    public static func pairedAnalysis(_ first: [Double?], _ second: [Double?], null: Double,
+                                      confidence: Double, alternative: Alternative) throws
+        -> (result: TTestResult, differences: [Double?]) {
+        let differences = try pairedDifferences(first, second)
+        var result = try oneSample(differences, null: null, confidence: confidence, alternative: alternative)
+        result.sampleSummaries = try [first, second].map { column in
+            let values = zip(column, differences).compactMap { value, difference in difference == nil ? nil : value }
+            return try sampleMoments(values)
+        }
+        return (result, differences)
+    }
+
+    private static func sampleMoments(_ values: [Double]) throws -> (count: Int, mean: Double, variance: Double) {
+        let mean = try center(values)
+        return (values.count, mean, try sampleVariance(values, center: mean))
+    }
+
     public static func pairedDifferences(_ first: [Double?], _ second: [Double?]) throws -> [Double?] {
         guard first.count == second.count else { throw SigmaError.invalid("Для парного теста нужны строки одинаковой длины.") }
         return zip(first, second).map { a, b in
@@ -168,9 +185,7 @@ public enum Statistics {
                                  alternative: Alternative = .twoSided) throws -> TTestResult {
         let a = try observations(first)
         let b = try observations(second)
-        let meanA = try center(a), meanB = try center(b)
-        let varA = try sampleVariance(a, center: meanA), varB = try sampleVariance(b, center: meanB)
-        return try twoSample((a.count, meanA, varA), (b.count, meanB, varB),
+        return try twoSample(sampleMoments(a), sampleMoments(b),
                              missing: first.count + second.count - a.count - b.count,
                              null: null, equalVariance: equalVariance, confidence: confidence, alternative: alternative)
     }
