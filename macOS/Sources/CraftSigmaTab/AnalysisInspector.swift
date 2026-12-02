@@ -758,6 +758,8 @@ struct AnalysisInspector: View {
     @State private var attributeStampID: String?
     @State private var attributeStageID: String?
     @State private var attributeEstimateClause = ""
+    @State private var subgroupEstimateClause = ""
+    @State private var subgroupEstimateRows = ""
     @State private var individualEstimateClause = ""
     @State private var individualEstimateRows = ""
     @State private var attributeEstimateRows = ""
@@ -2655,6 +2657,7 @@ struct AnalysisInspector: View {
     private var chartFields: some View {
         Group {
             if method.isSubgroupChart {
+                estimationFields(clause: $subgroupEstimateClause, rows: $subgroupEstimateRows)
                 switch measurementLayout {
                 case .identifier:
                     columnPicker("Идентификатор подгруппы", selection: $labelID, columns: labels)
@@ -5231,6 +5234,7 @@ struct AnalysisInspector: View {
                     }
                     lines = ["\(verb) \(inputs) \(id)"]
                 }
+                if let selection = try estimationClause(subgroupEstimateClause, rows: subgroupEstimateRows) { lines.append(selection) }
             } else if let verb = method.individualCommand {
                 lines = ["\(verb) \(responses[0].id)"]
                 if let selection = try estimationClause(individualEstimateClause, rows: individualEstimateRows) { lines.append(selection) }

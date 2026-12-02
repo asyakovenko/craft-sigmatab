@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class SubgroupControlChartTests: XCTestCase {
+    func testEstimationSelectsSubgroupsAcrossLayouts() throws {
+        let csv = "Value,Group,First,Second,Omit\n1,A,1,3,2\n3,A,90,110,\n90,B,6,10,\n110,B,,,\n6,C,,,\n10,C,,,"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Process")
+        for command in ["XRCHART C1 C2;\nOMIT C5", "XRCHART C1 2;\nESTIMATE 1 3", "XRCHART;\nRSUB C3 C4;\nOMIT 2"] {
+            let output = try SessionCommands.execute(command + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            let charts = try XCTUnwrap(output.reports.first?.controlCharts)
+            XCTAssertEqual(charts[0].points.map(\.value), [2, 100, 8])
+            XCTAssertEqual(charts[1].points.map(\.value), [2, 20, 4])
+            XCTAssertEqual(charts[0].points[1].limits?.center, 5)
+            XCTAssertEqual(charts[1].points[1].limits?.center ?? 0, 3, accuracy: 1e-10)
+            XCTAssertTrue(charts[0].points[1].isSignal)
+        }
+        let pooled = try SessionCommands.execute("XSCHART C1 2;\nPOOLED;\nBIASED;\nOMIT 2.", workbook: book, sheetID: 0)
+        XCTAssertNil(pooled.issue)
+        XCTAssertEqual(try XCTUnwrap(pooled.reports.first?.metrics.last?.value), sqrt(5), accuracy: 1e-10)
+        let bad = try SessionCommands.execute("RCHART C1 2;\nOMIT 4.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(bad.issue)
+    }
+
     func testStandaloneSubgroupChartsUseTheirOwnSigmaEstimatorsAndRestoreFromMPX() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n8\n12".utf8), name: "Sizes")
         let output = try SessionCommands.execute("""

@@ -741,7 +741,7 @@ public enum WorkbookReading {
                             ?? tTest?.parameters ?? probabilityLabels?.parameters
                         let controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
                         var reportParameters = parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses)
-                        if controlCharts?.contains(where: { $0.kind.attributeCommand != nil || $0.kind == .individuals || $0.kind == .movingRange }) == true {
+                        if controlCharts?.contains(where: { $0.kind.attributeCommand != nil || [.individuals, .movingRange, .mean, .range, .standardDeviation].contains($0.kind) }) == true {
                             reportParameters += ControlCharts.controlChartNotes(lines: lines)
                         }
                         let laneyMetrics: [AnalysisMetric]

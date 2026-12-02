@@ -46,6 +46,9 @@ extension ControlCharts {
             sources.append(identifier.id)
             description = "Подгруппы по \(identifier.name)"
         }
+        if let last = settings.estimation?.rows.max(), last > subgroups.count {
+            throw SigmaError.invalid("Номер подгруппы для оценки превышает число подгрупп.")
+        }
         let axisLabel = settings.stamps.isEmpty ? nil : settings.stamps.map(\.name).joined(separator: " · ")
         if axisLabel != nil {
             for index in subgroups.indices {
@@ -68,8 +71,11 @@ extension ControlCharts {
             let data = subgroups.map { $0.values.first }
             let observed = try Statistics.observations(data)
             guard !observed.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
-            let center = try options.historicalMean ?? Statistics.center(observed)
-            let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(data,
+            let baseline = settings.estimation.map { selection in
+                data.enumerated().map { selection.uses($0.offset + 1) ? $0.element : nil }
+            } ?? data
+            let center = try options.historicalMean ?? Statistics.center(Statistics.observations(baseline))
+            let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(baseline,
                 method: settings.singletonEstimate, span: settings.span, correction: settings.unbiasSigma, cancellation: cancellation).sigma
             let bounds = try limits(center, sigma, settings.width)
             let samples = subgroups.map { group in
@@ -80,7 +86,7 @@ extension ControlCharts {
                                         observations: observed.count, missing: count - observed.count, sigma: sigma)
         } else {
             result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,
-                                       options: options, pooled: pooled, unbiasSigma: settings.unbiasSigma)
+                                       options: options, pooled: pooled, unbiasSigma: settings.unbiasSigma, estimation: settings.estimation)
         }
         try cancellation()
         let charts = result.series.filter { method.kinds.contains($0.kind) }.map { series in
@@ -89,6 +95,7 @@ extension ControlCharts {
             return chart
         }
         var parameters = [description, "Границы \(settings.width.formatted())σ"]
+        parameters += controlChartNotes(lines: command)
         if let axisLabel { parameters.append("Метки по \(axisLabel)") }
         if let mean = options.historicalMean { parameters.append("Историческое среднее \(mean.formatted())") }
         if let sigma = options.historicalSigma { parameters.append("Историческое σ \(sigma.formatted())") }
@@ -104,7 +111,7 @@ extension ControlCharts {
                                         .init("Стандартное отклонение процесса (σ)", result.sigma)], controlCharts: charts)
         run.minitabCommandLines = command
         var seen = Set<String>()
-        run.minitabSourceColumns = (sources + settings.stamps.map(\.id) + [settings.testColumnID].compactMap { $0 }).filter { seen.insert($0).inserted }
+        run.minitabSourceColumns = (sources + settings.stamps.map(\.id) + [settings.testColumnID, settings.estimationColumnID].compactMap { $0 }).filter { seen.insert($0).inserted }
         run.minitabTables = charts.map(ControlChartTables.table)
         return run
     }

@@ -126,12 +126,13 @@ public enum ControlCharts {
     }
 
     static func subgroups(_ groups: [Group], cells: Int, dispersion: Dispersion, options: ControlChartOptions,
-                          pooled: Bool = false, unbiasSigma: Bool = true) throws -> ControlChartResult {
+                          pooled: Bool = false, unbiasSigma: Bool = true, estimation: EstimationSelection? = nil) throws -> ControlChartResult {
         try options.validate()
         let values = groups.flatMap(\.values)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
         guard values.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
-        let center = try options.historicalMean ?? Statistics.center(values)
+        let selected = groups.indices.filter { estimation?.uses($0 + 1) ?? true }
+        let center = try options.historicalMean ?? Statistics.center(estimation == nil ? values : selected.flatMap { groups[$0].values })
         let summary = try groups.map { group -> GroupSummary in
             let size = group.values.count
             guard size != 0 else { return GroupSummary(size: 0, label: group.label) }
@@ -154,7 +155,7 @@ public enum ControlCharts {
                                     correction: unbiasSigma ? c4 : 1, spreadSD: sqrt(1 - c4 * c4) / (unbiasSigma ? 1 : c4))
             }
         }
-        let spreads = summary.filter { $0.spread != nil }
+        let spreads = selected.map { summary[$0] }.filter { $0.spread != nil }
         let sigma: Double
         if let historical = options.historicalSigma {
             sigma = historical
@@ -163,7 +164,9 @@ public enum ControlCharts {
             guard df > 0 else {
                 throw SigmaError.invalid("Для оценки σ нужна подгруппа хотя бы с двумя наблюдениями.")
             }
-            let pooledVariance = try groups.filter { $0.values.count > 1 }.reduce(0.0) { sum, group in
+            let pooledVariance = try selected.reduce(0.0) { sum, index in
+                let group = groups[index]
+                guard group.values.count > 1 else { return sum }
                 let mean = try Statistics.center(group.values)
                 let variance = try Statistics.sampleVariance(group.values, center: mean)
                 return sum + variance * (Double(group.values.count - 1) / Double(df))

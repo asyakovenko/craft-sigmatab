@@ -10579,9 +10579,9 @@ public enum SessionCommands {
         var settings = ControlCharts.MeasurementSettings()
         var seen = Set<String>()
         let dispersionOnly = method == .rangeOnly || method == .deviationOnly
-        var options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE"]
+        var options = ["STAMP", "SIGMA", "TEST", "DEFTEST", "TITLE", "OMIT", "ESTIMATE"]
         if !dispersionOnly { options.append("MU") }
-        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN", "AMR", "MMR", "OMIT", "ESTIMATE"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
+        options += dispersion == nil ? ["HPROCESS", "VALUES", "RSPAN", "AMR", "MMR"] : ["RSUB", "POOLED", "BIASED", "UNBIASED"]
         if method == .individuals { options += ["SRMSSD", "BIASED", "UNBIASED"] }
         if method == .xbar { options += ["AMR", "MMR", "SRMSSD", "RSPAN"] }
         if method == .xbar || dispersion == .range { options.append("RBAR") }
