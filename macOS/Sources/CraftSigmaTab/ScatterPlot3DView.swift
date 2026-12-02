@@ -1,5 +1,6 @@
 import AppKit
 import SigmaCore
+import simd
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -35,9 +36,9 @@ struct ScatterPlot3DView: View {
                 }
             }
             Canvas { context, size in draw(context, size: size, groups: groups) }
-                .frame(height: 316)
-                .accessibilityLabel("Точки 3D · " + plot.heading)
-                .accessibilityValue("\(plot.points.count) точек, \(groups.count) групп")
+                .frame(height: allowSave ? 270 : 316)
+                .accessibilityLabel(accessiblePlotName + " · " + plot.heading)
+                .accessibilityValue(accessiblePlotValue(groups: groups.count))
                 .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
                     guard allowSave else { return }
                     let start = dragStart ?? rotation
@@ -70,6 +71,16 @@ struct ScatterPlot3DView: View {
             if let issue { Text(issue).font(.caption).foregroundStyle(.red) }
         }
         .frame(maxWidth: 780, alignment: .leading)
+    }
+
+    private var accessiblePlotName: String {
+        if let style = plot.settings.surfaceStyle { return style.wireframe ? "Каркас 3D" : "Поверхность 3D" }
+        return "Точки 3D"
+    }
+
+    private func accessiblePlotValue(groups: Int) -> String {
+        if let mesh = plot.mesh { return "Сетка \(mesh.xs.count) на \(mesh.ys.count), \(plot.points.count) наблюдений" }
+        return "\(plot.points.count) точек, \(groups) групп"
     }
 
     private func groupPrecedes(_ lhs: [Cell], _ rhs: [Cell]) -> Bool {
@@ -185,6 +196,10 @@ struct ScatterPlot3DView: View {
             }
         }
 
+        if let mesh = plot.mesh, let style = settings.surfaceStyle {
+            drawSurface(context, mesh: mesh, style: style, camera: camera, screen: screen)
+        }
+
         let indices = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($1, $0) })
         let points = plot.points.compactMap { point -> PlottedPoint? in
             var unit = plot.unit(point.values)
@@ -245,14 +260,94 @@ struct ScatterPlot3DView: View {
         }
     }
 
+    private struct SurfaceFace {
+        let corners: [SIMD3<Double>]
+        let depth: Double
+        let normal: SIMD3<Double>
+    }
+
+    private func renderingAxis(_ nodes: [Double], wireframe: Bool) -> [Double] {
+        // shortcut: downsample dense display meshes until the renderer supports level-of-detail wireframes.
+        if nodes.count > 128 {
+            let step = Int(ceil(Double(nodes.count - 1) / 127))
+            return stride(from: 0, to: nodes.count - 1, by: step).map { nodes[$0] } + [nodes.last!]
+        }
+        if wireframe { return nodes }
+        let subdivisions = max(1, 60 / (nodes.count - 1))
+        return zip(nodes, nodes.dropFirst()).flatMap { low, high in
+            (0..<subdivisions).map { low + (high - low) * Double($0) / Double(subdivisions) }
+        } + [nodes.last!]
+    }
+
+    private func drawSurface(_ context: GraphicsContext, mesh: FittedGraphMesh, style: ScatterPlot3D.SurfaceStyle,
+                             camera: ScatterPlot3D.Camera, screen: (SIMD3<Double>) -> CGPoint) {
+        let xs = renderingAxis(mesh.xs, wireframe: style.wireframe)
+        let ys = renderingAxis(mesh.ys, wireframe: style.wireframe)
+        let points = ys.map { y in
+            xs.map { x -> SIMD3<Double>? in
+                guard let value = mesh.value(x: x, y: y) else { return nil }
+                let p = plot.unit(SIMD3(x, y, value))
+                return p.x.isFinite && p.y.isFinite && p.z.isFinite ? p : nil
+            }
+        }
+        var faces: [SurfaceFace] = []
+        for row in 0..<(ys.count - 1) {
+            for col in 0..<(xs.count - 1) {
+                guard let a = points[row][col], let b = points[row][col + 1],
+                      let c = points[row + 1][col], let d = points[row + 1][col + 1],
+                      (0...1).contains((a.x + d.x) / 2), (0...1).contains((a.y + d.y) / 2),
+                      (0...1).contains((a.z + b.z + c.z + d.z) / 4) else { continue }
+                let corners = [a, b, d, c].map { simd_clamp($0, .zero, SIMD3(repeating: 1)) }
+                let center = (a + b + c + d) / 4
+                let perpendicular = simd_cross(b - c, d - a)
+                let length = simd_length(perpendicular)
+                let normal = length > 0 && length.isFinite ? perpendicular / length : SIMD3(0, 0, 1)
+                faces.append(SurfaceFace(corners: corners, depth: camera.project(center).z, normal: normal))
+            }
+        }
+        let surfaceColor = style.color.flatMap(GraphSessionColor.color)
+        let fillColor = surfaceColor ?? Color(red: 0.26, green: 0.58, blue: 0.43)
+        let material = NSColor(fillColor).usingColorSpace(.deviceRGB) ?? NSColor.systemGreen
+        let base = SIMD3(Double(material.redComponent), Double(material.greenComponent), Double(material.blueComponent))
+        let wire = style.edgeColor.flatMap(GraphSessionColor.color) ?? Color.workspaceAccent
+        let wireFill = surfaceColor ?? Color(nsColor: .controlBackgroundColor)
+        let custom = style.lights.sorted { $0.key < $1.key }.compactMap { _, light -> (SIMD3<Double>, SIMD3<Double>)? in
+            guard light.visible else { return nil }
+            let power = simd_length(light.position)
+            guard power > 0, power.isFinite else { return nil }
+            let tint = light.color.flatMap(GraphSessionColor.color) ?? .white
+            let color = NSColor(tint).usingColorSpace(.deviceRGB) ?? .white
+            return (light.position / power, SIMD3(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent)))
+        }
+        let lights = style.lights.isEmpty ? [(simd_normalize(SIMD3<Double>(-0.65, -0.7, 1)), SIMD3(repeating: 1))] : custom
+        for face in faces.sorted(by: { $0.depth < $1.depth }) {
+            var path = Path()
+            path.addLines(face.corners.map(screen))
+            path.closeSubpath()
+            if style.wireframe {
+                context.fill(path, with: .color(wireFill))
+                context.stroke(path, with: .color(wire), lineWidth: min(style.edgeWidth, 100))
+            } else {
+                let illumination = lights.reduce(SIMD3<Double>.zero) { sum, light in
+                    sum + max(0, simd_dot(face.normal, light.0)) * light.1
+                } * (Double(style.brightness) / 100)
+                let rgb = simd_clamp(base * (SIMD3(repeating: 0.34) + illumination * 1.2) + illumination * 0.17,
+                                     .zero, SIMD3(repeating: 1))
+                let tint = Color(red: rgb.x, green: rgb.y, blue: rgb.z)
+                context.fill(path, with: .color(tint))
+                context.stroke(path, with: .color(tint), lineWidth: 0.55)
+            }
+        }
+    }
+
     @MainActor private func save() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "3D Scatterplot.png"
+        panel.nameFieldStringValue = plot.plotTitle + ".png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             guard let png = Self.png(plot, rotation: rotation) else {
-                throw SigmaError.invalid("Не удалось сформировать трёхмерную диаграмму.")
+                throw SigmaError.invalid("Не удалось сохранить трёхмерный график.")
             }
             try png.write(to: url, options: .atomic)
             issue = nil
@@ -260,7 +355,7 @@ struct ScatterPlot3DView: View {
     }
 
     @MainActor private static func png(_ plot: ScatterPlot3D, rotation: SIMD3<Double> = .zero) -> Data? {
-        TimeSeriesFigure.pngData(title: ScatterPlot3D.title,
+        TimeSeriesFigure.pngData(title: plot.plotTitle,
                                  content: ScatterPlot3DView(plot: plot, allowSave: false, exportRotation: rotation))
     }
 

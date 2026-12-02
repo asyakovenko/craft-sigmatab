@@ -499,7 +499,7 @@ STOP	command	46	25	unverified
 SUBSET	command	115	25	session_command_subset
 SUBTITLE	subcommand	1156	25	unverified
 SUM	command	78	25	session_command_subset
-SURFACEPLOT	command	1069	25	unverified
+SURFACEPLOT	command	1069	25	session_command_subset
 SYMBOL	subcommand	1157	25	unverified
 SYMPLOT	command	434	25	unverified
 TABLE	command	971	25	unverified

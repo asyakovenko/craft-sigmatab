@@ -1215,6 +1215,23 @@ PLTX C4*C2*C3;
 
 В FrozenDinnerPrep воспроизведены координаты всех 48 наблюдений и принадлежность к двум группам по 24 строки. Сверка исходных данных опирается на извлечение листа через REA. Аннотации, полный набор вариантов оформления и обмен редактируемым графиком с Minitab для Windows остаются в работе. [Сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/3d-scatterplot/project-comparison.log>)
 
+### Трёхмерная поверхность
+
+В группе «Графики» выберите оси X и Y, один или несколько откликов Z, затем поверхность или каркас. График можно поворачивать и экспортировать в PNG. Дополнительно отображаются измеренные точки и линии проекции. [Пример Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/3d-surface-plot/before-you-start/example/)
+
+~~~text
+SURFACEPLOT C4*C2*C3.
+SURFACEPLOT C4*C2*C3;
+  WIREFRAME;
+  SFIT;
+    ECOLOR 64;
+  SYMBOL.
+~~~
+
+Регулярная сетка использует исходные узлы. Для нерегулярных данных `DISTANCE` строит сетку методом обратных расстояний. По умолчанию это 15 × 15 узлов. `NMESH` задаёт разрешение, `POWER` и `NOSTANDARDIZE` меняют расчёт весов. `SFIT` настраивает поверхность и каркас, `LIGHT` и `LBRIGHT` задают освещение. [Сетка Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/mesh/) · [Справочник команд](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+На FrozenDinnerPrep в обоих режимах сверены все 48 узлов. MPX и `.sigmatab` восстановили графики, параметры и исходный лист в Craft. Остались метод Акимы для нерегулярных данных, сверка освещения и отображение редактируемого графика в Minitab для Windows. [Сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/3d-surface-plot/project-comparison.log>)
+
 ### Диаграмма с областями
 
 В группе «Графики» выберите «Диаграмма с областями» и укажите ряды одинаковой длины. Первый выбранный ряд расположен сверху. Толщина слоя показывает значение его ряда, а граница слоя — сумму этого и всех нижних рядов. При сортировке по вариации ряд с наибольшим выборочным стандартным отклонением оказывается сверху. [Порядок слоёв в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/area/#change-the-stack-order-on-an-area-graph)

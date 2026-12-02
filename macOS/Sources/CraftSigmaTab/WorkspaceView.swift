@@ -281,9 +281,12 @@ struct WorkspaceView: View {
             .id(run.id)
             if let source {
                 let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
+                let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
+                let plot3DReport = command.map { ["PLTX", "SURF", "SURFACEPLOT"].contains($0) } ?? false
+                let minimumHeight: CGFloat = plot3DReport ? 390.0 : attributeReport ? 335.0 : 150.0
+                let idealHeight: CGFloat? = plot3DReport ? 430.0 : attributeReport ? 400.0 : nil
                 VSplitView {
-                    report.frame(minHeight: attributeReport ? 335 : 150,
-                                 idealHeight: attributeReport ? 400 : nil, maxHeight: .infinity)
+                    report.frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
                     WorksheetEditor(workspace: workspace, sheet: source, unhandled: project.workbook.unhandled)
                         .id("\(workspace.projectID)-\(source.id)")
                         .frame(minHeight: 175, idealHeight: 250, maxHeight: .infinity)
@@ -972,7 +975,7 @@ private struct ResultView: View {
             let contourIndices = Set(contours.flatMap { [$0.index, $0.index + 1, $0.index + 2] })
             ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
             let scatter3D = ScatterPlot3D.plots(in: tables)
-            let scatter3DIndices = Set(scatter3D.flatMap { [$0.index, $0.index + 1] })
+            let scatter3DIndices = Set(scatter3D.flatMap { $0.index..<($0.index + $0.plot.tableCount) })
             ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }

@@ -82,11 +82,12 @@ public struct ContourPlot: Sendable {
     }
 
     public let response: String
-    public let xs: [Double]
-    public let ys: [Double]
-    public let mesh: [[Double]]
+    public let fitted: FittedGraphMesh
     public let samples: [Sample]
-    public let isRegular: Bool
+    public var xs: [Double] { fitted.xs }
+    public var ys: [Double] { fitted.ys }
+    public var mesh: [[Double]] { fitted.values }
+    public var isRegular: Bool { fitted.isRegular }
     public let settings: Settings
     public var levels: [Double] { settings.levels ?? [] }
 
@@ -104,17 +105,10 @@ public struct ContourPlot: Sendable {
               meta.settings.x.valid, meta.settings.y.valid,
               meta.settings.levels.map(Self.validLevels) == true,
               meta.settings.colors.count <= 12, meta.settings.colors.allSatisfy(BubblePlot.validColor),
-              (3...2048).contains(grid.headers.count), (3...2048).contains(grid.rows.count),
-              grid.rows.count <= WorkbookReading.maxCells / grid.headers.count,
-              grid.rows.allSatisfy({ $0.count == grid.headers.count }),
+              let fitted = FittedGraphMesh(table: grid, isRegular: meta.regular),
+              meta.settings.x.logBase == nil || fitted.xs[0] > 0,
+              meta.settings.y.logBase == nil || fitted.ys[0] > 0,
               points.rows.count <= WorkbookReading.maxCells / 4 else { return nil }
-        let xs = grid.rows[0].dropFirst().compactMap(\.number)
-        let ys = grid.rows.dropFirst().compactMap { $0[0].number }
-        guard xs.count == grid.headers.count - 1, ys.count == grid.rows.count - 1,
-              Self.validAxis(xs), Self.validAxis(ys),
-              meta.settings.x.logBase == nil || xs[0] > 0, meta.settings.y.logBase == nil || ys[0] > 0 else { return nil }
-        let values = grid.rows.dropFirst().map { $0.dropFirst().compactMap(\.number) }
-        guard values.allSatisfy({ $0.count == xs.count && $0.allSatisfy(\.isFinite) }) else { return nil }
         let samples = points.rows.compactMap { row -> Sample? in
             guard row.count == 4, let ordinal = row[0].number.flatMap(Int.init(exactly:)),
                   (1...WorkbookReading.maxCells).contains(ordinal),
@@ -123,80 +117,28 @@ public struct ContourPlot: Sendable {
             return Sample(row: ordinal, x: x, y: y, z: z)
         }
         guard samples.count == points.rows.count, !samples.isEmpty else { return nil }
-        self.init(response: meta.response, xs: xs, ys: ys, mesh: values, samples: samples,
-                  isRegular: meta.regular, settings: meta.settings)
+        self.init(response: meta.response, fitted: fitted, samples: samples, settings: meta.settings)
     }
 
-    private init(response: String, xs: [Double], ys: [Double], mesh: [[Double]],
-                 samples: [Sample], isRegular: Bool, settings: Settings) {
+    private init(response: String, fitted: FittedGraphMesh, samples: [Sample], settings: Settings) {
         self.response = response
-        self.xs = xs
-        self.ys = ys
-        self.mesh = mesh
+        self.fitted = fitted
         self.samples = samples
-        self.isRegular = isRegular
         self.settings = settings
     }
 
     private func tables() throws -> [MinitabProjectTable] {
         let meta = Metadata(response: response, regular: isRegular, settings: settings)
         let json = String(decoding: try JSONEncoder().encode(meta), as: UTF8.self)
-        let rows: [[Cell]] = [[.missing] + xs.map(Cell.number)] + zip(ys, mesh).map { y, values in
-            [.number(y)] + values.map(Cell.number)
-        }
         return [
             .init(section: Self.metadataSection, title: response, headers: ["Параметры"], rows: [[.text(json)]]),
-            .init(section: Self.meshSection, title: response,
-                  headers: ["Y / X"] + xs.map { Cell.number($0).text }, rows: rows),
+            fitted.table(section: Self.meshSection, title: response),
             .init(section: Self.pointsSection, title: response, headers: ["Строка", "X", "Y", "Z"],
                   rows: samples.map { [.number(Double($0.row)), .number($0.x), .number($0.y), .number($0.z)] })
         ]
     }
 
-    public func value(x: Double, y: Double) -> Double? {
-        guard x.isFinite, y.isFinite, x >= xs[0], x <= xs[xs.count - 1],
-              y >= ys[0], y <= ys[ys.count - 1] else { return nil }
-        let c = Self.interval(x, axis: xs), r = Self.interval(y, axis: ys)
-        let tx = (x - xs[c]) / (xs[c + 1] - xs[c])
-        let ty = (y - ys[r]) / (ys[r + 1] - ys[r])
-        func along(_ row: Int) -> Double {
-            interpolate(mesh[row], at: c, fraction: tx, cubic: isRegular)
-        }
-        let estimate = interpolate(count: ys.count, at: r, fraction: ty, cubic: isRegular, along)
-        return estimate.isFinite ? estimate : nil
-    }
-
-    private static func interval(_ value: Double, axis: [Double]) -> Int {
-        var lo = 0, hi = axis.count - 1
-        while hi - lo > 1 {
-            let index = (hi + lo) / 2
-            if value < axis[index] { hi = index } else { lo = index }
-        }
-        return lo
-    }
-
-    private func interpolate(_ row: [Double], at index: Int, fraction t: Double, cubic: Bool) -> Double {
-        interpolate(count: row.count, at: index, fraction: t, cubic: cubic) { row[$0] }
-    }
-
-    private func interpolate(count: Int, at index: Int, fraction t: Double,
-                             cubic: Bool, _ value: (Int) -> Double) -> Double {
-        let a = value(index), b = value(index + 1)
-        if t == 0 { return a }
-        if t == 1 { return b }
-        let linear = a * (1 - t) + b * t
-        guard cubic, count > 2 else { return linear }
-        let step = b - a
-        let first = index > 0 ? (b - value(index - 1)) / 2 : step + (step - (value(index + 2) - b)) / 2
-        let last = index + 2 < count ? (value(index + 2) - a) / 2 : step + (step - (a - value(index - 1))) / 2
-        let smooth = linear + t * (1 - t) * ((first - step) * (1 - t) + (step - last) * t)
-        return smooth.isFinite ? smooth : linear
-    }
-
-    private static func validAxis(_ values: [Double]) -> Bool {
-        values.count >= 2 && values.allSatisfy(\.isFinite)
-            && zip(values, values.dropFirst()).allSatisfy(<) && (values.last! - values[0]).isFinite
-    }
+    public func value(x: Double, y: Double) -> Double? { fitted.value(x: x, y: y) }
 
     private static func even(_ values: [Double]) -> Bool {
         let step = (values.last! - values[0]) / Double(values.count - 1)
@@ -243,22 +185,14 @@ public struct ContourPlot: Sendable {
         guard Set(columns.map(\.id)).count == 3, rows > 0, rows <= WorkbookReading.maxCells / 4,
               columns.allSatisfy({ $0.kind == .numeric && $0.dataRowCount == rows && $0.values.count >= rows }) else { throw invalid }
         var samples: [Sample] = []
-        var points: [Coordinate: (mean: Double, count: Int)] = [:]
         for index in 0..<rows {
             if index.isMultiple(of: 256) { try cancellation() }
             if let selection, !selection.contains(index + 1) { continue }
             guard let xv = x.values[index].number, let yv = y.values[index].number, let zv = z.values[index].number else { continue }
             guard [xv, yv, zv].allSatisfy({ $0.isFinite && $0 != WorkbookReading.minitabMissingNumber }) else { throw Statistics.rangeError }
             samples.append(Sample(row: index + 1, x: xv, y: yv, z: zv))
-            let key = Coordinate(x: xv, y: yv)
-            if let prior = points[key] {
-                let weight = 1 / Double(prior.count + 1)
-                points[key] = (prior.mean * (1 - weight) + zv * weight, prior.count + 1)
-            } else { points[key] = (zv, 1) }
         }
-        var xs = Set(samples.map(\.x)).sorted(), ys = Set(samples.map(\.y)).sorted()
-        guard points.count >= 3, validAxis(xs), validAxis(ys) else { throw invalid }
-        let regular = points.count == xs.count * ys.count && even(xs) && even(ys)
+        guard !samples.isEmpty else { throw invalid }
         var options = settings
         if settings.levels == nil { options.levels = try contourLevels(samples.map(\.z), requested: settings.levelCount) }
         guard options.levels.map(validLevels) == true, (2...200).contains(options.xMesh), (2...200).contains(options.yMesh),
@@ -266,37 +200,58 @@ public struct ContourPlot: Sendable {
               options.showsArea || options.showsLines || options.showsSymbols else {
             throw SigmaError.invalid("Проверьте уровни, размер сетки и отображение CONTOURPLOT.")
         }
+        let fitted = try fit(samples: samples, settings: options, cancellation: cancellation)
         options.x.label = options.x.label ?? x.name
         options.y.label = options.y.label ?? y.name
-        options.x.minimum = options.x.minimum ?? xs[0]
-        options.x.maximum = options.x.maximum ?? xs.last
-        options.y.minimum = options.y.minimum ?? ys[0]
-        options.y.maximum = options.y.maximum ?? ys.last
-        guard options.x.valid, options.y.valid, options.x.logBase == nil || xs[0] > 0,
-              options.y.logBase == nil || ys[0] > 0 else { throw SigmaError.invalid("Проверьте границы шкал CONTOURPLOT.") }
+        options.x.minimum = options.x.minimum ?? fitted.xs[0]
+        options.x.maximum = options.x.maximum ?? fitted.xs.last
+        options.y.minimum = options.y.minimum ?? fitted.ys[0]
+        options.y.maximum = options.y.maximum ?? fitted.ys.last
+        guard options.x.valid, options.y.valid, options.x.logBase == nil || fitted.xs[0] > 0,
+              options.y.logBase == nil || fitted.ys[0] > 0 else {
+            throw SigmaError.invalid("Проверьте границы шкал CONTOURPLOT.")
+        }
+        return ContourPlot(response: z.name, fitted: fitted, samples: samples, settings: options)
+    }
+
+    static func fit(samples: [Sample], settings options: Settings, resolution: [Int?] = [nil, nil],
+                    cancellation: () throws -> Void) throws -> FittedGraphMesh {
+        guard (2...200).contains(options.xMesh), (2...200).contains(options.yMesh),
+              (1...12).contains(options.distancePower) else { throw Statistics.rangeError }
+        var points: [Coordinate: (mean: Double, count: Int)] = [:]
+        for (index, sample) in samples.enumerated() {
+            if index.isMultiple(of: 256) { try cancellation() }
+            let key = Coordinate(x: sample.x, y: sample.y)
+            if let prior = points[key] {
+                let weight = 1 / Double(prior.count + 1)
+                points[key] = (prior.mean * (1 - weight) + sample.z * weight, prior.count + 1)
+            } else { points[key] = (sample.z, 1) }
+        }
+        var xs = Set(samples.map(\.x)).sorted(), ys = Set(samples.map(\.y)).sorted()
+        guard points.count >= 3, FittedGraphMesh.validAxis(xs), FittedGraphMesh.validAxis(ys) else {
+            throw SigmaError.invalid("Для сетки нужны три разные пары X и Y и хотя бы два уровня каждой оси.")
+        }
+        let regular = points.count == xs.count * ys.count && even(xs) && even(ys)
         let grid: [[Double]]
         if regular {
             guard xs.count < 2048, ys.count < 2048 else { throw Statistics.rangeError }
             grid = ys.map { y in xs.map { points[Coordinate(x: $0, y: y)]!.mean } }
         } else {
-            guard !settings.polynomial else { throw SigmaError.invalid("Метод Акимы для нерегулярной сетки пока недоступен.") }
+            guard !options.polynomial else { throw SigmaError.invalid("Метод Акимы для нерегулярной сетки пока недоступен.") }
             guard points.count <= 50_000_000 / options.xMesh / options.yMesh else {
                 throw SigmaError.invalid("Уменьшите размер сетки NMESH для выбранной выборки.")
             }
-            func meshAxis(_ values: [Double], count: Int) -> [Double] {
-                let low = values[0], high = values.last!
-                return (0..<count).map {
-                    let fraction = Double($0) / Double(count - 1)
-                    return low * (1 - fraction) + high * fraction
-                }
-            }
-            xs = meshAxis(xs, count: options.xMesh)
-            ys = meshAxis(ys, count: options.yMesh)
-            guard validAxis(xs), validAxis(ys) else { throw Statistics.rangeError }
+            xs = FittedGraphMesh.axis(from: xs[0], to: xs.last!, count: options.xMesh)
+            ys = FittedGraphMesh.axis(from: ys[0], to: ys.last!, count: options.yMesh)
+            guard FittedGraphMesh.validAxis(xs), FittedGraphMesh.validAxis(ys) else { throw Statistics.rangeError }
             grid = try distanceMesh(xs: xs, ys: ys, points: points, options: options, cancellation: cancellation)
         }
-        guard (xs.count + 1) * (ys.count + 1) <= WorkbookReading.maxCells - samples.count * 4 else { throw Statistics.rangeError }
-        return ContourPlot(response: z.name, xs: xs, ys: ys, mesh: grid, samples: samples, isRegular: regular, settings: options)
+        let fitted = FittedGraphMesh(xs: xs, ys: ys, values: grid, isRegular: regular)
+        let output = regular ? try fitted.resampled(x: resolution[0], y: resolution[1], cancellation: cancellation) : fitted
+        guard (output.xs.count + 1) * (output.ys.count + 1) <= WorkbookReading.maxCells - samples.count * 4 else {
+            throw Statistics.rangeError
+        }
+        return output
     }
 
     private static func distanceMesh(xs: [Double], ys: [Double], points: [Coordinate: (mean: Double, count: Int)],

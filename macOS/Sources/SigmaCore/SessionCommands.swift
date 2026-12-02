@@ -163,6 +163,7 @@ public enum SessionCommands {
         case parallelCoordinates = "PARPLOT"
         case contourPlot = "CONTOURPLOT"
         case scatter3D = "PLTX"
+        case surfacePlot3D = "SURFACEPLOT"
         case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -788,8 +789,9 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
-            if verb == .scatter3D {
-                let (plots, export) = try scatterPlots3D(command, sheet: sheet, cancellation: cancellation)
+            if verb == .scatter3D || verb == .surfacePlot3D {
+                let (plots, export) = try scatterPlots3D(command, sheet: sheet, surface: verb == .surfacePlot3D,
+                                                        cancellation: cancellation)
                 reports += plots
                 if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
@@ -1774,7 +1776,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .contourPlot, .scatter3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3245,15 +3247,16 @@ public enum SessionCommands {
         return run
     }
 
-    private static func scatterPlots3D(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+    private static func scatterPlots3D(_ command: Command, sheet: Worksheet, surface: Bool, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], GraphExport?) {
+        let verb = surface ? "SURFACEPLOT" : "PLTX"
         let blocks = try command.main.tokens.dropFirst().split(omittingEmptySubsequences: false) {
             !$0.quoted && $0.value == "*"
         }.map(columnBlocks)
         guard blocks.count == 3, blocks[0].count == 1,
               blocks[1].count == 1, blocks[1][0].count == 1,
               blocks[2].count == 1, blocks[2][0].count == 1 else {
-            throw SigmaError.invalid("Укажите PLTX Столбец_Z * Столбец_Y * Столбец_X.")
+            throw SigmaError.invalid("Укажите \(verb) Столбец_Z * Столбец_Y * Столбец_X.")
         }
         let x = try column(blocks[2][0][0], in: sheet)
         let y = try column(blocks[1][0][0], in: sheet)
@@ -3262,9 +3265,15 @@ public enum SessionCommands {
             throw SigmaError.invalid("Укажите до 300 разных столбцов Z.")
         }
         let length = ([x, y] + zs).map(\.dataRowCount).max() ?? 0
-        enum Display { case symbol, project, jitter, scale }
+        enum Display { case symbol, project, jitter, scale, surface, light }
         var context: Display?
         var settings = ScatterPlot3D.Settings()
+        if surface { settings.surfacePlot = true }
+        var mesh = ContourPlot.Settings()
+        var style = ScatterPlot3D.SurfaceStyle()
+        var fitted = false
+        var resolution: [Int?] = [nil, nil]
+        var light: Int?
         var groups: [Column] = []
         var showSymbol = false, showProject = false
         var include: Bool?, selection: Set<Int>?, axis: Int?, path: String?
@@ -3273,11 +3282,14 @@ public enum SessionCommands {
                     "VASPECT", "VBOX", "VFIELD", "VPOSITION", "VUP", "DATA", "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE",
                     "NODTITLE", "NODSUBTITLE", "NODFOOTNOTE", "LEGEND", "NOLEGEND", "INCLUDE", "EXCLUDE", "ROWS",
                     "WHERE", "NOEMPTY", "NOMISS", "GSAVE", "PNGC"]
+        let surfaceKeys = ["APOLYNOMIAL", "DISTANCE", "NOSTANDARDIZE", "POWER", "NMESH", "WIREFRAME",
+                           "SFIT", "ESIZE", "ECOLOR", "LBRIGHT", "LIGHT", "VISIBILITY"]
+        let allowed = surface ? keys + surfaceKeys : keys
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
-            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для PLTX.")
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
             guard !clause.tokens[0].quoted,
-                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw invalid }
+                  let key = allowed.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw invalid }
             func number(_ token: Token) throws -> Double {
                 guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
                 return value
@@ -3315,6 +3327,42 @@ public enum SessionCommands {
                     }
                     groups = selected
                 } else if key == "GROUP" { throw invalid }
+            case "APOLYNOMIAL", "DISTANCE", "NOSTANDARDIZE", "WIREFRAME", "SFIT":
+                guard args.isEmpty else { throw invalid }
+                switch key {
+                case "APOLYNOMIAL", "DISTANCE": mesh.polynomial = key == "APOLYNOMIAL"
+                case "NOSTANDARDIZE": mesh.standardize = false
+                case "WIREFRAME": style.wireframe = true
+                default: context = .surface; fitted = true
+                }
+            case "POWER":
+                let power = try integer()
+                guard (1...12).contains(power) else { throw invalid }
+                mesh.distancePower = power
+            case "NMESH":
+                guard args.count == 2, let count = Int(exactly: try number(args[1])), (2...200).contains(count) else { throw invalid }
+                let axis = try direction(args[0])
+                guard axis < 2 else { throw invalid }
+                resolution[axis] = count
+                if axis == 0 { mesh.xMesh = count } else { mesh.yMesh = count }
+            case "ESIZE", "ECOLOR":
+                guard context == .surface else { throw invalid }
+                if key == "ESIZE" { style.edgeWidth = try only() } else { style.edgeColor = try integer() }
+            case "LBRIGHT":
+                style.brightness = try integer()
+                guard (0...100).contains(style.brightness) else { throw invalid }
+            case "LIGHT":
+                guard args.count == 4, let index = Int(exactly: try number(args[0])), (1...3).contains(index) else { throw invalid }
+                let position = try SIMD3(number(args[1]), number(args[2]), number(args[3]))
+                style.lights[index] = .init(position: position, color: style.lights[index]?.color,
+                                            visible: style.lights[index]?.visible ?? true)
+                light = index
+                context = .light
+            case "VISIBILITY":
+                guard context == .light, let light else { throw invalid }
+                let flag = try integer()
+                guard (0...1).contains(flag) else { throw invalid }
+                style.lights[light]?.visible = flag == 0
             case "DIRECTION":
                 guard context == .project, args.count == 1 else { throw invalid }
                 settings.direction = try direction(args[0]) + 1
@@ -3328,7 +3376,13 @@ public enum SessionCommands {
                     settings.bases = try numbers()
                 }
             case "TYPE", "COLOR", "SIZE":
-                if context == .project {
+                if context == .surface {
+                    guard key == "COLOR" else { throw invalid }
+                    style.color = try integer()
+                } else if context == .light {
+                    guard key == "COLOR", let light else { throw invalid }
+                    style.lights[light]?.color = try integer()
+                } else if context == .project {
                     if key == "TYPE" {
                         let value = try integer()
                         guard (0...11).contains(value) else { throw invalid }
@@ -3442,16 +3496,21 @@ public enum SessionCommands {
                 }
             }
         }
-        guard include == nil else { throw SigmaError.invalid("После отбора PLTX укажите ROWS или WHERE.") }
+        guard include == nil else { throw SigmaError.invalid("После отбора \(verb) укажите ROWS или WHERE.") }
         settings.projects = showProject
-        settings.symbols = showSymbol || !showProject
+        settings.symbols = showSymbol || (!surface && !showProject)
+        let showFit = surface && (fitted || !showProject && !showSymbol)
+        if showFit { settings.surfaceStyle = style }
+        if surface, !style.valid { throw SigmaError.invalid("Проверьте цвет, каркас и освещение SURFACEPLOT.") }
         var plots: [ScatterPlot3D] = [], reports: [AnalysisRun] = []
         var budget = WorkbookReading.maxCells
         let width = 4 + groups.count + (settings.projects ? 1 : 0)
         for z in zs {
             let plot = try ScatterPlot3D.make(columns: [x, y, z], groups: groups, selection: selection,
-                                              settings: settings, cancellation: cancellation)
+                                              settings: settings, fit: showFit ? mesh : nil, resolution: resolution,
+                                              cancellation: cancellation)
             budget -= plot.points.count * width
+            if let mesh = plot.mesh { budget -= (mesh.xs.count + 1) * (mesh.ys.count + 1) }
             guard budget >= 0 else { throw Statistics.rangeError }
             plots.append(plot)
             reports.append(try plot.report(in: sheet, sources: [z, y, x] + groups, command: command.text))

@@ -3,8 +3,8 @@ import simd
 
 public struct ScatterPlot3D: Sendable {
     public static let title = "Трёхмерная диаграмма рассеяния"
-    private static let settingsSection = "PLTX · Настройки"
-    private static let pointsSection = "PLTX · Наблюдения"
+    public static let surfaceTitle = "Трёхмерная поверхность"
+    private static let meshSection = "SURFACEPLOT · Сетка"
 
     public struct Axis: Codable, Sendable {
         public var label = ""
@@ -35,6 +35,30 @@ public struct ScatterPlot3D: Sendable {
         }
     }
 
+    public struct SurfaceStyle: Codable, Sendable {
+        public struct Light: Codable, Sendable {
+            public let position: SIMD3<Double>
+            public var color: Int?
+            public var visible = true
+        }
+
+        public var wireframe = false
+        public var color: Int?
+        public var edgeColor: Int?
+        public var edgeWidth = 1.0
+        public var brightness = 70
+        public var lights: [Int: Light] = [:]
+
+        var valid: Bool {
+            (0...100).contains(brightness) && edgeWidth.isFinite && edgeWidth > 0 &&
+                (color.map(BubblePlot.validColor) ?? true) && (edgeColor.map(BubblePlot.validColor) ?? true) &&
+                lights.allSatisfy { key, light in
+                    (1...3).contains(key) && (light.color.map(BubblePlot.validColor) ?? true) &&
+                        [light.position.x, light.position.y, light.position.z].allSatisfy { abs($0) <= 1e100 }
+                }
+        }
+    }
+
     public struct Settings: Codable, Sendable {
         public var axes = Array(repeating: Axis(), count: 3)
         public var symbols = true
@@ -61,9 +85,16 @@ public struct ScatterPlot3D: Sendable {
         public var subtitle: String?
         public var footnote: String?
         var windowTitle: String?
+        var surfacePlot: Bool?
+        public var surfaceStyle: SurfaceStyle?
+
+        var command: String { surfacePlot == true ? "SURFACEPLOT" : "PLTX" }
+        var settingsSection: String { command + " · Настройки" }
+        var pointsSection: String { command + " · Наблюдения" }
 
         var valid: Bool {
-            guard axes.count == 3, axes.allSatisfy(\.valid), symbols || projects,
+            guard axes.count == 3, axes.allSatisfy(\.valid), symbols || projects || surfaceStyle != nil,
+                  surfaceStyle.map(\.valid) ?? true, surfaceStyle == nil || surfacePlot == true,
                   (1...3).contains(direction), (0...2).contains(box),
                   [field.x, field.y].allSatisfy({ (0.01...1000).contains($0) }),
                   [position.x, position.y, position.z, up.x, up.y, up.z].allSatisfy({ abs($0) <= 1e100 }),
@@ -92,33 +123,49 @@ public struct ScatterPlot3D: Sendable {
     private struct Metadata: Codable, Sendable {
         let settings: Settings
         let groups: [String]
+        let meshRegular: Bool?
     }
 
     public let settings: Settings
     public let groups: [String]
     public let points: [Point]
+    public let mesh: FittedGraphMesh?
+    public var tableCount: Int { mesh == nil ? 2 : 3 }
+    public var plotTitle: String { settings.surfacePlot == true ? Self.surfaceTitle : Self.title }
 
     public var heading: String {
         settings.title ?? "\(settings.axes[2].label) · \(settings.axes[1].label) · \(settings.axes[0].label)"
     }
 
-    private init(settings: Settings, groups: [String], points: [Point]) {
+    private init(settings: Settings, groups: [String], points: [Point], mesh: FittedGraphMesh?) {
         self.settings = settings
         self.groups = groups
         self.points = points
+        self.mesh = mesh
     }
 
     public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: ScatterPlot3D)] {
         tables.indices.dropLast().compactMap { index in
-            ScatterPlot3D(metadata: tables[index], observations: tables[index + 1]).map { (index, $0) }
+            let grid = tables.indices.contains(index + 2) ? tables[index + 2] : nil
+            return ScatterPlot3D(metadata: tables[index], observations: tables[index + 1], grid: grid).map { (index, $0) }
         }
     }
 
-    private init?(metadata: MinitabProjectTable, observations: MinitabProjectTable) {
-        guard metadata.section == Self.settingsSection, observations.section == Self.pointsSection,
+    private init?(metadata: MinitabProjectTable, observations: MinitabProjectTable, grid: MinitabProjectTable?) {
+        guard ["PLTX · Настройки", "SURFACEPLOT · Настройки"].contains(metadata.section),
               metadata.rows.count == 1, metadata.rows[0].count == 1, case .text(let json) = metadata.rows[0][0],
               json.utf8.count <= 64 * 1024, let meta = try? JSONDecoder().decode(Metadata.self, from: Data(json.utf8)),
+              metadata.section == meta.settings.settingsSection, observations.section == meta.settings.pointsSection,
               meta.settings.bases.isEmpty, meta.settings.valid, meta.groups.count <= 3 else { return nil }
+        let mesh: FittedGraphMesh?
+        if let isRegular = meta.meshRegular {
+            guard meta.settings.surfaceStyle != nil, let grid, grid.section == Self.meshSection,
+                  let fitted = FittedGraphMesh(table: grid, isRegular: isRegular) else { return nil }
+            mesh = fitted
+        } else {
+            guard meta.settings.surfaceStyle == nil else { return nil }
+            mesh = nil
+        }
         let width = 4 + meta.groups.count + (meta.settings.projects ? 1 : 0)
         guard observations.headers.count == width, !observations.rows.isEmpty,
               observations.rows.count <= WorkbookReading.maxCells / width else { return nil }
@@ -134,12 +181,13 @@ public struct ScatterPlot3D: Sendable {
             return Point(row: ordinal, values: SIMD3(x, y, z), group: group, base: base)
         }
         guard points.count == observations.rows.count else { return nil }
-        self.init(settings: meta.settings, groups: meta.groups, points: points)
+        self.init(settings: meta.settings, groups: meta.groups, points: points, mesh: mesh)
     }
 
     static func make(columns: [Column], groups: [Column], selection: Set<Int>?, settings requested: Settings,
+                     fit: ContourPlot.Settings? = nil, resolution: [Int?] = [nil, nil],
                      cancellation: () throws -> Void) throws -> ScatterPlot3D {
-        let invalid = SigmaError.invalid("Проверьте оси, отображение и параметры PLTX.")
+        let invalid = SigmaError.invalid("Проверьте оси, отображение и параметры \(requested.command).")
         let ids = (columns + groups).map(\.id)
         guard columns.count == 3, Set(ids).count == ids.count, groups.count <= 3,
               columns.allSatisfy({ $0.kind == .numeric }),
@@ -157,13 +205,20 @@ public struct ScatterPlot3D: Sendable {
                   let x = data[0].indices.contains(row) ? data[0][row].number : nil,
                   let y = data[1].indices.contains(row) ? data[1][row].number : nil,
                   let z = data[2].indices.contains(row) ? data[2][row].number : nil,
-                  x.isFinite, y.isFinite, z.isFinite else { continue }
+                  x.isFinite, y.isFinite, z.isFinite,
+                  x != WorkbookReading.minitabMissingNumber, y != WorkbookReading.minitabMissingNumber,
+                  z != WorkbookReading.minitabMissingNumber else { continue }
             let levels = groupValues.map { $0.indices.contains(row) ? $0[row] : .missing }
             if settings.omitMissing && levels.contains(.missing) { continue }
             guard samples.count < WorkbookReading.maxCells / width else { throw Statistics.rangeError }
             samples.append(Point(row: row + 1, values: SIMD3(x, y, z), group: levels, base: nil))
         }
-        guard !samples.isEmpty else { throw SigmaError.invalid("Для PLTX нужны строки с числовыми значениями X, Y и Z.") }
+        guard !samples.isEmpty else { throw SigmaError.invalid("Для \(requested.command) нужны числовые X, Y и Z.") }
+        let mesh: FittedGraphMesh?
+        if let fit {
+            let input = samples.map { ContourPlot.Sample(row: $0.row, x: $0.values.x, y: $0.values.y, z: $0.values.z) }
+            mesh = try ContourPlot.fit(samples: input, settings: fit, resolution: resolution, cancellation: cancellation)
+        } else { mesh = nil }
         for index in 0..<3 {
             if settings.axes[index].label.isEmpty { settings.axes[index].label = columns[index].name }
             var low = samples[0].values[index], high = low
@@ -188,7 +243,7 @@ public struct ScatterPlot3D: Sendable {
             }
         }
         settings.bases = []
-        return ScatterPlot3D(settings: settings, groups: groups.map(\.name), points: samples)
+        return ScatterPlot3D(settings: settings, groups: groups.map(\.name), points: samples, mesh: mesh)
     }
 
     private static func niceTicks(low: Double, high: Double) -> [Double]? {
@@ -239,10 +294,10 @@ public struct ScatterPlot3D: Sendable {
     }
 
     func report(in sheet: Worksheet, sources: [Column], command: String) throws -> AnalysisRun {
-        let title = settings.windowTitle ?? settings.title ?? Self.title + " · " + settings.axes[2].label
+        let title = settings.windowTitle ?? settings.title ?? plotTitle + " · " + settings.axes[2].label
         var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
-        let metadata = Metadata(settings: settings, groups: groups)
+        let metadata = Metadata(settings: settings, groups: groups, meshRegular: mesh?.isRegular)
         let json = String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self)
         var headers = ["Строка", "X", "Y", "Z"] + groups
         if settings.projects { headers.append("База") }
@@ -252,9 +307,10 @@ public struct ScatterPlot3D: Sendable {
             return coordinates + point.group + (point.base.map { [.number($0)] } ?? [])
         }
         report.minitabTables = [
-            .init(section: Self.settingsSection, title: title, headers: ["Параметры"], rows: [[.text(json)]]),
-            .init(section: Self.pointsSection, title: heading, headers: headers, rows: rows)
+            .init(section: settings.settingsSection, title: title, headers: ["Параметры"], rows: [[.text(json)]]),
+            .init(section: settings.pointsSection, title: heading, headers: headers, rows: rows)
         ]
+        if let mesh { report.minitabTables?.append(mesh.table(section: Self.meshSection, title: heading)) }
         report.minitabSourceColumns = sources.map(\.id)
         report.minitabCommandLines = command.components(separatedBy: .newlines)
         return report
