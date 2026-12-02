@@ -493,7 +493,7 @@ SPSIMP	command	387	25	unverified
 SSCI	command	1000	25	session_command_subset
 SSQ	command	78	25	session_command_subset
 SSTI	command	1001	25	session_command_subset
-SSWORKSHEET	command	183	25	unverified
+SSWORKSHEET	command	183	25	session_command_subset
 STACK	command	127	25	session_command_subset
 STAMP	subcommand	1156	25	session_command_subset
 STATS	command	144	25	unverified

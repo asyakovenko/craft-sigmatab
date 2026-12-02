@@ -233,6 +233,7 @@ public enum SessionCommands {
         case acceptanceSampling = "AASA"
         case variableAcceptanceSampling = "VASAMPLING"
         case acceptanceDecision = "ARDECISION"
+        case stabilityWorksheet = "SSWORKSHEET"
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
         case plackettBurman = "PBDESIGN"
@@ -989,17 +990,24 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: source.name))
                 return
             }
-            if verb == .gageWorksheet {
+            if verb == .gageWorksheet || verb == .stabilityWorksheet {
                 let source = sheet
                 var draft = source
-                let (plan, stored, summary) = try gageWorksheet(command, sheet: &draft, cancellation: cancellation)
+                let report: AnalysisRun?, stored: String?
+                if verb == .stabilityWorksheet {
+                    (report, stored) = try stabilityWorksheet(command, sheet: &draft, cancellation: cancellation)
+                } else {
+                    let (plan, last, summary) = try gageWorksheet(command, sheet: &draft, cancellation: cancellation)
+                    stored = last
+                    report = summary ? plan.report(in: draft) : nil
+                }
                 if draft != source {
                     try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
                                              preservingRevisionWhenPadding: true, cancellation: cancellation)
                     if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                     lastColumnID = stored
                 }
-                if summary { reports.append(plan.report(in: sheet)) }
+                if var report { report.worksheetRevision = sheet.dataRevision; reports.append(report) }
                 history.append(Record(text: command.text, worksheet: source.name))
                 return
             }
@@ -2068,7 +2076,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+        case .twoLevelFactorial, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -9504,6 +9512,162 @@ public enum SessionCommands {
             TwoLevelFactorial.Factor($1, low: factorLevels[2 * $0], high: factorLevels[2 * $0 + 1])
         }
         return (try TwoLevelFactorial.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func stabilityWorksheet(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (AnalysisRun?, String?) {
+        let counts = try command.main.tokens.dropFirst().map { try seriesInteger($0, sheet: sheet) }
+        let invalid = SigmaError.invalid("Проверьте число сроков, партий и повторов SSWORKSHEET.")
+        guard (2...3).contains(counts.count), counts.allSatisfy({ (1...WorkbookReading.maxCells).contains($0) }) else { throw invalid }
+        let batches = counts[counts.count - 2], repeats = counts[counts.count - 1]
+        let limit = WorkbookReading.maxCells / repeats
+        guard batches <= limit, counts.count == 2 || counts[0] <= limit / batches else { throw invalid }
+
+        var times = [[Double]](), names: [String]?, dateMode: Bool?
+        var order = "", seed = Double(Int.random(in: 1...1_000_000_000))
+        var outputs: [(String, Token?)] = []
+        var seen = Set<String>()
+        let keys = ["TIME", "BNAME", "TSUMMARY", "SORDER", "RORDER", "XMATRIX", "SRESPONSE", "RANDOMIZE", "BRANDOMIZE", "NRANDOMIZE"]
+        for clause in command.subcommands {
+            try cancellation()
+            let args = try expandColumns(Array(clause.tokens.dropFirst()))
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для SSWORKSHEET.")
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "TIME":
+                guard !args.isEmpty else { throw error }
+                if counts.count == 2 || (args.count == 1 && (try? find(args[0], in: sheet)) != nil) {
+                    guard args.count == (counts.count == 2 ? batches : 1) else { throw error }
+                    for token in args {
+                        let source = try column(token, in: sheet)
+                        let dates = source.kind == .dateSerial
+                        guard source.kind != .text, dateMode == nil || dateMode == dates else { throw error }
+                        dateMode = dates
+                        times.append(try source.values.prefix(source.dataRowCount).map {
+                            guard let value = $0.number else { throw error }
+                            return value
+                        })
+                    }
+                } else {
+                    times = [try args.map { token in
+                        let date = token.quoted ? WorksheetDates.parse(token.value) : nil
+                        let dates = date != nil
+                        guard dateMode == nil || dateMode == dates else { throw error }
+                        dateMode = dates
+                        if let date { return date }
+                        guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return number
+                    }]
+                }
+            case "BNAME":
+                if args.count == 1, let col = try find(args[0], in: sheet) {
+                    names = try GageWorksheet.sourceValues(col).map(GageWorksheet.identifier)
+                } else {
+                    names = try args.map {
+                        if $0.quoted { return $0.value }
+                        if let k = try SessionCalculator.constantID($0), let c = sheet.resolvedConstant(k) {
+                            return GageWorksheet.identifier(c.cell)
+                        }
+                        guard let n = try scalarArgument($0, sheet: sheet) else { throw error }
+                        return GageWorksheet.identifier(.number(n))
+                    }
+                }
+            case "RANDOMIZE", "BRANDOMIZE", "NRANDOMIZE":
+                guard order.isEmpty, args.count <= (key == "NRANDOMIZE" ? 0 : 1) else { throw error }
+                order = key
+                if let token = args.first {
+                    let n = try seriesInteger(token, sheet: sheet)
+                    guard n > 0 else { throw error }
+                    seed = Double(n)
+                }
+            case "TSUMMARY":
+                guard args.isEmpty else { throw error }
+            case "XMATRIX":
+                guard args.count == 2 || args.isEmpty else { throw error }
+                outputs.append(("Time", args.first))
+                outputs.append(("Batch", args.last))
+            default:
+                guard args.count <= 1 else { throw error }
+                let name = key == "SORDER" ? "StdOrder" : key == "RORDER" ? "RunOrder" : "Response"
+                outputs.append((name, args.first))
+            }
+        }
+        if counts.count == 3 {
+            if times.isEmpty { times = [(1...counts[0]).map(Double.init)] }
+            guard times.count == 1, times[0].count == counts[0] else { throw invalid }
+            times = Array(repeating: times[0], count: batches)
+        }
+        guard times.count == batches else { throw invalid }
+        let labels = names ?? (1...batches).map(String.init)
+        guard labels.count == batches, Set(labels).count == batches, labels.allSatisfy({ !$0.isEmpty }) else { throw invalid }
+        var byTime = [Double: [Int]](), samples = 0
+        for (batch, schedule) in times.enumerated() {
+            try cancellation()
+            guard !schedule.isEmpty, schedule.count <= limit - samples,
+                  Set(schedule).count == schedule.count, schedule.allSatisfy(\.isFinite) else { throw invalid }
+            samples += schedule.count
+            for time in schedule { byTime[time, default: []].append(batch) }
+        }
+        let count = samples * repeats
+        guard count <= WorkbookReading.maxCells / max(outputs.count, 1) else { throw invalid }
+        var ids = [String]()
+        for (name, token) in outputs {
+            if let token { ids.append(try destination(token, in: &sheet)) }
+            else {
+                let base = name
+                var candidate = base, suffix = 1
+                while sheet.columns.contains(where: { $0.name.caseInsensitiveCompare(candidate) == .orderedSame }) {
+                    suffix += 1
+                    candidate = base + "_" + String(suffix)
+                }
+                try sheet.addColumn(name: candidate, kind: .numeric)
+                ids.append(sheet.columns.last!.id)
+            }
+        }
+        var values = Array(repeating: [Cell](), count: outputs.count)
+        var rng = GageWorksheet.RandomKeys(base: seed)
+        var offset = 0
+        for time in byTime.keys.sorted() {
+            try cancellation()
+            let group = byTime[time]!, n = group.count * repeats
+            let indices: [Int]
+            switch order {
+            case "RANDOMIZE": indices = try rng.permutation(n, cancellation: cancellation)
+            case "NRANDOMIZE", "BRANDOMIZE":
+                let sequence = order == "NRANDOMIZE" ? Array(group.indices) : try rng.permutation(group.count, cancellation: cancellation)
+                indices = sequence.flatMap { b in (0..<repeats).map { $0 * group.count + b } }
+            default: indices = Array(0..<n)
+            }
+            for (position, index) in indices.enumerated() {
+                if position.isMultiple(of: 1024) { try cancellation() }
+                for (j, output) in outputs.enumerated() {
+                    let cell: Cell
+                    switch output.0 {
+                    case "RunOrder": cell = .number(Double(offset + position + 1))
+                    case "StdOrder": cell = .number(Double(offset + index + 1))
+                    case "Time": cell = .number(time)
+                    case "Batch": cell = .text(labels[group[index % group.count]])
+                    default: cell = .missing
+                    }
+                    values[j].append(cell)
+                }
+            }
+            offset += n
+        }
+        if !ids.isEmpty {
+            let columns = outputs.enumerated().map { i, output in
+                let dates = output.0 == "Time" && dateMode == true
+                return Column(id: ids[i], name: output.0, kind: dates ? .dateSerial : output.0 == "Batch" ? .text : .numeric,
+                              values: values[i], dateDisplay: dates ? .dateTime : nil)
+            }
+            try sheet.storeAnalysisColumns(columns, replacing: ids)
+        }
+        let report = seen.contains("TSUMMARY") ? AnalysisRun(title: "Лист исследования стабильности", worksheet: sheet.name,
+            worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: [], parameters: [],
+            metrics: [AnalysisMetric("Сроки испытаний", Double(byTime.count)), AnalysisMetric("Партии", Double(batches)),
+                      AnalysisMetric("Повторы", Double(repeats)), AnalysisMetric("Всего испытаний", Double(count))]) : nil
+        return (report, ids.last)
     }
 
     private static func gageWorksheet(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

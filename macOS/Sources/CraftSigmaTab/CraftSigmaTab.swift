@@ -84,6 +84,9 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Регрессия") {
+                    Menu("Исследование стабильности") {
+                        Button(StabilityWorksheetDialog.title + "…") { if workspace.commitEditing() { openWindow(id: "SSWORKSHEET") } }
+                    }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Дисперсионный анализ") {
@@ -383,6 +386,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(StabilityWorksheetDialog.title, id: "SSWORKSHEET") {
+            StabilityWorksheetDialog(workspace: workspace)
+                .id(workspace.projectID)
+        }.windowResizability(.contentSize)
         Window(OrthogonalRegression.title, id: "OREG") {
             OrthogonalRegressionDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -877,7 +884,7 @@ final class Workspace {
         runSession(sessionInput)
     }
 
-    func runSession(_ text: String, action: String = "Команды сессии") {
+    func runSession(_ text: String, action: String = "Команды сессии", newSheet: String? = nil) {
         if let sessionTask {
             sessionTask.cancel()
             return
@@ -890,14 +897,27 @@ final class Workspace {
         sessionTask = Task {
             defer { if projectID == version { sessionTask = nil } }
             do {
-                let result = try await SessionCommands.executeInBackground(text, workbook: workbook, sheetID: sheet.id,
+                var input = workbook
+                let inputID: Int
+                if let base = newSheet {
+                    var name = base, suffix = 1
+                    while input.sheets.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                        suffix += 1
+                        name = base + " " + String(suffix)
+                    }
+                    inputID = try input.addSheet(name: name, columns: [])
+                } else {
+                    inputID = sheet.id
+                }
+                let result = try await SessionCommands.executeInBackground(text, workbook: input, sheetID: inputID,
                                                                            availableModels: snapshot.runs,
                                                                            precedingHistory: snapshot.sessionHistory)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
+                if newSheet != nil, let issue = result.issue { sessionIssue = issue; return }
                 var next = result.workbook
                 if current != workbook {
-                    guard !result.updatesFormulaModeOrAllSheets,
+                    guard newSheet == nil, !result.updatesFormulaModeOrAllSheets,
                           current.usesManualFormulas == workbook.usesManualFormulas,
                           current.sheets.first(where: { $0.id == sheet.id }) == sheet else {
                         throw SigmaError.invalid("Данные изменились во время расчёта. Запустите команды повторно.")
