@@ -115,6 +115,8 @@ public enum GraphBuilder {
         public var confidence = 95.0
         public var variability = VariabilityChart.Settings()
         public var tableStatistics: Set<HeatmapAnalysis.Statistic> = [.mean]
+        public var tableLayers: [String] = []
+        public var tableFrequency: String?
         public var tableCounts = true
         public var tableMargins = true
         public var tableRowPercent = false
@@ -199,15 +201,21 @@ public enum GraphBuilder {
             case .tabulated:
                 let rows = ids(.secondCategory), cols = ids(.category)
                 guard !(rows + cols).isEmpty else { return nil }
-                lines = ["TABLE " + (rows + cols).joined(separator: " "), "ITABLE", "LAYOUT \(rows.count) \(cols.count)"]
+                let axes = rows + cols + tableLayers
+                guard Set(axes).count == axes.count, tableLayers.allSatisfy({ known[$0] != nil }) else { return nil }
+                lines = ["TABLE " + axes.joined(separator: " "), "ITABLE", "LAYOUT \(rows.count) \(cols.count)"]
                 guard tableCounts || tableRowPercent || tableColumnPercent || tableTotalPercent
                     || (!summary.isEmpty && !tableStatistics.isEmpty) else { return nil }
+                if let tableFrequency {
+                    guard known[tableFrequency]?.kind == .numeric else { return nil }
+                    lines.append("FREQUENCIES " + tableFrequency)
+                }
                 if tableCounts { lines.append("COUNTS") }
                 if tableRowPercent { lines.append("ROWPERCENTS") }
                 if tableColumnPercent { lines.append("COLPERCENTS") }
                 if tableTotalPercent { lines.append("TOTPERCENTS") }
                 if tableDisplayMissing {
-                    let categories = (rows + cols).joined(separator: " ")
+                    let categories = axes.joined(separator: " ")
                     lines.append("DMISSING " + categories)
                     if tableCountMissing { lines.append("CMISSING " + categories) }
                 }

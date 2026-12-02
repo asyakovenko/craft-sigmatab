@@ -1693,6 +1693,7 @@ public enum SessionCommands {
             var rows = min(axes.count, 1), cols = axes.count > 1 ? 1 : 0
             var margins = true
             var displayedMissing = Set<String>(), countedMissing = Set<String>()
+            var frequency: Column?
             var measures: [TabulatedStatistics.Measure] = []
             let stats: [String: HeatmapAnalysis.Statistic] = [
                 "MEANS": .mean, "MEDIANS": .median, "SUMS": .sum, "STDEV": .deviation,
@@ -1702,6 +1703,9 @@ public enum SessionCommands {
                 let args = Array(clause.tokens.dropFirst())
                 let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TABLE.")
                 switch clause.verb {
+                case "FREQUENCIES", "FREQ":
+                    guard frequency == nil, args.count == 1 else { throw invalid }
+                    frequency = try column(args[0], in: sheet)
                 case "LAYOUT":
                     guard args.count == 2, let r = Int(args[0].value), let c = Int(args[1].value),
                           (0...axes.count).contains(r), (0...2).contains(c) else { throw invalid }
@@ -1757,7 +1761,7 @@ public enum SessionCommands {
             }
             if measures.isEmpty { measures.append(.init(label: "Частота", column: nil, statistic: nil)) }
             let report = try TabulatedStatistics.report(in: sheet, axes: axes, rowCount: rows, columnCount: cols,
-                measures: measures, margins: margins, displayedMissing: displayedMissing, countedMissing: countedMissing,
+                measures: measures, frequency: frequency, margins: margins, displayedMissing: displayedMissing, countedMissing: countedMissing,
                 command: command.text, cancellation: cancellation)
             return ([report], nil)
         }

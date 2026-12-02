@@ -307,6 +307,24 @@ struct GraphBuilderDialog: View {
             }.fixedSize()
         case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
         case .tabulated:
+            if tablesOnly {
+                DisclosureGroup("Слои таблицы") {
+                    ForEach(sheet.columns) { column in
+                        Toggle(column.name, isOn: Binding(get: { input.tableLayers.contains(column.id) }, set: { enabled in
+                            if enabled { input.tableLayers.append(column.id) }
+                            else { input.tableLayers.removeAll { $0 == column.id } }
+                        }))
+                        .disabled(input.columns[.category, default: []].contains(column.id)
+                                  || input.columns[.secondCategory, default: []].contains(column.id))
+                    }
+                }
+                Picker("Столбец частот", selection: $input.tableFrequency) {
+                    Text("Каждая строка — одно наблюдение").tag(nil as String?)
+                    ForEach(sheet.columns.filter { $0.kind == .numeric }) { column in
+                        Text(column.name).tag(Optional(column.id))
+                    }
+                }
+            }
             Toggle("Частота", isOn: $input.tableCounts)
             Toggle("Процент от строки", isOn: $input.tableRowPercent)
             Toggle("Процент от столбца", isOn: $input.tableColumnPercent)
@@ -345,6 +363,7 @@ struct GraphBuilderDialog: View {
 
     private func configure(_ newKind: Kind?) {
         input = newKind.flatMap { candidates[$0] } ?? GraphBuilder.Input()
+        if tablesOnly { input.tableDisplayMissing = true }
         savedIndex = 0
         editedField = nil
         fieldIssue = nil
@@ -375,6 +394,7 @@ struct GraphBuilderDialog: View {
             return
         }
         let ids = input.columns[field, default: []]
+        if field == .category || field == .secondCategory { input.tableLayers.removeAll { $0 == id } }
         if ids.contains(id) {
             fieldIssue = nil
             return
