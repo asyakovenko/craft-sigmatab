@@ -519,6 +519,7 @@ struct AnalysisInspector: View {
     @State private var oneVariance = VarianceInputs()
     @State private var outlierColumns = Set<String>()
     @State private var outlierGroups = Set<String>()
+    @State private var outlierMethod = OutlierTest.Method.grubbs
     @State private var outlierAlpha = "0,05"
     @State private var outlierAlternative = Alternative.twoSided
     @State private var outlierGraph = true
@@ -3089,6 +3090,9 @@ struct AnalysisInspector: View {
                 selectVariables("Группировать по", in: $outlierGroups,
                                 candidates: sheet.columns.filter { !outlierColumns.contains($0.id) })
             }
+            Picker("Критерий", selection: $outlierMethod) {
+                ForEach(OutlierTest.Method.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
             field("Уровень значимости", text: $outlierAlpha, hint: "0,05")
             Picker("Проверяемый выброс", selection: $outlierAlternative) {
                 Text("Наименьшее или наибольшее значение").tag(Alternative.twoSided)
@@ -5045,6 +5049,7 @@ struct AnalysisInspector: View {
             let alpha = try number(outlierAlpha, name: "Уровень значимости")
             let direction = outlierAlternative == .twoSided ? 0 : (outlierAlternative == .less ? -1 : 1)
             var command = ["OUTLIER " + responses.joined(separator: " "), "ALPHA \(alpha)", "ALTERNATIVE \(direction)"]
+            if outlierMethod != .grubbs { command.append(outlierMethod.sessionClause) }
             if !by.isEmpty { command.append("BY " + by.joined(separator: " ")) }
             if outlierGraph { command.append("GOUTLIERPLOT") }
             let destinations = outlierStorage.uppercased().split(whereSeparator: \.isWhitespace)

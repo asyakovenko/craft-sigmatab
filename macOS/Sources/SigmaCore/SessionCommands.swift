@@ -3413,6 +3413,7 @@ public enum SessionCommands {
         var by: [Column] = [], storage: [Token] = [], seen = Set<String>()
         var alpha = 0.05
         var alternative = Alternative.twoSided
+        var method = OutlierTest.Method.grubbs
         let options = ["BY", "GRUBBS", "DIXON", "ALPHA", "ALTERNATIVE", "GOUTLIERPLOT",
                        "NODEFAULT", "TMETHOD", "TTEST", "TOUTLIER", "SINDICATOR"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -3440,7 +3441,14 @@ public enum SessionCommands {
                 storage = try expandColumns(args)
                 guard storage.count == input.count else { throw invalid }
             case "DIXON":
-                throw SigmaError.invalid("В OUTLIER пока доступен критерий Граббса. Критерии Диксона ещё не реализованы.")
+                guard !seen.contains("GRUBBS"), args.count == 2,
+                      let i = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      let j = try scalarArgument(args[1], sheet: sheet).flatMap(Int.init(exactly:)),
+                      (1...2).contains(i), (0...2).contains(j),
+                      let parsed = OutlierTest.Method(rawValue: "r\(i)\(j)") else { throw invalid }
+                method = parsed
+            case "GRUBBS":
+                guard !seen.contains("DIXON"), args.isEmpty else { throw invalid }
             default:
                 guard args.isEmpty else { throw invalid }
             }
@@ -3452,7 +3460,7 @@ public enum SessionCommands {
         case .greater: label = "Выбросом является наибольшее значение"
         case .twoSided: label = "Выбросом является наименьшее или наибольшее значение"
         }
-        let parameters = ["Критерий Граббса", label, "α = \(Cell.number(alpha).text)"]
+        let parameters = [method.label, label, "α = \(Cell.number(alpha).text)"]
         let sources = input.map(\.id) + by.map(\.id)
         let showDefaults = !seen.contains("NODEFAULT")
         var resultRows: [[Cell]] = [], detectedRows: [[Cell]] = []
@@ -3473,7 +3481,8 @@ public enum SessionCommands {
             guard !groups.isEmpty else { throw SigmaError.invalid("В столбце «\(column.name)» нет наблюдений для проверки.") }
             for key in groups.keys.sorted(by: { $0.lexicographicallyPrecedes($1, by: Cell.levelPrecedes) }) {
                 guard let observations = groups[key] else { continue }
-                let result = try OutlierTest.grubbs(observations, alternative: alternative, cancellation: cancellation)
+                let result = try OutlierTest.evaluate(observations, method: method, alternative: alternative,
+                                                     cancellation: cancellation)
                 let identity = [Cell.text(column.name)] + key
                 let outlier = result.outlier(alpha: alpha)
                 resultRows.append(identity + [Double(result.count), result.mean, result.deviation, result.minimum,
@@ -3507,8 +3516,8 @@ public enum SessionCommands {
             ]))
         }
         if showDefaults || seen.contains("TTEST") {
-            tables.append(.init(section: nil, title: "Критерий Граббса",
-                                headers: columns + ["N", "Среднее", "Стандартное отклонение", "Минимум", "Максимум", "G", "p-value"],
+            tables.append(.init(section: nil, title: method.label,
+                                headers: columns + ["N", "Среднее", "Стандартное отклонение", "Минимум", "Максимум", method.rawValue, "p-value"],
                                 rows: resultRows))
         }
         if (showDefaults || seen.contains("TOUTLIER")), !detectedRows.isEmpty {
