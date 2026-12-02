@@ -2,7 +2,8 @@ import Foundation
 
 enum MinitabTimeSeriesWriting {
     static func usesSnapshot(_ plot: TimeSeriesPlot.Result) -> Bool {
-        !plot.grouping.isEmpty || plot.facets.count > 1 || plot.facets.first?.title.isEmpty == false
+        plot.options.categoricalLinePlot == true
+            || !plot.grouping.isEmpty || plot.facets.count > 1 || plot.facets.first?.title.isEmpty == false
     }
 
     static func strataTable(_ plot: TimeSeriesPlot.Result) -> MinitabProjectTable {

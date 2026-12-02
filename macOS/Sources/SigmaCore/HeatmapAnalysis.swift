@@ -100,7 +100,10 @@ public enum HeatmapAnalysis {
     }
 
     private static func levels(_ column: Column, count: Int) -> [Cell] {
-        let observed = Set(column.values.prefix(count))
+        orderedLevels(Set(column.values.prefix(count)), in: column)
+    }
+
+    static func orderedLevels(_ observed: Set<Cell>, in column: Column) -> [Cell] {
         var recorded = Set<Cell>()
         let ordered = column.levelOrder?.filter { observed.contains($0) && $0 != .missing && recorded.insert($0).inserted } ?? []
         let implicit = observed.subtracting(ordered).filter { $0 != .missing }.sorted {

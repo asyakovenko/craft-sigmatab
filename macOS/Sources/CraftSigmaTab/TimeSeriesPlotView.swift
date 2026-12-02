@@ -89,7 +89,7 @@ struct TimeSeriesPlotView: View {
         }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "Time Series.png"
+        panel.nameFieldStringValue = result.options.categoricalLinePlot == true ? "Line Plot.png" : "Time Series.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try data.write(to: url, options: .atomic)
@@ -183,7 +183,7 @@ struct TimeSeriesFigure: View {
                 let names = result.series.enumerated().map { index, column in
                     result.usesSecondaryScale(index) ? column.name + " · правая ось" : column.name
                 }
-                TimeSeriesLegend(ids: overlaid, names: names, band: false)
+                TimeSeriesLegend(ids: overlaid, names: names, band: false, heading: result.options.seriesLegendTitle ?? "")
             }
             if result.options.showLegend, let smoothers = result.smoothers {
                 ForEach(smoothers.indices, id: \.self) { index in
@@ -302,7 +302,8 @@ private struct TimeSeriesPanel: View {
     }
 
     private var inspection: String {
-        guard let selected else { return "\(facet.rows.count) периодов" }
+        let categorical = result.options.categoricalLinePlot == true
+        guard let selected else { return categorical ? "Позиций: \(facet.rows.count)" : "\(facet.rows.count) периодов" }
         let row = result.usesOriginalIndex ? selected : facet.rows[selected]
         guard !result.usesOriginalIndex || facet.rows.binaryContains(row) else {
             return "Строка \(row + 1) вне выборки"
@@ -316,7 +317,7 @@ private struct TimeSeriesPanel: View {
             guard let estimate = result.smoothers?.first?.values[index][row] else { return raw }
             return raw + " · LOWESS " + series.displayText(for: .number(estimate))
         }
-        return (["Строка \(row + 1)", labels, group].compactMap { $0 } + values).joined(separator: " · ")
+        return ([categorical ? nil : "Строка \(row + 1)", labels, group].compactMap { $0 } + values).joined(separator: " · ")
     }
 
     private func plotFrame(_ size: CGSize) -> CGRect {
@@ -348,7 +349,8 @@ private struct TimeSeriesPanel: View {
             return
         }
         func x(_ position: Int) -> CGFloat {
-            frame.minX + frame.width * CGFloat(position - 1) / CGFloat(max(1, length - 1))
+            if options.categoricalLinePlot == true, length == 1 { return frame.midX }
+            return frame.minX + frame.width * CGFloat(position - 1) / CGFloat(max(1, length - 1))
         }
         func position(_ offset: Int, _ row: Int) -> Int { result.usesOriginalIndex ? row + 1 : offset + 1 }
         func vertical(_ coordinate: CGFloat) -> Path {
@@ -470,7 +472,7 @@ private struct TimeSeriesPanel: View {
                     var priorRow: Int?
                     var onePoint: CGPoint?
                     func finishIsolatedPoint() {
-                        if options.connect, !options.symbols, let onePoint {
+                        if options.connect, !options.symbols, options.categoricalLinePlot != true, let onePoint {
                             dots.addEllipse(in: CGRect(x: onePoint.x - 2, y: onePoint.y - 2, width: 4, height: 4))
                         }
                     }

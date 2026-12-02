@@ -86,6 +86,8 @@ public enum TimeSeriesPlot {
         public var xTitle: String?
         public var yTitle: String?
         public var secondaryY: SecondaryAxis?
+        public var categoricalLinePlot: Bool?
+        public var seriesLegendTitle: String?
 
         public init() {}
 
@@ -261,7 +263,8 @@ public enum TimeSeriesPlot {
                   values.allSatisfy({ $0 == .missing || ($0.number?.isFinite ?? false) }) else {
                 throw SigmaError.invalid("Проверьте числовые значения в столбце «\(column.name)».")
             }
-            return Column(id: column.id, name: column.name, kind: column.kind, values: Array(values), dateDisplay: column.dateDisplay)
+            return Column(id: column.id, name: column.name, kind: column.kind, values: Array(values),
+                          storedRowCount: settings.categoricalLinePlot == true ? values.count : nil, dateDisplay: column.dateDisplay)
         }
 
         var identities: [[Cell]: Int] = [:]

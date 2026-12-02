@@ -42,6 +42,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case scatterPlot = "Диаграмма рассеяния"
     case binnedScatterPlot = "Диаграмма рассеяния по интервалам"
     case bubblePlot = "Пузырьковая диаграмма"
+    case linePlot = "Линейный график"
     case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
     case dotPlot = "Точечная диаграмма"
@@ -604,6 +605,7 @@ struct AnalysisInspector: View {
     @State private var matrixLayout = "FULL"
     @State private var matrixBoundaryLabels = false
     @State private var correlationInputs = Set<String>()
+    @State private var linePlot = LinePlotForm()
     @State private var correlogramInputs = Set<String>()
     @State private var correlogramGroups = Set<String>()
     @State private var correlogramIndependent = false
@@ -1076,7 +1078,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1087,7 +1089,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1364,6 +1366,51 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var linePlotFields: some View {
+        Group {
+            Picker("Данные графика", selection: $linePlot.layout) {
+                ForEach(LinePlotForm.Layout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if linePlot.layout == .summary {
+                Picker("Показатель", selection: $linePlot.statistic) {
+                    ForEach(ColumnStatistic.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
+                    Text("Процентиль").tag("PERCENTILE")
+                    Text("Процент в диапазоне").tag("PBETWEEN")
+                    Text("Процент выбранных значений").tag("PEQUAL")
+                }
+                if linePlot.statistic == "PERCENTILE" {
+                    field("Процентиль", text: $linePlot.first, hint: "0–100")
+                } else if linePlot.statistic == "PBETWEEN" {
+                    field("Нижнее значение", text: $linePlot.first, hint: "")
+                    field("Верхнее значение", text: $linePlot.second, hint: "")
+                } else if linePlot.statistic == "PEQUAL" {
+                    field("Значения", text: $linePlot.first, hint: "Через запятую")
+                }
+                columnPicker("Категории X", selection: $linePlot.x, columns: sheet.columns, emptyLabel: "Выберите столбец")
+                columnPicker("Ряды по группам", selection: $linePlot.group, columns: sheet.columns, emptyLabel: "Без группировки")
+            } else {
+                columnPicker(linePlot.layout == .rows ? "Метки рядов" : "Метки X",
+                             selection: $linePlot.x, columns: sheet.columns, emptyLabel: "По номеру строки")
+            }
+            selectVariables("Столбцы графика", in: $linePlot.responses, candidates: linePlot.candidates(in: sheet))
+            Toggle("Показывать символы", isOn: $linePlot.symbols)
+            DisclosureGroup("Группы и отображение") {
+                columnPicker("Панели по столбцу", selection: $linePlot.panel, columns: sheet.columns, emptyLabel: "Без панелей")
+                if linePlot.layout == .summary {
+                    columnPicker("Частоты", selection: $linePlot.frequency, columns: numeric, emptyLabel: "Без частот")
+                    if linePlot.responses.count > 1 { Toggle("Объединить показатели", isOn: $linePlot.overlay) }
+                    Picker("Шкала Y", selection: $linePlot.percent) {
+                        ForEach(LinePlotForm.Percent.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Toggle("Исключить пустые категории", isOn: $linePlot.omitEmpty)
+                }
+                Toggle("Соединять точки", isOn: $linePlot.connect)
+                Toggle("Исключить пропуски в группах", isOn: $linePlot.omitMissing)
+                Toggle("Показывать легенду", isOn: $linePlot.legend)
+            }
+        }
+    }
+
     private var correlogramFields: some View {
         Group {
             selectVariables("Числовые столбцы", in: $correlogramInputs, candidates: numeric)
@@ -1450,6 +1497,8 @@ struct AnalysisInspector: View {
             binnedScatterFields
         } else if method == .bubblePlot {
             bubbleFields
+        } else if method == .linePlot {
+            linePlotFields
         } else if method == .correlogram {
             correlogramFields
         } else if method == .pieChart {
@@ -4369,6 +4418,11 @@ struct AnalysisInspector: View {
             runBubblePlot()
             return
         }
+        if method == .linePlot {
+            do { runAnalysisCommand(try linePlot.command(in: sheet)) }
+            catch { self.error = error.localizedDescription }
+            return
+        }
         if method == .correlogram {
             runCorrelogram()
             return
@@ -6541,7 +6595,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

@@ -156,6 +156,7 @@ public enum SessionCommands {
         case empiricalCDF = "ECDF", probabilityPlot = "PPLOT", distributionPlot = "DPLOT", matrixPlot = "MATRIXPLOT", histogram = "HISTOGRAM", intervalPlot = "INTPLOT", heatmap = "HMAP"
         case marginalPlot = "MARGPLOT", scatterPlot = "PLOT", binnedScatterPlot = "NPLOT"
         case bubblePlot = "BUBBLEPLOT"
+        case linePlot = "LPLOT"
         case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -769,6 +770,13 @@ public enum SessionCommands {
                 reports.append(result.report(in: source))
                 if let path { graphExports.append(GraphExport(path: path, plot: .timeSeries(result))) }
                 history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if verb == .linePlot {
+                let (graphs, exports) = try linePlot(command, sheet: sheet, cancellation: cancellation)
+                reports += graphs
+                graphExports += exports
+                history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
             if verb == .binomialCapability || verb == .poissonCapability {
@@ -1744,7 +1752,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+        case .twoLevelFactorial, .plackettBurman, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -11869,6 +11877,189 @@ public enum SessionCommands {
         }
         return try HeatmapAnalysis.report(in: sheet, rows: rows, columns: columns, response: response,
                                            statistic: statistic, center: center, cancellation: cancellation)
+    }
+
+    private static func linePlot(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], [GraphExport]) {
+        let args = Array(command.main.tokens.dropFirst())
+        let invalid = SigmaError.invalid("Укажите LPLOT F(C…C)*C для функции или LPLOT (C…C)*C для готовых рядов.")
+        guard !args.isEmpty else { throw invalid }
+        func symbol(_ token: Token, _ value: String) -> Bool { !token.quoted && token.value == value }
+        let open = args.firstIndex { symbol($0, "(") }
+        let close = args.firstIndex { symbol($0, ")") }
+        let function: String?
+        let responseArgs: [Token]
+        var x: Column?
+        if let open, let close {
+            guard open <= 1, close > open + 1, close + 3 == args.count, symbol(args[close + 1], "*"),
+                  open == 0 || !args[0].quoted else { throw invalid }
+            function = open == 0 ? nil : args[0].value.uppercased()
+            responseArgs = Array(args[(open + 1)..<close])
+            x = try column(args[close + 2], in: sheet)
+        } else {
+            guard open == nil, close == nil else { throw invalid }
+            function = nil
+            responseArgs = args
+        }
+        let responses = try expandColumns(responseArgs).map { try column($0, in: sheet) }
+        let length = responses.map(\.dataRowCount).max() ?? 0
+        var options = LinePlot.Options()
+        var include: Bool?, display = false
+        var percentile: Double?, between: ClosedRange<Double>?, equal: Set<Cell>?
+        var seen = Set<String>()
+        var path: String?
+        let keys = ["GROUP", "FREQUENCY", "PANEL", "SEPARATE", "LABEL", "OVERLAY", "SUMMARIZED", "ROWSERIES",
+                    "PERCENT", "SLEVEL", "CONNECT", "SYMBOL", "PTILE", "PBETWEEN", "PEQUAL",
+                    "NOMISS", "NOEMPTY", "INCLUDE", "EXCLUDE", "ROWS", "WHERE",
+                    "REFERENCE", "AXLABEL", "MGRID", "NOGRID", "NOMGRID", "LEGEND", "NOLEGEND",
+                    "NOFRAME", "TITLE", "SUBTITLE", "FOOTNOTE", "WTITLE", "GSAVE", "PNGC"]
+        for line in command.subcommands where !line.tokens.isEmpty {
+            try cancellation()
+            let tokens = Array(line.tokens.dropFirst())
+            let error = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для LPLOT.")
+            guard !line.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == line.verb }) ?? keys.first(where: { $0.prefix(4) == line.verb }),
+                  ["REFERENCE", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            switch key {
+            case "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "LABEL":
+                guard tokens.count == 1 else { throw error }
+                let input = try column(tokens[0], in: sheet)
+                switch key {
+                case "GROUP": options.group = input
+                case "FREQUENCY":
+                    guard input.kind == .numeric else { throw error }
+                    options.frequency = input
+                case "LABEL":
+                    guard x == nil else { throw error }
+                    x = input
+                default:
+                    guard options.panel == nil else { throw error }
+                    options.panel = input
+                }
+            case "TITLE", "SUBTITLE", "FOOTNOTE", "WTITLE":
+                guard tokens.count == 1, tokens[0].quoted else { throw error }
+                let title = tokens[0].value
+                switch key {
+                case "TITLE": options.graph.title = title
+                case "SUBTITLE": options.graph.subtitle = title
+                case "FOOTNOTE": options.graph.footnote = title
+                default: options.graph.windowTitle = title
+                }
+            case "AXLABEL", "REFERENCE", "MGRID", "NOGRID", "NOMGRID":
+                if key == "AXLABEL" {
+                    guard tokens.count == 2, tokens[1].quoted else { throw error }
+                    switch try number(tokens[0]) {
+                    case 1: options.graph.xTitle = tokens[1].value
+                    case 2: options.graph.yTitle = tokens[1].value
+                    default: throw error
+                    }
+                } else if key == "REFERENCE" {
+                    guard tokens.count >= 2 else { throw error }
+                    let values = try tokens.dropFirst().map(number)
+                    switch try number(tokens[0]) {
+                    case 1: options.graph.xReferences += values
+                    case 2: options.graph.yReferences += values
+                    default: throw error
+                    }
+                } else {
+                    let axes = try tokens.map(number)
+                    guard axes.allSatisfy({ [1, 2].contains($0) }) else { throw error }
+                    if axes.isEmpty || axes.contains(1) { options.graph.xGrid = key == "MGRID" }
+                    if axes.isEmpty || axes.contains(2) { options.graph.yGrid = key == "MGRID" }
+                }
+            case "ROWS", "WHERE":
+                guard let mode = include, !tokens.isEmpty, options.subset == nil else { throw error }
+                let rows: Set<Int>
+                if key == "WHERE" {
+                    guard tokens.count == 1, tokens[0].quoted else { throw error }
+                    let calculated = try SessionCalculator.evaluateFormula(tokens[0].value, in: sheet, cancellation: cancellation)
+                    guard calculated.kind == .numeric else { throw error }
+                    rows = Set((0..<length).compactMap { (calculated.element(at: $0).number ?? 0) == 0 ? nil : $0 + 1 })
+                } else {
+                    rows = try plotRows(tokens, length: length, in: sheet, invalid: error)
+                }
+                options.subset = .init(include: mode, rows: rows)
+                include = nil
+            case "PTILE", "PBETWEEN", "SLEVEL":
+                let numbers = try tokens.map(number)
+                switch key {
+                case "PTILE":
+                    guard numbers.count == 1, (0...100).contains(numbers[0]) else { throw error }
+                    percentile = numbers[0]
+                case "PBETWEEN":
+                    guard numbers.count == 2, numbers[0] <= numbers[1] else { throw error }
+                    between = numbers[0]...numbers[1]
+                default:
+                    guard numbers == [1] else { throw error }
+                    options.percentWithinX = true
+                }
+            case "PEQUAL":
+                guard !tokens.isEmpty else { throw error }
+                equal = Set(try tokens.map { $0.quoted ? .text($0.value) : .number(try number($0)) })
+            case "GSAVE":
+                guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.trimmingCharacters(in: .whitespaces).isEmpty,
+                      ["", "png"].contains((tokens[0].value as NSString).pathExtension.lowercased()) else { throw error }
+                path = tokens[0].value
+            default:
+                guard tokens.isEmpty else { throw error }
+                switch key {
+                case "CONNECT", "SYMBOL":
+                    if !display {
+                        options.graph.connect = false
+                        options.graph.symbols = false
+                        display = true
+                    }
+                    if key == "CONNECT" { options.graph.connect = true } else { options.graph.symbols = true }
+                case "INCLUDE", "EXCLUDE":
+                    guard include == nil, options.subset == nil else { throw error }
+                    include = key == "INCLUDE"
+                case "OVERLAY": options.overlay = true
+                case "ROWSERIES": options.rowSeries = true
+                case "PERCENT": options.percent = true
+                case "NOMISS": options.omitMissing = true
+                case "NOEMPTY": options.omitEmpty = true
+                case "NOFRAME": options.graph.showFrame = false
+                case "LEGEND", "NOLEGEND": options.graph.showLegend = key == "LEGEND"
+                default: break
+                }
+            }
+        }
+        let summary: LinePlot.Summary?
+        switch function {
+        case nil: summary = nil
+        case "PERCENTILE", "PERC": summary = percentile.map(LinePlot.Summary.percentile)
+        case "PBETWEEN", "PBET": summary = between.map(LinePlot.Summary.between)
+        case "PEQUAL", "PEQU": summary = equal.map(LinePlot.Summary.equal)
+        case let name?:
+            let aliases: [String: ColumnStatistic] = ["NMISSING": .missing, "MISS": .missing, "MIN": .minimum, "MAX": .maximum]
+            summary = (ColumnStatistic(rawValue: name) ?? aliases[name]
+                ?? ColumnStatistic.allCases.first { $0.rawValue.prefix(4) == name }).map(LinePlot.Summary.statistic)
+        }
+        guard include == nil, (function == nil || summary != nil),
+              (summary == nil || x != nil && !options.rowSeries && !seen.contains("SUMMARIZED")),
+              (summary != nil || options.group == nil && options.frequency == nil && !options.percent),
+              (percentile == nil || function == "PERCENTILE" || function == "PERC"),
+              (between == nil || function == "PBETWEEN" || function == "PBET"),
+              (equal == nil || function == "PEQUAL" || function == "PEQU"),
+              !seen.contains("PNGC") || path != nil else { throw invalid }
+        let reports = try LinePlot.reports(in: sheet, responses: responses, x: x, summary: summary,
+                                           options: options, command: command.text, cancellation: cancellation)
+        let exports: [GraphExport] = path.map { file in
+            let source = file as NSString
+            let folder = source.deletingLastPathComponent as NSString
+            let stem = (source.lastPathComponent as NSString).deletingPathExtension.prefix(5)
+            return reports.enumerated().compactMap { index, report -> GraphExport? in
+                guard let plot = report.timeSeriesPlot else { return nil }
+                let destination = reports.count == 1 ? file
+                    : folder.appendingPathComponent(String(stem) + String(format: "%03d", index + 1) + ".png")
+                return GraphExport(path: destination, plot: .timeSeries(plot))
+            }
+        } ?? []
+        return (reports, exports)
     }
 
     private static func timeSeriesPlot(_ command: Command, in sheet: inout Worksheet, cancellation: () throws -> Void)

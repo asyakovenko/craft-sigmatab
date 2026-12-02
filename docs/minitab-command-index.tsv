@@ -235,7 +235,7 @@ LINE	subcommand	1121	18	unverified
 LNGAGE	command	734	18	session_command_subset
 LONGMETHOD	command	746	18	session_command_subset
 LOWESS	subcommand	1122	18	session_command_subset
-LPLOT	command	1056	18	unverified
+LPLOT	command	1056	18	session_command_subset
 LREGRESSION	command	806	18	session_command_subset
 LTABLE	command	789	18	session_command_subset
 LTEST	command	771	18	session_command_subset
