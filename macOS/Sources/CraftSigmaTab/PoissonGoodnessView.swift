@@ -47,9 +47,9 @@ struct PoissonGoodnessDialog: View {
     @State private var frequency = ""
     @State private var fixedMean = false
     @State private var mean = 1.0
-    @State private var showCounts = false
-    @State private var showContributions = false
-    @State private var ordered = false
+    @State private var showCounts = true
+    @State private var showContributions = true
+    @State private var ordered = true
     @State private var submitted = false
 
     var body: some View {
