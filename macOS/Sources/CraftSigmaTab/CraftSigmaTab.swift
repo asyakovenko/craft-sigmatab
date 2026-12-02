@@ -73,6 +73,9 @@ struct CraftSigmaTabApp: App {
             }
             CommandMenu("Статистика") {
                 Menu("Основные статистики") {
+                    Button(StoredStatisticsDialog.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "store-statistics") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     Button(PoissonGoodness.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "poisson-goodness") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -318,6 +321,11 @@ struct CraftSigmaTabApp: App {
             VariabilityChartDialog(workspace: workspace)
         }
         .defaultSize(width: 470, height: 510)
+        Window(StoredStatisticsDialog.title, id: "store-statistics") {
+            StoredStatisticsDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
+        .defaultSize(width: 550, height: 490)
         Window(CategoricalGoodness.title, id: "categorical-goodness") {
             CategoricalGoodnessDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")

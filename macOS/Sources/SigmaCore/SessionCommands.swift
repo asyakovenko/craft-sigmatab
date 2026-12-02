@@ -162,7 +162,7 @@ public enum SessionCommands {
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
         case variabilityChart = "NMVARCHART"
-        case categoricalGoodness = "TCHISQUARE"
+        case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
         case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
         case table = "TABLE"
@@ -1691,6 +1691,42 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .storeStats {
+            let sources = try expandColumns(arguments).map { try column($0, in: sheet) }
+            var groups: [Column] = [], seen = Set<String>()
+            var requests: [(key: String, destinations: [Token])] = []
+            let keys = StoredStatistics.metrics + ["BY", "GVALUES", "GIDS", "GLABELS", "NOEMPTY", "EXPAND", "MISSINGS"]
+            for clause in command.subcommands where !clause.tokens.isEmpty {
+                let args = Array(clause.tokens.dropFirst())
+                let error = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для STATS.")
+                let matches = keys.filter { $0.hasPrefix(clause.verb) }
+                guard let key = keys.contains(clause.verb) ? clause.verb : (clause.verb.count >= 4 && matches.count == 1 ? matches.first : nil),
+                      seen.insert(key).inserted else { throw error }
+                switch key {
+                case "BY":
+                    guard !args.isEmpty else { throw error }
+                    groups = try expandColumns(args).map { try column($0, in: sheet) }
+                case "NOEMPTY", "MISSINGS", "EXPAND":
+                    guard args.isEmpty else { throw error }
+                default:
+                    guard !args.isEmpty else { throw error }
+                    requests.append((key, try expandColumns(args)))
+                }
+            }
+            let keysToStore = requests.map(\.key)
+            for request in requests {
+                let groupOutput = StoredStatistics.groupOutputs.contains(request.key)
+                guard request.destinations.count == (groupOutput ? groups.count : max(1, sources.count)) else {
+                    throw SigmaError.invalid("Число выходных столбцов для " + request.key + " не соответствует числу переменных.")
+                }
+            }
+            let output = try StoredStatistics.columns(sources: sources, groups: groups, requests: keysToStore,
+                includeMissing: seen.contains("MISSINGS"), omitEmpty: seen.contains("NOEMPTY"), expand: seen.contains("EXPAND"),
+                cancellation: cancellation)
+            let ids = try requests.flatMap(\.destinations).map { try destination($0, in: &sheet) }
+            try sheet.storeAnalysisColumns(output, replacing: ids)
+            return ([], ids.last)
+        }
         if verb == .categoricalGoodness {
             guard arguments.count <= 1 else { throw SigmaError.invalid("Укажите один столбец категорий для TCHISQUARE.") }
             let raw = try arguments.first.map { try column($0, in: sheet) }
@@ -1976,7 +2012,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
