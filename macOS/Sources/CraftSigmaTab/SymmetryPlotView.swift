@@ -25,7 +25,9 @@ struct SymmetryPlotView: View {
                 }
             }
             .chartXScale(domain: 0...upper).chartYScale(domain: 0...upper)
-            .chartXAxisLabel("Расстояние выше медианы").chartYAxisLabel("Расстояние ниже медианы")
+            .chartXAxisLabel("Расстояние выше медианы")
+            .chartYAxis { AxisMarks(position: .leading) }
+            .chartYAxisLabel("Расстояние ниже медианы", position: .leading)
             .aspectRatio(1.27, contentMode: .fit)
             VStack(alignment: .leading) {
                 Text("Гистограмма").font(.caption)
@@ -33,7 +35,8 @@ struct SymmetryPlotView: View {
                     ForEach(histogram.rows.indices, id: \.self) { i in
                         let row = histogram.rows[i]
                         if row.count == 3, let lo = row[0].number, let hi = row[1].number, let n = row[2].number {
-                            BarMark(xStart: .value("От", lo), xEnd: .value("До", hi), y: .value("Частота", n))
+                            RectangleMark(xStart: .value("От", lo), xEnd: .value("До", hi),
+                                          yStart: .value("Основание", 0), yEnd: .value("Частота", n))
                                 .foregroundStyle(Color.accentColor.opacity(0.65))
                         }
                     }
