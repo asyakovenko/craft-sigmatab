@@ -13,11 +13,11 @@ struct TestPowerForm {
     var curve = true
 
     func commands(for method: TestPower.Method, number: (String, String) throws -> Double) throws -> [String] {
-        let fractions = method == .proportions
+        let fractions = method.usesProportions
         let reference = try number(fractions ? baseline : sigma, method.referenceLabel)
         let risk = try number(alpha, "Уровень значимости")
         let direction = alternative == .less ? -1 : (alternative == .greater ? 1 : 0)
-        var lines = ["POWER", method.rawValue, "\(fractions ? "PBASELINE" : "SIGMA") \(reference)",
+        var lines = ["POWER", method.rawValue, "\(method.referenceKey) \(reference)",
                      "ALPHA \(risk)", "ALTERNATIVE \(direction)"]
         let fields = [("SAMPLE", sizes, "Объём выборки"), (fractions ? "PCOMPARE" : "DIFFERENCE", effects, method.effectLabel),
                       ("POWER", targets, "Целевая мощность")]
@@ -42,11 +42,11 @@ struct TestPowerFields: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         field(method.sizeLabel, hint: "10:50/10", value: $form.sizes)
-        field(method.effectLabel, hint: method == .proportions ? "0,55" : "1", value: $form.effects)
+        field(method.effectLabel, hint: method.usesProportions ? "0,55" : "1", value: $form.effects)
         field("Целевая мощность", hint: "0,8 0,9 0,95", value: $form.targets)
         Divider()
-        field(method.referenceLabel, hint: method == .proportions ? "0,45" : "3",
-              value: method == .proportions ? $form.baseline : $form.sigma)
+        field(method.referenceLabel, hint: method.usesProportions ? "0,45" : "3",
+              value: method.usesProportions ? $form.baseline : $form.sigma)
         field("Уровень значимости", hint: "0,05", value: $form.alpha)
         Picker("Альтернатива", selection: $form.alternative) {
             Text("Не равно").tag(Alternative.twoSided)

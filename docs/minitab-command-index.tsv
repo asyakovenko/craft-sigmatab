@@ -400,7 +400,7 @@ PLS	command	195	22	unverified
 PLTX	command	1068	22	session_command_subset
 POLYGON	subcommand	1136	22	unverified
 PONE	command	153	22	session_command_subset
-PONE	subcommand	996	22	unverified
+PONE	subcommand	996	22	session_command_subset
 POWER	command	997	22	session_command_subset
 PPLOT	command	1036	22	session_command_subset
 PPRIMECHART	command	549	22	session_command_subset

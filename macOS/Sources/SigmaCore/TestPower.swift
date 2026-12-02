@@ -2,12 +2,13 @@ import Foundation
 
 public enum TestPower {
     public enum Method: String, CaseIterable, Sendable {
-        case oneZ = "ZONE", oneT = "TONE"
+        case oneZ = "ZONE", oneT = "TONE", oneProportion = "PONE"
         case independent = "TTWO", paired = "TPAIRED", proportions = "PTWO"
 
         public var title: String {
             switch self {
             case .oneZ: "Мощность одновыборочного Z-теста"
+            case .oneProportion: "Мощность теста одной доли"
             case .oneT: "Мощность одновыборочного t-теста"
             case .independent: "Мощность двухвыборочного t-теста"
             case .paired: "Мощность парного t-теста"
@@ -15,11 +16,21 @@ public enum TestPower {
             }
         }
 
-        public var effectLabel: String { self == .proportions ? "Сравниваемая доля" : "Разность" }
+        public var usesProportions: Bool { self == .oneProportion || self == .proportions }
+
+        public var referenceKey: String {
+            switch self {
+            case .oneProportion: "PNULL"
+            case .proportions: "PBASELINE"
+            default: "SIGMA"
+            }
+        }
+
+        public var effectLabel: String { usesProportions ? "Сравниваемая доля" : "Разность" }
 
         public var sizeLabel: String {
             switch self {
-            case .oneZ, .oneT: "Объём выборки"
+            case .oneZ, .oneT, .oneProportion: "Объём выборки"
             case .paired: "Число пар"
             case .proportions, .independent: "Наблюдений в группе"
             }
@@ -30,6 +41,7 @@ public enum TestPower {
             case .oneZ, .oneT: "Стандартное отклонение"
             case .independent: "Общее стандартное отклонение"
             case .paired: "Стандартное отклонение парных разностей"
+            case .oneProportion: "Гипотетическая доля"
             case .proportions: "Базовая доля"
             }
         }
@@ -66,7 +78,7 @@ public enum TestPower {
             let sampling: String
             switch method {
             case .paired: sampling = "Объём указан в парах"
-            case .oneT, .oneZ: sampling = "Одна выборка"
+            case .oneT, .oneZ, .oneProportion: sampling = "Одна выборка"
             case .independent, .proportions: sampling = "Объём указан для каждой группы"
             }
             let headers = [method.effectLabel, method.sizeLabel,
@@ -116,25 +128,25 @@ public enum TestPower {
     static func calculate(method: Method, reference: Double, alpha: Double, alternative: Alternative,
                           sizes: [Int], effects: [Double], targets: [Double], draw: Bool, additionalSizes: [Int],
                           cancellation: () throws -> Void) throws -> Result {
-        guard reference.isFinite, reference > 0, method != .proportions || reference < 1, alpha > 0, alpha < 1 else {
+        guard reference.isFinite, reference > 0, !method.usesProportions || reference < 1, alpha > 0, alpha < 1 else {
             throw SigmaError.invalid("Проверьте уровень значимости, стандартное отклонение или базовую долю.")
         }
         let activeCounts = [sizes.count, effects.count, targets.count].filter { $0 > 0 }
         guard activeCounts.count == 2, activeCounts.reduce(1, *) <= 1_000 else {
             throw SigmaError.invalid("Укажите два из трёх параметров — объём, эффект, мощность — и до 1000 сочетаний.")
         }
-        let minimum = method == .oneZ ? 1 : 2
+        let minimum = method == .oneZ || method == .oneProportion ? 1 : 2
         guard (sizes + additionalSizes).allSatisfy({ (minimum...largestSample).contains($0) }),
               targets.allSatisfy({ $0 > 0 && $0 < 1 }) else {
             throw SigmaError.invalid("Объём должен быть целым числом от \(minimum) до \(largestSample), мощность — между 0 и 1.")
         }
-        let baseline = method == .proportions ? reference : 0
+        let baseline = method.usesProportions ? reference : 0
         guard effects.allSatisfy({ effect in
-            guard effect.isFinite, method != .proportions || (0...1).contains(effect) else { return false }
+            guard effect.isFinite, !method.usesProportions || (0...1).contains(effect) else { return false }
             switch alternative {
             case .greater: return effect > baseline
             case .less: return effect < baseline
-            case .twoSided: return method == .proportions ? effect != baseline : effect > baseline
+            case .twoSided: return method.usesProportions ? effect != baseline : effect > baseline
             }
         }) else { throw SigmaError.invalid("Эффект должен отличаться от исходного значения в заданном направлении.") }
 
@@ -146,13 +158,24 @@ public enum TestPower {
         func power(_ size: Int, effect: Double) throws -> Double {
             try cancellation()
             if effect == baseline { return alpha }
-            if method == .proportions {
-                let pooled = (effect + reference) / 2
-                let cutoff = z * sqrt(2 * pooled * (1 - pooled))
-                let error = sqrt(effect * (1 - effect) + reference * (1 - reference))
+            if method.usesProportions {
+                let cutoff: Double
+                let error: Double
+                if method == .oneProportion {
+                    cutoff = z * sqrt(reference * (1 - reference))
+                    error = sqrt(effect * (1 - effect))
+                } else {
+                    let pooled = (effect + reference) / 2
+                    cutoff = z * sqrt(2 * pooled * (1 - pooled))
+                    error = sqrt(effect * (1 - effect) + reference * (1 - reference))
+                }
                 let signal = sqrt(Double(size)) * (effect - reference)
-                let upper = erfc((cutoff - signal) / error / sqrt(2)) / 2
-                let lower = erfc((cutoff + signal) / error / sqrt(2)) / 2
+                func tail(_ distance: Double) -> Double {
+                    if error == 0 { return distance < 0 ? 1 : (distance == 0 ? 0.5 : 0) }
+                    return erfc(distance / error / sqrt(2)) / 2
+                }
+                let upper = tail(cutoff - signal)
+                let lower = tail(cutoff + signal)
                 return alternative == .less ? lower : (alternative == .greater ? upper : min(1, upper + lower))
             }
 
@@ -213,11 +236,11 @@ public enum TestPower {
             }
             let directions: [Double]
             if alternative == .less { directions = [-1] }
-            else { directions = method == .proportions && alternative == .twoSided ? [1, -1] : [1] }
+            else { directions = method.usesProportions && alternative == .twoSided ? [1, -1] : [1] }
             let outcomes = try directions.compactMap { direction -> Row? in
-                var lo = 0.0, hi = method == .proportions ? (direction > 0 ? 1 - baseline : baseline) : reference
+                var lo = 0.0, hi = method.usesProportions ? (direction > 0 ? 1 - baseline : baseline) : reference
                 func effect(_ distance: Double) -> Double { baseline + direction * distance }
-                if method == .proportions {
+                if method.usesProportions {
                     guard try power(size, effect: effect(hi)) >= target else { return nil }
                 } else {
                     while try power(size, effect: effect(hi)) < target {
@@ -259,9 +282,9 @@ public enum TestPower {
             let upper = rows.map(\.effect).max() ?? baseline
             let halfWidth = max(abs(lower - baseline), abs(upper - baseline))
             let width = halfWidth < Double.greatestFiniteMagnitude / 2 ? halfWidth * 1.6 : halfWidth
-            let left = alternative == .greater || (alternative == .twoSided && method != .proportions) ? baseline
-                : (method == .proportions ? max(0, baseline - width) : -width)
-            let right = alternative == .less ? baseline : (method == .proportions ? min(1, baseline + width) : width)
+            let left = alternative == .greater || (alternative == .twoSided && !method.usesProportions) ? baseline
+                : (method.usesProportions ? max(0, baseline - width) : -width)
+            let right = alternative == .less ? baseline : (method.usesProportions ? min(1, baseline + width) : width)
             let coordinates = Set((0...48).map { index in
                 let fraction = Double(index) / 48
                 return left * (1 - fraction) + right * fraction

@@ -2,6 +2,33 @@ import XCTest
 @testable import SigmaCore
 
 final class TestPowerTests: XCTestCase {
+    func testOneProportionPublishedValuesAndInverseCalculations() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
+        let prefix = "POWER;\nPONE;\nPNULL 0.065;\n"
+        let program = prefix + "PCOMPARE 0.045 0.085;\nSAMPLE 500 1000;\nSPOWER C2;\nGPCURVE.\n"
+            + prefix + "PCOMPARE 0.045;\nPOWER 0.8;\nALTERNATIVE -1.\n"
+            + prefix + "SAMPLE 1025;\nPOWER 0.8001010858854649;\nALTERNATIVE 1.\n"
+            + prefix + "SAMPLE 1000;\nPOWER 0.8."
+        let result = try SessionCommands.execute(program, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 4)
+        let stored = try XCTUnwrap(result.workbook.sheets.first?.columns.last?.sampleNumbers)
+        XCTAssertEqual(stored.count, 4)
+        for (power, expected) in zip(stored, [0.431131, 0.764259, 0.449114, 0.703796]) {
+            XCTAssertEqual(try XCTUnwrap(power), expected, accuracy: 5e-7)
+        }
+        let tables = try result.reports.map { try XCTUnwrap($0.minitabTables) }
+        XCTAssertEqual(TestPower.curves(in: tables[0]).count, 2)
+        XCTAssertEqual(tables[1][0].rows.first?[1].number, 841)
+        XCTAssertEqual(try XCTUnwrap(tables[2][0].rows.first?[0].number), 0.085, accuracy: 1e-10)
+        let effects = tables[3][0].rows.compactMap { $0[0].number }
+        XCTAssertTrue(effects.contains { $0 < 0.065 })
+        XCTAssertTrue(effects.contains { $0 > 0.065 })
+        let wrong = try SessionCommands.execute("POWER;\nPONE;\nPBASELINE 0.1;\nPCOMPARE 0.2;\nSAMPLE 50.",
+                                                workbook: book, sheetID: 0)
+        XCTAssertNotNil(wrong.issue)
+    }
+
     func testOneSamplePublishedPowerAndMinimumSize() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
         for (command, sigma, difference, size, expected) in [("ZONE", 2.6, 1.5, 32, 0.903816),

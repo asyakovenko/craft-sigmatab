@@ -6981,7 +6981,7 @@ public enum SessionCommands {
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         guard command.main.tokens.count == 1, let first = clauses.first, first.tokens.count == 1, !first.tokens[0].quoted,
               let method = TestPower.Method(rawValue: first.verb) ?? (first.verb == "TPAI" ? .paired : nil) else {
-            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED или PTWO.")
+            throw SigmaError.invalid("После POWER укажите ZONE, TONE, TTWO, TPAIRED, PONE или PTWO.")
         }
         var reference: Double?
         var alpha = 0.05
@@ -6991,9 +6991,9 @@ public enum SessionCommands {
         var drawCurve = false
         var writes: [(key: String, column: Token)] = []
         var used = Set<String>()
-        let referenceKey = method == .proportions ? "PBASELINE" : "SIGMA"
-        let effectKey = method == .proportions ? "PCOMPARE" : "DIFFERENCE"
-        let storeEffect = method == .proportions ? "SPCOMPARE" : "SDIFFERENCE"
+        let referenceKey = method.referenceKey
+        let effectKey = method.usesProportions ? "PCOMPARE" : "DIFFERENCE"
+        let storeEffect = method.usesProportions ? "SPCOMPARE" : "SDIFFERENCE"
         let keys = ["ALPHA", "ALTERNATIVE", "SAMPLE", "POWER", "GPCURVE", "NSIZE", "SSAMPLE", "SPOWER",
                     referenceKey, effectKey, storeEffect]
         for clause in clauses.dropFirst() {
