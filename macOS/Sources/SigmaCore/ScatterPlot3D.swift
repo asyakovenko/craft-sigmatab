@@ -1,0 +1,262 @@
+import Foundation
+import simd
+
+public struct ScatterPlot3D: Sendable {
+    public static let title = "Трёхмерная диаграмма рассеяния"
+    private static let settingsSection = "PLTX · Настройки"
+    private static let pointsSection = "PLTX · Наблюдения"
+
+    public struct Axis: Codable, Sendable {
+        public var label = ""
+        public var minimum: Double?
+        public var maximum: Double?
+        public var ticks: [Double]?
+        var tickCount: Int?
+        public var references: [Double] = []
+        public var grid = true
+
+        var valid: Bool {
+            guard let minimum, let maximum, minimum.isFinite, maximum.isFinite,
+                  maximum > minimum, (maximum - minimum).isFinite else { return false }
+            return (tickCount.map { (2...100).contains($0) } ?? true) && references.count <= 1024 && references.allSatisfy(\.isFinite) &&
+                (ticks.map { !$0.isEmpty && $0.count <= 1024 && $0.allSatisfy(\.isFinite) } ?? true)
+        }
+
+        public func position(_ value: Double) -> Double {
+            guard let minimum, let maximum else { return .nan }
+            return (value - minimum) / (maximum - minimum)
+        }
+
+        public var displayedTicks: [Double] {
+            guard let minimum, let maximum else { return [] }
+            let divisions = (tickCount ?? 5) - 1
+            return (ticks ?? (0...divisions).map { minimum + (maximum - minimum) * Double($0) / Double(divisions) })
+                .filter { (minimum...maximum).contains($0) }
+        }
+    }
+
+    public struct Settings: Codable, Sendable {
+        public var axes = Array(repeating: Axis(), count: 3)
+        public var symbols = true
+        public var projects = false
+        public var direction = 3
+        var bases: [Double] = []
+        public var legend = true
+        public var box = 1
+        public var aspect: SIMD3<Double>? = SIMD3(3, 3, 2)
+        public var field = SIMD2<Double>(3.75, 3.75)
+        public var position = SIMD3<Double>(1.5, -3.5, 1)
+        public var up = SIMD3<Double>(0, 0, 1)
+        public var jitter = SIMD3<Double>.zero
+        public var jitterSeed: UInt64 = 1
+        public var dataRegion: SIMD4<Double>?
+        public var color: Int?
+        public var symbol: Int?
+        public var symbolSize: Double?
+        public var projectionColor: Int?
+        public var projectionWidth: Double?
+        public var projectionType: Int?
+        var omitMissing = false
+        public var title: String?
+        public var subtitle: String?
+        public var footnote: String?
+        var windowTitle: String?
+
+        var valid: Bool {
+            guard axes.count == 3, axes.allSatisfy(\.valid), symbols || projects,
+                  (1...3).contains(direction), (0...2).contains(box),
+                  [field.x, field.y].allSatisfy({ (0.01...1000).contains($0) }),
+                  [position.x, position.y, position.z, up.x, up.y, up.z].allSatisfy({ abs($0) <= 1e100 }),
+                  simd_length_squared(simd_cross(position, up)) > 0,
+                  [jitter.x, jitter.y, jitter.z].allSatisfy({ (0...1).contains($0) }),
+                  color.map(BubblePlot.validColor) ?? true, projectionColor.map(BubblePlot.validColor) ?? true,
+                  symbol.map({ (0...40).contains($0) }) ?? true,
+                  symbolSize.map({ (0.01...100).contains($0) }) ?? true,
+                  projectionWidth.map({ (0.01...100).contains($0) }) ?? true,
+                  bases.count <= WorkbookReading.maxCells, bases.allSatisfy(\.isFinite) else { return false }
+            if let dataRegion {
+                guard [dataRegion.x, dataRegion.y, dataRegion.z, dataRegion.w].allSatisfy({ (0...1).contains($0) }),
+                      dataRegion.x < dataRegion.y, dataRegion.z < dataRegion.w else { return false }
+            }
+            return aspect.map { [$0.x, $0.y, $0.z].allSatisfy { (1e-12...1e100).contains($0) } } ?? true
+        }
+    }
+
+    public struct Point: Sendable {
+        public let row: Int
+        public let values: SIMD3<Double>
+        public let group: [Cell]
+        public let base: Double?
+    }
+
+    private struct Metadata: Codable, Sendable {
+        let settings: Settings
+        let groups: [String]
+    }
+
+    public let settings: Settings
+    public let groups: [String]
+    public let points: [Point]
+
+    public var heading: String {
+        settings.title ?? "\(settings.axes[2].label) · \(settings.axes[1].label) · \(settings.axes[0].label)"
+    }
+
+    private init(settings: Settings, groups: [String], points: [Point]) {
+        self.settings = settings
+        self.groups = groups
+        self.points = points
+    }
+
+    public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: ScatterPlot3D)] {
+        tables.indices.dropLast().compactMap { index in
+            ScatterPlot3D(metadata: tables[index], observations: tables[index + 1]).map { (index, $0) }
+        }
+    }
+
+    private init?(metadata: MinitabProjectTable, observations: MinitabProjectTable) {
+        guard metadata.section == Self.settingsSection, observations.section == Self.pointsSection,
+              metadata.rows.count == 1, metadata.rows[0].count == 1, case .text(let json) = metadata.rows[0][0],
+              json.utf8.count <= 64 * 1024, let meta = try? JSONDecoder().decode(Metadata.self, from: Data(json.utf8)),
+              meta.settings.bases.isEmpty, meta.settings.valid, meta.groups.count <= 3 else { return nil }
+        let width = 4 + meta.groups.count + (meta.settings.projects ? 1 : 0)
+        guard observations.headers.count == width, !observations.rows.isEmpty,
+              observations.rows.count <= WorkbookReading.maxCells / width else { return nil }
+        let points = observations.rows.compactMap { row -> Point? in
+            guard row.count == width, let ordinal = row[0].number.flatMap(Int.init(exactly:)),
+                  (1...WorkbookReading.maxCells).contains(ordinal),
+                  let x = row[1].number, let y = row[2].number, let z = row[3].number,
+                  x.isFinite, y.isFinite, z.isFinite else { return nil }
+            let base = meta.settings.projects ? row.last?.number : nil
+            guard !meta.settings.projects || base?.isFinite == true else { return nil }
+            let group = Array(row[4..<(4 + meta.groups.count)])
+            guard group.allSatisfy({ $0.number?.isFinite ?? true }) else { return nil }
+            return Point(row: ordinal, values: SIMD3(x, y, z), group: group, base: base)
+        }
+        guard points.count == observations.rows.count else { return nil }
+        self.init(settings: meta.settings, groups: meta.groups, points: points)
+    }
+
+    static func make(columns: [Column], groups: [Column], selection: Set<Int>?, settings requested: Settings,
+                     cancellation: () throws -> Void) throws -> ScatterPlot3D {
+        let invalid = SigmaError.invalid("Проверьте оси, отображение и параметры PLTX.")
+        let ids = (columns + groups).map(\.id)
+        guard columns.count == 3, Set(ids).count == ids.count, groups.count <= 3,
+              columns.allSatisfy({ $0.kind == .numeric }),
+              requested.axes.count == 3,
+              requested.bases.count <= 1 || requested.bases.count == columns.map(\.dataRowCount).max() else { throw invalid }
+        let count = columns.map(\.dataRowCount).max() ?? 0
+        var settings = requested
+        let data = columns.map(\.values)
+        let groupValues = groups.map(\.values)
+        var samples: [Point] = []
+        let width = 4 + groups.count + (settings.projects ? 1 : 0)
+        for row in 0..<count {
+            if row.isMultiple(of: 1024) { try cancellation() }
+            guard selection?.contains(row + 1) ?? true,
+                  let x = data[0].indices.contains(row) ? data[0][row].number : nil,
+                  let y = data[1].indices.contains(row) ? data[1][row].number : nil,
+                  let z = data[2].indices.contains(row) ? data[2][row].number : nil,
+                  x.isFinite, y.isFinite, z.isFinite else { continue }
+            let levels = groupValues.map { $0.indices.contains(row) ? $0[row] : .missing }
+            if settings.omitMissing && levels.contains(.missing) { continue }
+            guard samples.count < WorkbookReading.maxCells / width else { throw Statistics.rangeError }
+            samples.append(Point(row: row + 1, values: SIMD3(x, y, z), group: levels, base: nil))
+        }
+        guard !samples.isEmpty else { throw SigmaError.invalid("Для PLTX нужны строки с числовыми значениями X, Y и Z.") }
+        for index in 0..<3 {
+            if settings.axes[index].label.isEmpty { settings.axes[index].label = columns[index].name }
+            var low = samples[0].values[index], high = low
+            for sample in samples {
+                low = min(low, sample.values[index])
+                high = max(high, sample.values[index])
+            }
+            let pad = low == high ? max(0.5, abs(low) * 0.05) : (high - low) * 0.07
+            settings.axes[index].minimum = settings.axes[index].minimum ?? (low - pad)
+            settings.axes[index].maximum = settings.axes[index].maximum ?? (high + pad)
+            if settings.axes[index].ticks == nil, settings.axes[index].tickCount == nil, low < high {
+                settings.axes[index].ticks = Self.niceTicks(low: low, high: high)
+            }
+        }
+        guard settings.valid else { throw invalid }
+        if settings.projects {
+            let minimum = settings.axes[settings.direction - 1].minimum
+            let bases = settings.bases
+            samples = samples.map {
+                let base = bases.count > 1 ? bases[$0.row - 1] : bases.first ?? minimum
+                return Point(row: $0.row, values: $0.values, group: $0.group, base: base)
+            }
+        }
+        settings.bases = []
+        return ScatterPlot3D(settings: settings, groups: groups.map(\.name), points: samples)
+    }
+
+    private static func niceTicks(low: Double, high: Double) -> [Double]? {
+        let guess = (high - low) / 4
+        guard guess.isFinite, guess > 0 else { return nil }
+        let magnitude = pow(10, floor(log10(guess)))
+        guard magnitude > 0 else { return nil }
+        let unit = guess / magnitude
+        let step = ([1.0, 2, 2.5, 5, 10].first { $0 >= unit } ?? 10) * magnitude
+        var start = ceil(low / step) * step
+        var ticks: [Double] = []
+        while start <= high && ticks.count < 12 {
+            ticks.append(start == 0 ? 0 : start)
+            start += step
+        }
+        return ticks.isEmpty ? nil : ticks
+    }
+
+    public struct Camera: Sendable {
+        private let right: SIMD3<Double>
+        private let top: SIMD3<Double>
+        public let view: SIMD3<Double>
+        private let scale: SIMD3<Double>
+        public let field: SIMD2<Double>
+
+        public init(settings: Settings, rotation: SIMD3<Double> = .zero) {
+            let axisRanges = settings.axes.map { ($0.maximum ?? 1) - ($0.minimum ?? 0) }
+            let aspect = settings.aspect ?? SIMD3(axisRanges[0], axisRanges[1], axisRanges[2])
+            scale = aspect / max(aspect.x, aspect.y, aspect.z)
+            let yaw = simd_quatd(angle: rotation.z, axis: SIMD3(0, 0, 1))
+            let pitch = simd_quatd(angle: rotation.y, axis: SIMD3(0, 1, 0))
+            let roll = simd_quatd(angle: rotation.x, axis: SIMD3(1, 0, 0))
+            let transform = yaw * pitch * roll
+            view = simd_normalize(transform.act(settings.position))
+            right = simd_normalize(simd_cross(transform.act(settings.up), view))
+            top = simd_cross(view, right)
+            field = settings.field
+        }
+
+        public func project(_ unit: SIMD3<Double>) -> SIMD3<Double> {
+            let point = (unit - SIMD3(repeating: 0.5)) * scale * 2
+            return SIMD3(simd_dot(point, right), simd_dot(point, top), simd_dot(point, view))
+        }
+    }
+
+    public func unit(_ values: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(settings.axes[0].position(values.x), settings.axes[1].position(values.y), settings.axes[2].position(values.z))
+    }
+
+    func report(in sheet: Worksheet, sources: [Column], command: String) throws -> AnalysisRun {
+        let title = settings.windowTitle ?? settings.title ?? Self.title + " · " + settings.axes[2].label
+        var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
+        let metadata = Metadata(settings: settings, groups: groups)
+        let json = String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self)
+        var headers = ["Строка", "X", "Y", "Z"] + groups
+        if settings.projects { headers.append("База") }
+        let rows = points.map { point -> [Cell] in
+            let coordinates: [Cell] = [.number(Double(point.row)), .number(point.values.x),
+                                       .number(point.values.y), .number(point.values.z)]
+            return coordinates + point.group + (point.base.map { [.number($0)] } ?? [])
+        }
+        report.minitabTables = [
+            .init(section: Self.settingsSection, title: title, headers: ["Параметры"], rows: [[.text(json)]]),
+            .init(section: Self.pointsSection, title: heading, headers: headers, rows: rows)
+        ]
+        report.minitabSourceColumns = sources.map(\.id)
+        report.minitabCommandLines = command.components(separatedBy: .newlines)
+        return report
+    }
+}

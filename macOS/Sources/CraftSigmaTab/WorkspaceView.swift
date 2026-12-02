@@ -971,6 +971,9 @@ private struct ResultView: View {
             let contours = ContourPlot.plots(in: tables)
             let contourIndices = Set(contours.flatMap { [$0.index, $0.index + 1, $0.index + 2] })
             ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
+            let scatter3D = ScatterPlot3D.plots(in: tables)
+            let scatter3DIndices = Set(scatter3D.flatMap { [$0.index, $0.index + 1] })
+            ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
             }
@@ -1046,7 +1049,7 @@ private struct ResultView: View {
                 if binnedIndices.contains(index) { return false }
                 if correlogramIndices.contains(index) { return false }
                 if parallelIndices.contains(index) { return false }
-                if contourIndices.contains(index) { return false }
+                if contourIndices.contains(index) || scatter3DIndices.contains(index) { return false }
                 if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }

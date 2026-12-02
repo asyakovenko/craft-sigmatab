@@ -1197,6 +1197,24 @@ CONTOURPLOT C4 * C2 * C3;
 
 На FrozenDinnerPrep совпали все 48 узлов и уровни 0, 2, 4, 6 и 8. Границы зон совпали на 98,09% проверенных пикселей опубликованного графика. MPX и `.sigmatab` восстанавливают лист, сетку, точки и параметры в Craft. MPX хранит график в таблицах. Метод Акимы для нерегулярной сетки, численная сверка весов с оригиналом и отображение графика в Minitab для Windows остаются в очереди. [Численная сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/contour-plot/reference-comparison.log>)
 
+### Трёхмерная диаграмма рассеяния
+
+В группе «Графики» выберите оси X, Y и отклики Z. Для каждого отклика строится отдельный график наблюдений. До трёх столбцов выделяют группы цветами и маркерами. Линии проекции идут к плоскости XY, XZ или YZ с выбранным базовым значением. График поворачивается мышью или командами меню «Поворот». [Простой график Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/3d-scatterplot/before-you-start/example/) · [Группировка в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/3d-scatterplot/create-the-graph/3d-scatterplot-with-groups/)
+
+~~~text
+PLTX C4*C2*C3;
+  PROJECT C1;
+    DIRECTION 3;
+    BASE 0;
+  SYMBOL C1;
+  GSAVE "FrozenDinner.png";
+    PNGC.
+~~~
+
+Доступны отбор строк, пределы шкал, заданные деления, сетка и опорные линии, настройка положения камеры, вертикали и пропорций 3D-бокса. Для нескольких откликов используется форма `PLTX (C4 C5)*C2*C3`. `GSAVE` и кнопка «Сохранить PNG» экспортируют график. MPX хранит таблицы координат и параметров. При повторном открытии MPX и `.sigmatab` Craft восстанавливает график и лист. [Справочник команд Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf)
+
+В FrozenDinnerPrep воспроизведены координаты всех 48 наблюдений и принадлежность к двум группам по 24 строки. Сверка исходных данных опирается на извлечение листа через REA. Аннотации, полный набор вариантов оформления и обмен редактируемым графиком с Minitab для Windows остаются в работе. [Сверка](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/3d-scatterplot/project-comparison.log>)
+
 ### Диаграмма с областями
 
 В группе «Графики» выберите «Диаграмма с областями» и укажите ряды одинаковой длины. Первый выбранный ряд расположен сверху. Толщина слоя показывает значение его ряда, а граница слоя — сумму этого и всех нижних рядов. При сортировке по вариации ряд с наибольшим выборочным стандартным отклонением оказывается сверху. [Порядок слоёв в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/graphs/general-graph-options/display-options/area/#change-the-stack-order-on-an-area-graph)

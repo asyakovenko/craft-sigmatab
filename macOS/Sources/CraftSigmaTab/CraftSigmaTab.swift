@@ -701,6 +701,8 @@ final class Workspace {
                             exported += try TimeSeriesPlotView.save(export, beside: projectURL)
                         case .contours(let plots):
                             exported += try ContourPlotView.save(plots, path: export.path, beside: projectURL)
+                        case .scatter3D(let plots):
+                            exported += try ScatterPlot3DView.save(plots, path: export.path, beside: projectURL)
                         case .attributeCapability:
                             exported += try AttributeCapabilityView.save(export, beside: projectURL)
                         case .nonparametricCapability:

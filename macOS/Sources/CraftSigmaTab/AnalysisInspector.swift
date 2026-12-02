@@ -45,6 +45,7 @@ private enum Method: String, CaseIterable, Identifiable {
     case linePlot = "Линейный график"
     case areaGraph = "Диаграмма с областями"
     case contourPlot = "Контурный график"
+    case scatter3D = "Трёхмерная диаграмма рассеяния"
     case parallelCoordinates = "Параллельные координаты"
     case correlogram = "Коррелограмма"
     case pieChart = "Круговая диаграмма"
@@ -616,6 +617,17 @@ struct AnalysisInspector: View {
     @State private var areaLegend = true
     @State private var areaLower = ""
     @State private var areaUpper = ""
+    @State private var scatter3DX: String?
+    @State private var scatter3DY: String?
+    @State private var scatter3DResponses = Set<String>()
+    @State private var scatter3DGroups = Set<String>()
+    @State private var scatter3DSymbols = true
+    @State private var scatter3DProjections = false
+    @State private var scatter3DDirection = 3
+    @State private var scatter3DBase = ""
+    @State private var scatter3DBox = 1
+    @State private var scatter3DLegend = true
+    @State private var scatter3DOmitMissing = false
     @State private var contourX: String?
     @State private var contourY: String?
     @State private var contourResponses = Set<String>()
@@ -1109,7 +1121,7 @@ struct AnalysisInspector: View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
                 methodItems(Method.allCases.filter {
-                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .areaGraph && $0 != .contourPlot && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
+                    $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .areaGraph && $0 != .contourPlot && $0 != .scatter3D && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
                         && $0 != .johnson && $0 != .normalTolerance && $0 != .nonnormalTolerance
@@ -1120,7 +1132,7 @@ struct AnalysisInspector: View {
                 })
             }
             Section("Графики") {
-                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .areaGraph, .contourPlot, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
+                methodItems([.scatterPlot, .binnedScatterPlot, .matrixPlot, .correlogram, .bubblePlot, .marginalPlot, .linePlot, .parallelCoordinates, .areaGraph, .contourPlot, .scatter3D, .pieChart, .dotPlot, .empiricalCDF, .probabilityPlot, .distributionPlot])
             }
             Section("Многомерный анализ") {
                 methodItems([.principalComponents, .factorAnalysis, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence])
@@ -1442,6 +1454,38 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var scatter3DFields: some View {
+        Group {
+            columnPicker("Ось X", selection: $scatter3DX, columns: numeric, emptyLabel: "Выберите X")
+            columnPicker("Ось Y", selection: $scatter3DY, columns: numeric, emptyLabel: "Выберите Y")
+            let responses = numeric.filter { $0.id != scatter3DX && $0.id != scatter3DY }
+            selectVariables("Отклики Z", in: $scatter3DResponses, candidates: responses)
+            DisclosureGroup("Группы и отображение") {
+                let groups = sheet.columns.filter {
+                    $0.id != scatter3DX && $0.id != scatter3DY && !scatter3DResponses.contains($0.id)
+                }
+                selectVariables("Группировка (до 3 столбцов)", in: $scatter3DGroups, candidates: groups)
+                Toggle("Показывать точки", isOn: $scatter3DSymbols)
+                Toggle("Показывать линии проекции", isOn: $scatter3DProjections)
+                if scatter3DProjections {
+                    Picker("Плоскость проекции", selection: $scatter3DDirection) {
+                        Text("XY").tag(3)
+                        Text("XZ").tag(2)
+                        Text("YZ").tag(1)
+                    }
+                    field("База проекции", text: $scatter3DBase, hint: "Нижняя граница шкалы")
+                }
+                Picker("Грани", selection: $scatter3DBox) {
+                    Text("Скрыть").tag(0)
+                    Text("Задние").tag(1)
+                    Text("Все").tag(2)
+                }
+                Toggle("Показывать легенду", isOn: $scatter3DLegend)
+                Toggle("Исключить пропуски в группах", isOn: $scatter3DOmitMissing)
+            }
+        }
+    }
+
     private var contourPlotFields: some View {
         Group {
             columnPicker("Ось X", selection: $contourX, columns: numeric, emptyLabel: "Выберите X")
@@ -1614,6 +1658,8 @@ struct AnalysisInspector: View {
             linePlotFields
         } else if method == .areaGraph {
             areaGraphFields
+        } else if method == .scatter3D {
+            scatter3DFields
         } else if method == .contourPlot {
             contourPlotFields
         } else if method == .parallelCoordinates {
@@ -4546,6 +4592,10 @@ struct AnalysisInspector: View {
             runAreaGraph()
             return
         }
+        if method == .scatter3D {
+            runScatter3D()
+            return
+        }
         if method == .contourPlot {
             runContourPlot()
             return
@@ -5800,6 +5850,35 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func runScatter3D() {
+        do {
+            let ids = Set(numeric.map(\.id))
+            guard let x = scatter3DX, let y = scatter3DY, x != y, ids.contains(x), ids.contains(y) else {
+                throw SigmaError.invalid("Выберите разные числовые столбцы X и Y.")
+            }
+            let z = numeric.filter { scatter3DResponses.contains($0.id) && $0.id != x && $0.id != y }.map(\.id)
+            guard !z.isEmpty, scatter3DSymbols || scatter3DProjections else {
+                throw SigmaError.invalid("Выберите отклики Z и способ отображения.")
+            }
+            let groups = sheet.columns.map(\.id).filter {
+                scatter3DGroups.contains($0) && $0 != x && $0 != y && !z.contains($0)
+            }
+            guard groups.count <= 3 else { throw SigmaError.invalid("Выберите до трёх столбцов группировки.") }
+            let responses = z.joined(separator: " ")
+            let suffix = groups.isEmpty ? "" : " " + groups.joined(separator: " ")
+            var lines = ["PLTX (\(responses)) * \(y) * \(x)"]
+            if scatter3DSymbols { lines.append("SYMBOL" + suffix) }
+            if scatter3DProjections {
+                lines += ["PROJECT" + suffix, "DIRECTION \(scatter3DDirection)"]
+                if let base = try optionalNumber(scatter3DBase, name: "База проекции") { lines.append("BASE \(base)") }
+            }
+            if scatter3DBox != 1 { lines.append("VBOX \(scatter3DBox)") }
+            if !scatter3DLegend { lines.append("NOLEGEND") }
+            if scatter3DOmitMissing { lines.append("NOMISS") }
+            runAnalysisCommand(lines)
+        } catch { self.error = error.localizedDescription }
+    }
+
     private func runContourPlot() {
         do {
             let ids = Set(numeric.map(\.id))
@@ -6817,7 +6896,7 @@ struct AnalysisInspector: View {
              .multipleCorrespondence, .correspondence, .itemAnalysis, .discriminant, .kMeans, .clusterObservations, .clusterVariables, .factorAnalysis, .principalComponents, .regression, .continuousLine, .bestSubsets, .logistic, .binaryLine, .poisson, .oneWay, .equalVariances, .glm, .fullyNested, .mixedEffects, .mannWhitney, .kruskalWallis, .friedman, .moodMedian,
              .sign, .wilcoxon, .runs, .pairAverages, .pairDifferences, .pairSlopes, .johnson, .distributionIdentification, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .repairableGrowth, .parametricGrowth, .probit, .lifeRegression, .acceleratedLife, .coxRegression, .automatedCapability, .twoLevelFactorial, .plackettBurman, .generalFactorialDesign, .responseSurfaceDesign, .definitiveScreeningDesign, .factorialAnalysis, .variabilityPreprocessing, .variabilityFactorialAnalysis, .factorialPlots, .binaryFactorialAnalysis, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .gageWorksheet, .attributeWorksheet, .typeOneGage, .gageLinearity, .gageRunChart, .attributeGage, .attributeAgreement, .gageRR, .nestedGageRR, .expandedGage, .emp, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .multipleNormalCapability, .multipleNonnormalCapability:
             throw SigmaError.invalid("Запустите расчёт из формы анализа.")
-        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .contourPlot, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
+        case .independentPower, .pairedPower, .proportionsPower, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .linePlot, .areaGraph, .contourPlot, .scatter3D, .parallelCoordinates, .pieChart, .dotPlot, .matrixPlot, .correlogram, .correlation, .covariance, .transpose, .tally, .stem, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .pareto, .fishbone, .processRunChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart:
             throw SigmaError.invalid("Выберите данные диаграммы.")
         case .describe:
             metrics = try Statistics.describe(first.numbers).metrics

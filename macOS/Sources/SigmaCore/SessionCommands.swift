@@ -49,6 +49,7 @@ public enum SessionCommands {
             case dotPlot(AnalysisRun, format: FileFormat, dpi: Double?)
             case timeSeries(TimeSeriesPlot.Result)
             case contours([ContourPlot])
+            case scatter3D([ScatterPlot3D])
             case attributeCapability([AttributeCapability.Result], dpi: Double?)
             case nonparametricCapability(NonparametricCapability.Result, format: RasterFormat, dpi: Double?)
             case nonnormalCapability([NonnormalCapability.Result], format: RasterFormat, dpi: Double?)
@@ -161,6 +162,7 @@ public enum SessionCommands {
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
         case contourPlot = "CONTOURPLOT"
+        case scatter3D = "PLTX"
         case correlogram = "GCORRELATION"
         case pieChart = "PIECHART"
         case boxplot = "BOXPLOT", individualPlot = "INDPLOT", dotPlot = "DOTPLOT"
@@ -783,6 +785,13 @@ public enum SessionCommands {
                 let (graphs, exports) = try linePlot(command, sheet: sheet, cancellation: cancellation)
                 reports += graphs
                 graphExports += exports
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .scatter3D {
+                let (plots, export) = try scatterPlots3D(command, sheet: sheet, cancellation: cancellation)
+                reports += plots
+                if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -1765,7 +1774,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .contourPlot, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .contourPlot, .scatter3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -3234,6 +3243,220 @@ public enum SessionCommands {
         run.minitabSourceColumns = (inputs + groups).map(\.id)
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return run
+    }
+
+    private static func scatterPlots3D(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], GraphExport?) {
+        let blocks = try command.main.tokens.dropFirst().split(omittingEmptySubsequences: false) {
+            !$0.quoted && $0.value == "*"
+        }.map(columnBlocks)
+        guard blocks.count == 3, blocks[0].count == 1,
+              blocks[1].count == 1, blocks[1][0].count == 1,
+              blocks[2].count == 1, blocks[2][0].count == 1 else {
+            throw SigmaError.invalid("Укажите PLTX Столбец_Z * Столбец_Y * Столбец_X.")
+        }
+        let x = try column(blocks[2][0][0], in: sheet)
+        let y = try column(blocks[1][0][0], in: sheet)
+        let zs = try blocks[0][0].map { try column($0, in: sheet) }
+        guard (1...300).contains(zs.count), Set(zs.map(\.id)).count == zs.count else {
+            throw SigmaError.invalid("Укажите до 300 разных столбцов Z.")
+        }
+        let length = ([x, y] + zs).map(\.dataRowCount).max() ?? 0
+        enum Display { case symbol, project, jitter, scale }
+        var context: Display?
+        var settings = ScatterPlot3D.Settings()
+        var groups: [Column] = []
+        var showSymbol = false, showProject = false
+        var include: Bool?, selection: Set<Int>?, axis: Int?, path: String?
+        let keys = ["SYMBOL", "PROJECT", "GROUP", "BASE", "DIRECTION", "JITTER", "NOJITTER", "TYPE", "COLOR", "SIZE",
+                    "SCALE", "MIN", "MAX", "TICK", "NMAJOR", "AXLABEL", "REFERENCE", "MGRID", "NOGRID", "NOMGRID",
+                    "VASPECT", "VBOX", "VFIELD", "VPOSITION", "VUP", "DATA", "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE",
+                    "NODTITLE", "NODSUBTITLE", "NODFOOTNOTE", "LEGEND", "NOLEGEND", "INCLUDE", "EXCLUDE", "ROWS",
+                    "WHERE", "NOEMPTY", "NOMISS", "GSAVE", "PNGC"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для PLTX.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw invalid }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            func numbers() throws -> [Double] {
+                if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
+                    let source = try column(args[0], in: sheet)
+                    guard source.kind == .numeric else { throw invalid }
+                    let values = source.sampleNumbers
+                    if key == "BASE", values.contains(nil) { throw invalid }
+                    return values.compactMap { $0 }
+                }
+                return try args.map(number)
+            }
+            func only() throws -> Double {
+                guard args.count == 1 else { throw invalid }
+                return try number(args[0])
+            }
+            func integer() throws -> Int {
+                guard let value = Int(exactly: try only()) else { throw invalid }
+                return value
+            }
+            func direction(_ token: Token) throws -> Int {
+                guard let value = Int(exactly: try number(token)), (1...3).contains(value) else { throw invalid }
+                return value - 1
+            }
+            switch key {
+            case "PROJECT", "SYMBOL", "GROUP":
+                if key == "PROJECT" { context = .project; showProject = true }
+                if key == "SYMBOL" { context = .symbol; showSymbol = true }
+                if !args.isEmpty {
+                    let selected = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard (1...3).contains(selected.count), groups.isEmpty || groups.map(\.id) == selected.map(\.id) else {
+                        throw invalid
+                    }
+                    groups = selected
+                } else if key == "GROUP" { throw invalid }
+            case "DIRECTION":
+                guard context == .project, args.count == 1 else { throw invalid }
+                settings.direction = try direction(args[0]) + 1
+            case "BASE":
+                if context == .jitter {
+                    let value = try integer()
+                    guard value >= 0 else { throw invalid }
+                    settings.jitterSeed = UInt64(value)
+                } else {
+                    guard context == .project, !args.isEmpty else { throw invalid }
+                    settings.bases = try numbers()
+                }
+            case "TYPE", "COLOR", "SIZE":
+                if context == .project {
+                    if key == "TYPE" {
+                        let value = try integer()
+                        guard (0...11).contains(value) else { throw invalid }
+                        settings.projectionType = value
+                    }
+                    if key == "COLOR" { settings.projectionColor = try integer() }
+                    if key == "SIZE" { settings.projectionWidth = try only() }
+                } else {
+                    guard context == .symbol else { throw invalid }
+                    if key == "TYPE" { settings.symbol = try integer() }
+                    if key == "COLOR" { settings.color = try integer() }
+                    if key == "SIZE" { settings.symbolSize = try only() }
+                }
+            case "JITTER":
+                context = .jitter
+                let values = try args.map(number)
+                guard values.isEmpty || (2...3).contains(values.count) else { throw invalid }
+                settings.jitter = values.isEmpty ? SIMD3(repeating: 0.015)
+                    : SIMD3(values[0], values[1], values.count == 3 ? values[2] : 0)
+            case "SCALE":
+                guard args.count == 1 else { throw invalid }
+                context = .scale
+                axis = try direction(args[0])
+            case "MIN", "MAX", "TICK", "NMAJOR":
+                guard context == .scale, let axis else { throw invalid }
+                if key == "MIN" { settings.axes[axis].minimum = try only() }
+                if key == "MAX" { settings.axes[axis].maximum = try only() }
+                if key == "TICK" {
+                    guard settings.axes[axis].tickCount == nil else { throw invalid }
+                    settings.axes[axis].ticks = try numbers()
+                }
+                if key == "NMAJOR" {
+                    guard settings.axes[axis].ticks == nil else { throw invalid }
+                    settings.axes[axis].tickCount = try integer()
+                }
+            case "AXLABEL", "REFERENCE":
+                guard args.count >= 2 else { throw invalid }
+                let index = try direction(args[0])
+                if key == "AXLABEL" {
+                    guard args.count == 2, args[1].quoted else { throw invalid }
+                    settings.axes[index].label = args[1].value
+                } else {
+                    settings.axes[index].references += try args.dropFirst().map(number)
+                }
+            case "MGRID", "NOGRID", "NOMGRID":
+                let axes = args.isEmpty ? [0, 1, 2] : try args.map(direction)
+                for index in axes { settings.axes[index].grid = key == "MGRID" }
+            case "VASPECT", "VPOSITION", "VUP":
+                if key == "VASPECT", args.isEmpty {
+                    settings.aspect = nil
+                    continue
+                }
+                guard args.count == 3 else { throw invalid }
+                let values = try args.map(number)
+                let vector = SIMD3(values[0], values[1], values[2])
+                if key == "VASPECT" { settings.aspect = vector }
+                if key == "VPOSITION" { settings.position = vector }
+                if key == "VUP" { settings.up = vector }
+            case "VBOX":
+                settings.box = try integer()
+            case "VFIELD":
+                guard args.count == 2 else { throw invalid }
+                settings.field = try SIMD2(number(args[0]), number(args[1]))
+            case "DATA":
+                guard args.isEmpty || args.count == 4 else { throw invalid }
+                if !args.isEmpty {
+                    let values = try args.map(number)
+                    settings.dataRegion = SIMD4(values[0], values[1], values[2], values[3])
+                }
+            case "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE":
+                guard args.count == 1, args[0].quoted else { throw invalid }
+                switch key {
+                case "TITLE": settings.title = args[0].value
+                case "WTITLE": settings.windowTitle = args[0].value
+                case "SUBTITLE": settings.subtitle = args[0].value
+                default: settings.footnote = args[0].value
+                }
+            case "ROWS", "WHERE":
+                guard let mode = include, selection == nil, !args.isEmpty else { throw invalid }
+                let selected: Set<Int>
+                if key == "ROWS" {
+                    selected = try plotRows(args, length: length, in: sheet, invalid: invalid)
+                } else {
+                    guard args.count == 1, args[0].quoted else { throw invalid }
+                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    guard values.kind == .numeric else { throw invalid }
+                    selected = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) == 0 ? nil : $0 + 1 })
+                }
+                selection = mode ? selected : Set(1...max(1, length)).subtracting(selected)
+                include = nil
+            case "GSAVE":
+                guard args.count == 1, args[0].quoted,
+                      !args[0].value.trimmingCharacters(in: .whitespaces).isEmpty,
+                      ["", "png"].contains((args[0].value as NSString).pathExtension.lowercased()) else { throw invalid }
+                path = args[0].value
+            default:
+                guard args.isEmpty else { throw invalid }
+                switch key {
+                case "NOJITTER": settings.jitter = .zero
+                case "NODTITLE": settings.title = ""
+                case "NODSUBTITLE": settings.subtitle = nil
+                case "NODFOOTNOTE": settings.footnote = nil
+                case "LEGEND", "NOLEGEND": settings.legend = key == "LEGEND"
+                case "INCLUDE", "EXCLUDE":
+                    guard include == nil, selection == nil else { throw invalid }
+                    include = key == "INCLUDE"
+                case "NOMISS": settings.omitMissing = true
+                case "NOEMPTY": break
+                case "PNGC": guard path != nil else { throw invalid }
+                default: throw invalid
+                }
+            }
+        }
+        guard include == nil else { throw SigmaError.invalid("После отбора PLTX укажите ROWS или WHERE.") }
+        settings.projects = showProject
+        settings.symbols = showSymbol || !showProject
+        var plots: [ScatterPlot3D] = [], reports: [AnalysisRun] = []
+        var budget = WorkbookReading.maxCells
+        let width = 4 + groups.count + (settings.projects ? 1 : 0)
+        for z in zs {
+            let plot = try ScatterPlot3D.make(columns: [x, y, z], groups: groups, selection: selection,
+                                              settings: settings, cancellation: cancellation)
+            budget -= plot.points.count * width
+            guard budget >= 0 else { throw Statistics.rangeError }
+            plots.append(plot)
+            reports.append(try plot.report(in: sheet, sources: [z, y, x] + groups, command: command.text))
+        }
+        return (reports, path.map { GraphExport(path: $0, plot: .scatter3D(plots)) })
     }
 
     private static func contourPlots(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
