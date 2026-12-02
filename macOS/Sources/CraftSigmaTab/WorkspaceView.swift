@@ -514,7 +514,7 @@ private struct ResultView: View {
     @ViewBuilder
     private var capabilityAndGageResults: some View {
         if let charts = run.controlCharts {
-            ForEach(charts) { series in ControlChartView(series: series, accent: accent) }
+            ForEach(charts) { series in ControlChartView(series: series, accent: accent, standardized: run.minitabCommandLines?.first?.uppercased().hasPrefix("ZMRC") == true) }
         }
         if let diagnostic = run.dispersionDiagnostic {
             AttributeDispersionView(result: diagnostic, accent: accent)
@@ -1084,7 +1084,7 @@ private struct ResultView: View {
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
-                if tables[index].section == ControlBoxCox.section { return false }
+                if boxCoxProfile != nil && [ControlBoxCox.section, ControlBoxCox.summarySection].contains(tables[index].section ?? "") { return false }
                 if symmetryPoints != nil && symmetryHistogram != nil,
                    [SymmetryPlot.pointsSection, SymmetryPlot.histogramSection].contains(tables[index].section ?? "") { return false }
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }

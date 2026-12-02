@@ -7,6 +7,26 @@ struct ControlBoxCoxView: View {
     let summary: MinitabProjectTable
 
     var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            profile
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Оценка параметра").font(.caption.bold())
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                    ForEach(summary.rows.indices, id: \.self) { i in
+                        let row = summary.rows[i]
+                        if row.count == 2, case .text(let label) = row[0], let value = row[1].number {
+                            GridRow {
+                                Text(label)
+                                Text(value.formatted(.number.precision(.fractionLength(2)))).monospacedDigit()
+                            }
+                        }
+                    }
+                }.font(.caption)
+            }
+        }
+    }
+
+    private var profile: some View {
         Chart {
             ForEach(table.rows.indices, id: \.self) { i in
                 let row = table.rows[i]
@@ -19,9 +39,9 @@ struct ControlBoxCoxView: View {
                 let row = summary.rows[i]
                 if row.count == 2, case .text(let name) = row[0], let value = row[1].number {
                     if name == "Предел σ" {
-                    RuleMark(y: .value("Предел", value)).foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
-                } else if name.contains("граница") {
-                    RuleMark(x: .value(name, value)).foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
+                        RuleMark(y: .value("Предел", value)).foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
+                    } else if name.contains("граница") {
+                        RuleMark(x: .value(name, value)).foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
                     }
                 }
             }

@@ -159,7 +159,7 @@ enum NormalCapabilityDispersion {
         return (d2, d3)
     }
 
-    private static func medianConstant(_ n: Int) -> Double {
+    static func medianConstant(_ n: Int) -> Double {
         if n <= 25 { return medianRanges[n - 2] }
         let x = Double(n)
         return 2.88606 + x * (0.051313 + x * (-0.00049243 + 0.00000188 * x))

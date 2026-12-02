@@ -22,7 +22,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public let title: String
     public let worksheet: String
     public let worksheetID: Int?
-    public let worksheetRevision: UUID?
+    public internal(set) var worksheetRevision: UUID?
     public let inputs: [String]
     public let parameters: [String]
     public let metrics: [AnalysisMetric]

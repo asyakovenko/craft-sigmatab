@@ -7,6 +7,7 @@ struct ControlChartView: View {
     let accent: Color
     var interactive = true
     var subgroupMeans = false
+    var standardized = false
     var showsLimits = false
     @State private var selectedIndex: Int?
     @State private var page = 0
@@ -46,6 +47,7 @@ struct ControlChartView: View {
 
     private var title: String {
         switch series.kind {
+        case .individuals where standardized: "Z · Стандартизованные значения"
         case .individuals: subgroupMeans ? "I · Средние подгрупп" : "I · Индивидуальные значения"
         case .movingRange: subgroupMeans ? "MR · Размах средних" : "MR · Скользящий размах"
         case .mean: "X̄ · Средние подгрупп"

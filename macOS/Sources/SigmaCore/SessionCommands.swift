@@ -161,7 +161,7 @@ public enum SessionCommands {
         case bubblePlot = "BUBBLEPLOT"
         case linePlot = "LPLOT"
         case parallelCoordinates = "PARPLOT"
-        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX"
+        case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX", shortRun = "ZMRCHART"
         case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
         case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
@@ -1916,6 +1916,9 @@ public enum SessionCommands {
         if verb == .waferPlot {
             return (try waferPlots(command, arguments: arguments, sheet: sheet, cancellation: cancellation), nil)
         }
+        if verb == .shortRun {
+            return try shortRunChart(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
+        }
         if verb == .controlBoxCox {
             return try controlBoxCox(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -2029,7 +2032,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -10920,6 +10923,60 @@ public enum SessionCommands {
         return values
     }
 
+    private static func shortRunChart(_ command: Command, arguments: [Token], sheet: inout Worksheet,
+                                      cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let error = SigmaError.invalid("Укажите измерения, столбец деталей и параметры ZMRCHART.")
+        guard arguments.count >= 2, let last = arguments.last else { throw error }
+        let part = try column(last, in: sheet)
+        let series = try expandColumns(Array(arguments.dropLast())).map { try column($0, in: sheet) }
+        var pooling = ShortRunChart.Pooling.runs, median = false, span = 2, tests = [1]
+        var used = Set<String>()
+        var testColumnID: String?
+        var storage: [(key: String, targets: [Token])] = []
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let tokens = Array(line.tokens.dropFirst())
+            let keys = ShortRunChart.Pooling.allCases.map(\.rawValue) + ["AMR","MMR","RSPAN","TEST","PPOINTS","CENLINE"]
+            guard !line.tokens[0].quoted, let key = keys.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }) else { throw error }
+            if let method = ShortRunChart.Pooling(rawValue: key) {
+                guard tokens.isEmpty, used.insert("pooling").inserted else { throw error }
+                pooling = method
+            } else if key == "AMR" || key == "MMR" {
+                guard tokens.isEmpty, used.insert("estimator").inserted else { throw error }
+                median = key == "MMR"
+            } else if key == "PPOINTS" || key == "CENLINE" {
+                let targets = try expandColumns(tokens)
+                guard used.insert(key).inserted, targets.count == 2 * series.count else { throw error }
+                storage.append((key, targets))
+            } else if key == "RSPAN" {
+                guard used.insert(key).inserted, tokens.count == 1, let n = try scalarArgument(tokens[0], sheet: sheet),
+                      let value = Int(exactly: n) else { throw error }
+                span = value
+            } else {
+                guard used.insert(key).inserted else { throw error }
+                (tests, testColumnID) = try chartTests(tokens, maximum: 8, sheet: sheet, invalid: AtLine(number: line.number, detail: "Проверьте TEST для ZMRCHART."))
+            }
+        }
+        var reports = try series.map { try ShortRunChart.report(measurement: $0, part: part, pooling: pooling,
+                   median: median, span: span, tests: tests, sheet: sheet, command: command.text, cancellation: cancellation) }
+        if let testColumnID {
+            for i in reports.indices { reports[i].minitabSourceColumns?.append(testColumnID) }
+        }
+        var outputs: [Column] = [], destinations: [Token] = []
+        for (key, targets) in storage {
+            destinations += targets
+            for report in reports {
+                for chart in report.controlCharts ?? [] {
+                    let values = chart.points.map { point in
+                        (key == "PPOINTS" ? point.value : point.limits?.center).map(Cell.number) ?? .missing
+                    }
+                    outputs.append(Column(id: "", name: key, kind: .numeric, values: values))
+                }
+            }
+        }
+        let saved = try storeChartOutputs(outputs, at: destinations, in: &sheet, reports: &reports)
+        return (reports, saved)
+    }
+
     private static func controlBoxCox(_ command: Command, arguments: [Token], sheet: inout Worksheet,
                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         let invalid = SigmaError.invalid("Проверьте переменные, подгруппы и параметры BOXCOX.")
@@ -10971,8 +11028,21 @@ public enum SessionCommands {
             if let report { reports.append(report) }
             outputs += output
         }
-        let saved = storage.isEmpty ? nil : try store(outputs, in: &sheet, at: storage[...]).first
+        let saved = try storeChartOutputs(outputs, at: storage, in: &sheet, reports: &reports)
         return (reports, saved)
+    }
+
+    private static func storeChartOutputs(_ outputs: [Column], at destinations: [Token], in sheet: inout Worksheet,
+                                          reports: inout [AnalysisRun]) throws -> String? {
+        guard !destinations.isEmpty else { return nil }
+        let ids = try store(outputs, in: &sheet, at: destinations[...])
+        let written = Set(ids)
+        for i in reports.indices {
+            if let inputs = reports[i].minitabSourceColumns, written.isDisjoint(with: inputs) {
+                reports[i].worksheetRevision = sheet.dataRevision
+            }
+        }
+        return ids.first
     }
 
     private static func boxCoxTimeSeries(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

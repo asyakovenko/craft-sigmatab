@@ -95,7 +95,7 @@ public enum ControlChartTables {
         let measurement = ControlCharts.MeasurementMethod.allCases.first {
             command == $0.rawValue || command.count >= 4 && $0.rawValue.hasPrefix(command)
         }
-        let kinds = measurement?.kinds
+        let kinds = (command.count >= 4 && "ZMRCHART".hasPrefix(command) ? [ControlChartKind.individuals, .movingRange] : measurement?.kinds)
             ?? ControlChartKind.attributeKind(command: command).map { [$0] }
             ?? MultivariateControlChart.Method(rawValue: command)?.kinds ?? TimeWeightedCharts.Method(rawValue: command)?.kinds
         guard let kinds else { return nil }

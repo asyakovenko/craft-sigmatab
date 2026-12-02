@@ -92,6 +92,11 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Контрольные карты") {
+                    Menu("Карты переменных для индивидуальных наблюдений") {
+                        Button(ShortRunChart.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "short-run-chart") }
+                        }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                    }
                     Button(ControlBoxCox.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "control-box-cox") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -328,6 +333,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(ShortRunChart.title, id: "short-run-chart") {
+            ShortRunChartDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.defaultSize(width: 540, height: 400)
         Window(ControlBoxCox.title, id: "control-box-cox") {
             ControlBoxCoxDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
