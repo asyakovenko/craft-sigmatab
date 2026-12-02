@@ -738,6 +738,7 @@ struct AnalysisInspector: View {
     }
     @State private var measurementLayout = MeasurementLayout.size
     @State private var subgroupResponseIDs = Set<String>()
+    @State private var extraIndividualResponseIDs = Set<String>()
     @State private var extraSubgroupResponseIDs = Set<String>()
     @State private var pooledChartSigma = false
     @State private var unbiasChartSigma = true
@@ -2680,11 +2681,10 @@ struct AnalysisInspector: View {
                 } else {
                     field("Длина скользящего окна", text: $movingSpan, hint: "2–99")
                 }
-                columnPicker("Стадии по столбцу", selection: $processStageID, columns: sheet.columns.filter { $0.id != firstID }, emptyLabel: "Одна стадия")
+                columnPicker("Стадии по столбцу", selection: $processStageID, columns: measurementAnnotations, emptyLabel: "Одна стадия")
             }
-            let isRowLayout = method.isSubgroupChart && measurementLayout == .rows
             columnPicker(method.isSubgroupChart ? "Метки подгрупп" : "Метки наблюдений", selection: $measurementStampID,
-                         columns: sheet.columns.filter { isRowLayout ? !subgroupResponseIDs.contains($0.id) : $0.id != firstID },
+                         columns: measurementAnnotations,
                          emptyLabel: method.isSubgroupChart ? "Номера подгрупп" : "Номера строк")
             DisclosureGroup("Границы и сигналы") {
                 VStack(alignment: .leading, spacing: 9) {
@@ -3818,20 +3818,33 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var extraMeasurementResponses: Binding<Set<String>> {
+        method.isSubgroupChart ? $extraSubgroupResponseIDs : $extraIndividualResponseIDs
+    }
+
+    private var measurementAnnotations: [Column] {
+        if method.isSubgroupChart && measurementLayout == .rows {
+            return sheet.columns.filter { !subgroupResponseIDs.contains($0.id) }
+        }
+        return sheet.columns.filter { $0.id != firstID && !extraMeasurementResponses.wrappedValue.contains($0.id) }
+    }
+
     @ViewBuilder private var defaultInputFields: some View {
         if method == .histogram { histogramFields }
         else if categoryPlotVerb != nil { categoryPlotFields }
-        else if method.isSubgroupChart {
-            Picker("Расположение данных", selection: $measurementLayout) {
-                ForEach(MeasurementLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        else if method.isMeasurementChart {
+            if method.isSubgroupChart {
+                Picker("Расположение данных", selection: $measurementLayout) {
+                    ForEach(MeasurementLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
             }
-            if measurementLayout == .rows {
+            if method.isSubgroupChart && measurementLayout == .rows {
                 selectVariables("Столбцы измерений", in: $subgroupResponseIDs, candidates: inputColumns)
             } else {
                 columnPicker(inputLabel, selection: $firstID, columns: inputColumns)
                 if inputColumns.count > 1 {
                     DisclosureGroup("Дополнительные карты") {
-                        selectVariables("Измерения для отдельных карт", in: $extraSubgroupResponseIDs,
+                        selectVariables("Измерения для отдельных карт", in: extraMeasurementResponses,
                                         candidates: inputColumns.filter { $0.id != firstID })
                     }
                 }
@@ -5214,15 +5227,15 @@ struct AnalysisInspector: View {
         do {
             let isRows = method.isSubgroupChart && measurementLayout == .rows
             var responses = inputColumns.filter { isRows ? subgroupResponseIDs.contains($0.id) : $0.id == firstID }
-            if method.isSubgroupChart, !isRows, !responses.isEmpty {
-                responses += inputColumns.filter { $0.id != firstID && extraSubgroupResponseIDs.contains($0.id) }
+            if !isRows, !responses.isEmpty {
+                responses += inputColumns.filter { $0.id != firstID && extraMeasurementResponses.wrappedValue.contains($0.id) }
             }
             guard responses.count >= (isRows ? 2 : 1) else {
                 throw SigmaError.invalid(isRows ? "Выберите минимум два столбца измерений." : "Выберите столбец измерений.")
             }
+            let inputs = responses.map(\.id).joined(separator: " ")
             var lines: [String]
             if let verb = method.subgroupCommand {
-                let inputs = responses.map(\.id).joined(separator: " ")
                 switch measurementLayout {
                 case .rows:
                     lines = [verb, "RSUB " + inputs]
@@ -5236,7 +5249,7 @@ struct AnalysisInspector: View {
                 }
                 if let selection = try estimationClause(subgroupEstimateClause, rows: subgroupEstimateRows) { lines.append(selection) }
             } else if let verb = method.individualCommand {
-                lines = ["\(verb) \(responses[0].id)"]
+                lines = ["\(verb) \(inputs)"]
                 if let selection = try estimationClause(individualEstimateClause, rows: individualEstimateRows) { lines.append(selection) }
                 if individualEstimator != "SRMSSD" {
                     lines.append("RSPAN \(try integer(movingSpan, name: "Длина скользящего окна"))")
@@ -5245,7 +5258,7 @@ struct AnalysisInspector: View {
                     lines.append(individualEstimator)
                     if individualEstimator == "SRMSSD" && !correctIndividualSigma { lines.append("BIASED") }
                 }
-                if let id = processStageID, id != responses[0].id, sheet.columns.contains(where: { $0.id == id }) {
+                if let id = processStageID, measurementAnnotations.contains(where: { $0.id == id }) {
                     lines.append("HPROCESS " + id)
                 }
             } else { throw SigmaError.invalid("Выберите измерительную контрольную карту.") }

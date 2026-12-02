@@ -10695,6 +10695,9 @@ public enum SessionCommands {
         guard !columns.isEmpty, Set(columns.map(\.id)).count == columns.count else {
             throw SigmaError.invalid("Выберите один или несколько разных столбцов измерений.")
         }
+        func reportTitle(for column: Column) -> String? {
+            title ?? (columns.count > 1 ? method.title + " · " + column.name : nil)
+        }
         if let dispersion, let layout {
             if case .rows = layout {
                 return [try ControlCharts.subgroupReport(method, dispersion: dispersion, columns: columns,
@@ -10703,13 +10706,13 @@ public enum SessionCommands {
             }
             return try columns.map { column in
                 try ControlCharts.subgroupReport(method, dispersion: dispersion, columns: [column],
-                    layout: layout, in: sheet, settings: settings, pooled: pooled, command: lines, title: title,
+                    layout: layout, in: sheet, settings: settings, pooled: pooled, command: lines, title: reportTitle(for: column),
                     cancellation: cancellation)
             }
         }
         return try columns.map { column in
             try ControlCharts.individualReport(method, column: column, in: sheet, settings: settings,
-                                               command: lines, title: title, cancellation: cancellation)
+                                               command: lines, title: reportTitle(for: column), cancellation: cancellation)
         }
     }
 

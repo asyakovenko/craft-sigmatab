@@ -751,7 +751,13 @@ public enum WorkbookReading {
                         } else {
                             laneyMetrics = []
                         }
-                        let inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        var inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        if inputs.isEmpty, let charts = controlCharts, !charts.isEmpty,
+                           charts.allSatisfy({ $0.kind == .individuals || $0.kind == .movingRange }),
+                           sourceColumns.count == dependencies.count, let response = sourceColumns.first,
+                           let column = source?.columns.first(where: { $0.id == response }) {
+                            inputs = [column.name]
+                        }
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: inputs,

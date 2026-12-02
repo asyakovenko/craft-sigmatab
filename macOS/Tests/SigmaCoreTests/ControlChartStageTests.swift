@@ -2,6 +2,22 @@ import XCTest
 @testable import SigmaCore
 
 final class ControlChartStageTests: XCTestCase {
+    func testIndividualReportsKeepEachResponseWhenMPXIsReopened() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B,Week\n1,5,10\n3,4,11\n4,2,12".utf8), name: "Line")
+        let result = try SessionCommands.execute("IMRCHART C2 C1;\nSTAMP C3.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.map(\.inputs), [["B"], ["A"]])
+        XCTAssertEqual(Set(result.reports.map(\.title)).count, 2)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports)).write(to: file)
+        let restored = try WorkbookReading.openProject(file).runs
+        XCTAssertEqual(restored.map(\.inputs), result.reports.map(\.inputs))
+        XCTAssertEqual(restored.map(\.controlCharts), result.reports.map(\.controlCharts))
+        XCTAssertEqual(restored.map(\.title), result.reports.map(\.title))
+        XCTAssertEqual(restored.map(\.minitabSourceColumns), [["C2", "C3"], ["C1", "C3"]])
+    }
+
     func testEstimationExcludesWholeWindowsAndPreservesDisplayedRows() throws {
         let data = "Value,Omit\n2,4\n3,\n5,\n100,\n8,\n11,\n15,"
         let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Measurements")
