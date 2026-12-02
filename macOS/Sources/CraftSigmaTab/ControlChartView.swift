@@ -8,6 +8,7 @@ struct ControlChartView: View {
     var interactive = true
     var subgroupMeans = false
     var standardized = false
+    var stacked = false
     var showsLimits = false
     @State private var selectedIndex: Int?
     @State private var page = 0
@@ -21,8 +22,8 @@ struct ControlChartView: View {
     private var hasSubgroups: Bool { subgroupMeans || series.kind == .mean || series.kind == .range || series.kind == .standardDeviation }
     private var attributeChart: Bool { series.kind.attributeCommand != nil }
     private var borderLabels: [Double: String] {
-        guard attributeChart, let limits = points.last(where: { $0.limits != nil })?.limits else { return [:] }
-        let centerLabel = series.kind.attributeSymbol ?? series.kind.rawValue.uppercased()
+        guard attributeChart || stacked, let limits = points.last(where: { $0.limits != nil })?.limits else { return [:] }
+        let centerLabel = stacked ? "CL" : (series.kind.attributeSymbol ?? series.kind.rawValue.uppercased())
         let lines = [("LCL", limits.lower), (centerLabel, limits.center), ("UCL", limits.upper)]
         return Dictionary(grouping: lines, by: { $0.1 }).mapValues { lines in
             lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1)
@@ -73,14 +74,14 @@ struct ControlChartView: View {
 
     var body: some View {
         let signals = series.signals
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: stacked ? 2 : 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
-                    .font(.headline)
+                    .font(stacked ? .caption.bold() : .headline)
                     .accessibilityLabel(([title] + borderLabels.sorted { $0.key < $1.key }.map(\.value)).joined(separator: ", "))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text("Сигналы: \(signals.count)").font(.callout)
+                Text("Сигналы: \(signals.count)").font(stacked ? .caption : .callout)
                     .foregroundStyle(signals.isEmpty ? Color.secondary : Color.orange)
                     .monospacedDigit()
             }
@@ -93,7 +94,7 @@ struct ControlChartView: View {
             }
             if let selected, interactive || showsLimits {
                 details(selected)
-            } else if (interactive && !attributeChart || showsLimits), let point = points.first(where: { $0.limits != nil }) {
+            } else if !stacked, (interactive && !attributeChart || showsLimits), let point = points.first(where: { $0.limits != nil }) {
                 details(point)
             }
             if series.points.count > pageSize {
@@ -134,8 +135,8 @@ struct ControlChartView: View {
                 .font(.callout)
             }
         }
-        .padding(15)
-        .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 12))
+        .padding(stacked ? 2 : 15)
+        .background(.quaternary.opacity(stacked ? 0 : 0.32), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var plot: some View {
@@ -204,7 +205,7 @@ struct ControlChartView: View {
         .chartYScale(domain: .automatic(includesZero: false))
         .chartXSelection(value: $selectedIndex)
         .accessibilityLabel(title)
-        .frame(height: 190)
+        .frame(height: stacked ? 92 : 190)
     }
 
     @ChartContentBuilder
@@ -239,11 +240,11 @@ struct ControlChartView: View {
             }
         } else if let limits = points.first?.limits, points.allSatisfy({ $0.limits == limits }) {
             RuleMark(y: .value("UCL", limits.upper))
-                .foregroundStyle(Color.orange.opacity(0.8)).lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .foregroundStyle(stacked ? Color.red : Color.orange.opacity(0.8)).lineStyle(StrokeStyle(lineWidth: 1, dash: stacked ? [] : [5, 4]))
             RuleMark(y: .value("LCL", limits.lower))
-                .foregroundStyle(Color.orange.opacity(0.8)).lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .foregroundStyle(stacked ? Color.red : Color.orange.opacity(0.8)).lineStyle(StrokeStyle(lineWidth: 1, dash: stacked ? [] : [5, 4]))
             RuleMark(y: .value("Центр", limits.center))
-                .foregroundStyle(Color.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                .foregroundStyle(stacked ? Color.green : Color.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: stacked ? [] : [2, 3]))
         } else {
             ForEach(segments(where: { $0.limits != nil }), id: \.startIndex) { segment in
                 ForEach(segment) { point in
@@ -264,10 +265,10 @@ struct ControlChartView: View {
                 if let value = plottedValue(point) {
                     LineMark(x: .value("Точка", point.index), y: .value("Значение", value),
                              series: .value("Линия", "Значения-\(segment.startIndex)"))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(stacked ? Color.blue : accent)
                     PointMark(x: .value("Точка", point.index), y: .value("Значение", value))
-                        .foregroundStyle(point.isSignal ? Color.orange : accent)
-                        .symbol(attributeChart && point.isSignal ? .square : .circle)
+                        .foregroundStyle(point.isSignal ? (stacked ? Color.red : Color.orange) : (stacked ? Color.blue : accent))
+                        .symbol((attributeChart || stacked) && point.isSignal ? .square : .circle)
                         .symbolSize(point.isSignal ? 64 : 16)
                         .annotation(position: .top, spacing: 3) {
                             if let score = point.zoneScore {
@@ -298,8 +299,8 @@ struct ControlChartView: View {
     @ChartContentBuilder
     private func limitLine(_ name: String, _ value: Double, _ point: ControlChartPoint,
                            segment: ArraySlice<ControlChartPoint>) -> some ChartContent {
-        let color = name == "CL" ? Color.secondary : Color.orange.opacity(0.8)
-        let style = StrokeStyle(lineWidth: 1, dash: name == "CL" ? [2, 3] : [5, 4])
+        let color = name == "CL" ? (stacked ? Color.green : Color.secondary) : (stacked ? Color.red : Color.orange.opacity(0.8))
+        let style = StrokeStyle(lineWidth: 1, dash: stacked ? [] : (name == "CL" ? [2, 3] : [5, 4]))
         if segment.count == 1 {
             let x = Double(point.index)
             RuleMark(xStart: .value("Начало", x - 0.45), xEnd: .value("Конец", x + 0.45),
