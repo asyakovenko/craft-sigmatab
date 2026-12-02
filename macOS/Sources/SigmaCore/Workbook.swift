@@ -730,7 +730,7 @@ public enum WorkbookReading {
                         let probabilityLabels = GroupedProbabilityPlot.savedLabels(in: selection.tables, lines: lines,
                             source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
                         let probabilityInputs = probabilityLabels?.inputs ?? NormalityTest.savedInput(in: selection.tables).map { [$0] }
-                        let hasFactorialPlots = selection.tables.contains { FactorialEffectsPlot.isPlotTable($0) || $0.section == RawEffectsPlot.panelSection || AnalysisOfMeans.isPlotTable($0) }
+                        let hasFactorialPlots = selection.tables.contains { FactorialEffectsPlot.isPlotTable($0) || $0.section == RawEffectsPlot.panelSection || AnalysisOfMeans.isPlotTable($0) || $0.title == BalancedANOVA.tableTitle }
                         let hasTableInputs = mood != nil || anova != nil || title == CrossTabulation.title || hasFactorialPlots
                         let tableInputs = hasTableInputs ? sourceColumns.compactMap { id in
                             source?.columns.first { $0.id == id }?.name

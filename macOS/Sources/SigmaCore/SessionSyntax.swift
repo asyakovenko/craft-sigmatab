@@ -34,7 +34,7 @@ enum SessionSyntax {
         var text: String { ([main] + subcommands).map(\.text).joined(separator: "\n") }
     }
 
-    static func read(_ raw: Substring, number: Int) throws -> Line {
+    static func read(_ raw: Substring, number: Int, modelOperators: String? = nil) throws -> Line {
         var input = raw.trimmingCharacters(in: .whitespaces)
         for prompt in ["MTB >", "SUBC >"] where input.uppercased().hasPrefix(prompt) {
             input = String(input.dropFirst(prompt.count)).trimmingCharacters(in: .whitespaces)
@@ -47,13 +47,13 @@ enum SessionSyntax {
         let wordLength = input.prefix { !$0.isWhitespace }.count
         let command = input.prefix(wordLength).uppercased()
         let takesCommas = ["SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO"].contains(command)
-        let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP"].contains(command)
-        let modelCharacters = ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["TERMS", "TERM", "MEANS", "MEAN"].contains(command) ? "*"
+        let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP", "ANOVA", "ANOV"].contains(command)
+        let modelCharacters = modelOperators ?? (["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM"].contains(command) ? "*"
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["LREGRESSION", "LREG"].contains(command) ? "=*"
             : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "WAFERPLOT", "WAFE", "WAFER", "LPLOT", "LPLO", "CONTOURPLOT", "CONT", "PLTX", "SURFACEPLOT", "SURF", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
-            : ["PROBIT", "PROB"].contains(command) ? "=" : ""
+            : ["PROBIT", "PROB"].contains(command) ? "=" : "")
         if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
             var quote: Character?
             var body = input.dropFirst(wordLength).prefix { character in

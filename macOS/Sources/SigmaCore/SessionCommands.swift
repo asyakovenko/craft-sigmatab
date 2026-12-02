@@ -243,6 +243,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case balancedANOVA = "ANOVA"
         case analysisOfMeans = "ANOM"
         case mainEffects = "MAIN", interactionEffects = "INTERACT"
         case factorialPlots = "FACPLOT"
@@ -1371,7 +1372,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -2019,6 +2020,7 @@ public enum SessionCommands {
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .balancedANOVA { return try balancedANOVA(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
@@ -2067,7 +2069,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8883,6 +8885,86 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func balancedANOVA(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], String?) {
+        let source = sheet, tokens = Array(command.main.tokens.dropFirst())
+        guard let eq = tokens.firstIndex(where: { !$0.quoted && $0.value == "=" }), eq > 0, eq + 1 < tokens.count else {
+            throw SigmaError.invalid("Задайте модель ANOVA: отклик = факторы и взаимодействия.")
+        }
+        var responseTokens = [Token](), pos = 0
+        while pos < eq {
+            if pos + 2 < eq, !tokens[pos].quoted, !tokens[pos + 1].quoted, tokens[pos + 1].value == "-", !tokens[pos + 2].quoted {
+                responseTokens.append(Token(value: tokens[pos].value + "-" + tokens[pos + 2].value))
+                pos += 3
+            } else { responseTokens.append(tokens[pos]); pos += 1 }
+        }
+        let responses = try expandColumns(responseTokens).map { try column($0, in: source) }
+        guard (1...50).contains(responses.count), Set(responses.map(\.id)).count == responses.count else {
+            throw SigmaError.invalid("Укажите от 1 до 50 разных откликов.")
+        }
+        let keys = ["RANDOM", "RESTRICT", "EMS", "MEANS", "FITS", "RESIDUALS", "TEST", "GFOURPACK", "GVARIABLE"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        var customTests = [[Token]](), plots = Set<MovingAverage.ResidualPlot>(), graphVariables = [Column]()
+        var seen = Set<String>(), random = Set<String>(), means = [Token](), writes = [(String, [Token])]()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ANOVA.")
+            guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  ["MEANS", "TEST"].contains(key) || seen.insert(key).inserted else { throw error }
+            switch key {
+            case "TEST": customTests.append(args)
+            case "GVARIABLE":
+                guard !args.isEmpty else { throw error }
+                graphVariables = try expandColumns(args).map { try column($0, in: source) }
+                guard graphVariables.allSatisfy({ $0.kind != .text }), Set(graphVariables.map(\.id)).count == graphVariables.count else { throw error }
+            case "GFOURPACK":
+                guard args.isEmpty else { throw error }
+                plots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "RANDOM":
+                guard !args.isEmpty else { throw error }
+                random = Set(try expandColumns(args).map { try column($0, in: source).id })
+            case "MEANS":
+                guard !args.isEmpty else { throw error }
+                means = args
+            case "FITS", "RESIDUALS":
+                let destinations = try expandColumns(args)
+                guard destinations.count == responses.count else { throw error }
+                writes.append((key, destinations))
+            default:
+                guard args.isEmpty else { throw error }
+                if let plot = MovingAverage.ResidualPlot(rawValue: key) { plots.insert(plot) }
+            }
+        }
+        let spec = try ExpandedGage.worksheetModel(Array(tokens[(eq + 1)...]), in: source, fixed: [], partVariation: means)
+        let keysInModel = Set(spec.model.terms.map { Set($0.predictorIDs) })
+        guard spec.model.partVariation.allSatisfy({ keysInModel.contains(Set($0.predictorIDs)) }) else {
+            throw SigmaError.invalid("Для MEANS нужны члены указанной модели ANOVA.")
+        }
+        let tests = try BalancedANOVA.testDenominators(customTests, in: source, model: spec.model)
+        let results = try responses.map { response in
+            try BalancedANOVA.analyze(response, factors: spec.factors, model: spec.model, random: random,
+                restricted: seen.contains("RESTRICT"), ems: seen.contains("EMS"), testsByTerm: tests, sheet: source, cancellation: cancellation)
+        }
+        var ids = [String](), columns = [Column]()
+        for (key, destinations) in writes {
+            for (i, token) in destinations.enumerated() {
+                let id = try destination(token, in: &sheet)
+                ids.append(id)
+                let values = key == "FITS" ? results[i].fits : results[i].residuals
+                columns.append(Column(id: id, name: key + " " + responses[i].name, kind: .numeric,
+                                      values: values.map { $0.map(Cell.number) ?? .missing }))
+            }
+        }
+        if !columns.isEmpty { try sheet.storeNumericColumns(columns, replacing: ids) }
+        return (try results.map { result in
+            var run = result.run
+            if !plots.isEmpty || !graphVariables.isEmpty {
+                try BalancedANOVA.addResiduals(result: result, to: &run, plots: plots, variables: graphVariables)
+            }
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            return run
+        }, ids.last)
     }
 
     private static func anovaGraph(_ command: Command, verb: Verb, sheet: Worksheet, cancellation: () throws -> Void)

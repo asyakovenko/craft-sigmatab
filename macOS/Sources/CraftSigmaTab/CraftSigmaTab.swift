@@ -85,6 +85,7 @@ struct CraftSigmaTabApp: App {
                 }
                 Menu("Дисперсионный анализ") {
                     Button(AnalysisOfMeans.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOM") } }
+                    Button(BalancedANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOVA") } }
                     Button(RawEffectsPlot.mainTitle + "…") { if workspace.commitEditing() { openWindow(id: "MAIN") } }
                     Button(RawEffectsPlot.interactionTitle + "…") { if workspace.commitEditing() { openWindow(id: "INTERACT") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -378,6 +379,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(BalancedANOVA.title, id: "ANOVA") {
+            BalancedANOVADialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window(AnalysisOfMeans.title, id: "ANOM") {
             AnalysisOfMeansDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")

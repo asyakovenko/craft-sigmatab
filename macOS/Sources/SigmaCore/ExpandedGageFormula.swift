@@ -34,7 +34,7 @@ extension ExpandedGage {
     }
 }
 
-private struct ExpandedGageFormula {
+struct ExpandedGageFormula {
     struct Term {
         let factors: [String]
         let parents: Set<String>
@@ -44,7 +44,7 @@ private struct ExpandedGageFormula {
     let tokens: [SessionSyntax.Token]
     let sheet: Worksheet
     var next = 0
-    let error = SigmaError.invalid("Проверьте формулу MGAGE. Задайте факторы, взаимодействия через * и вложение в скобках.")
+    let error = SigmaError.invalid("Проверьте формулу модели. Задайте факторы, взаимодействия через * и вложение в скобках.")
 
     mutating func read() throws -> [Term] {
         var terms: [Term] = []
