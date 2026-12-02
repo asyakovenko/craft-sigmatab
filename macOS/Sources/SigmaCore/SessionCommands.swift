@@ -45,6 +45,7 @@ public enum SessionCommands {
     public struct GraphExport: Sendable {
         public let path: String
         public enum Plot: Sendable {
+            case anovaGraph(AnalysisRun, format: FileFormat, dpi: Double?)
             case correlations(SeriesCorrelations.Result)
             case dotPlot(AnalysisRun, format: FileFormat, dpi: Double?)
             case timeSeries(TimeSeriesPlot.Result)
@@ -242,6 +243,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case analysisOfMeans = "ANOM"
         case mainEffects = "MAIN", interactionEffects = "INTERACT"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
@@ -1354,6 +1356,13 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: original.name))
                 return
             }
+            if let verb, [.analysisOfMeans, .mainEffects, .interactionEffects].contains(verb) {
+                let (report, export) = try anovaGraph(command, verb: verb, sheet: sheet, cancellation: cancellation)
+                reports.append(report)
+                if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             let previous = sheet
             var draft = sheet
             let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots
@@ -2010,9 +2019,6 @@ public enum SessionCommands {
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
-        if verb == .mainEffects || verb == .interactionEffects {
-            return ([try rawEffectsPlot(command, sheet: sheet, interaction: verb == .interactionEffects, cancellation: cancellation)], nil)
-        }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
@@ -2061,7 +2067,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8877,6 +8883,86 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func anovaGraph(_ command: Command, verb: Verb, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (AnalysisRun, GraphExport?) {
+        var analysis = Command(main: command.main), file: String?, format: GraphExport.FileFormat?, dpi: Double?
+        for clause in command.subcommands {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте параметры сохранения графика.")
+            if ["GSAVE", "GSAV"].contains(clause.verb) {
+                guard clause.tokens[0].quoted == false, file == nil, args.count <= 1 else { throw error }
+                if let token = args.first {
+                    if token.quoted { file = token.value }
+                    else if let id = try SessionCalculator.constantID(token) { file = sheet.constants?[id]?.text }
+                    guard let file, !file.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw error }
+                } else { file = "Minitab" }
+            } else if ["RESOLUTION", "RESO"].contains(clause.verb) {
+                guard !clause.tokens[0].quoted, dpi == nil, args.count == 1,
+                      let value = try scalarArgument(args[0], sheet: sheet), (36...600).contains(value) else { throw error }
+                dpi = value
+            } else if let selected = GraphExport.FileFormat(command: clause.verb) {
+                guard !clause.tokens[0].quoted, args.isEmpty, format == nil else { throw error }
+                format = selected
+            } else { analysis.subcommands.append(clause) }
+        }
+        if let file {
+            let suffix = (file as NSString).pathExtension.lowercased()
+            if !suffix.isEmpty {
+                if format == nil { format = GraphExport.FileFormat(suffix: suffix) }
+                guard format?.matches(suffix) == true else { throw SigmaError.invalid("Расширение GSAVE не соответствует формату.") }
+            }
+        } else if dpi != nil || format != nil { throw SigmaError.invalid("Для формата и разрешения укажите GSAVE.") }
+        var report = try verb == .analysisOfMeans ? analysisOfMeans(analysis, sheet: sheet, cancellation: cancellation)
+            : rawEffectsPlot(analysis, sheet: sheet, interaction: verb == .interactionEffects, cancellation: cancellation)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return (report, file.map { GraphExport(path: $0, plot: .anovaGraph(report, format: format ?? .raster(.png), dpi: dpi)) })
+    }
+
+    private static func analysisOfMeans(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите один столбец отклика для ANOM.") }
+        let response = try column(command.main.tokens[1], in: sheet)
+        let keys = ["NORMAL", "BINOMIAL", "POISSON", "ALPHA", "TITLE", "WTITLE"]
+        var factors = [Column]()
+        var seen = Set<String>(), size: Int?, alpha = 0.05, title: String?, window: String?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ANOM.")
+            guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            if key == "NORMAL" {
+                factors = try expandColumns(Array(args)).map { try column($0, in: sheet) }
+                guard (1...2).contains(factors.count) else { throw error }
+                continue
+            }
+            if key == "POISSON" { guard args.isEmpty else { throw error }; continue }
+            guard args.count == 1, let arg = args.first else { throw error }
+            switch key {
+            case "BINOMIAL":
+                guard let number = try scalarArgument(arg, sheet: sheet), let n = Int(exactly: number), n > 0 else { throw error }
+                size = n
+            case "ALPHA":
+                guard let number = try scalarArgument(arg, sheet: sheet) else { throw error }
+                alpha = confidence(number)
+            default:
+                guard arg.quoted else { throw error }
+                if key == "TITLE" { title = arg.value } else { window = arg.value }
+            }
+        }
+        guard seen.intersection(["POISSON", "BINOMIAL", "NORMAL"]).count == 1 else {
+            throw SigmaError.invalid("Выберите одно распределение для ANOM.")
+        }
+        let tables = try factors.isEmpty ? [AnalysisOfMeans.countTable(response: response, sampleSize: size, alpha: alpha, title: title)]
+            : AnalysisOfMeans.normalTables(response: response, factors: factors, alpha: alpha, title: title, cancellation: cancellation)
+        let name = factors.count == 2 ? ("Двухфакторный анализ средних для " + response.name) : (tables.first?.title ?? AnalysisOfMeans.title)
+        let inputs = [response] + factors
+        var run = AnalysisRun(title: window ?? title ?? name, worksheet: sheet.name,
+            worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), metrics: [])
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        run.minitabTables = tables
+        run.minitabSourceColumns = inputs.map(\.id)
+        return run
     }
 
     private static func rawEffectsPlot(_ command: Command, sheet: Worksheet, interaction: Bool,

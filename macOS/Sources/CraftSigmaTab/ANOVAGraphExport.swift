@@ -1,0 +1,33 @@
+import SigmaCore
+import SwiftUI
+
+extension SessionGraphFile {
+    @MainActor static func saveANOVA(_ run: AnalysisRun, path: String, beside project: URL?,
+                                     format: SessionCommands.GraphExport.FileFormat, dpi: Double?) throws {
+        let tables = run.minitabTables ?? []
+        let means = tables.filter(AnalysisOfMeans.isPlotTable)
+        let options = tables.first { $0.section == RawEffectsPlot.optionsSection }
+        let panels = tables.filter { $0.section == RawEffectsPlot.panelSection }
+        guard !means.isEmpty || (options != nil && !panels.isEmpty) else { throw SigmaError.invalid("Нет графика для GSAVE.") }
+        let factorCount = options?.rows.count ?? 0
+        let matrix = factorCount > 2 && options?.rows.first?[1].text == "INTERACT"
+        let width = options == nil || (factorCount == 2 && panels.count == 1) ? 960 : max(960, Double(factorCount) * 265 + 60)
+        let height = matrix ? Double(factorCount) * 310 + 100 : (means.count == 3 ? 660 : 400)
+        let scale = (dpi ?? 144) / 72
+        guard width * height * scale * scale <= 64_000_000 else {
+            throw SigmaError.invalid("График слишком велик для выбранного разрешения. Уменьшите RESOLUTION или число факторов.")
+        }
+        let figure = Group {
+            if !means.isEmpty { AnalysisOfMeansReportView(tables: means, title: run.title) }
+            else { FactorialEffectsPlotView(tables: panels, settings: options) }
+        }.padding(24).frame(width: width, height: height)
+            .background(Color.white).environment(\.colorScheme, .light)
+        let destination = url(for: path, beside: project, fileExtension: format.fileExtension)
+        try write(to: [destination]) { _ in
+            switch format {
+            case .raster(let type): return raster(figure, format: type, dpi: dpi)
+            case .emf: return try emf(figure, dpi: dpi)
+            }
+        }
+    }
+}

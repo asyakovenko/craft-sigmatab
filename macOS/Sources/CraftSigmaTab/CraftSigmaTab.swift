@@ -84,6 +84,7 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Дисперсионный анализ") {
+                    Button(AnalysisOfMeans.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOM") } }
                     Button(RawEffectsPlot.mainTitle + "…") { if workspace.commitEditing() { openWindow(id: "MAIN") } }
                     Button(RawEffectsPlot.interactionTitle + "…") { if workspace.commitEditing() { openWindow(id: "INTERACT") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -377,6 +378,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window(AnalysisOfMeans.title, id: "ANOM") {
+            AnalysisOfMeansDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         rawEffectsWindow(interaction: false)
         rawEffectsWindow(interaction: true)
         Window(ToleranceSampleSize.title, id: "SSTI") {
@@ -917,6 +922,9 @@ final class Workspace {
                     do {
                         try Task.checkCancellation()
                         switch export.plot {
+                        case .anovaGraph(let run, let format, let dpi):
+                            try SessionGraphFile.saveANOVA(run, path: export.path, beside: projectURL, format: format, dpi: dpi)
+                            exported += 1
                         case .correlations:
                             try SeriesCorrelationPlot.save(export, beside: projectURL)
                             exported += 1

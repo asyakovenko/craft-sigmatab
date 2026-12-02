@@ -968,6 +968,8 @@ private struct ResultView: View {
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
             if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot).id(run.id) }
+            let anom = tables.filter(AnalysisOfMeans.isPlotTable)
+            if !anom.isEmpty { AnalysisOfMeansReportView(tables: anom, title: run.title) }
             let rawPanels = tables.filter { $0.section == RawEffectsPlot.panelSection && $0.headers.count == 3 && $0.rows.allSatisfy { $0.count == 3 } }
             let rawOptions = tables.first { $0.section == RawEffectsPlot.optionsSection && !$0.rows.isEmpty && $0.rows.allSatisfy { $0.count == 6 } }
             if let rawOptions, !rawPanels.isEmpty { FactorialEffectsPlotView(tables: rawPanels, settings: rawOptions).id(run.id) }
@@ -1101,6 +1103,7 @@ private struct ResultView: View {
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
+                if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
                 if rawOptions != nil, !rawPanels.isEmpty, [RawEffectsPlot.optionsSection, RawEffectsPlot.panelSection].contains(tables[index].section ?? "") { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }

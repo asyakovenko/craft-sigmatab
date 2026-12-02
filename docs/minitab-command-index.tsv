@@ -13,7 +13,7 @@ ADF	command	933	11	session_command_subset
 AICHART	command	536		session_command_subset
 AIMRCHART	command	529		session_command_subset
 ALTTESTPLAN	command	761	11	session_command_subset
-ANOM	command	224	11	unverified
+ANOM	command	224	11	session_command_subset
 ANOVA	command	225	11	unverified
 ARDECISION	command	756	11	session_command_subset
 AREA	subcommand	1072	11	unverified
