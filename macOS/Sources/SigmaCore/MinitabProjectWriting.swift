@@ -122,7 +122,7 @@ public enum MinitabProjectWriting {
         })
         for run in project.runs {
             // Registered models reappear as results when their worksheet models are read.
-            if savedMetadata.registry?.nativeRuns.contains(run.id) == true || worksheetStabilityRuns.contains(run.id) { continue }
+            if savedMetadata.registry?.nativeRuns.contains(run.id) == true || (worksheetStabilityRuns.contains(run.id) && run.minitabLinearRegressionRecord != nil) { continue }
             if let saved = run.minitabGraphCommand, let info = metadata[saved.prefix] {
                 commands.append(info)
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }

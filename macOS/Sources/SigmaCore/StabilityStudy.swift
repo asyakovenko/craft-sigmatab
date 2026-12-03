@@ -38,6 +38,7 @@ public enum StabilityStudy {
               alpha > 0, alpha < 1 else { throw SigmaError.invalid("Проверьте числовые столбцы, границы спецификации и уровни вероятности.") }
 
         var data = [String: [(Double, Double)]](), pooled = [(Double, Double)]()
+        var usedRows = [Int]()
         for i in 0..<min(time.values.count, response.values.count) {
             if i.isMultiple(of: 512) { try cancellation() }
             guard let x = time.values[i].number, let y = response.values[i].number else { continue }
@@ -49,6 +50,7 @@ public enum StabilityStudy {
             guard x.isFinite, y.isFinite else { throw Statistics.rangeError }
             data[label, default: []].append((x,y))
             pooled.append((x,y))
+            usedRows.append(i)
         }
         guard !pooled.isEmpty else { throw SigmaError.invalid("Нет полных строк для исследования стабильности.") }
         let all = try Sample(pooled)
@@ -134,6 +136,30 @@ public enum StabilityStudy {
             + (lower.map { ["Нижняя граница: \($0)"] } ?? []) + (upper.map { ["Верхняя граница: \($0)"] } ?? [])
         var run = AnalysisRun(title: "Исследование стабильности", worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), parameters: parameters, metrics: metrics)
+        // Pooling can remove the batch term, but rows missing a batch remain excluded from the fit.
+        func included(_ column: Column) -> Column {
+            var used = column
+            used.values = usedRows.map { column.values[$0] }
+            return used
+        }
+        var predictors = [included(time)]
+        var categorical = Set<String>(), interactions = [RegressionTerm]()
+        if model != .pooled, let batch {
+            predictors.append(included(batch))
+            categorical.insert(batch.id)
+            if model == .separate { interactions.append(.init([time.id, batch.id])) }
+        }
+        do {
+            let fit = try LinearRegression.fit(response: included(response), predictors: predictors,
+                                               categorical: categorical, factorCoding: .effects,
+                                               additionalTerms: interactions, confidence: confidence / 100,
+                                               cancellation: cancellation)
+            run.storedLinearRegression = fit.model
+            run.fixedBatchStabilityModel = true
+        } catch let error as SigmaError {
+            try cancellation()
+            run.minitabOutputText = ["Прогноз недоступен. " + error.localizedDescription]
+        }
         var tables = [MinitabProjectTable]()
         if !selection.isEmpty { tables.append(.init(section: nil, title: "Выбор модели", headers: ["Член", "DF", "SS", "F", "p"], rows: selection)) }
         tables.append(.init(section: nil, title: "Уравнения регрессии", headers: ["Партия","Свободный член","Наклон"], rows: coefficients))

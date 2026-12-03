@@ -35,6 +35,34 @@ final class StabilityStudyTests: XCTestCase {
         XCTAssertEqual(random.workbook.sheets.first?.unimportedModelCount, 1)
     }
 
+    func testPredictAfterFittingFixedBatchStability() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_STABILITY_SAMPLES"] else {
+            throw XCTSkip("MINITAB_STABILITY_SAMPLES is not set")
+        }
+        let source = URL(fileURLWithPath: folder).appendingPathComponent("ShelfLife.MWX")
+        let input = try WorkbookReading.openProject(source)
+        let result = try SessionCommands.execute("""
+            SHELFLIFE;
+            RESPONSE C4;
+            TIME C2;
+            BATCH C3;
+            LSPEC 90.
+            PREDICT C4;
+            KPREDICTORS 54.79 "2".
+            """, workbook: input.workbook, sheetID: input.workbook.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let prediction = try XCTUnwrap(result.reports.last?.generalizedPrediction?.rows.first?.estimate)
+        XCTAssertEqual(prediction.fit, 91.36093387, accuracy: 1e-7)
+        XCTAssertEqual(try XCTUnwrap(prediction.predictionUpper), 93.40013557, accuracy: 1e-7)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: result.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertTrue(reopened.runs.contains { $0.minitabTables?.contains { $0.title == "Срок годности" } == true })
+        let model = try XCTUnwrap(reopened.runs.first { $0.fixedBatchStabilityModel == true }?.storedLinearRegression)
+        XCTAssertEqual(try model.predict([.number(54.79), .text("2")]).predictionUpper, 93.40013557, accuracy: 1e-7)
+    }
+
     func testRandomBatchLimitsAndResidualsUseOnlyCompleteRows() throws {
         var book = Workbook(name: "Random", sheets: [])
         var times = [Cell](), response = [Cell](), batch = [Cell]()

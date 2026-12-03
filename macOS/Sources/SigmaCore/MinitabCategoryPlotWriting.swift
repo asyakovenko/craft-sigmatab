@@ -388,7 +388,7 @@ enum MinitabCategoryPlotWriting {
         return ["Key": type, "Value": value]
     }
 
-    private static func rowSelection(_ rows: some Collection<Int>, all: Bool = false) -> [String: Any] {
+    static func rowSelection(_ rows: some Collection<Int>, all: Bool = false) -> [String: Any] {
         var masks: [Int: UInt64] = [:]
         if !all {
             for row in rows { masks[row / 64, default: 0] |= UInt64(1) << (row % 64) }

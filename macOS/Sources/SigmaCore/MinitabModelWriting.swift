@@ -3,6 +3,7 @@ import Foundation
 enum MinitabModelWriting {
     private static func leastSquaresRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
         let fitted = run.regression ?? run.factorialAnalysis?.fit
+        let stability = run.fixedBatchStabilityModel == true
         let factorial = run.factorialPredictionModel != nil
         // MLE has a different saved information matrix and interval convention.
         guard fitted?.model.variabilityUsesMLE != true, run.factorialPredictionModel?.variabilityUsesMLE != true else { return nil }
@@ -18,7 +19,7 @@ enum MinitabModelWriting {
         let surface = run.responseSurface == true || run.storedResponseSurface != nil
         let glm = !surface && (run.generalLinearTablesOnly != nil || run.title == "Общая линейная модель")
         let coded = surface || factorial
-        let family = screening ? 11 : factorial ? 1 : surface ? 2 : glm ? 8 : 5
+        let family = stability ? 10 : screening ? 11 : factorial ? 1 : surface ? 2 : glm ? 8 : 5
         let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
         var countsID = -1
         if variability {
@@ -32,7 +33,7 @@ enum MinitabModelWriting {
               let coding = coded ? model.surfaceCoding : [:],
               variability || model.weightColumn == nil,
               model.factorialProjection == nil, model.intervalKind == .twoSided, !model.predictors.isEmpty,
-              model.predictors.allSatisfy({ !$0.isCategorical || ((glm || factorial) && $0.nested == nil) }),
+              model.predictors.allSatisfy({ !$0.isCategorical || ((glm || factorial || stability) && $0.nested == nil) }),
               surface ? model.predictors.count <= (screening ? 48 : 15)
                   : (variability ? model.responsePower == 0 : model.responsePower == nil),
               let parameters = model.leastSquaresExportParameters(),
@@ -43,19 +44,30 @@ enum MinitabModelWriting {
               let response = model.responseColumnID.flatMap({ columns[$0] }) ?? sheet.columns.first(where: { $0.name == model.response }),
               let responseID = Int(response.id.dropFirst()),
               let errorDF = fitted?.errorDF ?? run.metrics.first(where: { $0.name == "Остаточные степени свободы" }).flatMap({ Int(exactly: $0.value) }),
-              errorDF > 0, sheet.rowCount - parameters.estimates.count == errorDF else { return nil }
+              errorDF > 0 else { return nil }
+        let rows: [Int]
+        if stability {
+            guard let inputIDs = run.minitabSourceColumns else { return nil }
+            let inputs = inputIDs.compactMap { columns[$0] }
+            guard inputs.count == inputIDs.count else { return nil }
+            rows = (0..<sheet.rowCount).filter { i in inputs.allSatisfy { $0.values.indices.contains(i) && $0.values[i] != .missing } }
+        } else {
+            rows = Array(0..<sheet.rowCount)
+        }
+        guard rows.count - parameters.estimates.count == errorDF,
+              let included = rowSelection(rows, total: sheet.rowCount) else { return nil }
         if plackettBurman, model.predictors.contains(where: { $0.id == layout?.center }) {
             // shortcut: Preserve curvature models in SigmaTab until Minitab's stored center-term record is verified.
             return nil
         }
-        let responseValues = response.values.compactMap(\.number)
-        guard responseValues.count == sheet.rowCount, let responseMinimum = responseValues.min(),
+        let responseValues = rows.compactMap { response.values.indices.contains($0) ? response.values[$0].number : nil }
+        guard responseValues.count == rows.count, let responseMinimum = responseValues.min(),
               let responseMaximum = responseValues.max() else { return nil }
         let responseMean = responseValues.reduce(0) { $0 + $1 / Double(responseValues.count) }
         var units: [(a: Double, b: Double)] = []
         let missing = WorkbookReading.minitabMissingNumber
         let factors = model.predictors.filter(\.isCategorical)
-        let binaryCoding = !coded && (!glm || factors.contains(where: { $0.coding != .effects }))
+        let binaryCoding = !coded && !stability && (!glm || factors.contains(where: { $0.coding != .effects }))
         guard !binaryCoding || factors.allSatisfy({ $0.coding != .effects }),
               factors.count <= factorLetters.count,
               (layout?.factors.count ?? 0) <= factorLetters.count else { return nil }
@@ -89,7 +101,7 @@ enum MinitabModelWriting {
                 }
             if field.isCategorical {
                 let levels = Set(field.levels)
-                guard column.values.count == sheet.rowCount, column.values.allSatisfy(levels.contains) else { return nil }
+                guard rows.allSatisfy({ column.values.indices.contains($0) && levels.contains(column.values[$0]) }) else { return nil }
                 var record = category(field, id: predictorIDs[index], column: number, kind: column.kind,
                                       binaryCoding: binaryCoding, letter: letter ?? factorLetters[factorIndex])
                 if factorial {
@@ -102,8 +114,8 @@ enum MinitabModelWriting {
                 factorIndex += 1
                 continue
             }
-            let sample = column.values.compactMap(\.number)
-            guard sample.count == sheet.rowCount, let low = sample.min(), let high = sample.max() else { return nil }
+            let sample = rows.compactMap { column.values.indices.contains($0) ? column.values[$0].number : nil }
+            guard sample.count == rows.count, let low = sample.min(), let high = sample.max() else { return nil }
             let span = coding[field.id]?.halfSpan ?? 1
             let mid = coding[field.id]?.midpoint ?? 0
             units.append((-mid / span, 1 / span))
@@ -188,7 +200,7 @@ enum MinitabModelWriting {
             natural = .init(column: parameters.estimates)
             naturalCovariance = parameters.covariance
         }
-        if coded || glm {
+        if coded || glm || stability {
             guard let information = parameters.covariance.inversePositiveDefinite()?.matrix else { return nil }
             var upper = MixedMatrix(rows: width, columns: width)
             for column in 0..<width {
@@ -229,20 +241,20 @@ enum MinitabModelWriting {
         let lambda = model.responsePower ?? 1
         let geom = variability || lambda == 1 || responseMinimum <= 0 ? missing : exp(responseValues.reduce(0) { $0 + log($1) / Double(responseValues.count) })
         var record: [String: Any] = [
-            "ClassId": 1314, "ModelType": family, "ModelAnalysisType": screening ? 11 : factorial ? (variability ? 2 : 1) : surface ? 4 : glm ? 6 : 5, "AnalysisUnit": coded ? 0 : 1, "DisplayUnit": 0,
+            "ClassId": 1314, "ModelType": family, "ModelAnalysisType": stability ? 10 : screening ? 11 : factorial ? (variability ? 2 : 1) : surface ? 4 : glm ? 6 : 5, "AnalysisUnit": coded || stability ? 0 : 1, "DisplayUnit": 0,
             "ResponseLabel": response.name, "ResponseVarId": responseID, "MeanSquareError": parameters.variance,
             "CovarianceMatrix": matrix(parameters.covariance), "UncodedCovarianceMatrix": surface ? matrix(naturalCovariance) : [],
             "R": qr, "Z": projected,
-            "Rho": coded || glm ? sqrt(Double(errorDF) * parameters.variance) : missing, "Lambda": lambda, "Mean": responseMean, "GeoMean": geom,
+            "Rho": coded || glm || stability ? sqrt(Double(errorDF) * parameters.variance) : missing, "Lambda": lambda, "Mean": responseMean, "GeoMean": geom,
             "ErrorDF": errorDF, "ResponseMin": responseMinimum, "ResponseMax": responseMaximum, "Confidence": model.confidence,
             "IntervalType": 0, "LinkFunctionType": 0, "Dispersion": missing, "IsHierarchical": !(glm || factorial) || isHierarchical(groups), "Goal": -1, "Target": missing,
             "EventSubscript": -1, "CountsVarId": countsID, "ModelTerms": labels.dropFirst().joined(separator: " "),
-            "RowsToUse": ["ClassId": 433, "UseAllRows": true, "RowCt": sheet.rowCount, "Rows": [],
-                          "BlockSize": 0, "Blocks": [], "Class_Version": [2]],
+            "RowsToUse": included,
             "ModelTermList": ["ClassId": 1315, "ModelPredictors": predictors, "ModelTerms": records, "Class_Version": [1, 1]],
             "Class_Version": [1, 6]
         ]
         setDefaults(in: &record)
+        if stability { record["Coefs"] = records.flatMap { $0["Coefficients"] as? [Double] ?? [] } }
         record["IsPlackettBurman"] = plackettBurman
         record["HasWeights"] = variability
         record["BinaryCoding"] = binaryCoding
@@ -373,18 +385,7 @@ enum MinitabModelWriting {
 
     private static func rowSelection(_ rows: [Int], total: Int) -> [String: Any]? {
         guard rows.allSatisfy({ (0..<total).contains($0) }), Set(rows).count == rows.count else { return nil }
-        let all = rows.count == total
-        var blocks: [UInt8] = []
-        if !all {
-            // The first selection word starts at row 1.
-            guard total <= 64 else { return nil }
-            let mask = rows.reduce(UInt64(0)) { $0 | (UInt64(1) << $1) }
-            blocks = [UInt64(1), mask].flatMap { word in
-                (0..<8).map { UInt8(truncatingIfNeeded: word >> ($0 * 8)) }
-            }
-        }
-        return ["ClassId": 433, "UseAllRows": all, "RowCt": rows.count, "Rows": [],
-                "BlockSize": all ? 0 : 1, "Blocks": blocks, "Class_Version": [2]]
+        return MinitabCategoryPlotWriting.rowSelection(rows, all: rows.count == total)
     }
 
     private static func matrix(_ value: MixedMatrix) -> [[Double]] {
@@ -494,9 +495,14 @@ enum MinitabModelWriting {
         for run in runs.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
             // An imported command snapshot describes a report, and its active model is read from the worksheet graph.
             if run.minitabGraphCommand != nil && run.factorialAnalysis?.isVariabilityAnalysis == true { continue }
-            guard responses.count < 128,
-                  let record = MinitabStoredModel.retainedRecord(run, sheet: sheet)
-                    ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet),
+            let saved = MinitabStoredModel.retainedRecord(run, sheet: sheet)
+                ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet)
+            if run.fixedBatchStabilityModel == true, let id = run.storedLinearRegression?.responseColumnID,
+               let number = Int(id.dropFirst()), records[number] == nil,
+               saved == nil || responses.count >= 128 {
+                throw SigmaError.invalid("Модель исследования стабильности не помещается в поддерживаемый формат Minitab. Сохраните проект в формате SigmaTab.")
+            }
+            guard responses.count < 128, let record = saved,
                   let response = record["ResponseVarId"] as? Int, columnOffsets[response] != nil, records[response] == nil,
                   let termList = record["ModelTermList"] as? [String: Any],
                   let predictors = termList["ModelPredictors"] as? [[String: Any]] else { continue }
