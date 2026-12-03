@@ -30,7 +30,7 @@ public enum OptimalMixtureDesign {
         var initialOptimality: Metrics?
     }
 
-    static func distance(_ points: [[Double]], components: Int, count: Int, initial: [Int],
+    static func distance(_ points: [[Double]], components: Int?, count: Int, initial: [Int],
                          cancellation: () throws -> Void) throws -> Selection {
         func squaredDistance(_ x: [Double], _ y: [Double]) -> Double {
             zip(x, y).reduce(0) { sum, values in
@@ -49,12 +49,16 @@ public enum OptimalMixtureDesign {
             for index in candidates {
                 try cancellation()
                 let value = points[index]
-                let prefix = value.prefix(components)
-                let scale = prefix.reduce(0, +)
-                let proportions = prefix.map { $0 / scale }
-                let norm = LinearRegression.dot(proportions, proportions)
-                let pure = norm + 1 - 2 * (proportions.max() ?? 0)
-                if pure < smallest - 1e-14 { first = index; smallest = pure }
+                let score: Double
+                if let components {
+                    let prefix = value.prefix(components)
+                    let scale = prefix.reduce(0, +)
+                    let proportions = prefix.map { $0 / scale }
+                    score = LinearRegression.dot(proportions, proportions) + 1 - 2 * (proportions.max() ?? 0)
+                } else {
+                    score = -value.reduce(0, hypot)
+                }
+                if score < smallest - 1e-14 { first = index; smallest = score }
             }
             rows.append(first)
             candidates.removeAll { $0 == first }
@@ -297,7 +301,8 @@ public enum OptimalMixtureDesign {
 
 extension OptimalMixtureDesign {
     static func report(_ selection: Selection, in sheet: Worksheet, candidateCount: Int, inputs: [Column],
-                       labels: [String], points: [[Double]], brief: Int, command: String) -> AnalysisRun {
+                       labels: [String], points: [[Double]], brief: Int, command: String,
+                       title: String = OptimalMixtureDesign.title) -> AnalysisRun {
         func metrics(_ value: Metrics, title: String) -> MinitabProjectTable {
             MinitabProjectTable(section: nil, title: title, headers: ["Показатель", "Значение"], rows: [
                 [.text("Число обусловленности"), .number(value.condition)],

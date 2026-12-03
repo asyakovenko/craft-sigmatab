@@ -1077,7 +1077,7 @@ public enum SessionCommands {
                 return
             }
             if verb == .optimalMixtureDesign {
-                let (report, stored, newSheet) = try optimalMixtureDesign(command, in: sheet, workbook: &working,
+                let (report, stored, newSheet) = try optimalDesign(command, in: sheet, workbook: &working,
                                                                          cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let stored { lastColumnID = stored }
@@ -11079,14 +11079,15 @@ public enum SessionCommands {
         return (plan, save, brief, stored)
     }
 
-    private static func optimalMixtureDesign(_ command: Command, in sheet: Worksheet, workbook: inout Workbook,
+    private static func optimalDesign(_ command: Command, in sheet: Worksheet, workbook: inout Workbook,
                                              cancellation: () throws -> Void) throws -> (AnalysisRun?, String?, Bool) {
         let args = Array(command.main.tokens.dropFirst())
-        let invalid = AtLine(number: command.main.number, detail: "Для OPTDES укажите число опытов и столбцы плана или MIXMODEL.")
+        let invalid = AtLine(number: command.main.number, detail: "Для OPTDES укажите число опытов и столбцы плана либо FACMODEL, RESMODEL или MIXMODEL.")
         guard let first = args.first, let value = try scalarArgument(first, sheet: sheet),
               let count = Int(exactly: value), (0...WorkbookReading.maxCells).contains(count) else { throw invalid }
 
-        let layout = sheet.mixturePlan
+        var model: String?, coded: Bool?, levels: [Cell]?
+        var categories = Set<String>()
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
         let distance = args.count > 1
         let columns = try expandColumns(Array(args.dropFirst())).map { try column($0, in: sheet) }
@@ -11097,7 +11098,7 @@ public enum SessionCommands {
         var generation: OptimalMixtureDesign.Generation?
         var improvement: OptimalMixtureDesign.Improvement = .exchange(1)
         var seen = Set<String>()
-        let keys = ["MIXMODEL", "AUGMENT", "EVALUATE", "BLOCK", "PROCESS", "AMOUNT", "PSEUDO", "GENERATE",
+        let keys = ["MIXMODEL", "FACMODEL", "RESMODEL", "INUNIT", "LEVELS", "CFACTORS", "AUGMENT", "EVALUATE", "BLOCK", "PROCESS", "AMOUNT", "PSEUDO", "GENERATE",
                     "SEQUENTIAL", "EXCHANGE", "FEDOROV", "INDICATOR", "DESIGN", "COPY", "BRIEF", "DETZERO", "NOEXCHANGE"]
         for (offset, clause) in clauses.enumerated() {
             let parts = Array(clause.tokens.dropFirst()), word = clause.verb
@@ -11112,10 +11113,27 @@ public enum SessionCommands {
                 return value
             }
             switch key {
-            case "MIXMODEL":
+            case "MIXMODEL", "FACMODEL", "RESMODEL":
                 guard !distance, offset == 0, !parts.isEmpty else { throw invalid }
-                if parts.count == 1, !parts[0].quoted { preset = MixtureRegression.Order(rawValue: parts[0].value.uppercased()) }
+                model = key
+                if key == "MIXMODEL", parts.count == 1, !parts[0].quoted {
+                    preset = MixtureRegression.Order(rawValue: parts[0].value.uppercased())
+                }
                 if preset == nil { rawTerms = try modelTerms(parts, sheet: sheet, error: invalid).map(\.predictorIDs) }
+            case "INUNIT":
+                guard parts.count == 1 else { throw invalid }
+                coded = try integer(parts[0], in: 0...1) == 0
+            case "LEVELS":
+                let values = parts.filter { $0.quoted || $0.value != "," }
+                guard !values.isEmpty else { throw invalid }
+                levels = try values.map {
+                    guard let value = try scalarArgument($0, sheet: sheet), value.isFinite else { throw invalid }
+                    return .number(value)
+                }
+            case "CFACTORS":
+                let selected = try expandColumns(parts).map { try column($0, in: sheet).id }
+                guard !selected.isEmpty, Set(selected).count == selected.count else { throw invalid }
+                categories = Set(selected)
             case "AUGMENT", "EVALUATE":
                 guard parts.count <= 1, task == "SELECT", key != "EVALUATE" || !distance else { throw invalid }
                 task = key
@@ -11159,7 +11177,7 @@ public enum SessionCommands {
             }
         }
 
-        guard distance ? count > 0 : seen.contains("MIXMODEL"),
+        guard distance ? count > 0 : model != nil,
               count > 0 || task != "SELECT",
               !seen.contains("COPY") || save,
               task != "EVALUATE" || (indicator == nil && !save && seen.isDisjoint(with: ["GENERATE", "SEQUENTIAL", "EXCHANGE", "FEDOROV", "NOEXCHANGE"])),
@@ -11168,6 +11186,103 @@ public enum SessionCommands {
               seen.intersection(["GENERATE", "SEQUENTIAL"]).count <= 1,
               processes.count <= 7, processes.isEmpty || amount == nil else { throw invalid }
 
+        let usesMixture = model == "MIXMODEL" || (distance && (sheet.mixturePlan != nil || !processes.isEmpty || amount != nil || pseudo))
+        let surface = model == "RESMODEL" || (distance && sheet.responseSurfacePlan != nil && !usesMixture)
+        guard usesMixture || (processes.isEmpty && amount == nil),
+              !usesMixture || (coded == nil && levels == nil && categories.isEmpty),
+              surface || (coded == nil && levels == nil && categories.isEmpty) else { throw invalid }
+        let candidates: OptimalFactorialDesign.Candidates
+        if usesMixture {
+            candidates = try mixtureOptimalCandidates(in: sheet, columns: columns, distance: distance,
+                rawTerms: rawTerms, preset: preset, processes: processes, amount: amount, block: block, pseudo: pseudo,
+                invalid: invalid, cancellation: cancellation)
+        } else {
+            candidates = try OptimalFactorialDesign.candidates(in: sheet, terms: rawTerms.map(RegressionTerm.init),
+                block: block, columns: columns, surface: surface, coded: coded, categorical: categories, levels: levels,
+                cancellation: cancellation)
+        }
+        let inputs = candidates.inputs, points = candidates.points
+        let ids = inputs.map(\.id), runs = points.count, width = points[0].count
+        var mixtureLayout = usesMixture ? sheet.mixturePlan : nil
+        let responseLayout = surface ? sheet.responseSurfacePlan : nil
+        let factorialLayout = !usesMixture && !surface ? sheet.factorialLayout : nil
+        let roles = responseLayout?.columns ?? factorialLayout
+        let designIDs = roles.map { $0.factors + [$0.standardOrder, $0.runOrder, $0.center, $0.block,
+                                                 $0.splitPlot?.wholePlots].compactMap { $0 } }
+            ?? mixtureLayout?.columnIDs ?? ids
+
+        var starting: [Int] = [], locked: [Int] = []
+        if let initialColumn {
+            guard initialColumn.kind == .numeric, initialColumn.dataRowCount == runs,
+                  initialColumn.values.count >= runs, !ids.contains(initialColumn.id) else { throw invalid }
+            let cap = WorkbookReading.maxCells / width
+            for (row, cell) in initialColumn.values.prefix(runs).enumerated() {
+                try cancellation()
+                guard let value = cell.number.flatMap(Int.init(exactly:)), value != Int.min, abs(value) <= cap - starting.count,
+                      task != "EVALUATE" || value >= 0 else { throw invalid }
+                starting.append(contentsOf: repeatElement(row, count: abs(value)))
+                if value < 0 { locked.append(contentsOf: repeatElement(row, count: -value)) }
+            }
+        } else if task != "SELECT" {
+            starting = Array(0..<runs)
+        }
+        let result: OptimalMixtureDesign.Selection
+        if distance {
+            result = try OptimalMixtureDesign.distance(points, components: candidates.mixtureComponents, count: count,
+                                                        initial: starting, cancellation: cancellation)
+        } else {
+            result = try OptimalMixtureDesign.dOptimal(points, count: count, starting: starting, locked: locked,
+                                                        evaluate: task == "EVALUATE", improve: improvement,
+                                                        generate: generation, determinantLimit: limit, cancellation: cancellation)
+        }
+
+        var draft = workbook
+        var stored: String?
+        if let indicator {
+            if let existing = try find(indicator, in: sheet),
+               Set(ids + designIDs + copies.map(\.id)).contains(existing.id) {
+                throw SigmaError.invalid("Сохраните индикатор опыта в отдельный столбец.")
+            }
+            var values = Array(repeating: 0, count: runs)
+            for row in result.rows { values[row] += 1 }
+            var updated = sheet
+            stored = try store([Column(id: "", name: "OptPoint", kind: .numeric, values: values.map { .number(Double($0)) })],
+                               in: &updated, at: [indicator][...]).first
+            try draft.replaceSheet(updated, preservingRevisionWhenAppending: true, cancellation: cancellation)
+        }
+        if save {
+            mixtureLayout?.parameterColumns = nil
+            let required = Set(designIDs + ids + copies.map(\.id))
+            let selected = sheet.columns.filter { required.contains($0.id) }
+            guard result.rows.count <= WorkbookReading.maxCells / max(1, selected.count) else { throw invalid }
+            let savedColumns = selected.map { source -> Column in
+                var output = source
+                output.values = result.rows.map { source.values.indices.contains($0) ? source.values[$0] : .missing }
+                output.storedRowCount = result.rows.count
+                return output
+            }
+            let base = "Оптимальный план"
+            var name = base, suffix = 1
+            while draft.sheets.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                suffix += 1
+                name = base + " " + String(suffix)
+            }
+            _ = try draft.addSheet(name: name, columns: savedColumns, factorialLayout: factorialLayout,
+                                   responseSurfacePlan: responseLayout, mixturePlan: mixtureLayout)
+        }
+        workbook = draft
+        let title = usesMixture ? OptimalMixtureDesign.title : surface ? OptimalFactorialDesign.surfaceTitle : OptimalFactorialDesign.title
+        let report = brief > 0 ? OptimalMixtureDesign.report(result, in: sheet, candidateCount: runs, inputs: inputs,
+                                                              labels: candidates.labels, points: points, brief: brief,
+                                                              command: command.text, title: title) : nil
+        return (report, stored, save)
+    }
+
+    private static func mixtureOptimalCandidates(in sheet: Worksheet, columns: [Column], distance: Bool,
+                                                 rawTerms: [[String]], preset: MixtureRegression.Order?, processes: [Column],
+                                                 amount: Column?, block: Column?, pseudo: Bool,
+                                                 invalid: AtLine, cancellation: () throws -> Void) throws -> OptimalFactorialDesign.Candidates {
+        let layout = sheet.mixturePlan
         let secondary = processes + [amount].compactMap { $0 }
         let secondaryIDs = Set(secondary.map(\.id))
         let explicitIDs = rawTerms.flatMap { $0 }.reduce(into: [String]()) { ids, id in
@@ -11242,74 +11357,9 @@ public enum SessionCommands {
             points.append(values)
         }
 
-        var starting: [Int] = [], locked: [Int] = []
-        if let initialColumn {
-            guard initialColumn.kind == .numeric, initialColumn.dataRowCount == runs,
-                  initialColumn.values.count >= runs, !ids.contains(initialColumn.id) else { throw invalid }
-            let cap = WorkbookReading.maxCells / width
-            for (row, cell) in initialColumn.values.prefix(runs).enumerated() {
-                try cancellation()
-                guard let value = cell.number.flatMap(Int.init(exactly:)), value != Int.min, abs(value) <= cap - starting.count,
-                      task != "EVALUATE" || value >= 0 else { throw invalid }
-                starting.append(contentsOf: repeatElement(row, count: abs(value)))
-                if value < 0 { locked.append(contentsOf: repeatElement(row, count: -value)) }
-            }
-        } else if task != "SELECT" {
-            starting = Array(0..<runs)
-        }
-        let result: OptimalMixtureDesign.Selection
-        if distance {
-            result = try OptimalMixtureDesign.distance(points, components: components.count, count: count,
-                                                        initial: starting, cancellation: cancellation)
-        } else {
-            result = try OptimalMixtureDesign.dOptimal(points, count: count, starting: starting, locked: locked,
-                                                        evaluate: task == "EVALUATE", improve: improvement,
-                                                        generate: generation, determinantLimit: limit, cancellation: cancellation)
-        }
-
-        var draft = workbook
-        var stored: String?
-        if let indicator {
-            if let existing = try find(indicator, in: sheet),
-               Set(ids + (layout?.columnIDs ?? []) + copies.map(\.id)).contains(existing.id) {
-                throw SigmaError.invalid("Сохраните индикатор опыта в отдельный столбец.")
-            }
-            var values = Array(repeating: 0, count: runs)
-            for row in result.rows { values[row] += 1 }
-            var updated = sheet
-            stored = try store([Column(id: "", name: "OptPoint", kind: .numeric, values: values.map { .number(Double($0)) })],
-                               in: &updated, at: [indicator][...]).first
-            try draft.replaceSheet(updated, preservingRevisionWhenAppending: true, cancellation: cancellation)
-        }
-        if save {
-            var copiedLayout = layout
-            copiedLayout?.parameterColumns = nil
-            let required = Set((copiedLayout?.columnIDs ?? ids) + ids + copies.map(\.id))
-            let selected = sheet.columns.filter { required.contains($0.id) }
-            guard result.rows.count <= WorkbookReading.maxCells / max(1, selected.count) else { throw invalid }
-            let savedColumns = selected.map { source -> Column in
-                var output = Column(id: source.id, name: source.name, kind: source.kind,
-                                    values: result.rows.map { source.values.indices.contains($0) ? source.values[$0] : .missing },
-                                    dateDisplay: source.dateDisplay)
-                output.numericNotation = source.numericNotation
-                output.fixedDecimalPlaces = source.fixedDecimalPlaces
-                output.currencyFormat = source.currencyFormat
-                return output
-            }
-            let base = "Оптимальный план"
-            var name = base, suffix = 1
-            while draft.sheets.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                suffix += 1
-                name = base + " " + String(suffix)
-            }
-            _ = try draft.addSheet(name: name, columns: savedColumns, mixturePlan: copiedLayout)
-        }
-        workbook = draft
-        let names = predictorIDs.map { id in predictors.first { $0.id == id }?.name ?? id }
-        let report = brief > 0 ? OptimalMixtureDesign.report(result, in: sheet, candidateCount: runs, inputs: inputs,
-                                                              labels: distance ? [] : terms.map { $0.name(names) },
-                                                              points: points, brief: brief, command: command.text) : nil
-        return (report, stored, save)
+        let labels = predictors.map(\.name)
+        return .init(inputs: inputs, points: points, labels: distance ? [] : terms.map { $0.name(labels) },
+                     mixtureComponents: components.count)
     }
 
     private static func simplexPlot(_ command: Command, sheet: Worksheet, special: Bool,

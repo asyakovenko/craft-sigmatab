@@ -2,6 +2,18 @@ import SigmaCore
 import SwiftUI
 
 struct OptimalMixtureDesignDialog: View {
+    enum Family {
+        case mixture, factorial, surface
+
+        var title: String {
+            switch self {
+            case .mixture: OptimalMixtureDesign.title
+            case .factorial: OptimalFactorialDesign.title
+            case .surface: OptimalFactorialDesign.surfaceTitle
+            }
+        }
+    }
+
     private enum Task: String, CaseIterable, Identifiable {
         case select = "Выбрать опыты"
         case augment = "Дополнить или улучшить план"
@@ -10,11 +22,14 @@ struct OptimalMixtureDesignDialog: View {
     }
 
     @Bindable var workspace: Workspace
+    var family: Family = .mixture
     @Environment(\.dismiss) private var dismiss
     @State private var useDistance = false
     @State private var task = Task.select
     @State private var runs = "10"
     @State private var order = MixtureRegression.Order.quadratic
+    @State private var modelOrder = 2
+    @State private var distanceFactors: Set<String> = []
     @State private var customTerms = false
     @State private var terms = ""
     @State private var pseudo = false
@@ -40,24 +55,38 @@ struct OptimalMixtureDesignDialog: View {
 
     private var sheet: Worksheet? { workspace.activeSheet }
     private var layout: MixtureDesign.Layout? { sheet?.mixturePlan }
+    private var factorLayout: FactorialAnalysis.Layout? {
+        switch family {
+        case .mixture: nil
+        case .factorial: sheet?.factorialLayout.flatMap { $0.isGeneralFull == true ? $0 : nil }
+        case .surface: sheet.flatMap { ResponseSurfaceAnalysis.designColumns(for: $0, screening: false) }
+        }
+    }
+    private var factors: [String] { family == .mixture ? layout?.components ?? [] : factorLayout?.factors ?? [] }
+    private var designBlock: String? { family == .mixture ? layout?.block : factorLayout?.block }
+    private var distanceCandidates: [Column] {
+        sheet?.columns.filter { $0.kind == .numeric && factors.contains($0.id) } ?? []
+    }
     private var otherColumns: [Column] {
-        guard let layout else { return [] }
-        let reserved = Set(layout.components + layout.process + [layout.amount].compactMap { $0 }
-                           + [layout.standardOrder, layout.runOrder, layout.block, layout.pointType])
+        let roles = family == .mixture
+            ? (layout?.process ?? []) + [layout?.amount, layout?.standardOrder, layout?.runOrder, layout?.block, layout?.pointType].compactMap { $0 }
+            : [factorLayout?.standardOrder, factorLayout?.runOrder, factorLayout?.block, factorLayout?.center].compactMap { $0 }
+        let reserved = Set(factors + roles)
         return sheet?.columns.filter { !reserved.contains($0.id) } ?? []
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if layout == nil {
-                ContentUnavailableView("На листе нет плана смеси", systemImage: "tablecells",
-                                       description: Text("Создайте или определите план в меню «Планы смесей»."))
+            if factors.isEmpty {
+                ContentUnavailableView("На текущем листе нет подходящего плана", systemImage: "tablecells")
             } else {
                 Form {
-                    Picker("Критерий", selection: $useDistance) {
-                        Text("D-оптимальность").tag(false)
-                        Text("Расстояние").tag(true)
-                    }.accessibilityLabel("Критерий")
+                    if family != .factorial {
+                        Picker("Критерий", selection: $useDistance) {
+                            Text("D-оптимальность").tag(false)
+                            Text("Расстояние").tag(true)
+                        }.accessibilityLabel("Критерий")
+                    }
                     Picker("Задача", selection: $task) {
                         ForEach(Task.allCases.filter { !useDistance || $0 != .evaluate }) { value in
                             Text(value.rawValue).tag(value)
@@ -74,12 +103,22 @@ struct OptimalMixtureDesignDialog: View {
                         }
                     }
                     if !useDistance { modelOptions }
-                    if layout?.process.isEmpty == false {
+                    if useDistance && family == .surface {
+                        Section("Столбцы для расчёта расстояния") {
+                            ForEach(distanceCandidates) { column in
+                                Toggle(column.name, isOn: Binding(get: { distanceFactors.contains(column.id) }, set: { selected in
+                                    if selected { distanceFactors.insert(column.id) }
+                                    else { distanceFactors.remove(column.id) }
+                                }))
+                            }
+                        }
+                    }
+                    if family == .mixture && layout?.process.isEmpty == false {
                         Toggle("Учесть процессные переменные", isOn: $includeProcess)
                     }
-                    if layout?.amount != nil { Toggle("Учесть количество смеси", isOn: $includeAmount) }
+                    if family == .mixture && layout?.amount != nil { Toggle("Учесть количество смеси", isOn: $includeAmount) }
                     if !useDistance {
-                        let blocks = sheet?.columns.first { $0.id == layout?.block }
+                        let blocks = sheet?.columns.first { $0.id == designBlock }
                         if let blocks, Set(blocks.values.filter { $0 != .missing }).count > 1 {
                             Toggle("Учесть блоки", isOn: $includeBlocks)
                         }
@@ -101,7 +140,7 @@ struct OptimalMixtureDesignDialog: View {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Выполнить", action: run).keyboardShortcut(.defaultAction)
-                    .disabled(layout == nil || workspace.loading || workspace.sessionTask != nil ||
+                    .disabled(factors.isEmpty || workspace.loading || workspace.sessionTask != nil ||
                               (useDistance && task == .augment && initial.isEmpty))
             }
         }
@@ -115,24 +154,37 @@ struct OptimalMixtureDesignDialog: View {
         }
         .onAppear {
             let count = sheet?.rowCount ?? 0
-            runs = String(min(count, max(10, (layout?.components.count ?? 2) + 1)))
-            terms = layout?.components.joined(separator: " ") ?? ""
+            runs = String(min(count, max(family == .surface ? 20 : 10, factors.count + 1)))
+            terms = factors.joined(separator: " ")
+            distanceFactors = Set(distanceCandidates.map(\.id))
+            if family != .mixture, let blocks = sheet?.columns.first(where: { $0.id == designBlock }) {
+                includeBlocks = Set(blocks.values.filter { $0 != .missing }).count > 1
+            }
         }
     }
 
     private var modelOptions: some View {
-        Section("Модель смеси") {
+        Section("Члены модели") {
             Toggle("Указать члены модели вручную", isOn: $customTerms)
             if customTerms {
                 TextField("Члены модели", text: $terms, prompt: Text("C5 C6 C7 C5*C6"))
-            } else {
+            } else if family == .mixture {
                 Picker("Порядок модели", selection: $order) {
                     ForEach(MixtureRegression.Order.allCases, id: \.rawValue) { degree in
                         Text(degree.title).tag(degree)
                     }
                 }
+            } else {
+                Picker("Порядок модели", selection: $modelOrder) {
+                    Text("Линейные члены").tag(1)
+                    Text(family == .surface ? "Полная квадратичная модель" : "Линейные и парные взаимодействия").tag(2)
+                    if family == .surface {
+                        Text("Линейные члены и квадраты").tag(3)
+                        Text("Линейные и парные взаимодействия").tag(4)
+                    }
+                }
             }
-            Toggle("Псевдокомпоненты", isOn: $pseudo)
+            if family == .mixture { Toggle("Псевдокомпоненты", isOn: $pseudo) }
         }
     }
 
@@ -180,24 +232,41 @@ struct OptimalMixtureDesignDialog: View {
     }
 
     private func run() {
-        guard workspace.commitEditing(), let sheet, let layout else { return }
+        guard workspace.commitEditing(), let sheet, !factors.isEmpty else { return }
         do {
             guard task == .evaluate || runs.trimmingCharacters(in: .whitespaces).allSatisfy(\.isNumber),
                   let count = task == .evaluate ? 0 : Int(runs.trimmingCharacters(in: .whitespaces)),
                   count >= 0 else { throw SigmaError.invalid("Укажите целое число опытов.") }
-            let processes = includeProcess ? layout.process : []
-            let amount = includeAmount ? layout.amount : nil
+            let processes = family == .mixture && includeProcess ? layout?.process ?? [] : []
+            let amount = family == .mixture && includeAmount ? layout?.amount : nil
             var lines = ["OPTDES \(count)"]
             if useDistance {
-                let columns = layout.components + processes + [amount].compactMap { $0 }
+                let columns = family == .mixture ? factors + processes + [amount].compactMap { $0 }
+                    : factors.filter(distanceFactors.contains)
+                guard columns.count >= 2 else { throw SigmaError.invalid("Укажите не менее двух столбцов для расчёта расстояния.") }
                 lines[0] += " " + columns.joined(separator: " ")
             } else {
-                let model = customTerms ? terms.trimmingCharacters(in: .whitespacesAndNewlines) : order.rawValue
+                let model: String
+                if customTerms {
+                    model = terms.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else if family == .mixture {
+                    model = order.rawValue
+                } else {
+                    let paired = modelOrder == 2 || modelOrder == 4
+                    var selected = try FactorialAnalysis.factorialTerms(factors, through: paired ? 2 : 1)
+                    if family == .surface, modelOrder == 2 || modelOrder == 3 {
+                        let categorical = sheet.responseSurfacePlan?.categorical ?? []
+                        let squares = sheet.columns.filter { factors.contains($0.id) && $0.kind == .numeric && !categorical.contains($0.id) }
+                        selected += squares.map { RegressionTerm([$0.id, $0.id]) }
+                    }
+                    model = selected.map { $0.predictorIDs.joined(separator: "*") }.joined(separator: " ")
+                }
                 guard !model.isEmpty, model.allSatisfy({ $0.isLetter || $0.isNumber || " *-".contains($0) })
                 else { throw SigmaError.invalid("Укажите идентификаторы столбцов и взаимодействия через звёздочку.") }
-                lines.append("MIXMODEL " + model)
-                if pseudo { lines.append("PSEUDO") }
-                if includeBlocks { lines.append("BLOCK " + layout.block) }
+                let command = family == .mixture ? "MIXMODEL" : family == .surface ? "RESMODEL" : "FACMODEL"
+                lines.append(command + " " + model)
+                if family == .mixture && pseudo { lines.append("PSEUDO") }
+                if includeBlocks, let designBlock { lines.append("BLOCK " + designBlock) }
             }
             if !processes.isEmpty { lines.append("PROCESS " + processes.joined(separator: " ")) }
             if let amount { lines.append("AMOUNT " + amount) }
@@ -248,7 +317,7 @@ struct OptimalMixtureDesignDialog: View {
             lines.append("BRIEF \(brief)")
             issue = nil
             submitted = true
-            workspace.runSession(lines.joined(separator: ";\n") + ".", action: OptimalMixtureDesign.title)
+            workspace.runSession(lines.joined(separator: ";\n") + ".", action: family.title)
         } catch {
             issue = error.localizedDescription
         }

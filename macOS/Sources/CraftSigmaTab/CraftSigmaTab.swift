@@ -188,6 +188,14 @@ struct CraftSigmaTabApp: App {
                         Button(ExistingFactorialDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "custom-factorial-design") }
                         }
+                        Button(OptimalFactorialDesign.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "OPTDES-factorial") }
+                        }
+                    }
+                    Menu("Поверхности отклика") {
+                        Button(OptimalFactorialDesign.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "OPTDES-surface") }
+                        }
                     }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Мощность и объём выборки") {
@@ -607,6 +615,14 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(OptimalMixtureDesign.title, id: "OPTDES") {
             OptimalMixtureDesignDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(OptimalFactorialDesign.title, id: "OPTDES-factorial") {
+            OptimalMixtureDesignDialog(workspace: workspace, family: .factorial)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {
+            OptimalMixtureDesignDialog(workspace: workspace, family: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(MixtureRegression.title, id: "MIXREG") {
