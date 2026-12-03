@@ -521,7 +521,7 @@ TOGAGE	command	726	26	session_command_subset
 TOLINTERVALS	command	722	26	session_command_subset
 TONE	command	1003	26	session_command_subset
 TOST	subcommand	1004	26	session_command_subset
-TOST	command	984	26	unverified
+TOST	command	984	26	session_command_subset
 TPAIRED	subcommand	1005	26	session_command_subset
 TRACE	command	391	26	session_command_subset
 TRANSPOSE	command	106	26	session_command_subset

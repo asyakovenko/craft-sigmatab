@@ -283,7 +283,7 @@ struct WorkspaceView: View {
                 let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                 let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
                 let largePlot = command.map {
-                    ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE"].contains($0)
+                    ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "TOST"].contains($0)
                 } ?? false
                 let mixturePlot = run.minitabTables?.contains {
                     $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection
@@ -931,7 +931,11 @@ private struct ResultView: View {
         }
         if let pareto = run.pareto { ParetoChartView(result: pareto) }
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
-        if let plots = run.tTestPlots { TTestPlotsView(plots: plots, accent: accent) }
+        let equivalence = run.minitabTables?.lazy.compactMap(OneSampleEquivalence.Plot.init(table:)).first
+        if let equivalence { EquivalenceIntervalView(plot: equivalence) }
+        if let plots = run.tTestPlots {
+            TTestPlotsView(plots: plots, accent: accent, showsInference: run.title != OneSampleEquivalence.title)
+        }
         if let tables = run.minitabTables?.filter({
             (run.attributeAgreement == nil || !AttributeAgreement.isExportTable($0))
                 && (run.gageLinearity == nil || !GageLinearity.isExportTable($0))
@@ -1148,6 +1152,7 @@ private struct ResultView: View {
                 if mixtureTrace != nil,
                    [MixtureTrace.curveSection, MixtureTrace.graphSection].contains(tables[index].section ?? "") { return false }
                 if mixtureGridIndices.contains(index) || rawIndices.contains(index) || cubeIndices.contains(index) { return false }
+                if equivalence != nil, OneSampleEquivalence.Plot(table: tables[index]) != nil { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }

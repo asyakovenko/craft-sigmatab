@@ -6,6 +6,7 @@ import SwiftUI
 struct TTestPlotsView: View {
     let plots: TTestPlots
     let accent: Color
+    var showsInference = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -19,14 +20,16 @@ struct TTestPlotsView: View {
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(plots.samples.indices, id: \.self) { index in
-                    sampleNote(plots.samples[index])
+            if showsInference {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(plots.samples.indices, id: \.self) { index in
+                        sampleNote(plots.samples[index])
+                    }
+                    if let reference = plots.reference { Text("Значение при H₀  \(format(reference))").foregroundStyle(.orange) }
                 }
-                if let reference = plots.reference { Text("Значение при H₀  \(format(reference))").foregroundStyle(.orange) }
+                .font(.caption)
+                .textSelection(.enabled)
             }
-            .font(.caption)
-            .textSelection(.enabled)
         }
     }
 
@@ -44,14 +47,16 @@ struct TTestPlotsView: View {
                 RuleMark(x: .value("H₀", reference)).foregroundStyle(Color.orange)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            RuleMark(xStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
-                     xEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound),
-                     y: .value("Частота", frequency * 1.08))
-                .foregroundStyle(accent)
-                .lineStyle(StrokeStyle(lineWidth: 2))
-            PointMark(x: .value("Среднее", sample.mean), y: .value("Частота", frequency * 1.08))
-                .foregroundStyle(accent)
-                .symbol(.diamond)
+            if showsInference {
+                RuleMark(xStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
+                         xEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound),
+                         y: .value("Частота", frequency * 1.08))
+                    .foregroundStyle(accent)
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+                PointMark(x: .value("Среднее", sample.mean), y: .value("Частота", frequency * 1.08))
+                    .foregroundStyle(accent)
+                    .symbol(.diamond)
+            }
         }
         .chartXScale(domain: scale)
         .chartYScale(domain: 0...(frequency * 1.21))
@@ -66,7 +71,7 @@ struct TTestPlotsView: View {
             ForEach(plots.samples.indices, id: \.self) { index in
                 let sample = plots.samples[index], x = Double(index)
                 if kind == .boxplot, let box = sample.box { BoxPlotMarks(summary: box, x: x, accent: accent) }
-                intervalMarks(sample, x: x + 0.25, scale: scale)
+                if showsInference { intervalMarks(sample, x: x + 0.25, scale: scale) }
             }
             if let reference = plots.reference {
                 RuleMark(y: .value("H₀", reference)).foregroundStyle(Color.orange)
@@ -104,7 +109,8 @@ struct TTestPlotsView: View {
         var values = edges
         if let reference = plots.reference { values.append(reference) }
         for sample in plots.samples {
-            values += [sample.values.min(), sample.values.max(), sample.mean, sample.lower, sample.upper].compactMap { $0 }
+            values += [sample.values.min(), sample.values.max()].compactMap { $0 }
+            if showsInference { values += [sample.mean, sample.lower, sample.upper].compactMap { $0 } }
         }
         let lo = values.min() ?? 0, hi = values.max() ?? 1
         let padding = max((hi - lo) * 0.04, max(lo.ulp, hi.ulp) * 4)

@@ -215,6 +215,11 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Тесты эквивалентности") {
+                    Button(OneSampleEquivalence.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "TOST") }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Таблицы") {
                     Button(CategoricalGoodness.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "categorical-goodness") }
@@ -651,6 +656,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(AnalysisOfMeans.title, id: "ANOM") {
             AnalysisOfMeansDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(OneSampleEquivalence.title, id: "TOST") {
+            OneSampleEquivalenceDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         rawEffectsWindow(interaction: false)

@@ -116,6 +116,8 @@ Craft SigmaTab создаёт определяющие отсеивающие п
 
 Для пригодности процессов по данным о дефектах доступны биномиальный и пуассоновский отчёты, контрольные карты с диагностикой, доверительные интервалы и команды `BCAPA` и `PCAPA`.
 
+В «Статистика → Тесты эквивалентности» одновыборочный тест принимает числовой столбец либо объём, среднее и стандартное отклонение. Команда `TOST` поддерживает абсолютные и относительные границы, односторонние гипотезы, альтернативный доверительный интервал и четыре графика. На SnackBagSeal совпали опубликованные разность, границы доверительного интервала и p-значения. Craft восстанавливает отчёт, графики и исходный лист из SigmaTab и MPX.
+
 Запуск собранного приложения на macOS 14 и новее с Apple Silicon.
 
 ```bash
@@ -129,6 +131,7 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 macOS/build-app.sh
 MINITAB_SAMPLES="$HOME/Documents/REA/Minitab-22" \
 MINITAB_MIXTURE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mixture-design" \
+MINITAB_EQUIVALENCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-equivalence" \
 MINITAB_TAGUCHI_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/taguchi-design" \
 MINITAB_LEGACY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-formats" \
 MINITAB_MTW_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mtw-import" \

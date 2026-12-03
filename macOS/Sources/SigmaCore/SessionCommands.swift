@@ -135,6 +135,7 @@ public enum SessionCommands {
 
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
+        case equivalenceTest = "TOST"
         case oneProportion = "PONE", twoProportions = "PTWO", oneVariance = "ONEV", onePoissonRate = "ONERATE"
         case twoPoissonRates = "TWORATE", twoVariances = "TWOVARIANCES", equalVariances = "VARTEST"
         case outlierTest = "OUTLIER"
@@ -1807,6 +1808,10 @@ public enum SessionCommands {
         if verb == .power {
             return try testPower(command, sheet: &sheet, cancellation: cancellation)
         }
+        if verb == .equivalenceTest {
+            try cancellation()
+            return ([try oneSampleEquivalence(command, arguments: arguments, sheet: sheet)], nil)
+        }
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
         }
@@ -2180,7 +2185,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .equivalenceTest, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -5492,6 +5497,56 @@ public enum SessionCommands {
             return report
         }
         return (reports, last)
+    }
+
+    private static func oneSampleEquivalence(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
+        guard [2, 4].contains(arguments.count), let last = arguments.last,
+              let target = try scalarArgument(last, sheet: sheet) else {
+            throw SigmaError.invalid("Для одновыборочного TOST укажите столбец и цель либо объём, среднее, стандартное отклонение и цель.")
+        }
+        let source: Column?
+        let summary: (count: Int, mean: Double, deviation: Double)?
+        if arguments.count == 2 {
+            source = try column(arguments[0], in: sheet)
+            summary = nil
+        } else {
+            guard let mean = try scalarArgument(arguments[1], sheet: sheet),
+                  let deviation = try scalarArgument(arguments[2], sheet: sheet) else {
+                throw SigmaError.invalid("Укажите числовые среднее и стандартное отклонение.")
+            }
+            source = nil
+            summary = (try seriesInteger(arguments[0], sheet: sheet), mean, deviation)
+        }
+
+        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"]
+            + OneSampleEquivalence.Table.allCases.map(\.rawValue) + TTestPlots.Kind.allCases.map(\.rawValue)
+        var options = OneSampleEquivalence.Options()
+        var seen = Set<String>(), tables = Set<OneSampleEquivalence.Table>(), graphs = Set<TTestPlots.Kind>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для одновыборочного TOST.")
+            let matches = keys.filter { $0.hasPrefix(clause.verb) }
+            guard !clause.tokens[0].quoted, let key = keys.contains(clause.verb) ? clause.verb
+                : (clause.verb.count >= 4 && matches.count == 1 ? matches.first : nil),
+                seen.insert(key).inserted else { throw error }
+            let args = clause.tokens.dropFirst()
+            switch key {
+            case "LLIMIT", "ULIMIT", "ALPHA":
+                guard args.count == 1, let token = args.first,
+                      let value = try scalarArgument(token, sheet: sheet) else { throw error }
+                if key == "LLIMIT" { options.lower = value }
+                else if key == "ULIMIT" { options.upper = value }
+                else { options.alpha = value }
+            default:
+                guard args.isEmpty else { throw error }
+                if let table = OneSampleEquivalence.Table(rawValue: key) { tables.insert(table) }
+                if let graph = TTestPlots.Kind(rawValue: key) { graphs.insert(graph) }
+            }
+        }
+        options.relative = seen.contains("RMEAN")
+        options.alternateInterval = seen.contains("CIALT")
+        return try OneSampleEquivalence.report(sheet: sheet, column: source, summary: summary, target: target,
+                                               options: options, tables: tables, intervalPlot: seen.contains("GINTERVAL"),
+                                               diagnostics: graphs, lines: command.text.components(separatedBy: .newlines))
     }
 
     private static func seriesInteger(_ token: Token, sheet: Worksheet) throws -> Int {
