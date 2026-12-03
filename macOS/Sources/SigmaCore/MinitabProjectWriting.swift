@@ -192,9 +192,6 @@ public enum MinitabProjectWriting {
                 guard map.isValid else { throw WorkbookReading.archiveError }
                 return heatmapNode(map, title: graph.title)
             }
-            let tTestHistogram = run.tTestPlots?.samples.first.flatMap { sample in
-                sample.bins.map { (sample: sample, bins: $0) }
-            }
             let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
                                   CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
                 ? run.minitabGraphs ?? [] : []
@@ -243,15 +240,16 @@ public enum MinitabProjectWriting {
                     worksheetID: source, worksheetName: sheet?.name ?? run.worksheet, archivedSource: observations
                 ))
             }
-            if let (sample, bins) = tTestHistogram, let plots = run.tTestPlots {
-                let snapshot = Column(id: "C1", name: sample.label, kind: .numeric, values: sample.values.map(Cell.number))
-                graphDocuments.append(try MinitabHistogramWriting.frequency(
-                    bins: bins, title: TTestPlots.Kind.histogram.title + " · " + sample.label, xAxis: sample.label,
-                    base: base, index: index + graphDocuments.count, worksheetID: source,
-                    worksheetName: run.worksheet, archivedSource: snapshot, annotations: MinitabTTestGraphAnnotations(plots)
-                ))
-            }
             if let plots = run.tTestPlots {
+                for sample in plots.samples {
+                    guard let bins = sample.bins else { continue }
+                    let snapshot = Column(id: "C1", name: sample.label, kind: .numeric, values: sample.values.map(Cell.number))
+                    graphDocuments.append(try MinitabHistogramWriting.frequency(
+                        bins: bins, title: TTestPlots.Kind.histogram.title + " · " + sample.label, xAxis: sample.label,
+                        base: base, index: index + graphDocuments.count, worksheetID: source,
+                        worksheetName: run.worksheet, archivedSource: snapshot, annotations: MinitabTTestGraphAnnotations(plots)
+                    ))
+                }
                 for (plotKind, archiveKind) in [(TTestPlots.Kind.individual, MinitabGraphWriting.Kind.individual), (.boxplot, .boxplot)]
                     where plots.kinds.contains(plotKind) {
                     graphDocuments.append(try MinitabCategoryPlotWriting.document(

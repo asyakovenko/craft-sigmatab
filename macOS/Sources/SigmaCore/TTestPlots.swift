@@ -76,9 +76,20 @@ public struct TTestPlots: Codable, Equatable, Sendable {
         return plots
     }
 
+    static func rawDiagnostics(kinds selected: Set<Kind>, samples: [(String, [Double], Double)]) throws -> Self? {
+        guard !selected.isEmpty else { return nil }
+        let kinds = Kind.allCases.filter(selected.contains)
+        let series = try samples.map { label, values, mean in
+            try Sample(label: label, values: values, mean: mean, lower: nil, upper: nil, kinds: kinds)
+        }
+        let plots = Self(kinds: kinds, samples: series, confidence: 0.95, reference: nil)
+        try plots.validate()
+        return plots
+    }
+
     func validate() throws {
         guard !kinds.isEmpty, Set(kinds).count == kinds.count, (1...2).contains(samples.count),
-              (samples.count == 1 || (!kinds.contains(.histogram) && reference == nil)),
+              (samples.count == 1 || reference == nil),
               confidence > 0, confidence < 1, reference?.isFinite != false,
               samples.reduce(0, { $0 + $1.values.count }) <= WorkbookReading.maxCells else {
             throw WorkbookReading.archiveError
@@ -88,7 +99,7 @@ public struct TTestPlots: Codable, Equatable, Sendable {
             guard !sample.label.isEmpty, sample.values.count >= (samples.count == 1 ? 1 : 2),
                   sample.values.allSatisfy(\.isFinite),
                   sample.mean.isFinite, sample.lower?.isFinite != false, sample.upper?.isFinite != false,
-                  sample.lower != nil || sample.upper != nil,
+                  (sample.lower != nil || sample.upper != nil || (samples.count == 2 && reference == nil)),
                   (sample.lower ?? -.infinity) <= (sample.upper ?? .infinity),
                   (sample.bins != nil) == kinds.contains(.histogram), (sample.box != nil) == kinds.contains(.boxplot),
                   sample.box?.isValid != false else { throw WorkbookReading.archiveError }

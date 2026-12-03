@@ -754,7 +754,7 @@ public enum WorkbookReading {
                         let probabilityInputs = probabilityLabels?.inputs ?? NormalityTest.savedInput(in: selection.tables).map { [$0] }
                         let hasFactorialPlots = selection.tables.contains { $0.section == OverlaidContour.limitsSection || FactorialEffectsPlot.isPlotTable($0) || $0.section == RawEffectsPlot.panelSection || FactorialCubePlot.isPlotTable($0) || AnalysisOfMeans.isPlotTable($0) || $0.title == BalancedANOVA.tableTitle || $0.title?.hasPrefix("Критерии MANOVA для ") == true }
                         let hasTableInputs = mood != nil || anova != nil || title == CrossTabulation.title
-                            || title == OneSampleEquivalence.title
+                            || title == OneSampleEquivalence.title || title == TwoSampleEquivalence.title
                             || [OrthogonalRegression.title, NonlinearRegression.title, PartialLeastSquares.title, NominalLogistic.title, OrdinalLogistic.title].contains(title) || hasFactorialPlots
                         let tableInputs = hasTableInputs ? sourceColumns.compactMap { id in
                             source?.columns.first { $0.id == id }?.name

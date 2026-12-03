@@ -219,6 +219,9 @@ struct CraftSigmaTabApp: App {
                     Button(OneSampleEquivalence.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "TOST") }
                     }
+                    Button(TwoSampleEquivalence.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "TOST-two-sample") }
+                    }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Таблицы") {
                     Button(CategoricalGoodness.title + "…") {
@@ -660,6 +663,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(OneSampleEquivalence.title, id: "TOST") {
             OneSampleEquivalenceDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(TwoSampleEquivalence.title, id: "TOST-two-sample") {
+            OneSampleEquivalenceDialog(workspace: workspace, independent: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         rawEffectsWindow(interaction: false)

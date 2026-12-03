@@ -1810,7 +1810,7 @@ public enum SessionCommands {
         }
         if verb == .equivalenceTest {
             try cancellation()
-            return ([try oneSampleEquivalence(command, arguments: arguments, sheet: sheet)], nil)
+            return ([try equivalence(command, arguments: arguments, sheet: sheet)], nil)
         }
         if verb == .matrixPlot {
             return ([try matrixPlot(command, arguments: arguments, sheet: sheet)], nil)
@@ -5499,37 +5499,24 @@ public enum SessionCommands {
         return (reports, last)
     }
 
-    private static func oneSampleEquivalence(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
-        guard [2, 4].contains(arguments.count), let last = arguments.last,
-              let target = try scalarArgument(last, sheet: sheet) else {
-            throw SigmaError.invalid("Для одновыборочного TOST укажите столбец и цель либо объём, среднее, стандартное отклонение и цель.")
-        }
-        let source: Column?
-        let summary: (count: Int, mean: Double, deviation: Double)?
-        if arguments.count == 2 {
-            source = try column(arguments[0], in: sheet)
-            summary = nil
-        } else {
-            guard let mean = try scalarArgument(arguments[1], sheet: sheet),
-                  let deviation = try scalarArgument(arguments[2], sheet: sheet) else {
-                throw SigmaError.invalid("Укажите числовые среднее и стандартное отклонение.")
-            }
-            source = nil
-            summary = (try seriesInteger(arguments[0], sheet: sheet), mean, deviation)
-        }
-
-        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"]
+    private static func equivalence(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
+        let independentKeys = ["STACKED", "REFERENCE", "UEVARIANCE", "RATIO", "LOG"]
+        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"] + independentKeys
             + OneSampleEquivalence.Table.allCases.map(\.rawValue) + TTestPlots.Kind.allCases.map(\.rawValue)
         var options = OneSampleEquivalence.Options()
         var seen = Set<String>(), tables = Set<OneSampleEquivalence.Table>(), graphs = Set<TTestPlots.Kind>()
+        var referenceLevel: Token?
         for clause in command.subcommands where !clause.tokens.isEmpty {
-            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для одновыборочного TOST.")
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TOST.")
             let matches = keys.filter { $0.hasPrefix(clause.verb) }
             guard !clause.tokens[0].quoted, let key = keys.contains(clause.verb) ? clause.verb
                 : (clause.verb.count >= 4 && matches.count == 1 ? matches.first : nil),
                 seen.insert(key).inserted else { throw error }
             let args = clause.tokens.dropFirst()
             switch key {
+            case "REFERENCE":
+                guard args.count == 1 else { throw error }
+                referenceLevel = args.first
             case "LLIMIT", "ULIMIT", "ALPHA":
                 guard args.count == 1, let token = args.first,
                       let value = try scalarArgument(token, sheet: sheet) else { throw error }
@@ -5544,9 +5531,74 @@ public enum SessionCommands {
         }
         options.relative = seen.contains("RMEAN")
         options.alternateInterval = seen.contains("CIALT")
-        return try OneSampleEquivalence.report(sheet: sheet, column: source, summary: summary, target: target,
-                                               options: options, tables: tables, intervalPlot: seen.contains("GINTERVAL"),
-                                               diagnostics: graphs, lines: command.text.components(separatedBy: .newlines))
+        let lines = command.text.components(separatedBy: .newlines)
+        let interval = seen.contains("GINTERVAL")
+        func summary(_ start: Int) throws -> (count: Int, mean: Double, deviation: Double) {
+            guard let mean = try scalarArgument(arguments[start + 1], sheet: sheet),
+                  let deviation = try scalarArgument(arguments[start + 2], sheet: sheet) else {
+                throw SigmaError.invalid("Укажите числовые среднее и стандартное отклонение.")
+            }
+            return (try seriesInteger(arguments[start], sheet: sheet), mean, deviation)
+        }
+        if [2, 4].contains(arguments.count), let last = arguments.last, let target = try scalarArgument(last, sheet: sheet) {
+            guard seen.isDisjoint(with: independentKeys) else {
+                throw SigmaError.invalid("Параметры двухвыборочного TOST требуют две выборки.")
+            }
+            return try OneSampleEquivalence.report(sheet: sheet,
+                column: arguments.count == 2 ? try column(arguments[0], in: sheet) : nil,
+                summary: arguments.count == 4 ? try summary(0) : nil, target: target, options: options,
+                tables: tables, intervalPlot: interval, diagnostics: graphs, lines: lines)
+        }
+        let stacked = seen.contains("STACKED")
+        guard referenceLevel == nil || stacked, !(seen.contains("LOG") && seen.contains("RATIO")) else {
+            throw SigmaError.invalid("REFERENCE требует STACKED. Используйте только один из режимов LOG и RATIO.")
+        }
+        let scale: TwoSampleEquivalence.Scale = seen.contains("LOG") ? .logarithmic : (seen.contains("RATIO") ? .ratio : .difference)
+        let sample: TwoSampleEquivalence.Sample
+        let reference: TwoSampleEquivalence.Sample
+        let sources: [Column]
+        if arguments.count == 6, !stacked {
+            let a = try summary(0), b = try summary(3)
+            sample = .init(label: "Тестовая", count: a.count, mean: a.mean, deviation: a.deviation)
+            reference = .init(label: "Эталонная", count: b.count, mean: b.mean, deviation: b.deviation)
+            sources = []
+        } else if arguments.count == 2 {
+            let first = try column(arguments[0], in: sheet), second = try column(arguments[1], in: sheet)
+            guard first.id != second.id, first.kind == .numeric, stacked || second.kind == .numeric else {
+                throw SigmaError.invalid("Укажите разные столбцы числовых выборок либо числовой столбец и столбец групп.")
+            }
+            sources = [first, second]
+            if stacked {
+                let groups = Dictionary(grouping: zip(second.values, first.numbers), by: { $0.0 })
+                let levels = tTestGroupLevels(Set(second.values), column: second)
+                guard levels.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать ровно два уровня.") }
+                let key: Cell
+                if let referenceLevel {
+                    if !referenceLevel.quoted, let number = try scalarArgument(referenceLevel, sheet: sheet) {
+                        key = .number(number)
+                    } else if let value = levels.first(where: { $0.text == referenceLevel.value }) {
+                        key = value
+                    } else {
+                        throw SigmaError.invalid("Эталонный уровень отсутствует в столбце групп.")
+                    }
+                } else {
+                    key = levels[1]
+                }
+                guard let testLevel = levels.first(where: { $0 != key }), levels.contains(key) else {
+                    throw SigmaError.invalid("Эталонный уровень отсутствует в столбце групп.")
+                }
+                sample = try .init(label: testLevel.text, observations: groups[testLevel, default: []].map { $0.1 })
+                reference = try .init(label: key.text, observations: groups[key, default: []].map { $0.1 })
+            } else {
+                sample = try .init(label: first.name, observations: first.sampleNumbers)
+                reference = try .init(label: second.name, observations: second.sampleNumbers)
+            }
+        } else {
+            throw SigmaError.invalid("Для TOST укажите столбец и цель, два столбца или сводные данные.")
+        }
+        return try TwoSampleEquivalence.report(sheet: sheet, test: sample, reference: reference, sources: sources,
+            options: options, scale: scale, pooled: !seen.contains("UEVARIANCE"),
+            tables: tables, intervalPlot: interval, diagnostics: graphs, lines: lines)
     }
 
     private static func seriesInteger(_ token: Token, sheet: Worksheet) throws -> Int {

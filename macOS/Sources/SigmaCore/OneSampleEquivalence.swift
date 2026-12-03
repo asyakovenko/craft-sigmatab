@@ -154,6 +154,7 @@ public enum OneSampleEquivalence {
         static let headers = ["Разность", "Нижняя граница ДИ", "Верхняя граница ДИ",
                               "Нижний предел", "Верхний предел", "Уровень доверия", "Решение"]
         public let label: String
+        public let isRatio: Bool
         public let difference: Double
         public let lower: Double?
         public let upper: Double?
@@ -163,7 +164,9 @@ public enum OneSampleEquivalence {
         public let decision: String
 
         public init?(table: MinitabProjectTable) {
-            guard table.section == OneSampleEquivalence.plotSection, table.headers == Self.headers,
+            guard table.section == OneSampleEquivalence.plotSection, table.headers.count == Self.headers.count,
+                  table.headers.dropFirst() == Self.headers.dropFirst(),
+                  [Self.headers[0], "Отношение"].contains(table.headers[0]),
                   table.rows.count == 1, let row = table.rows.first, row.count == Self.headers.count,
                   let mean = row[0].number, let confidence = row[5].number, confidence > 0, confidence < 1,
                   case .text(let decision) = row[6] else { return nil }
@@ -175,6 +178,7 @@ public enum OneSampleEquivalence {
                   (row[1].number ?? -.infinity) <= (row[2].number ?? .infinity),
                   (row[3].number ?? -.infinity) < (row[4].number ?? .infinity) else { return nil }
             label = table.title ?? ""
+            isRatio = table.headers[0] == "Отношение"
             difference = mean
             lower = row[1].number
             upper = row[2].number

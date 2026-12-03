@@ -893,7 +893,6 @@ private struct ResultView: View {
         let varianceSummary = run.twoVarianceSummary
         let normality = run.minitabTables.flatMap(NormalityTest.read)
         if let graphs = run.minitabGraphs {
-            let sample = run.tTestPlots?.samples.first
             let visibleGraphs = graphs.indices.filter { index in
                 let graph = graphs[index]
                 if run.attributeAgreement != nil, AttributeAgreement.isExportGraph(graph) { return false }
@@ -917,13 +916,14 @@ private struct ResultView: View {
                    panels[0].groups.map(\.values) == plots.samples.map(\.values) {
                     return false
                 }
-                guard let sample, let bins = sample.bins,
-                      graph.title == TTestPlots.Kind.histogram.title + " · " + sample.label,
-                      let histograms = graph.histograms,
+                guard let histograms = graph.histograms,
                       histograms.count == 1, let histogram = histograms.first else { return true }
                 // The t-test view already shows the same histogram with its statistical annotations.
-                return histogram.xAxis != sample.label || histogram.panels.count != 1
-                    || histogram.panels.first?.bins != bins
+                return run.tTestPlots?.samples.contains { sample in
+                    guard let bins = sample.bins else { return false }
+                    return graph.title == TTestPlots.Kind.histogram.title + " · " + sample.label
+                        && histogram.xAxis == sample.label && histogram.panels.count == 1 && histogram.panels.first?.bins == bins
+                } != true
             }
             ForEach(visibleGraphs, id: \.self) { index in
                 MinitabImportedGraphView(graph: graphs[index], showTitle: graphs[index].title != run.title)
@@ -932,9 +932,12 @@ private struct ResultView: View {
         if let pareto = run.pareto { ParetoChartView(result: pareto) }
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
         let equivalence = run.minitabTables?.lazy.compactMap(OneSampleEquivalence.Plot.init(table:)).first
-        if let equivalence { EquivalenceIntervalView(plot: equivalence) }
+        if let equivalence {
+            EquivalenceIntervalView(plot: equivalence, againstTarget: run.title.hasPrefix(OneSampleEquivalence.title))
+        }
         if let plots = run.tTestPlots {
-            TTestPlotsView(plots: plots, accent: accent, showsInference: run.title != OneSampleEquivalence.title)
+            let equivalence = [OneSampleEquivalence.title, TwoSampleEquivalence.title].contains { run.title.hasPrefix($0) }
+            TTestPlotsView(plots: plots, accent: accent, showsInference: !equivalence)
         }
         if let tables = run.minitabTables?.filter({
             (run.attributeAgreement == nil || !AttributeAgreement.isExportTable($0))

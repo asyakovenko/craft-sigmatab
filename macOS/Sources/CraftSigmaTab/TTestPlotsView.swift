@@ -13,8 +13,10 @@ struct TTestPlotsView: View {
             ForEach(plots.kinds, id: \.self) { kind in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(kind.title).font(.headline)
-                    if kind == .histogram, let sample = plots.samples.first {
-                        histogram(sample).frame(height: 200)
+                    if kind == .histogram {
+                        ForEach(plots.samples.indices, id: \.self) { index in
+                            histogram(plots.samples[index]).frame(height: 200)
+                        }
                     } else {
                         comparison(kind).frame(height: 245)
                     }
