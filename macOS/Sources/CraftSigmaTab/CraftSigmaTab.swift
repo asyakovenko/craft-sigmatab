@@ -188,6 +188,9 @@ struct CraftSigmaTabApp: App {
                         Button(FactorialEffectsPlot.screeningTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "factorial-plots-screening") }
                         }
+                        Button(ContourPlot.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "screening-contour") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -694,6 +697,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(FactorialEffectsPlot.screeningTitle, id: "factorial-plots-screening") {
             RegressionFactorialPlotsDialog(workspace: workspace, family: .definitiveScreening)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ContourPlot.title, id: "screening-contour") {
+            OverlaidContourDialog(workspace: workspace, family: .definitiveScreening, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.surfaceTitle, id: "CRSD") {

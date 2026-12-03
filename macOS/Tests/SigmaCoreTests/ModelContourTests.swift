@@ -2,6 +2,98 @@ import XCTest
 @testable import SigmaCore
 
 final class ModelContourTests: XCTestCase {
+    func testScreeningContourMatchesBothReferenceGridsAndRestoresPanels() throws {
+        let source = try project("ultrasonic_cleaner_model.MWX", fixture: "MINITAB_DSD_SAMPLES")
+        let directory = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"])
+        let file = URL(fileURLWithPath: directory).appending(path: "rmcontour-screening-reference.tsv")
+        let reference = try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline).dropFirst()
+        let commands = """
+        RMCONTOUR C12;
+          SINGLE 2 4.
+        RMCONTOUR "definitive_screening_model|1";
+          SINGLE 5 1;
+          HOLD 0 10 5.5 10 0;
+          LEVELS 625 650 675 700.
+        RMCONTOUR C12;
+          SINGLE 2 4;
+          INUNIT 0.
+        RMCONTOUR C12;
+          ALLPAIRS;
+          PANEL.
+        RMCONTOUR C12;
+          ALLPAIRS;
+          SEPARATE.
+        """
+        let outcome = try execute(commands, source: source)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        XCTAssertEqual(outcome.reports.count, 14)
+        let panels = outcome.reports.map { ContourPlot.plots(in: $0.minitabTables ?? []).map(\.plot) }
+        var maxError = 0.0
+        for (index, axes) in [["Burst","Center"],["Sweep","Train"]].enumerated() {
+            let plot = try XCTUnwrap(panels.dropFirst(index).first?.first)
+            XCTAssertEqual([plot.settings.x.label, plot.settings.y.label], axes)
+            XCTAssertEqual(plot.xs.count, 41)
+            XCTAssertEqual(plot.ys.count, 41)
+            let rows = reference.map { $0.split(separator: "\t", omittingEmptySubsequences: false) }
+                .filter { $0[0] == axes[0] && $0[1] == axes[1] }
+            XCTAssertEqual(rows.count, 1681)
+            for (i, row) in rows.enumerated() {
+                let (yi, xi) = (i / 41, i % 41)
+                XCTAssertEqual(plot.xs[xi], try XCTUnwrap(Double(row[2])), accuracy: 1e-12)
+                XCTAssertEqual(plot.ys[yi], try XCTUnwrap(Double(row[3])), accuracy: 1e-12)
+                maxError = max(maxError, abs(plot.mesh[yi][xi] - (try XCTUnwrap(Double(row[5])))))
+            }
+        }
+        XCTAssertLessThan(maxError, 1e-9)
+        let coded = try XCTUnwrap(panels[2].first)
+        XCTAssertEqual([coded.xs.first, coded.xs.last, coded.ys.first, coded.ys.last], [-1, 1, -1, 1])
+        XCTAssertTrue(zip(coded.mesh.joined(), panels[0][0].mesh.joined()).allSatisfy { abs($0 - $1) < 1e-9 })
+        XCTAssertEqual(panels[3].count, 10)
+        XCTAssertTrue(panels[3].allSatisfy { $0.settings.modelPanel == true })
+        XCTAssertEqual(panels.dropFirst(4).compactMap { $0.first?.mesh }, panels[3].map(\.mesh))
+        XCTAssertEqual(panels[1][0].levels, [625,650,675,700])
+
+        let exported = SigmaProject(workbook: outcome.workbook, runs: source.runs + Array(outcome.reports.prefix(4)))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(exported).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        let recovered = ContourPlot.plots(in: restored.runs.last?.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(recovered.map(\.mesh), panels[3].map(\.mesh))
+        let replayed = try execute("RMCONTOUR C12;\n SINGLE 2 4.", source: restored)
+        XCTAssertNil(replayed.issue, replayed.issue ?? "")
+        let replayedPlot = try XCTUnwrap(ContourPlot.plots(in: replayed.reports.first?.minitabTables ?? []).first?.plot)
+        let referencePlot = panels[0][0]
+        XCTAssertTrue(replayedPlot.mesh == referencePlot.mesh)
+        XCTAssertEqual(replayedPlot.levels, referencePlot.levels)
+        XCTAssertEqual(replayedPlot.settings.footnote, referencePlot.settings.footnote)
+    }
+
+    func testBinaryScreeningContourUsesPredictedEventProbabilities() throws {
+        let fixture = "MINITAB_BINARY_DSD_SAMPLES"
+        let source = try project("PretzelColor.MWX", fixture: fixture)
+        let folder = try XCTUnwrap(ProcessInfo.processInfo.environment[fixture])
+        let script = URL(fileURLWithPath: folder).appending(path: "Pretzel-Color.mtb")
+        let fit = try execute(String(contentsOf: script, encoding: .utf8), source: source)
+        XCTAssertNil(fit.issue, fit.issue ?? "")
+        let project = SigmaProject(workbook: fit.workbook, runs: fit.reports)
+        let outcome = try execute("""
+        RMCONTOUR "definitive_screening_model|1".
+        RMCONTOUR C16;
+          INUNIT 0.
+        """, source: project)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        let plot = try XCTUnwrap(ContourPlot.plots(in: outcome.reports.first?.minitabTables ?? []).first?.plot)
+        let coded = try XCTUnwrap(ContourPlot.plots(in: outcome.reports.last?.minitabTables ?? []).first?.plot)
+        let model = try XCTUnwrap(fit.reports.compactMap { $0.binaryFactorialAnalysis?.predictionModel }.first)
+        let x = try XCTUnwrap(plot.xs.first)
+        let y = try XCTUnwrap(plot.ys.first)
+        XCTAssertEqual([plot.settings.x.label, plot.settings.y.label], ["Bake Time", "Bake Temperature 2"])
+        XCTAssertEqual(plot.mesh[0][0], try model.predict([.number(x), .number(y)]).probability, accuracy: 1e-9)
+        XCTAssertEqual([coded.xs.first, coded.xs.last, coded.ys.first, coded.ys.last], [-1, 1, -1, 1])
+        XCTAssertTrue(zip(coded.mesh.joined(), plot.mesh.joined()).allSatisfy { abs($0 - $1) < 1e-9 })
+    }
+
     func testFactorialContourAndSurfaceUseFactorAxesAndHeldCovariate() throws {
         let source = try project("InsulationProperties_model.MWX", fixture: "MINITAB_STORED_FACTORIAL_SAMPLES")
         let result = try execute("""

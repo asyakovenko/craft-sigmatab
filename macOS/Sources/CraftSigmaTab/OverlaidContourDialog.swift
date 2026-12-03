@@ -36,6 +36,7 @@ struct OverlaidContourDialog: View {
         case .generalLinear: .generalLinear
         case .binary: .binary
         case .poisson: .poisson
+        case .definitiveScreening: .definitiveScreening
         case .factorial, .responseSurface: nil
         }
     }
@@ -45,7 +46,8 @@ struct OverlaidContourDialog: View {
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
             let candidate = if family == .factorial { run.factorialGraphModel }
-                else if family == .responseSurface { OverlaidContour.responseSurfaceModel(in: run, sheet: sheet) }
+                else if family == .responseSurface { OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .responseSurface) }
+                else if family == .definitiveScreening { OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening) }
                 else if modelPlot { regressionFamily?.model(in: run) }
                 else { OverlaidContour.model(in: run) }
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
@@ -53,6 +55,7 @@ struct OverlaidContourDialog: View {
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
                   family.hasDesignUnits || OverlaidContour.family(of: model, from: run) == family else { return nil }
             if family == .factorial, OverlaidContour.factorialAxes(for: model, in: sheet).count < 2 { return nil }
+            if family == .definitiveScreening, OverlaidContour.screeningAxes(for: model, in: sheet).count < 2 { return nil }
             if family == .responseSurface || (modelPlot && family == .generalLinear),
                model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
             guard seen.insert(id).inserted else { return nil }
@@ -71,9 +74,13 @@ struct OverlaidContourDialog: View {
         if family == .factorial, let sheet = workspace.activeSheet {
             return OverlaidContour.factorialAxes(for: selectedFits, in: sheet)
         }
+        if family == .definitiveScreening, let sheet = workspace.activeSheet, let fit = selectedFits.first {
+            return OverlaidContour.screeningAxes(for: fit, in: sheet)
+        }
         return fields.filter { !$0.isCategorical }
     }
     private var continuousHolds: [RegressionPredictor] {
+        guard family == .factorial else { return fields.filter { !$0.isCategorical } }
         let axes = continuous
         let ids = Set(axes.map(\.id))
         return axes + fields.filter { !$0.isCategorical && !ids.contains($0.id) }
@@ -153,6 +160,7 @@ struct OverlaidContourDialog: View {
             if models.isEmpty {
                 Text(family == .factorial ? "Подгоните модель факторного плана с двумя непрерывными факторами."
                      : family == .responseSurface ? "Подгоните модель поверхности отклика с двумя непрерывными переменными."
+                     : family == .definitiveScreening ? "Подгоните модель отсеивающего плана с двумя непрерывными факторами."
                      : family == .generalLinear ? "Подгоните общую линейную модель на активном листе."
                      : "Подгоните модель выбранного типа на активном листе.")
             }
@@ -180,7 +188,9 @@ struct OverlaidContourDialog: View {
             }
         }.padding(18).frame(width:560)
         .onAppear {
-            if family == .factorial { codedUnits = workspace.activeSheet?.factorialLayout?.coded == true }
+            if (family == .factorial || family == .definitiveScreening), let sheet = workspace.activeSheet {
+                codedUnits = family.isCodedWorksheet(sheet)
+            }
             if modelPlot { response = models.first?.id ?? "" }
             else {
                 let available = models
@@ -264,6 +274,7 @@ struct OverlaidContourDialog: View {
                             (identity.id.map { $0 == response } ?? (identity.name == selected.name))
                     }) else { return }
                     lines = [verb + (try quoted("\(regressionFamily.rawValue)|\(index + 1)"))]
+                    if family == .definitiveScreening { lines.append(codedUnits ? "INUNIT 0" : "INUNIT 1") }
                 }
                 if allPairs {
                     lines += ["ALLPAIRS", panel ? "PANEL" : "SEPARATE"]

@@ -10300,7 +10300,7 @@ public enum SessionCommands {
             var fallback: (PredictionFit, OverlaidContour.Family)?
             for run in models.reversed() where run.worksheetID == sheet.id {
                 let factorial = run.factorialGraphModel
-                let surface = OverlaidContour.responseSurfaceModel(in: run, sheet: sheet)
+                let surface = OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .responseSurface)
                 guard let model = factorial ?? surface ?? OverlaidContour.model(in: run),
                       model.responseIdentity.id.map({ $0 == response.id })
                         ?? (model.responseIdentity.name.caseInsensitiveCompare(response.name) == .orderedSame) else { continue }
@@ -10799,42 +10799,50 @@ public enum SessionCommands {
         let parts = selector.quoted ? selector.value.split(separator: "|") : []
         let response: Column
         let fit: PredictionFit
-        let factorial: Bool
+        let design: OverlaidContour.Family?
         if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])),
-               !family.isResponseDesign {
-            let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
+               !family.isResponseDesign || (!surface && family == .definitiveScreening) {
+            let candidates = models.compactMap { run in
+                let model = family == .definitiveScreening
+                    ? OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: family) : family.model(in: run)
+                return model.map { (run, $0) }
+            }
             guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw invalidModel }
             let (source, model) = candidates[index - 1]
             guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw invalidModel }
             fit = model
-            factorial = false
+            design = family == .definitiveScreening ? .definitiveScreening : nil
             response = try column(Token(value: model.responseIdentity.id ?? model.responseIdentity.name), in: sheet)
         } else {
             response = try column(selector, in: sheet)
-            let matching = models.reversed().lazy.compactMap { run -> (fit: PredictionFit, factorial: Bool, current: Bool)? in
+            let matching = models.reversed().lazy.compactMap { run -> (fit: PredictionFit, design: OverlaidContour.Family?, current: Bool)? in
                 guard run.worksheetID == sheet.id else { return nil }
                 let factorialFit = run.factorialGraphModel
-                guard let fitted = factorialFit ?? OverlaidContour.model(in: run) else { return nil }
+                let screeningFit = surface ? nil : OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening)
+                guard let fitted = screeningFit ?? factorialFit ?? OverlaidContour.model(in: run) else { return nil }
                 let identity = fitted.responseIdentity
                 let matches = identity.id.map { $0 == response.id }
                     ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
-                return matches ? (fitted, factorialFit != nil, run.worksheetRevision == sheet.dataRevision) : nil
+                let modelDesign: OverlaidContour.Family? = screeningFit != nil ? .definitiveScreening : factorialFit != nil ? .factorial : nil
+                return matches ? (fitted, modelDesign, run.worksheetRevision == sheet.dataRevision) : nil
             }
-            guard let model = matching.first(where: \.factorial) ?? matching.first(where: \.current),
+            guard let model = matching.first(where: { $0.design != nil }) ?? matching.first(where: \.current),
                   model.current else { throw invalidModel }
             fit = model.fit
-            factorial = model.factorial
+            design = model.design
         }
+        let factorial = design == .factorial
         let continuous = fit.predictors.filter { !$0.isCategorical }
         let categorical = fit.predictors.filter(\.isCategorical)
-        let axisFields = factorial ? OverlaidContour.factorialAxes(for: fit, in: sheet) : continuous
+        let axisFields = factorial ? OverlaidContour.factorialAxes(for: fit, in: sheet)
+            : design == .definitiveScreening ? OverlaidContour.screeningAxes(for: fit, in: sheet) : continuous
         guard axisFields.count >= 2 else { throw invalidModel }
         let axisIDs = Set(axisFields.map(\.id))
-        let holdFields = axisFields + continuous.filter { !axisIDs.contains($0.id) }
-        let coding = factorial ? OverlaidContour.factorialCoding(for: fit) : [:]
-        var coded = factorial && sheet.factorialLayout?.coded == true
+        let holdFields = factorial ? axisFields + continuous.filter { !axisIDs.contains($0.id) } : continuous
+        let coding = design == nil ? [:] : OverlaidContour.factorialCoding(for: fit)
+        var coded = design?.isCodedWorksheet(sheet) == true
         var axes = (0, 1)
-        var fixed = factorial ? OverlaidContour.defaultHoldingValues(for: fit, in: sheet, family: .factorial) : [:]
+        var fixed = design.map { OverlaidContour.defaultHoldingValues(for: fit, in: sheet, family: $0) } ?? [:]
         var seen = Set<String>()
         var settings = ContourPlot.Settings()
         settings.showsLines = factorial
@@ -10933,7 +10941,7 @@ public enum SessionCommands {
                 }
             case "INUNIT":
                 guard args.count == 1, let unit = Int(exactly: try number(args[0])), (0...1).contains(unit) else { throw invalid }
-                coded = factorial && unit == 0
+                coded = design != nil && unit == 0
             case "AREA", "NOAREA":
                 guard args.isEmpty, factorial else { throw invalid }
                 settings.showsArea = key == "AREA"

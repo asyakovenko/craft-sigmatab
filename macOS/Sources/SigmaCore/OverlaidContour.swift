@@ -7,9 +7,18 @@ public struct OverlaidContour: Sendable {
     public static let holdSection = "MOVERCONT · Фиксированные значения"
     public static let maximumResponses = 25
     public enum Family: String {
-        case linear, generalLinear, binary, poisson, factorial, responseSurface
+        case linear, generalLinear, binary, poisson, factorial, responseSurface, definitiveScreening
 
-        public var hasDesignUnits: Bool { self == .factorial || self == .responseSurface }
+        public var hasDesignUnits: Bool { self == .factorial || self == .responseSurface || self == .definitiveScreening }
+
+        public func isCodedWorksheet(_ sheet: Worksheet) -> Bool {
+            switch self {
+            case .factorial: sheet.factorialLayout?.coded == true
+            case .responseSurface: ResponseSurfaceAnalysis.designColumns(for: sheet, screening: false)?.coded == true
+            case .definitiveScreening: ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true)?.coded == true
+            default: false
+            }
+        }
     }
 
     public static func model(in run: AnalysisRun) -> PredictionFit? {
@@ -17,11 +26,12 @@ public struct OverlaidContour: Sendable {
         guard run.binaryFactorialAnalysis == nil else { return nil }
         return run.generalizedFit.map(PredictionFit.generalized)
     }
-    public static func responseSurfaceModel(in run: AnalysisRun, sheet: Worksheet) -> PredictionFit? {
-        guard let model = FactorialEffectsPlot.RegressionFamily.responseSurface.model(in: run) else { return nil }
-        guard let layout = sheet.responseSurfacePlan?.columns, layout.coded,
+    public static func responseDesignModel(in run: AnalysisRun, sheet: Worksheet,
+                                           family: FactorialEffectsPlot.RegressionFamily) -> PredictionFit? {
+        guard family.isResponseDesign, let model = family.model(in: run) else { return nil }
+        guard let layout = ResponseSurfaceAnalysis.designColumns(for: sheet, screening: family == .definitiveScreening), layout.coded,
               case .linear(var fit, let errorDF) = model else { return model }
-        // RSREG on a coded worksheet can store coefficients without the natural-unit transform.
+        // A fitted model can store coded coefficients without the natural-unit transform.
         var coding = fit.surfaceCoding ?? [:]
         for factor in layout.factors where coding[factor] == nil {
             guard fit.predictors.contains(where: { $0.id == factor && !$0.isCategorical }),
@@ -59,6 +69,12 @@ public struct OverlaidContour: Sendable {
         return models.flatMap { factorialAxes(for: $0, in: sheet) }.filter { seen.insert($0.id).inserted }
     }
 
+    public static func screeningAxes(for model: PredictionFit, in sheet: Worksheet) -> [RegressionPredictor] {
+        let plan = ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true)
+        let ids = plan.map { Set($0.factors) } ?? Set(factorialCoding(for: model).keys)
+        return model.predictors.filter { !$0.isCategorical && ids.contains($0.id) }
+    }
+
     public static func commonLevels(for predictor: RegressionPredictor, in models: [PredictionFit]) -> [Cell] {
         let others = models.flatMap(\.predictors).filter { $0.id == predictor.id }
         return predictor.levels.filter { level in others.allSatisfy { $0.levels.contains(level) } }
@@ -72,9 +88,7 @@ public struct OverlaidContour: Sendable {
         case .generalized(.binary(let fit)) where family.hasDesignUnits: fittedMeans = fit.factorialCovariateMeans
         default: fittedMeans = nil
         }
-        let coded = family == .factorial && sheet.factorialLayout?.coded == true
-            || family == .responseSurface && sheet.responseSurfacePlan?.columns.coded == true
-        let coding = coded ? factorialCoding(for: model) : [:]
+        let coding = family.isCodedWorksheet(sheet) ? factorialCoding(for: model) : [:]
         var defaults: [String: Cell] = [:]
         for predictor in model.predictors {
             if predictor.isCategorical {
