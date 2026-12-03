@@ -2,6 +2,131 @@ import XCTest
 @testable import SigmaCore
 
 final class ResponseOptimizerTests: XCTestCase {
+    func testScreeningOptimizerMatchesBoundaryAndJointTarget() throws {
+        let original = try project("ultrasonic_cleaner_model.MWX", fixture: "MINITAB_DSD_SAMPLES")
+        var book = original.workbook
+        var sheet = try XCTUnwrap(book.sheets.first)
+        let burst = try XCTUnwrap(sheet.columns.first { $0.id == "C7" })
+        let center = try XCTUnwrap(sheet.columns.first { $0.id == "C9" })
+        let values: [Cell] = try zip(burst.values, center.values).map { x, y in
+            .number(0.4 * (try XCTUnwrap(x.number)) - 0.6 * (try XCTUnwrap(y.number)))
+        }
+        try sheet.storeNumericColumns([Column(id: "C13", name: "Guard", kind: .numeric, values: values)])
+        try book.replaceSheet(sheet, preservingRevisionWhenAppending: true)
+        let commands = """
+        SCREEN;
+          RESPONSE C13;
+          TERMS C7 C9.
+        MMOPT "definitive_screening_model|1";
+          GOAL 3;
+          MINACCEPT 580;
+          MAXACCEPT 670;
+          TARGET 670;
+          HOLD 1 0.55;
+          HOLD 3 5.5;
+          HOLD 5 5.
+        MMOPT C12 C13;
+          GOAL 2 2;
+          MINACCEPT 580 -3;
+          MAXACCEPT 660 1;
+          TARGET 622.3373743993011 -1.4;
+          HOLD 1 0.55;
+          HOLD 3 5.5;
+          HOLD 5 5;
+          START 0.55 2 5.5 3 5;
+          DSTORE C14;
+          DLEVELS 0.55 7 5.5 7 5.
+        """
+        let outcome = try SessionCommands.execute(commands, workbook: book, sheetID: sheet.id, availableModels: original.runs)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        let solutions = outcome.reports.compactMap(\.responseOptimization)
+        XCTAssertEqual(solutions.count, 2)
+        let boundary = try XCTUnwrap(solutions.first?.optimum)
+        XCTAssertEqual(boundary.settings, [0.55, 10, 5.5, 10, 5].map(Cell.number))
+        XCTAssertEqual(try XCTUnwrap(boundary.responses.first?.value), 648.0193315858454, accuracy: 1e-9)
+        let joint = try XCTUnwrap(solutions.last)
+        XCTAssertEqual(joint.optimum.responses.map(\.name), ["Power", "Guard"])
+        XCTAssertEqual(try XCTUnwrap(joint.optimum.settings[1].number), 7, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(joint.optimum.settings[3].number), 7, accuracy: 1e-5)
+        XCTAssertEqual(joint.optimum.desirability, 1, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(outcome.worksheet.columns.first { $0.id == "C14" }?.values.first?.number), 1, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(joint.optimum.responses.first?.estimate?.fit), 622.3373743993011, accuracy: 1e-6)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(.init(workbook: outcome.workbook, runs: original.runs + outcome.reports)).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let restored = try XCTUnwrap(reopened.runs.last?.responseOptimization)
+        XCTAssertTrue(restored == joint)
+        let profile = restored.profile(for: 1, at: restored.optimum.settings, measure: .fitted(0))
+        XCTAssertEqual(profile.count, 41)
+        XCTAssertTrue(profile.allSatisfy { $0.1 != nil })
+    }
+
+    func testBinaryScreeningOptimizerUsesProbabilityConstraints() throws {
+        let fixture = "MINITAB_BINARY_DSD_SAMPLES"
+        let source = try project("PretzelColor.MWX", fixture: fixture)
+        let directory = URL(fileURLWithPath: try XCTUnwrap(ProcessInfo.processInfo.environment[fixture]))
+        let script = try String(contentsOf: directory.appending(path: "Pretzel-Color.mtb"), encoding: .utf8)
+        let fitted = try execute(script, source: source)
+        XCTAssertNil(fitted.issue, fitted.issue ?? "")
+        let workbook = SigmaProject(workbook: fitted.workbook, runs: fitted.reports)
+        let command = """
+        MMOPT "definitive_screening_model|1";
+          GOAL 3;
+          TARGET 1;
+          MAXACCEPT 1;
+          HOLD 1 3;
+          HOLD 2 142;
+          MINACCEPT
+        """
+        let result = try execute(command + " 0.", source: workbook)
+        XCTAssertNil(result.issue, result.issue ?? "")
+        let optimum = try XCTUnwrap(result.reports.last?.responseOptimization?.optimum)
+        XCTAssertEqual(try XCTUnwrap(optimum.responses.first?.value), 0.9163332418086206, accuracy: 1e-9)
+        XCTAssertNotNil(optimum.responses.first?.estimate?.lower)
+        XCTAssertNotNil(try execute(command + " -0.1.", source: workbook).issue)
+    }
+
+    func testOptimizerUsesNaturalDomainsForCodedScreeningAndFixesCovariate() throws {
+        let source = try project("ultrasonic_cleaner.MWX", fixture: "MINITAB_DSD_SAMPLES")
+        var book = source.workbook
+        var sheet = try XCTUnwrap(book.sheets.first)
+        var plan = try XCTUnwrap(sheet.responseSurfacePlan)
+        let layout = plan.columns
+        for id in layout.factors {
+            let index = try XCTUnwrap(sheet.columns.firstIndex { $0.id == id })
+            let levels = try XCTUnwrap(layout.levels[id])
+            let low = try XCTUnwrap(levels.first?.number), high = try XCTUnwrap(levels.last?.number)
+            let scale = try XCTUnwrap(LinearRegressionModel.InputCoding(low: low, high: high))
+            sheet.columns[index].values = try sheet.columns[index].values.map { try scale.encode($0) }
+        }
+        plan.columns = .init(factors: layout.factors, block: layout.block, center: layout.center,
+                             runOrder: layout.runOrder, coded: true, levels: layout.levels,
+                             standardOrder: layout.standardOrder)
+        sheet.responseSurfacePlan = plan
+        let values = (0..<sheet.rowCount).map { Cell.number(20 + Double($0) * 0.25) }
+        try sheet.storeNumericColumns([Column(id: "C13", name: "Temperature", kind: .numeric, values: values)])
+        try book.replaceSheet(sheet)
+        let result = try SessionCommands.execute("""
+        SCREEN;
+          RESPONSE C12;
+          COVARIATES C13;
+          TERMS C7 C9 C13 C7*C9;
+          INUNIT 0.
+        MMOPT C12;
+          GOAL 3;
+          MINACCEPT 400;
+          MAXACCEPT 800;
+          TARGET 800.
+        """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue, result.issue ?? "")
+        let optimizer = try XCTUnwrap(result.reports.last?.responseOptimization)
+        let domains = Dictionary(uniqueKeysWithValues: optimizer.factors.map { ($0.id, $0.domain) })
+        XCTAssertEqual(domains["C7"], .range(1, 10))
+        XCTAssertEqual(domains["C9"], .range(0, 10))
+        XCTAssertEqual(domains["C13"], .range(22, 22))
+    }
+
     func testMixtureJointOptimumAndStorePreserveDesign() throws {
         guard let directory = ProcessInfo.processInfo.environment["MINITAB_MIXTURE_SAMPLES"] else {
             throw XCTSkip("MINITAB_MIXTURE_SAMPLES is not set")

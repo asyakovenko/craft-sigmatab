@@ -23,13 +23,15 @@ struct ResponseOptimizerForm: View {
     var includeAll = false
     let selected: String
     let worksheet: Worksheet
-    var factorial = false
+    var design: OverlaidContour.Family? = nil
     var optimizeMixture: (([ResponseOptimizer.Target]) throws -> Void)? = nil
     var busy = false
     let addResult: (AnalysisRun) -> Void
 
     @State private var objectives: [String: Objective] = [:]
     @State private var limits: [String: Limits] = [:]
+    @State private var confidence = "95"
+    @State private var predictionInterval = PredictionIntervalKind.twoSided
     @State private var error: String?
 
     private var active: [PredictionFit] {
@@ -54,7 +56,8 @@ struct ResponseOptimizerForm: View {
                 }
             }
             if optimizeMixture == nil && !predictors.isEmpty {
-                let defaults = factorial ? try? ResponseOptimizer.factorialSettings(models: active, in: worksheet) : nil
+                let defaults = design == nil ? nil : try? ResponseOptimizer.factorialSettings(
+                    models: active, in: worksheet, screening: design == .definitiveScreening)
                 Grid(alignment: .leading, horizontalSpacing: 9, verticalSpacing: 8) {
                     GridRow {
                         Text("Фактор").font(.caption)
@@ -68,6 +71,18 @@ struct ResponseOptimizerForm: View {
                 }
                 Text("Чтобы зафиксировать непрерывный фактор, задайте одинаковые границы.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if design == .definitiveScreening {
+                DisclosureGroup("Интервалы прогноза") {
+                    HStack {
+                        TextField("Доверительный уровень, %", text: $confidence).frame(maxWidth: 220)
+                        Picker("Тип интервала", selection: $predictionInterval) {
+                            Text("Двусторонний").tag(PredictionIntervalKind.twoSided)
+                            Text("Нижняя граница").tag(PredictionIntervalKind.lower)
+                            Text("Верхняя граница").tag(PredictionIntervalKind.upper)
+                        }
+                    }
+                }
             }
             Button("Найти решение", action: optimize).buttonStyle(.borderedProminent)
                 .disabled(active.isEmpty || busy)
@@ -184,7 +199,8 @@ struct ResponseOptimizerForm: View {
                 error = nil
                 return
             }
-            let defaults = factorial ? try ResponseOptimizer.factorialSettings(models: active, in: worksheet) : nil
+            let defaults = design == nil ? nil : try ResponseOptimizer.factorialSettings(
+                models: active, in: worksheet, screening: design == .definitiveScreening)
             let factors = try predictors.map { factor in
                 let original = defaults?.factors.first { $0.id == factor.id }?.domain
                 let row = limits[factor.id] ?? defaultLimits(factor.id, domain: original)
@@ -198,8 +214,10 @@ struct ResponseOptimizerForm: View {
                 }
                 return ResponseOptimizer.Factor(id: factor.id, name: factor.name, domain: domain)
             }
-            let result = try ResponseOptimizer.optimize(targets: targets, factors: factors, confidence: factorial ? 0.95 : nil,
-                                                        factorial: factorial)
+            let level = design == .definitiveScreening ? try number(confidence, "Доверительный уровень") / 100
+                : (design == .factorial ? 0.95 : nil)
+            let result = try ResponseOptimizer.optimize(targets: targets, factors: factors, confidence: level,
+                interval: design == .definitiveScreening ? predictionInterval : nil, factorial: design == .factorial)
             error = nil
             addResult(result.report(in: worksheet))
         } catch {
@@ -221,7 +239,7 @@ struct RegressionOptimizerWindow: View {
                 let available = candidates(sheet)
                 let continuous = available.filter { if case .linear = $0 { true } else { false } }
                 let probabilities = available.filter { if case .generalized(.binary) = $0 { true } else { false } }
-                let mixed = family == nil && !continuous.isEmpty && !probabilities.isEmpty
+                let mixed = (family == nil || family == .definitiveScreening) && !continuous.isEmpty && !probabilities.isEmpty
                 let models = mixed ? (binary ? probabilities : continuous) : available
                 if let first = models.first {
                     if mixed {
@@ -230,8 +248,10 @@ struct RegressionOptimizerWindow: View {
                             Text("Бинарный").tag(true)
                         }
                     }
+                    let design: OverlaidContour.Family? = family == nil ? .factorial
+                        : family == .definitiveScreening ? .definitiveScreening : nil
                     ResponseOptimizerForm(models: models, includeAll: true, selected: first.responseIdentity.name,
-                                          worksheet: sheet, factorial: family == nil) { report in
+                                          worksheet: sheet, design: design) { report in
                         guard workspace.commitEditing(), workspace.activeSheet?.dataRevision == sheet.dataRevision else { return }
                         workspace.addResult(report)
                         dismissWindow(id: windowID)
@@ -240,6 +260,7 @@ struct RegressionOptimizerWindow: View {
                 } else {
                     Text(family == .generalLinear ? "Подгоните общую линейную модель без вложенных факторов на активном листе."
                          : family == nil ? "Выполните анализ факторного плана на активном листе."
+                         : family == .definitiveScreening ? "Подгоните модель отсеивающего плана на активном листе."
                          : "Подгоните модель выбранного типа на активном листе.")
                 }
             }
@@ -251,8 +272,13 @@ struct RegressionOptimizerWindow: View {
     private func candidates(_ sheet: Worksheet) -> [PredictionFit] {
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
+            let model = if family == .definitiveScreening {
+                OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening)
+            } else {
+                family == nil ? run.factorialGraphModel : family?.model(in: run)
+            }
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
-                  let fit = family == nil ? run.factorialGraphModel : family?.model(in: run),
+                  let fit = model,
                   seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted,
                   fit.predictors.allSatisfy({ $0.nested == nil }) else { return nil }
             return fit

@@ -10606,23 +10606,30 @@ public enum SessionCommands {
         let fits: [(column: Column, fit: PredictionFit, family: OverlaidContour.Family)] = try selectors.map { selector in
             let parts = selector.quoted ? selector.value.split(separator: "|") : []
             if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])),
-               !family.isResponseDesign {
-                let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
+               family != .responseSurface {
+                let candidates = models.compactMap { run in
+                    let fit = family == .definitiveScreening
+                        ? OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: family) : family.model(in: run)
+                    return fit.map { (run, $0) }
+                }
                 guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw missingModel }
                 let (source, fit) = candidates[index - 1]
                 guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw missingModel }
                 let response = try column(Token(value: fit.responseIdentity.id ?? fit.responseIdentity.name), in: sheet)
-                return (response, fit, OverlaidContour.family(of: fit, from: source))
+                let design: OverlaidContour.Family = family == .definitiveScreening ? .definitiveScreening
+                    : OverlaidContour.family(of: fit, from: source)
+                return (response, fit, design)
             }
             let response = try column(selector, in: sheet)
             var fallback: (Column, PredictionFit, OverlaidContour.Family)?
             for run in models.reversed() where run.worksheetID == sheet.id {
+                let screening = OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening)
                 let factorial = run.factorialGraphModel
-                guard let fit = factorial ?? run.predictionFit,
+                guard let fit = screening ?? factorial ?? run.predictionFit,
                       fit.responseIdentity.id.map({ $0 == response.id }) ?? (fit.responseIdentity.name == response.name) else { continue }
-                if factorial != nil {
+                if screening != nil || factorial != nil {
                     guard run.worksheetRevision == sheet.dataRevision else { throw missingModel }
-                    return (response, fit, .factorial)
+                    return (response, fit, screening != nil ? .definitiveScreening : .factorial)
                 }
                 if fallback == nil, run.worksheetRevision == sheet.dataRevision {
                     fallback = (response, fit, OverlaidContour.family(of: fit, from: run))
@@ -10635,6 +10642,7 @@ public enum SessionCommands {
         guard Set(fits.map { $0.column.id }).count == fits.count,
               fits.allSatisfy({ $0.family == family }) else { throw missingModel }
         let factorial = family == .factorial
+        let screening = family == .definitiveScreening
         var seen = Set<String>()
         let modelPredictors = fits.flatMap { $0.fit.predictors }
         if family == .generalLinear, modelPredictors.contains(where: { $0.nested != nil }) {
@@ -10644,9 +10652,9 @@ public enum SessionCommands {
         let predictorColumns = try predictors.map { try column(Token(value: $0.id), in: sheet) }
         let covariates: Set<String>
         var factors: [ResponseOptimizer.Factor]
-        if factorial {
+        if factorial || screening {
             guard Set(fits.map { $0.column.id }).isDisjoint(with: predictors.map(\.id)) else { throw missingModel }
-            (factors, covariates) = try ResponseOptimizer.factorialSettings(models: fits.map(\.fit), in: sheet)
+            (factors, covariates) = try ResponseOptimizer.factorialSettings(models: fits.map(\.fit), in: sheet, screening: screening)
         } else {
             covariates = []
             factors = try zip(predictors, predictorColumns).map { predictor, source in

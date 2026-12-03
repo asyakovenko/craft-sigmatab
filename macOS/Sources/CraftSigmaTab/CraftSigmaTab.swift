@@ -197,6 +197,9 @@ struct CraftSigmaTabApp: App {
                         Button(OverlaidContour.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "screening-overlaid-contour") }
                         }
+                        Button(ResponseOptimizer.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "MMOPT-screening") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -715,6 +718,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(OverlaidContour.title, id: "screening-overlaid-contour") {
             OverlaidContourDialog(workspace: workspace, family: .definitiveScreening)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ResponseOptimizer.title + " · Отсеивающий план", id: "MMOPT-screening") {
+            RegressionOptimizerWindow(workspace: workspace, family: .definitiveScreening, windowID: "MMOPT-screening")
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.surfaceTitle, id: "CRSD") {

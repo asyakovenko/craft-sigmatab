@@ -461,7 +461,7 @@ public enum ResponseOptimizer {
         })
     }
 
-    public static func factorialSettings(models: [PredictionFit], in sheet: Worksheet) throws
+    public static func factorialSettings(models: [PredictionFit], in sheet: Worksheet, screening: Bool = false) throws
         -> (factors: [Factor], covariates: Set<String>) {
         guard Set(models.map { model in
             if case .generalized(.binary) = model { return true }
@@ -487,7 +487,11 @@ public enum ResponseOptimizer {
             } else {
                 let designs = peers.compactMap { OverlaidContour.factorialCoding(for: $0)[predictor.id] }
                 guard designs.allSatisfy({ $0 == designs.first }) else { throw conflict }
-                let roles = peers.map { OverlaidContour.factorialAxes(for: $0, in: sheet).contains { $0.id == predictor.id } }
+                let roles = peers.map { model in
+                    let axes = screening ? OverlaidContour.screeningAxes(for: model, in: sheet)
+                        : OverlaidContour.factorialAxes(for: model, in: sheet)
+                    return axes.contains { $0.id == predictor.id }
+                }
                 guard roles.allSatisfy({ $0 == roles.first }) else { throw conflict }
                 if roles.first == true {
                     if let coding = designs.first {
@@ -502,8 +506,9 @@ public enum ResponseOptimizer {
                         domain = .range(low, high)
                     }
                 } else {
+                    let family: OverlaidContour.Family = screening ? .definitiveScreening : .factorial
                     guard let model = peers.first,
-                          let mean = OverlaidContour.defaultHoldingValues(for: model, in: sheet, family: .factorial)[predictor.id]?.number else {
+                          let mean = OverlaidContour.defaultHoldingValues(for: model, in: sheet, family: family)[predictor.id]?.number else {
                         throw conflict
                     }
                     covariates.insert(predictor.id)
@@ -527,6 +532,14 @@ public enum ResponseOptimizer {
                          confidence: Double? = nil, interval: PredictionIntervalKind? = nil,
                          mixture: MixtureOptimization?, factorial: Bool = false, project: ([Cell]) -> [Cell] = { $0 },
                          cancellation: () throws -> Void) throws -> Result {
+        let invalidProbability = targets.contains { objective in
+            guard case .generalized(.binary) = objective.model else { return false }
+            return [objective.lower, objective.target, objective.upper].compactMap { $0 }
+                .contains { !(0...1).contains($0) }
+        }
+        guard !invalidProbability else {
+            throw SigmaError.invalid("Для бинарного отклика задайте цель и границы от 0 до 1.")
+        }
         let plan = try Plan(targets: targets, factors: factors, mixture: mixture)
         let free = factors.indices.filter { factors[$0].varies }
         let error = SigmaError.invalid("Не удалось вычислить отклики в заданных диапазонах.")
