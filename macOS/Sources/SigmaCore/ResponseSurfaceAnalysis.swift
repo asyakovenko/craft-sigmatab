@@ -52,7 +52,7 @@ public enum ResponseSurfaceAnalysis {
         let categorical = options.categorical.union(factors.filter { $0.kind == .text }.map(\.id))
         let continuous = ids.filter { !categorical.contains($0) }
         let covariateIDs = Set(covariates.map(\.id))
-        let supportedLevels = options.plackettBurman ? Set(ids) : Set(continuous)
+        let supportedLevels = options.screening ? Set(ids) : Set(continuous)
         guard response.kind != .text, (1...(options.plackettBurman ? 47 : options.screening ? 48 : 15)).contains(factors.count),
               options.screening || !continuous.isEmpty,
               options.selection?.method != .validation, options.screening || (options.selection == nil && covariates.isEmpty),
@@ -112,14 +112,23 @@ public enum ResponseSurfaceAnalysis {
                 return indicator
             }
             if factorCoding.contains(column.id) {
-                if options.plackettBurman, categorical.contains(column.id) {
-                    let observed = column.values.filter { $0 != .missing }
-                    let lowToHigh = options.levels[column.id] ?? column.levelOrder
-                        ?? [observed.first, observed.first { $0 != observed.first }].compactMap { $0 }
-                    guard lowToHigh.count == 2, Set(lowToHigh) == Set(observed) else { throw error }
-                    categoricalLevels[column.id] = Array(lowToHigh.reversed())
+                guard options.screening, categorical.contains(column.id),
+                      options.plackettBurman || options.levels[column.id] != nil else { return column }
+                let observed = column.values.filter { $0 != .missing }
+                let lowToHigh = options.levels[column.id] ?? column.levelOrder
+                    ?? [observed.first, observed.first { $0 != observed.first }].compactMap { $0 }
+                guard lowToHigh.count == 2 else { throw error }
+                var factor = column
+                if options.coded && column.kind == .numeric && lowToHigh.first?.number == nil {
+                    guard Set(observed).isSubset(of: [.number(-1), .number(1)]) else { throw error }
+                    let labels: [Cell: Cell] = [.number(-1): lowToHigh[0], .number(1): lowToHigh[1]]
+                    factor.kind = .text
+                    factor.values = column.values.map { labels[$0] ?? .missing }
+                } else {
+                    guard Set(lowToHigh) == Set(observed) else { throw error }
                 }
-                return column
+                categoricalLevels[column.id] = Array(lowToHigh.reversed())
+                return factor
             }
             var predictor = column
             predictor.kind = .numeric

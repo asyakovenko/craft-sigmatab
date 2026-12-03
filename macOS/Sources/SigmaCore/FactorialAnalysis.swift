@@ -599,7 +599,7 @@ public enum FactorialAnalysis {
             let levels: [Cell]
             if options.binarySurfaceCategoryCodes.contains(column.id) {
                 levels = natural[index].indices.map { .number(Double($0 + 1)) }
-            } else if options.coded && column.kind != .text && !screening {
+            } else if options.coded && column.kind != .text && (!screening || natural[index].first?.number == nil) {
                 levels = options.generalFull ? (1...natural[index].count).map { .number(Double($0)) } : [.number(-1), .number(1)]
             } else {
                 levels = natural[index]

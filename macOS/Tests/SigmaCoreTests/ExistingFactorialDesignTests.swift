@@ -212,6 +212,84 @@ final class ExistingFactorialDesignTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, workbook)
     }
 
+    func testCustomScreeningRebuildsUltrasonicAndFitsPublishedModel() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"] else {
+            throw XCTSkip("MINITAB_DSD_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("ultrasonic_cleaner.MWX")
+        var sheet = try XCTUnwrap(WorkbookReading.read(file).sheets.first)
+        let reference = try XCTUnwrap(sheet.responseSurfacePlan)
+        sheet.responseSurfacePlan = nil
+        let workbook = Workbook(name: "Ultrasonic", sheets: [sheet])
+        let execution = try SessionCommands.execute("""
+        CDSD C5-C11;
+          LEVELS 0.1 1 0.1 1 1 10 1 10 0 10 0 10 0 10;
+          INUNIT 1;
+          PTTYPE C3;
+          SORDER C1;
+          RORDER C2;
+          BLOCKS C4.
+        SCREEN;
+          RESPONSE C12.
+        """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue, execution.issue ?? "")
+        XCTAssertEqual(execution.worksheet.columns, sheet.columns)
+        XCTAssertEqual(execution.worksheet.responseSurfacePlan, reference)
+        XCTAssertNotEqual(execution.worksheet.dataRevision, sheet.dataRevision)
+        XCTAssertEqual(try roundTrip(execution.worksheet).responseSurfacePlan, reference)
+        let fit = try XCTUnwrap(execution.reports.last?.regression)
+        XCTAssertEqual(fit.errorDF, 9)
+        XCTAssertEqual(fit.s, 50.9634, accuracy: 0.00005)
+        XCTAssertEqual(fit.rSquared, 0.7256, accuracy: 0.00005)
+        XCTAssertEqual(fit.coefficients[1].estimate, 52.4071428571, accuracy: 1e-9)
+    }
+
+    func testCustomScreeningPreservesCodedTextAndDefaultRoles() throws {
+        let sheet = try worksheet([
+            numeric("Catalyst code", [-1, 1, -1, 1, -1, 1]),
+            numeric("Time code", [-1, -1, 0, 0, 1, 1]),
+            numeric("Strength", [7, 11, 9, 13, 11, 15]),
+            numeric("Wrong point type", [0, 1, -1, 2, 1, 2]),
+            numeric("Events", [25, 50, 35, 60, 45, 70]),
+            numeric("Trials", Array(repeating: 100, count: 6))
+        ])
+        let workbook = Workbook(name: "DOE", sheets: [sheet])
+        let command = """
+        CDSD C1 C2;
+          LEVELS "Zinc" "Aluminum", 20 50;
+          INUNIT 0.
+        """
+        let analysis = """
+        SCREEN;
+          RESPONSE C3.
+        BSCREEN;
+          RESPONSE C5 C6.
+        """
+        let outcome = try SessionCommands.execute(command + "\n" + analysis, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        let layout = try XCTUnwrap(outcome.worksheet.responseSurfacePlan)
+        XCTAssertEqual(layout.kind, .definitiveScreening)
+        XCTAssertEqual(layout.columns.factors, ["C1", "C2"])
+        XCTAssertTrue(layout.columns.coded)
+        XCTAssertEqual(layout.categorical, ["C1"])
+        XCTAssertEqual(layout.columns.levels["C1"], [.text("Zinc"), .text("Aluminum")])
+        XCTAssertEqual(Array(outcome.worksheet.columns.prefix(6)), sheet.columns)
+        XCTAssertEqual(outcome.worksheet.columns.dropFirst(6).map(\.name), ["StdOrder", "RunOrder", "PtType", "Blocks"])
+        XCTAssertEqual(outcome.worksheet.columns[8].values, Array(repeating: .number(1), count: 6))
+        XCTAssertEqual(try roundTrip(outcome.worksheet).responseSurfacePlan, layout)
+        let model = try XCTUnwrap(outcome.reports.first?.regression?.model)
+        XCTAssertEqual(model.predictors[0].levels, [.text("Aluminum"), .text("Zinc")])
+        XCTAssertEqual(try model.predict([.text("Aluminum"), .number(50)]).value, 15, accuracy: 1e-9)
+        let binary = try XCTUnwrap(outcome.reports.last?.binaryFactorialAnalysis?.predictionModel)
+        XCTAssertEqual(binary.predictors[0].levels, [.text("Aluminum"), .text("Zinc")])
+        let high = try binary.predict([.text("Aluminum"), .number(50)]).probability
+        let low = try binary.predict([.text("Zinc"), .number(50)]).probability
+        XCTAssertGreaterThan(high, low)
+        let invalid = try SessionCommands.execute("CDSD C1 C2;\nPTTYPE C4.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertTrue(invalid.issue?.contains("PtType") == true, invalid.issue ?? "")
+        XCTAssertEqual(invalid.workbook, workbook)
+    }
+
     private func numeric(_ name: String, _ values: [Double?]) -> Column {
         Column(id: "", name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing })
     }

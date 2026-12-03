@@ -5,7 +5,7 @@ struct ExistingFactorialDesignDialog: View {
     private typealias Kind = ExistingFactorialDesign.Kind
 
     @Bindable var workspace: Workspace
-    var surface = false
+    var designKind: ExistingFactorialDesign.Kind? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var factorialKind = Kind.twoLevel
     @State private var surfaceKind = ResponseSurfaceAnalysis.Kind.centralComposite
@@ -26,7 +26,9 @@ struct ExistingFactorialDesignDialog: View {
     @State private var issue: String?
 
     private var sheet: Worksheet? { workspace.activeSheet }
-    private var kind: Kind { surface ? .responseSurface : factorialKind }
+    private var kind: Kind { designKind ?? factorialKind }
+    private var surface: Bool { designKind == .responseSurface }
+    private var screening: Bool { designKind == .definitiveScreening }
     private var roles: [String] { [standard, runOrder, pointType, block, kind == .splitPlot ? wholePlots : ""] }
     private var factorColumns: [Column] {
         let lookup = Dictionary(uniqueKeysWithValues: (sheet?.columns ?? []).map { ($0.id, $0) })
@@ -41,9 +43,9 @@ struct ExistingFactorialDesignDialog: View {
                         Text("Центральный композиционный").tag(ResponseSurfaceAnalysis.Kind.centralComposite)
                         Text("Бокса — Бенкена").tag(ResponseSurfaceAnalysis.Kind.boxBehnken)
                     }
-                } else {
+                } else if !screening {
                     Picker("Тип плана", selection: $factorialKind) {
-                        ForEach(Kind.allCases.filter { $0 != .responseSurface }, id: \.self) { Text($0.title).tag($0) }
+                        ForEach([Kind.twoLevel, .generalFull, .splitPlot], id: \.self) { Text($0.title).tag($0) }
                     }
                 }
                 Section("Факторы") {
@@ -169,11 +171,13 @@ struct ExistingFactorialDesignDialog: View {
             surfaceKind = previous.kind
             categorical = previous.categorical
         }
-        let design = surface
-            ? sheet?.responseSurfacePlan.flatMap { $0.kind == .definitiveScreening ? nil : $0.columns }
-            : sheet?.factorialLayout
+        let design = if let plan = sheet?.responseSurfacePlan, surface || screening {
+            (plan.kind == .definitiveScreening) == screening ? plan.columns : nil
+        } else {
+            surface || screening ? nil : sheet?.factorialLayout
+        }
         if let design {
-            if !surface {
+            if designKind == nil {
                 factorialKind = design.splitPlot != nil ? .splitPlot : design.isGeneralFull == true ? .generalFull : .twoLevel
             }
             selected = design.factors
@@ -237,7 +241,9 @@ struct ExistingFactorialDesignDialog: View {
             }
             let updated = try ExistingFactorialDesign.define(in: sheet, options: options)
             workspace.error = nil
-            workspace.changeWorkbook(surface ? ExistingFactorialDesign.surfaceTitle : ExistingFactorialDesign.title) { book in
+            let action = surface ? ExistingFactorialDesign.surfaceTitle
+                : screening ? ExistingFactorialDesign.screeningTitle : ExistingFactorialDesign.title
+            workspace.changeWorkbook(action) { book in
                 try book.replaceSheet(updated)
                 return updated.id
             }

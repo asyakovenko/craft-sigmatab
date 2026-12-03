@@ -2,10 +2,12 @@ import Foundation
 
 public enum ExistingFactorialDesign {
     public static let title = "Определить собственный факторный план"
+    public static let screeningTitle = "Определить собственный отсеивающий план"
     public static let surfaceTitle = "Определить собственный план поверхности отклика"
 
     public enum Kind: String, CaseIterable, Sendable {
         case twoLevel = "CFFD", generalFull = "CGFD", splitPlot = "CSPD", responseSurface = "CRSD"
+        case definitiveScreening = "CDSD"
 
         public var title: String {
             switch self {
@@ -13,6 +15,7 @@ public enum ExistingFactorialDesign {
             case .generalFull: "Общий полный факторный"
             case .splitPlot: "Двухуровневый с трудноизменяемыми факторами"
             case .responseSurface: "Поверхность отклика"
+            case .definitiveScreening: "Определяющий отсеивающий"
             }
         }
 
@@ -22,6 +25,7 @@ public enum ExistingFactorialDesign {
             case .generalFull: 15
             case .splitPlot: 7
             case .responseSurface: 10
+            case .definitiveScreening: 48
             }
         }
     }
@@ -61,6 +65,7 @@ public enum ExistingFactorialDesign {
         let general = options.kind == .generalFull
         let split = options.kind == .splitPlot
         let surface = options.kind == .responseSurface
+        let screening = options.kind == .definitiveScreening
         let pointName = options.kind == .twoLevel ? "CenterPt" : "PtType"
         var roleIDs = [options.standardOrder, options.runOrder, options.pointType, options.block, options.wholePlots]
         let available = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
@@ -73,12 +78,20 @@ public enum ExistingFactorialDesign {
               Set(options.levels.keys).isSubset(of: factorIDs) else {
             throw SigmaError.invalid("Укажите разные столбцы факторов и отдельных ролей плана.")
         }
-        let categorical = surface ? options.categorical.union(factors.filter { $0.kind == .text }.map(\.id)) : []
+        var categorical = surface || screening ? options.categorical.union(factors.filter { $0.kind == .text }.map(\.id)) : []
+        if screening, options.coded {
+            categorical.formUnion(factors.filter { column in
+                options.levels[column.id]?.first.map { $0.number == nil } == true
+            }.map(\.id))
+        }
+        guard categorical.isSubset(of: factorIDs) else {
+            throw SigmaError.invalid("Категориальный фактор должен входить в список факторов плана.")
+        }
         let continuous = factors.filter { !categorical.contains($0.id) }
         if surface {
             let minimum = options.surfaceKind == .boxBehnken ? 3 : 2
             guard options.surfaceKind != .definitiveScreening,
-                  categorical.isSubset(of: factorIDs), continuous.count >= minimum,
+                  continuous.count >= minimum,
                   continuous.allSatisfy({ $0.kind == .numeric }) else {
                 throw SigmaError.invalid("Укажите не менее \(minimum) числовых непрерывных факторов плана.")
             }
@@ -105,17 +118,19 @@ public enum ExistingFactorialDesign {
             let category = categorical.contains(column.id)
             let pair = options.levels[column.id] ?? suggestedLevels(for: column, kind: category ? .generalFull : options.kind, coded: options.coded)
             let text = column.kind == .text || (!surface && options.coded && pair.first?.number == nil)
-            guard observed.count >= 2, general || category || pair.count == 2,
+            let codedLabels = screening && options.coded && text && column.kind == .numeric
+            guard observed.count >= 2, general || (surface && category) || pair.count == 2,
                   MinitabFactorialDesignFormat.valid(pair, isText: text),
                   pair.allSatisfy({ $0.number != nil || $0.text.utf16.count <= 80 }) else {
                 throw SigmaError.invalid("Проверьте уровни фактора «\(column.name)».")
             }
             if column.kind == .text || category || (general && !options.coded) {
-                guard observed == Set(pair) else {
+                let allowed: Set<Cell> = codedLabels ? [.number(-1), .number(1)] : Set(pair)
+                guard observed == allowed else {
                     throw SigmaError.invalid("Уровни фактора «\(column.name)» должны совпадать с данными листа.")
                 }
             }
-            if surface && !category {
+            if (surface || screening) && !category {
                 guard let low = pair.first?.number, let high = pair.last?.number, low < high,
                       LinearRegressionModel.InputCoding(low: low, high: high) != nil else {
                     throw SigmaError.invalid("Нижний уровень «\(column.name)» должен быть меньше верхнего.")
@@ -147,7 +162,7 @@ public enum ExistingFactorialDesign {
                     valid = column.kind != .dateSerial && cells.allSatisfy { $0 != .missing }
                 } else if index == 2 {
                     let integers = cells.compactMap { $0.number.flatMap(Int.init(exactly:)) }
-                    let codes = general || split || surface ? -1...2 : 0...1
+                    let codes = screening ? 0...2 : general || split || surface ? -1...2 : 0...1
                     valid = column.kind == .numeric && integers.count == runs && integers.allSatisfy(codes.contains)
                 } else {
                     valid = column.kind == .numeric && cells.allSatisfy { $0.number?.isFinite == true }
@@ -209,12 +224,13 @@ public enum ExistingFactorialDesign {
                                      wholeReplicates: 1, subplotReplicates: 1, fraction: nil)
         }
         var surfaceLayout: ResponseSurfaceAnalysis.Layout?
-        if surface {
-            let alpha = options.surfaceKind == .centralComposite
+        if surface || screening {
+            let kind = screening ? ResponseSurfaceAnalysis.Kind.definitiveScreening : options.surfaceKind
+            let alpha = kind == .centralComposite
                 ? axialDistance(continuous, points: options.pointType.flatMap { available[$0] }, levels: levels, coded: options.coded) : nil
-            surfaceLayout = .init(kind: options.surfaceKind, alpha: alpha, columns: layout, categorical: categorical)
+            surfaceLayout = .init(kind: kind, alpha: alpha, columns: layout, categorical: categorical)
         }
-        let factorialLayout = surface ? nil : layout
+        let factorialLayout = surfaceLayout == nil ? layout : nil
         if sheet.factorialLayout != factorialLayout || sheet.responseSurfacePlan != surfaceLayout || sheet.taguchiPlan != nil || sheet.mixturePlan != nil {
             draft.dataRevision = UUID()
         }

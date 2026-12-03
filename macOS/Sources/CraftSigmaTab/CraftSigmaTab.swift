@@ -181,6 +181,11 @@ struct CraftSigmaTabApp: App {
                             if workspace.commitEditing() { openWindow(id: "MROPT") }
                         }
                     }
+                    Menu("Отсеивающие планы") {
+                        Button(ExistingFactorialDesign.screeningTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "CDSD") }
+                        }
+                    }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "SPDESIGN") }
@@ -680,8 +685,12 @@ struct CraftSigmaTabApp: App {
             BinaryResponseSurfaceDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
+        Window(ExistingFactorialDesign.screeningTitle, id: "CDSD") {
+            ExistingFactorialDesignDialog(workspace: workspace, designKind: .definitiveScreening)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.surfaceTitle, id: "CRSD") {
-            ExistingFactorialDesignDialog(workspace: workspace, surface: true)
+            ExistingFactorialDesignDialog(workspace: workspace, designKind: .responseSurface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {

@@ -70,7 +70,7 @@ struct ResponseSurfaceFields: View {
             options.curvature = curvature && center != nil
             options.fullQuadratic = !options.plackettBurman && fullQuadratic
             options.levels = layout?.levels.filter {
-                factors.contains($0.key) && (options.plackettBurman || !options.categorical.contains($0.key))
+                factors.contains($0.key) && (screening || !options.categorical.contains($0.key))
             } ?? [:]
             if screening {
                 if let selectionMethod {
