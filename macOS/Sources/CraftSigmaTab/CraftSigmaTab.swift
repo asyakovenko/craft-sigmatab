@@ -200,6 +200,9 @@ struct CraftSigmaTabApp: App {
                         Button(ScatterPlot3D.surfaceTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "factorial-surface") }
                         }
+                        Button(OverlaidContour.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-overlaid-contour") }
+                        }
                     }
                     Menu("Поверхности отклика") {
                         Button(OptimalFactorialDesign.surfaceTitle + "…") {
@@ -640,6 +643,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(ScatterPlot3D.surfaceTitle, id: "factorial-surface") {
             OverlaidContourDialog(workspace: workspace, family: .factorial, mode: .surface)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(OverlaidContour.title, id: "factorial-overlaid-contour") {
+            OverlaidContourDialog(workspace: workspace, family: .factorial)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {
@@ -1245,7 +1252,8 @@ final class Workspace {
         runSession(sessionInput)
     }
 
-    func runSession(_ text: String, action: String = "Команды сессии", newSheet: String? = nil) {
+    func runSession(_ text: String, action: String = "Команды сессии", newSheet: String? = nil,
+                    modelIDs: Set<UUID>? = nil) {
         if let sessionTask {
             sessionTask.cancel()
             return
@@ -1270,8 +1278,9 @@ final class Workspace {
                 } else {
                     inputID = sheet.id
                 }
+                let models = modelIDs.map { ids in snapshot.runs.filter { ids.contains($0.id) } } ?? snapshot.runs
                 let result = try await SessionCommands.executeInBackground(text, workbook: input, sheetID: inputID,
-                                                                           availableModels: snapshot.runs,
+                                                                           availableModels: models,
                                                                            precedingHistory: snapshot.sessionHistory)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }

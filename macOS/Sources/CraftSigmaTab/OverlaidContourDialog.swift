@@ -40,7 +40,7 @@ struct OverlaidContourDialog: View {
         }
     }
 
-    private var models: [(String,PredictionFit)] {
+    private var models: [(id: String, fit: PredictionFit, run: UUID)] {
         guard let sheet = workspace.activeSheet else { return [] }
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
@@ -50,22 +50,24 @@ struct OverlaidContourDialog: View {
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
                   let model = candidate,
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
-                  seen.insert(id).inserted, family == .factorial || OverlaidContour.family(of: model, from: run) == family else { return nil }
+                  family == .factorial || OverlaidContour.family(of: model, from: run) == family else { return nil }
             if family == .factorial, OverlaidContour.factorialAxes(for: model, in: sheet).count < 2 { return nil }
             if modelPlot, family == .generalLinear, model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
-            return (id,model)
+            guard seen.insert(id).inserted else { return nil }
+            return (id, model, run.id)
         }
     }
-    private var selectedFits: [PredictionFit] {
-        models.filter { modelPlot ? $0.0 == response : selected.contains($0.0) }.map { $0.1 }
+    private var selectedModels: [(id: String, fit: PredictionFit, run: UUID)] {
+        models.filter { modelPlot ? $0.id == response : selected.contains($0.id) }
     }
+    private var selectedFits: [PredictionFit] { selectedModels.map(\.fit) }
     private var fields: [RegressionPredictor] {
         var seen = Set<String>()
         return selectedFits.flatMap(\.predictors).filter { seen.insert($0.id).inserted }
     }
     private var continuous: [RegressionPredictor] {
-        if family == .factorial, let sheet = workspace.activeSheet, let fit = selectedFits.first {
-            return OverlaidContour.factorialAxes(for: fit, in: sheet)
+        if family == .factorial, let sheet = workspace.activeSheet {
+            return OverlaidContour.factorialAxes(for: selectedFits, in: sheet)
         }
         return fields.filter { !$0.isCategorical }
     }
@@ -75,8 +77,7 @@ struct OverlaidContourDialog: View {
         return axes + fields.filter { !$0.isCategorical && !ids.contains($0.id) }
     }
     private func commonLevels(for field: RegressionPredictor) -> [Cell] {
-        let occurrences = selectedFits.flatMap(\.predictors).filter { $0.id == field.id }
-        return field.levels.filter { level in occurrences.allSatisfy { $0.levels.contains(level) } }
+        OverlaidContour.commonLevels(for: field, in: selectedFits)
     }
     private func binding(_ store: Binding<[String:String]>,_ id: String) -> Binding<String> {
         Binding(get:{ store.wrappedValue[id] ?? "" },set:{ store.wrappedValue[id] = $0 })
@@ -86,21 +87,7 @@ struct OverlaidContourDialog: View {
         Form {
             if modelPlot {
                 Picker("Отклик", selection: $response) {
-                    ForEach(models, id: \.0) { id, model in Text(model.responseIdentity.name).tag(id) }
-                }
-                if family == .factorial {
-                    Picker("Единицы осей", selection: $codedUnits) {
-                        Text("Естественные").tag(false)
-                        Text("Кодированные").tag(true)
-                    }
-                    if let fit = selectedFits.first {
-                        DisclosureGroup("Сведения о модели") {
-                            let names = Dictionary(uniqueKeysWithValues: fit.predictors.map { ($0.id, $0.name) })
-                            Text(FactorialCubePlot.fittedTerms(in: fit).map { term in
-                                term.map { names[$0] ?? $0 }.joined(separator: " × ")
-                            }.joined(separator: ", ")).textSelection(.enabled)
-                        }
-                    }
+                    ForEach(models, id: \.id) { entry in Text(entry.fit.responseIdentity.name).tag(entry.id) }
                 }
                 if continuous.count > 2 {
                     Toggle("Все пары непрерывных переменных", isOn: $allPairs)
@@ -124,8 +111,8 @@ struct OverlaidContourDialog: View {
                 Section("Отклики и допустимые границы") {
                     ScrollView {
                         VStack(alignment: .leading) {
-                            ForEach(models, id: \.0) { id, model in
-                                let label = model.responseIdentity.name
+                            ForEach(models, id: \.id) { entry in
+                                let id = entry.id, label = entry.fit.responseIdentity.name
                                 HStack {
                                     Toggle(label, isOn: Binding(get: { selected.contains(id) }, set: { used in
                                         if used { selected.insert(id) } else { selected.remove(id) }
@@ -139,6 +126,24 @@ struct OverlaidContourDialog: View {
                             }
                         }
                     }.frame(maxHeight: 220)
+                }
+            }
+            if family == .factorial {
+                Picker("Единицы осей", selection: $codedUnits) {
+                    Text("Естественные").tag(false)
+                    Text("Кодированные").tag(true)
+                }
+                if !selectedModels.isEmpty {
+                    DisclosureGroup(modelPlot ? "Сведения о модели" : "Сведения о моделях") {
+                        ForEach(selectedModels, id: \.id) { entry in
+                            let fit = entry.fit
+                            let names = Dictionary(uniqueKeysWithValues: fit.predictors.map { ($0.id, $0.name) })
+                            if !modelPlot { Text(fit.responseIdentity.name).font(.callout.bold()) }
+                            Text(FactorialCubePlot.fittedTerms(in: fit).map { term in
+                                term.map { names[$0] ?? $0 }.joined(separator: " × ")
+                            }.joined(separator: ", ")).textSelection(.enabled)
+                        }
+                    }
                 }
             }
             if models.isEmpty {
@@ -170,8 +175,8 @@ struct OverlaidContourDialog: View {
         }.padding(18).frame(width:560)
         .onAppear {
             if family == .factorial { codedUnits = workspace.activeSheet?.factorialLayout?.coded == true }
-            if modelPlot { response = models.first?.0 ?? "" }
-            else { selected = Set(models.prefix(2).map(\.0)) }
+            if modelPlot { response = models.first?.id ?? "" }
+            else { selected = Set(models.prefix(2).map(\.id)) }
             updateFields()
         }
         .onChange(of: response) { _, _ in
@@ -216,7 +221,7 @@ struct OverlaidContourDialog: View {
     }
 
     private func submit() {
-        let ids = models.map(\.0).filter(selected.contains)
+        let ids = selectedModels.map(\.id)
         func number(_ s:String?) throws -> String {
             guard let s, let n = Double(s.trimmingCharacters(in:.whitespaces).replacingOccurrences(of:",",with:".")), n.isFinite else {
                 throw SigmaError.invalid("Введите числовые границы и фиксированные значения.")
@@ -237,7 +242,7 @@ struct OverlaidContourDialog: View {
                     lines = [verb + response, codedUnits ? "INUNIT 0" : "INUNIT 1"]
                 } else {
                     guard let sheet = workspace.activeSheet, let regressionFamily,
-                          let selected = models.first(where: { $0.0 == response })?.1.responseIdentity else { return }
+                          let selected = selectedFits.first?.responseIdentity else { return }
                     let candidates = (workspace.project?.runs ?? []).compactMap { run in
                         regressionFamily.model(in: run).map { (run, $0.responseIdentity) }
                     }
@@ -250,10 +255,6 @@ struct OverlaidContourDialog: View {
                 if allPairs {
                     lines += ["ALLPAIRS", panel ? "PANEL" : "SEPARATE"]
                 } else {
-                    if family == .factorial {
-                        lines += [contourFill ? "AREA" : "NOAREA", contourLines ? "CONNECT" : "NOCONNECT",
-                                  designSymbols ? "SYMBOL" : "NOSYMBOL"]
-                    }
                     lines.append("SINGLE \(xi + 1) \(yi + 1)")
                 }
                 if mode == .surface {
@@ -262,6 +263,10 @@ struct OverlaidContourDialog: View {
                         lines.append("LEVELS " + (try number(zMinimum)) + " " + (try number(zMaximum)))
                     }
                 } else {
+                    if family == .factorial {
+                        lines += [contourFill ? "AREA" : "NOAREA", contourLines ? "CONNECT" : "NOCONNECT",
+                                  designSymbols ? "SYMBOL" : "NOSYMBOL"]
+                    }
                     let levelValues = levels.split(whereSeparator: \.isWhitespace)
                     if !levelValues.isEmpty {
                         lines.append("LEVELS " + (try levelValues.map { try number(String($0)) }).joined(separator: " "))
@@ -271,6 +276,7 @@ struct OverlaidContourDialog: View {
                 }
             } else {
                 lines = ["MOVERCONT " + ids.joined(separator: " "), "SINGLE \(xi + 1) \(yi + 1)"]
+                if family == .factorial { lines.append(codedUnits ? "INUNIT 0" : "INUNIT 1") }
                 let limits = try ids.flatMap { [try number(low[$0]), try number(high[$0])] }
                 lines.append("LEVELS " + limits.joined(separator: " "))
             }
@@ -295,7 +301,8 @@ struct OverlaidContourDialog: View {
             case .contour: action = ContourPlot.title
             case .surface: action = ScatterPlot3D.surfaceTitle
             }
-            workspace.runSession(lines.joined(separator: ";\n") + ".", action: action)
+            let selectedRuns = mode == .overlaid ? Set(selectedModels.map(\.run)) : nil
+            workspace.runSession(lines.joined(separator: ";\n") + ".", action: action, modelIDs: selectedRuns)
         } catch { issue = error.localizedDescription }
     }
 }

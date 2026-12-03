@@ -10245,19 +10245,30 @@ public enum SessionCommands {
         guard (1...OverlaidContour.maximumResponses).contains(responses.count),
               Set(responses.map(\.id)).count == responses.count else { throw invalid }
         let chosen = try responses.map { response -> (fit: PredictionFit, family: OverlaidContour.Family) in
-            for run in models.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
-                if let model = OverlaidContour.model(in:run),
-                   model.responseIdentity.id.map({ $0 == response.id }) ?? (model.responseIdentity.name == response.name) {
-                    return (model, OverlaidContour.family(of: model, from: run))
+            let missing = SigmaError.invalid("Для «" + response.name + "» отсутствует актуальная модель.")
+            var fallback: (PredictionFit, OverlaidContour.Family)?
+            for run in models.reversed() where run.worksheetID == sheet.id {
+                let factorial = run.factorialGraphModel
+                guard let model = factorial ?? OverlaidContour.model(in: run),
+                      model.responseIdentity.id.map({ $0 == response.id })
+                        ?? (model.responseIdentity.name.caseInsensitiveCompare(response.name) == .orderedSame) else { continue }
+                if factorial != nil {
+                    guard run.worksheetRevision == sheet.dataRevision else { throw missing }
+                    return (model, .factorial)
+                }
+                if fallback == nil, run.worksheetRevision == sheet.dataRevision {
+                    fallback = (model, OverlaidContour.family(of: model, from: run))
                 }
             }
-            throw SigmaError.invalid("Для «" + response.name + "» отсутствует актуальная модель.")
+            guard let fallback else { throw missing }
+            return fallback
         }
         let family = chosen[0].family
         guard chosen.allSatisfy({ $0.family == family }) else {
             throw SigmaError.invalid("Выберите модели одной процедуры.")
         }
         let fits = chosen.map(\.fit)
+        let factorial = family == .factorial
         var predictors = [RegressionPredictor]()
         for p in fits.flatMap(\.predictors) {
             if let other = predictors.first(where:{ $0.id == p.id }) {
@@ -10265,7 +10276,29 @@ public enum SessionCommands {
             } else { predictors.append(p) }
         }
         let continuous = predictors.filter { !$0.isCategorical }, categorical = predictors.filter(\.isCategorical)
-        var axes = [1,2], limits = [Double](), fixed = [String:Cell](), seen = Set<String>()
+        let axisFields = factorial ? OverlaidContour.factorialAxes(for: fits, in: sheet) : continuous
+        let axisIDs = Set(axisFields.map(\.id))
+        let holdFields = axisFields + continuous.filter { !axisIDs.contains($0.id) }
+        var coding: [String: LinearRegressionModel.InputCoding] = [:]
+        var fixed: [String: Cell] = [:]
+        if factorial {
+            guard Set(responses.map(\.id)).isDisjoint(with: predictors.map(\.id)),
+                  fits.allSatisfy({ OverlaidContour.factorialAxes(for: $0, in: sheet).count >= 2 }) else {
+                throw SigmaError.invalid("Для MOVERCONT нужны модели с двумя непрерывными факторами. Отклик одной модели не может быть предиктором другой.")
+            }
+            for model in fits {
+                fixed.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet, factorial: true)) { first, _ in first }
+                for (id, transform) in OverlaidContour.factorialCoding(for: model) {
+                    guard coding[id] == nil || coding[id] == transform else {
+                        let name = predictors.first(where: { $0.id == id })?.name ?? id
+                        throw SigmaError.invalid("В выбранных моделях различаются уровни фактора «" + name + "».")
+                    }
+                    coding[id] = transform
+                }
+            }
+        }
+        var coded = factorial && sheet.factorialLayout?.coded == true
+        var axes = [1,2], limits = [Double](), seen = Set<String>()
         var title = OverlaidContour.title + " · " + responses.map(\.name).joined(separator:", ")
         for clause in command.subcommands {
             let error = AtLine(number:clause.number,detail:"Проверьте " + clause.verb + " для MOVERCONT.")
@@ -10281,7 +10314,7 @@ public enum SessionCommands {
                 guard args.count == 2 else { throw error }
                 axes = try args.map { guard let i = Int(exactly:try number($0)) else { throw error }; return i }
             case "HOLD","CHOLD":
-                let fields = key == "HOLD" ? continuous : categorical
+                let fields = key == "HOLD" ? holdFields : categorical
                 guard fields.count == args.count else { throw error }
                 for (p,arg) in zip(fields,args) {
                     let input: Cell = p.levels.first.map { if case .text = $0 { return true }; return false } == true ? .text(arg.value) : .number(try number(arg))
@@ -10291,22 +10324,42 @@ public enum SessionCommands {
             case "LEVELS": limits = try args.map(number)
             case "TITLE":
                 guard args.count == 1, args[0].quoted else { throw error }; title = args[0].value
-            default: guard args.count == 1, [0,1].contains(try number(args[0])) else { throw error }
+            case "INUNIT":
+                guard args.count == 1, let unit = Int(exactly: try number(args[0])), (0...1).contains(unit) else { throw error }
+                coded = factorial && unit == 0
+            default: throw error
             }
         }
-        guard axes[0] != axes[1], axes.allSatisfy({ $0 > 0 && $0 <= continuous.count }),
+        if factorial {
+            for predictor in categorical {
+                let common = OverlaidContour.commonLevels(for: predictor, in: fits)
+                if !seen.contains("CHOLD") { fixed[predictor.id] = common.min(by: Cell.levelPrecedes) }
+                guard let value = fixed[predictor.id], common.contains(value) else {
+                    throw SigmaError.invalid("Для «" + predictor.name + "» выберите уровень, общий для всех моделей.")
+                }
+            }
+        }
+        guard axes[0] != axes[1], axes.allSatisfy({ $0 > 0 && $0 <= axisFields.count }),
               limits.count == responses.count*2 else { throw invalid }
-        let axisIDs = axes.map { continuous[$0-1].id }
-        let columns = try axisIDs.map { try column(Token(value:$0),in:sheet) }
-        let coordinates = try columns.map { try OverlaidContour.coordinates($0) }
-        let held = predictors.filter { !axisIDs.contains($0.id) }
+        let selectedAxes = axes.map { axisFields[$0-1].id }
+        let columns = try selectedAxes.map { try column(Token(value:$0),in:sheet) }
+        let axisCoding = selectedAxes.map { coding[$0] }
+        if coded, axisCoding.contains(where: { $0 == nil }) {
+            throw SigmaError.invalid("Для кодированных осей нужны сохранённые границы обоих факторов.")
+        }
+        let coordinates = try zip(columns, axisCoding).map { try OverlaidContour.coordinates($0, design: $1, coded: coded) }
+        let held = predictors.filter { !selectedAxes.contains($0.id) }
         guard held.allSatisfy({ fixed[$0.id] != nil }) else { throw invalid }
         var rows = [[Cell]](), tables = [MinitabProjectTable]()
         for (i,model) in fits.enumerated() {
-            guard limits[2*i] < limits[2*i+1], family != .binary || (limits[2*i] >= 0 && limits[2*i+1] <= 1) else { throw invalid }
+            let probability = OverlaidContour.family(of: model) == .binary
+            guard limits[2*i] < limits[2*i+1], !probability || (limits[2*i] >= 0 && limits[2*i+1] <= 1) else { throw invalid }
             let name = responses[i].name
             rows.append([.text(name),.number(limits[2*i]),.number(limits[2*i+1])])
-            let mesh = try OverlaidContour.grid(model:model,x:columns[0],y:columns[1],fixed:fixed,xs:coordinates[0],ys:coordinates[1],cancellation:cancellation)
+            let mesh = try OverlaidContour.grid(model: model, x: columns[0], y: columns[1], fixed: fixed,
+                                               xs: coordinates[0], ys: coordinates[1],
+                                               xUnits: coded ? axisCoding[0] : nil, yUnits: coded ? axisCoding[1] : nil,
+                                               cancellation: cancellation)
             tables.append(mesh.table(section:OverlaidContour.gridSection,title:name))
         }
         tables.insert(.init(section:OverlaidContour.limitsSection,title:title,headers:["Отклик",columns[0].name,columns[1].name],rows:rows),at:0)

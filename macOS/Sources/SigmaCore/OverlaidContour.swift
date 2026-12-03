@@ -36,6 +36,16 @@ public struct OverlaidContour: Sendable {
         return model.predictors.filter { !$0.isCategorical && ids.contains($0.id) }
     }
 
+    public static func factorialAxes(for models: [PredictionFit], in sheet: Worksheet) -> [RegressionPredictor] {
+        var seen = Set<String>()
+        return models.flatMap { factorialAxes(for: $0, in: sheet) }.filter { seen.insert($0.id).inserted }
+    }
+
+    public static func commonLevels(for predictor: RegressionPredictor, in models: [PredictionFit]) -> [Cell] {
+        let others = models.flatMap(\.predictors).filter { $0.id == predictor.id }
+        return predictor.levels.filter { level in others.allSatisfy { $0.levels.contains(level) } }
+    }
+
     public static func defaultHoldingValues(for model: PredictionFit, in sheet: Worksheet,
                                             factorial: Bool = false) -> [String: Cell] {
         let fittedMeans: [String: Double]?
