@@ -21,7 +21,7 @@ struct FactorialCubePlotDialog: View {
         var latest: [String: PredictionFit] = [:]
         var seen = Set<String>()
         for run in (workspace.project?.runs ?? []).reversed() where run.worksheetID == sheet.id {
-            guard let fit = FactorialCubePlot.fittedModel(in: run) else { continue }
+            guard let fit = run.factorialGraphModel else { continue }
             let identity = fit.responseIdentity
             guard let id = identity.id ?? sheet.columns.first(where: { $0.name == identity.name })?.id,
                   seen.insert(id).inserted, run.worksheetRevision == sheet.dataRevision else { continue }

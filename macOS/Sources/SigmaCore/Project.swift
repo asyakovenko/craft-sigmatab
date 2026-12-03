@@ -155,6 +155,17 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
         return model
     }
 
+    public var factorialGraphModel: PredictionFit? {
+        guard definitiveScreening != true, responseSurface != true else { return nil }
+        if let model = storedFactorialRegression ?? factorialAnalysis?.predictionModel {
+            return .linear(model, errorDF: nil)
+        }
+        if let model = binaryFactorialAnalysis?.predictionModel { return .generalized(.binary(model)) }
+        guard case .binary(let model) = generalizedFit,
+              model.factorialProjection != nil || model.factorialInputCoding != nil else { return nil }
+        return .generalized(.binary(model))
+    }
+
     public var mixedPredictionModel: MixedEffectsModel.PredictionModel? {
         mixedEffects?.predictionModel ?? storedMixedEffectsModel
     }

@@ -195,18 +195,6 @@ public struct FactorialCubePlot {
         return levels.enumerated().map { bit, pair in pair[(index >> bit) & 1] }
     }
 
-    public static func fittedModel(in run: AnalysisRun) -> PredictionFit? {
-        guard run.definitiveScreening != true, run.responseSurface != true else { return nil }
-        if let model = run.storedFactorialRegression ?? run.factorialAnalysis?.predictionModel {
-            return .linear(model, errorDF: nil)
-        }
-        if let model = run.binaryFactorialAnalysis?.predictionModel { return .generalized(.binary(model)) }
-        guard case .binary(let model) = run.generalizedFit,
-              model.factorialProjection != nil || model.factorialInputCoding != nil
-        else { return nil }
-        return .generalized(.binary(model))
-    }
-
     public static func fittedTerms(in model: PredictionFit) -> [[String]] {
         switch model {
         case .linear(let fit, _):

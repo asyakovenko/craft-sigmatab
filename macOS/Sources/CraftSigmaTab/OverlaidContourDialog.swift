@@ -14,6 +14,10 @@ struct OverlaidContourDialog: View {
     @State private var panel = true
     @State private var count = ""
     @State private var levels = ""
+    @State private var codedUnits = false
+    @State private var contourFill = true
+    @State private var contourLines = true
+    @State private var designSymbols = true
     @State private var wireframe = false
     @State private var zMinimum = ""
     @State private var zMaximum = ""
@@ -26,12 +30,13 @@ struct OverlaidContourDialog: View {
     @State private var submitted = false
     @State private var issue: String?
 
-    private var regressionFamily: FactorialEffectsPlot.RegressionFamily {
+    private var regressionFamily: FactorialEffectsPlot.RegressionFamily? {
         switch family {
         case .linear: .linear
         case .generalLinear: .generalLinear
         case .binary: .binary
         case .poisson: .poisson
+        case .factorial: nil
         }
     }
 
@@ -39,10 +44,14 @@ struct OverlaidContourDialog: View {
         guard let sheet = workspace.activeSheet else { return [] }
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
+            let candidate = if family == .factorial { run.factorialGraphModel }
+                else if modelPlot { regressionFamily?.model(in: run) }
+                else { OverlaidContour.model(in: run) }
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
-                  let model = modelPlot ? regressionFamily.model(in: run) : OverlaidContour.model(in: run),
+                  let model = candidate,
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
-                  seen.insert(id).inserted, OverlaidContour.family(of: model, from: run) == family else { return nil }
+                  seen.insert(id).inserted, family == .factorial || OverlaidContour.family(of: model, from: run) == family else { return nil }
+            if family == .factorial, OverlaidContour.factorialAxes(for: model, in: sheet).count < 2 { return nil }
             if modelPlot, family == .generalLinear, model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
             return (id,model)
         }
@@ -54,7 +63,17 @@ struct OverlaidContourDialog: View {
         var seen = Set<String>()
         return selectedFits.flatMap(\.predictors).filter { seen.insert($0.id).inserted }
     }
-    private var continuous: [RegressionPredictor] { fields.filter { !$0.isCategorical } }
+    private var continuous: [RegressionPredictor] {
+        if family == .factorial, let sheet = workspace.activeSheet, let fit = selectedFits.first {
+            return OverlaidContour.factorialAxes(for: fit, in: sheet)
+        }
+        return fields.filter { !$0.isCategorical }
+    }
+    private var continuousHolds: [RegressionPredictor] {
+        let axes = continuous
+        let ids = Set(axes.map(\.id))
+        return axes + fields.filter { !$0.isCategorical && !ids.contains($0.id) }
+    }
     private func commonLevels(for field: RegressionPredictor) -> [Cell] {
         let occurrences = selectedFits.flatMap(\.predictors).filter { $0.id == field.id }
         return field.levels.filter { level in occurrences.allSatisfy { $0.levels.contains(level) } }
@@ -69,6 +88,20 @@ struct OverlaidContourDialog: View {
                 Picker("Отклик", selection: $response) {
                     ForEach(models, id: \.0) { id, model in Text(model.responseIdentity.name).tag(id) }
                 }
+                if family == .factorial {
+                    Picker("Единицы осей", selection: $codedUnits) {
+                        Text("Естественные").tag(false)
+                        Text("Кодированные").tag(true)
+                    }
+                    if let fit = selectedFits.first {
+                        DisclosureGroup("Сведения о модели") {
+                            let names = Dictionary(uniqueKeysWithValues: fit.predictors.map { ($0.id, $0.name) })
+                            Text(FactorialCubePlot.fittedTerms(in: fit).map { term in
+                                term.map { names[$0] ?? $0 }.joined(separator: " × ")
+                            }.joined(separator: ", ")).textSelection(.enabled)
+                        }
+                    }
+                }
                 if continuous.count > 2 {
                     Toggle("Все пары непрерывных переменных", isOn: $allPairs)
                     if allPairs { Toggle("Общая панель", isOn: $panel) }
@@ -81,6 +114,11 @@ struct OverlaidContourDialog: View {
                     TextField("Число уровней", text: $count, prompt: Text("Авто (2–11)"))
                         .disabled(!levels.isEmpty)
                     TextField("Заданные уровни", text: $levels, prompt: Text("Разделите значения пробелами"))
+                    if family == .factorial {
+                        Toggle("Заливка областей", isOn: $contourFill)
+                        Toggle("Линии контуров", isOn: $contourLines)
+                        Toggle("Символы в точках плана", isOn: $designSymbols)
+                    }
                 }
             } else {
                 Section("Отклики и допустимые границы") {
@@ -104,7 +142,8 @@ struct OverlaidContourDialog: View {
                 }
             }
             if models.isEmpty {
-                Text(family == .generalLinear ? "Подгоните общую линейную модель на активном листе."
+                Text(family == .factorial ? "Подгоните модель факторного плана с двумя непрерывными факторами."
+                     : family == .generalLinear ? "Подгоните общую линейную модель на активном листе."
                      : "Подгоните модель выбранного типа на активном листе.")
             }
             if !allPairs {
@@ -130,12 +169,13 @@ struct OverlaidContourDialog: View {
             }
         }.padding(18).frame(width:560)
         .onAppear {
+            if family == .factorial { codedUnits = workspace.activeSheet?.factorialLayout?.coded == true }
             if modelPlot { response = models.first?.0 ?? "" }
             else { selected = Set(models.prefix(2).map(\.0)) }
             updateFields()
         }
         .onChange(of: response) { _, _ in
-            if family == .generalLinear { held.removeAll() }
+            if family == .generalLinear || family == .factorial { held.removeAll() }
             updateFields()
         }
         .onChange(of:selected) { _,_ in updateFields() }
@@ -151,9 +191,10 @@ struct OverlaidContourDialog: View {
         if !ids.contains(x) { x = ids.first ?? "" }
         if !ids.contains(y) || x == y { y = ids.first { $0 != x } ?? "" }
         var defaults: [String: Cell] = [:]
-        if family == .generalLinear {
+        if family == .generalLinear || family == .factorial {
             for model in selectedFits {
-                defaults.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet)) { first, _ in first }
+                defaults.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet,
+                                                                  factorial: family == .factorial)) { first, _ in first }
             }
         }
         for field in fields {
@@ -191,20 +232,28 @@ struct OverlaidContourDialog: View {
                   let yi = continuous.firstIndex(where: { $0.id == y }) else { return }
             var lines: [String]
             if modelPlot {
-                guard let sheet = workspace.activeSheet,
-                      let selected = models.first(where: { $0.0 == response })?.1.responseIdentity else { return }
-                let candidates = (workspace.project?.runs ?? []).compactMap { run in
-                    regressionFamily.model(in: run).map { (run, $0.responseIdentity) }
-                }
-                guard let index = candidates.lastIndex(where: { run, identity in
-                    run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision &&
-                        (identity.id.map { $0 == response } ?? (identity.name == selected.name))
-                }) else { return }
                 let verb = mode == .surface ? "MSURFACE " : "RMCONTOUR "
-                lines = [verb + (try quoted("\(regressionFamily.rawValue)|\(index + 1)"))]
+                if family == .factorial {
+                    lines = [verb + response, codedUnits ? "INUNIT 0" : "INUNIT 1"]
+                } else {
+                    guard let sheet = workspace.activeSheet, let regressionFamily,
+                          let selected = models.first(where: { $0.0 == response })?.1.responseIdentity else { return }
+                    let candidates = (workspace.project?.runs ?? []).compactMap { run in
+                        regressionFamily.model(in: run).map { (run, $0.responseIdentity) }
+                    }
+                    guard let index = candidates.lastIndex(where: { run, identity in
+                        run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision &&
+                            (identity.id.map { $0 == response } ?? (identity.name == selected.name))
+                    }) else { return }
+                    lines = [verb + (try quoted("\(regressionFamily.rawValue)|\(index + 1)"))]
+                }
                 if allPairs {
                     lines += ["ALLPAIRS", panel ? "PANEL" : "SEPARATE"]
                 } else {
+                    if family == .factorial {
+                        lines += [contourFill ? "AREA" : "NOAREA", contourLines ? "CONNECT" : "NOCONNECT",
+                                  designSymbols ? "SYMBOL" : "NOSYMBOL"]
+                    }
                     lines.append("SINGLE \(xi + 1) \(yi + 1)")
                 }
                 if mode == .surface {
@@ -225,8 +274,8 @@ struct OverlaidContourDialog: View {
                 let limits = try ids.flatMap { [try number(low[$0]), try number(high[$0])] }
                 lines.append("LEVELS " + limits.joined(separator: " "))
             }
-            if continuous.count > 2 {
-                lines.append("HOLD " + (try continuous.map { field in
+            if continuousHolds.count > 2 {
+                lines.append("HOLD " + (try continuousHolds.map { field in
                     !allPairs && (field.id == x || field.id == y) ? "0" : try number(held[field.id])
                 }).joined(separator: " "))
             }

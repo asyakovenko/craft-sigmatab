@@ -2,6 +2,89 @@ import XCTest
 @testable import SigmaCore
 
 final class ModelContourTests: XCTestCase {
+    func testFactorialContourAndSurfaceUseFactorAxesAndHeldCovariate() throws {
+        let source = try project("InsulationProperties_model.MWX", fixture: "MINITAB_STORED_FACTORIAL_SAMPLES")
+        let result = try execute("""
+        RMCONTOUR C12;
+          SINGLE 1 2;
+          HOLD 0 0 35 21.4875;
+          CHOLD "Formula1";
+          SYMBOL;
+          CONNECT;
+          GSAVE "strength.png".
+        MSURFACE C12;
+          SINGLE 1 2;
+          INUNIT 0;
+          HOLD 0 0 35 21.4875;
+          CHOLD "Formula1".
+        """, source: source)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, source.workbook)
+        XCTAssertEqual(result.reports.count, 2)
+        XCTAssertEqual(result.graphExports.first?.path, "strength.png")
+        let contour = try XCTUnwrap(ContourPlot.plots(in: result.reports.first?.minitabTables ?? []).first?.plot)
+        let surface = try XCTUnwrap(ScatterPlot3D.plots(in: result.reports.last?.minitabTables ?? []).first?.plot)
+        let mesh = try XCTUnwrap(surface.mesh)
+        XCTAssertEqual([contour.settings.x.label, contour.settings.y.label], ["InjPress", "InjTemp"])
+        XCTAssertEqual([contour.xs.first, contour.xs.last, contour.ys.first, contour.ys.last], [75, 150, 85, 100])
+        XCTAssertEqual([mesh.xs.first, mesh.xs.last, mesh.ys.first, mesh.ys.last], [-1, 1, -1, 1])
+        for (actual, expected) in zip(mesh.values.flatMap { $0 }, contour.mesh.flatMap { $0 }) {
+            XCTAssertEqual(actual, expected, accuracy: 1e-10)
+        }
+        XCTAssertEqual(contour.mesh[0][0], 20.683268792675474, accuracy: 1e-9)
+        XCTAssertEqual(contour.mesh[20][20], 26.97546728430994, accuracy: 1e-9)
+        XCTAssertEqual(contour.mesh[40][40], 32.430188376295355, accuracy: 1e-9)
+        XCTAssertEqual(contour.settings.footnote, "Material = Formula1, CoolTemp = 35, MeasTemp = " + Cell.number(21.4875).text)
+        XCTAssertTrue(contour.settings.showsLines)
+        XCTAssertEqual(contour.samples.count, 4)
+        let panels = try execute("RMCONTOUR C12;\nALLPAIRS;\nPANEL.", source: source)
+        XCTAssertNil(panels.issue)
+        XCTAssertEqual(ContourPlot.plots(in: panels.reports.first?.minitabTables ?? []).count, 3)
+        let invalid = try execute("RMCONTOUR C12;\nSINGLE 1 4.", source: source)
+        XCTAssertNotNil(invalid.issue)
+        let competing = try execute("""
+        REGRESS;
+          RESPONSE C12;
+          CONTINUOUS C6 C7.
+        RMCONTOUR C12;
+          NOSYMBOL.
+        """, source: source)
+        XCTAssertNil(competing.issue)
+        let selected = try XCTUnwrap(ContourPlot.plots(in: competing.reports.last?.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(selected.mesh[20][20], 26.97546728430994, accuracy: 1e-9)
+        XCTAssertTrue(selected.samples.isEmpty)
+
+        let saved = SigmaProject(workbook: result.workbook, runs: source.runs + result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(saved).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.suffix(2).map(\.minitabTables), result.reports.map(\.minitabTables))
+    }
+
+    func testBinaryFactorialSurfacePredictsEventProbability() throws {
+        let source = try project("FoodSpoilage.MWX", fixture: "MINITAB_BINARY_FACTORIAL_SAMPLES")
+        let result = try execute("""
+        BFFACTORIAL;
+          RESPONSE C9 C10;
+          FACTOR C5-C8;
+          TERMS C5 C6 C7 C8 C5*C6 C5*C7 C5*C8 C6*C7 C6*C8 C7*C8.
+        MSURFACE C9;
+          SINGLE 2 3.
+        """, source: source)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let surface = try XCTUnwrap(ScatterPlot3D.plots(in: result.reports.last?.minitabTables ?? []).first?.plot)
+        let mesh = try XCTUnwrap(surface.mesh)
+        XCTAssertEqual([mesh.xs.first, mesh.xs.last, mesh.ys.first, mesh.ys.last], [5, 50, 10, 20])
+        let model = try XCTUnwrap(result.reports.first?.binaryFactorialAnalysis?.predictionModel)
+        for (i, j) in [(0, 0), (40, 0), (0, 40), (40, 40)] {
+            let actual = mesh.values[j][i]
+            let expected = try model.predict([.text("Formula1"), .number(15), .number(mesh.xs[i]), .number(mesh.ys[j])]).probability
+            XCTAssertEqual(actual, expected, accuracy: 0.000005)
+        }
+    }
+
     func testGLMModelPlotsUseTrainingMeanDefaultsAndTheSameFittedGrid() throws {
         var data = [[Cell]](repeating: [], count: 5)
         for group in ["B", "A"] {

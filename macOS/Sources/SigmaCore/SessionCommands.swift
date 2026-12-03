@@ -10225,7 +10225,7 @@ public enum SessionCommands {
             }
         }
         let matching = models.reversed().lazy.compactMap { run -> (AnalysisRun, PredictionFit)? in
-            guard run.worksheetID == sheet.id, let model = FactorialCubePlot.fittedModel(in: run) else { return nil }
+            guard run.worksheetID == sheet.id, let model = run.factorialGraphModel else { return nil }
             let identity = model.responseIdentity
             let matches = identity.id.map { $0 == response.id }
                 ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
@@ -10298,7 +10298,7 @@ public enum SessionCommands {
               limits.count == responses.count*2 else { throw invalid }
         let axisIDs = axes.map { continuous[$0-1].id }
         let columns = try axisIDs.map { try column(Token(value:$0),in:sheet) }
-        let coordinates = try columns.map(OverlaidContour.coordinates)
+        let coordinates = try columns.map { try OverlaidContour.coordinates($0) }
         let held = predictors.filter { !axisIDs.contains($0.id) }
         guard held.allSatisfy({ fixed[$0.id] != nil }) else { throw invalid }
         var rows = [[Cell]](), tables = [MinitabProjectTable]()
@@ -10669,40 +10669,53 @@ public enum SessionCommands {
         let parts = selector.quoted ? selector.value.split(separator: "|") : []
         let response: Column
         let fit: PredictionFit
+        let factorial: Bool
         if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
             let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
             guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw invalidModel }
             let (source, model) = candidates[index - 1]
             guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw invalidModel }
             fit = model
+            factorial = false
             response = try column(Token(value: model.responseIdentity.id ?? model.responseIdentity.name), in: sheet)
         } else {
             response = try column(selector, in: sheet)
-            guard let model = models.reversed().lazy.compactMap({ run -> PredictionFit? in
-                guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
-                      let fitted = OverlaidContour.model(in: run) else { return nil }
+            let matching = models.reversed().lazy.compactMap { run -> (fit: PredictionFit, factorial: Bool, current: Bool)? in
+                guard run.worksheetID == sheet.id else { return nil }
+                let factorialFit = run.factorialGraphModel
+                guard let fitted = factorialFit ?? OverlaidContour.model(in: run) else { return nil }
                 let identity = fitted.responseIdentity
                 let matches = identity.id.map { $0 == response.id }
                     ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
-                return matches ? fitted : nil
-            }).first else { throw invalidModel }
-            fit = model
+                return matches ? (fitted, factorialFit != nil, run.worksheetRevision == sheet.dataRevision) : nil
+            }
+            guard let model = matching.first(where: \.factorial) ?? matching.first(where: \.current),
+                  model.current else { throw invalidModel }
+            fit = model.fit
+            factorial = model.factorial
         }
         let continuous = fit.predictors.filter { !$0.isCategorical }
         let categorical = fit.predictors.filter(\.isCategorical)
-        guard continuous.count >= 2 else { throw invalidModel }
+        let axisFields = factorial ? OverlaidContour.factorialAxes(for: fit, in: sheet) : continuous
+        guard axisFields.count >= 2 else { throw invalidModel }
+        let axisIDs = Set(axisFields.map(\.id))
+        let holdFields = axisFields + continuous.filter { !axisIDs.contains($0.id) }
+        let coding = factorial ? OverlaidContour.factorialCoding(for: fit) : [:]
+        var coded = factorial && sheet.factorialLayout?.coded == true
         var axes = (0, 1)
-        var fixed: [String: Cell] = [:]
+        var fixed = factorial ? OverlaidContour.defaultHoldingValues(for: fit, in: sheet, factorial: true) : [:]
         var seen = Set<String>()
         var settings = ContourPlot.Settings()
+        settings.showsLines = factorial
+        settings.showsSymbols = factorial
         var view = ScatterPlot3D.Settings()
         var style = ScatterPlot3D.SurfaceStyle()
         var surfaceAttributes = false
         var path: String?
-        let keys = ["SINGLE", "ALLPAIRS", "PANEL", "SEPARATE", "HOLD", "CHOLD", "LEVELS", "TITLE", "INUNIT"]
+        let keys = ["SINGLE", "ALLPAIRS", "PANEL", "SEPARATE", "HOLD", "CHOLD", "LEVELS", "TITLE", "INUNIT", "GSAVE"]
         let surfaceKeys = ["SUBTITLE", "FOOTNOTE", "SFIT", "WIREFRAME", "COLOR", "ESIZE", "ECOLOR", "LBRIGHT",
-                           "VBOX", "VASPECT", "VFIELD", "VPOSITION", "VUP", "MGRID", "NOGRID", "NOMGRID", "GSAVE"]
-        let allowed = keys + (surface ? surfaceKeys : ["NLEVELS"])
+                           "VBOX", "VASPECT", "VFIELD", "VPOSITION", "VUP", "MGRID", "NOGRID", "NOMGRID"]
+        let allowed = keys + (surface ? surfaceKeys : ["NLEVELS", "AREA", "NOAREA", "CONNECT", "NOCONNECT", "SYMBOL", "NOSYMBOL"])
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для \(verb).")
             guard clause.tokens.first?.quoted == false,
@@ -10716,10 +10729,10 @@ public enum SessionCommands {
             switch key {
             case "SINGLE":
                 guard args.count == 2, let x = Int(exactly: try number(args[0])), let y = Int(exactly: try number(args[1])),
-                      (1...continuous.count).contains(x), (1...continuous.count).contains(y), x != y else { throw invalid }
+                      (1...axisFields.count).contains(x), (1...axisFields.count).contains(y), x != y else { throw invalid }
                 axes = (x - 1, y - 1)
             case "HOLD", "CHOLD":
-                let predictors = key == "HOLD" ? continuous : categorical
+                let predictors = key == "HOLD" ? holdFields : categorical
                 guard !predictors.isEmpty, args.count == predictors.count else { throw invalid }
                 for (predictor, token) in zip(predictors, args) {
                     let value: Cell
@@ -10788,7 +10801,15 @@ public enum SessionCommands {
                     path = args[0].value
                 }
             case "INUNIT":
-                guard args.count == 1, [0, 1].contains(try number(args[0])) else { throw invalid }
+                guard args.count == 1, let unit = Int(exactly: try number(args[0])), (0...1).contains(unit) else { throw invalid }
+                coded = factorial && unit == 0
+            case "AREA", "NOAREA":
+                guard args.isEmpty, factorial else { throw invalid }
+                settings.showsArea = key == "AREA"
+            case "CONNECT", "NOCONNECT", "SYMBOL", "NOSYMBOL":
+                guard args.isEmpty, factorial else { throw invalid }
+                if key == "CONNECT" || key == "NOCONNECT" { settings.showsLines = key == "CONNECT" }
+                else { settings.showsSymbols = key == "SYMBOL" }
             default:
                 guard args.isEmpty else { throw invalid }
             }
@@ -10796,15 +10817,17 @@ public enum SessionCommands {
         let allPairs = seen.contains("ALLPAIRS")
         let grouped = seen.contains("PANEL")
         guard !(allPairs && seen.contains("SINGLE")), !seen.isSuperset(of: ["LEVELS", "NLEVELS"]),
+              !seen.isSuperset(of: ["AREA", "NOAREA"]), !seen.isSuperset(of: ["CONNECT", "NOCONNECT"]),
+              !seen.isSuperset(of: ["SYMBOL", "NOSYMBOL"]),
               !seen.isSuperset(of: ["PANEL", "SEPARATE"]), allPairs || seen.isDisjoint(with: ["PANEL", "SEPARATE"]) else {
             throw SigmaError.invalid("Проверьте совместимость параметров \(verb).")
         }
         let maximumPlots = WorkbookReading.maxCells / (42 * 42)
-        if allPairs, continuous.count > 1, continuous.count > 2 * maximumPlots / (continuous.count - 1) {
+        if allPairs, axisFields.count > 2 * maximumPlots / (axisFields.count - 1) {
             throw SigmaError.invalid("Слишком много пар непрерывных предикторов для \(verb).")
         }
-        let pairs = allPairs ? continuous.indices.flatMap { first in
-            ((first + 1)..<continuous.count).map { (first, $0) }
+        let pairs = allPairs ? axisFields.indices.flatMap { first in
+            ((first + 1)..<axisFields.count).map { (first, $0) }
         } : [axes]
         let sources = [response] + (try fit.predictors.map { try column(Token(value: $0.id), in: sheet) })
         let title = settings.title ?? (surface ? ScatterPlot3D.surfaceTitle : ContourPlot.title) + " · " + response.name
@@ -10812,8 +10835,12 @@ public enum SessionCommands {
         var contours: [ContourPlot] = []
         var surfaces: [ScatterPlot3D] = []
         for (first, second) in pairs {
-            let x = try column(Token(value: continuous[first].id), in: sheet)
-            let y = try column(Token(value: continuous[second].id), in: sheet)
+            let x = try column(Token(value: axisFields[first].id), in: sheet)
+            let y = try column(Token(value: axisFields[second].id), in: sheet)
+            let xCoding = coding[x.id], yCoding = coding[y.id]
+            if coded, xCoding == nil || yCoding == nil {
+                throw SigmaError.invalid("Для кодированных осей нужны сохранённые границы обоих факторов.")
+            }
             let held = fit.predictors.filter { $0.id != x.id && $0.id != y.id }
             let holds = try held.map { predictor -> String in
                 guard let value = fixed[predictor.id] else {
@@ -10822,7 +10849,9 @@ public enum SessionCommands {
                 return predictor.name + " = " + value.text
             }
             let mesh = try OverlaidContour.grid(model: fit, x: x, y: y, fixed: fixed,
-                                               xs: OverlaidContour.coordinates(x), ys: OverlaidContour.coordinates(y),
+                                               xs: OverlaidContour.coordinates(x, design: xCoding, coded: coded),
+                                               ys: OverlaidContour.coordinates(y, design: yCoding, coded: coded),
+                                               xUnits: coded ? xCoding : nil, yUnits: coded ? yCoding : nil,
                                                cancellation: cancellation)
             let heading = grouped ? x.name + " × " + y.name : title
             let windowTitle = allPairs && !grouped ? title + " · " + x.name + " × " + y.name : nil
@@ -10845,14 +10874,17 @@ public enum SessionCommands {
                 options.title = heading
                 options.windowTitle = windowTitle
                 options.footnote = holdNote
+                let points = options.showsSymbols ? try ContourPlot.designPoints(x: x, y: y, mesh: mesh,
+                    sheetCoded: sheet.factorialLayout?.coded == true, coded: coded, xCoding: xCoding, yCoding: yCoding,
+                    cancellation: cancellation) : []
                 contours.append(try ContourPlot.fitted(response: response.name, x: x, y: y, mesh: mesh,
-                                                       probability: probability, settings: options))
+                                                       probability: probability, settings: options, designPoints: points))
             }
         }
-        let export = path.map { GraphExport(path: $0, plot: .scatter3D(surfaces)) }
+        let export = path.map { GraphExport(path: $0, plot: surface ? .scatter3D(surfaces) : .contours(contours)) }
         if !grouped {
             if surface { return (try surfaces.map { try $0.report(in: sheet, sources: sources, command: command.text) }, export) }
-            return (try contours.map { try $0.report(in: sheet, sourceColumns: sources, command: command.text) }, nil)
+            return (try contours.map { try $0.report(in: sheet, sourceColumns: sources, command: command.text) }, export)
         }
         var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
                               inputs: sources.map(\.name), metrics: [])

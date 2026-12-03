@@ -194,6 +194,12 @@ struct CraftSigmaTabApp: App {
                         Button(FactorialCubePlot.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "factorial-cube") }
                         }
+                        Button(ContourPlot.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-contour") }
+                        }
+                        Button(ScatterPlot3D.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-surface") }
+                        }
                     }
                     Menu("Поверхности отклика") {
                         Button(OptimalFactorialDesign.surfaceTitle + "…") {
@@ -626,6 +632,14 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(FactorialCubePlot.title, id: "factorial-cube") {
             FactorialCubePlotDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ContourPlot.title, id: "factorial-contour") {
+            OverlaidContourDialog(workspace: workspace, family: .factorial, mode: .contour)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ScatterPlot3D.surfaceTitle, id: "factorial-surface") {
+            OverlaidContourDialog(workspace: workspace, family: .factorial, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {

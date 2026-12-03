@@ -7,7 +7,7 @@ public struct OverlaidContour: Sendable {
     public static let holdSection = "MOVERCONT · Фиксированные значения"
     public static let maximumResponses = 25
     public enum Family: String {
-        case linear, generalLinear, binary, poisson
+        case linear, generalLinear, binary, poisson, factorial
     }
 
     public static func model(in run: AnalysisRun) -> PredictionFit? {
@@ -23,10 +23,28 @@ public struct OverlaidContour: Sendable {
         }
     }
 
-    public static func defaultHoldingValues(for model: PredictionFit, in sheet: Worksheet) -> [String: Cell] {
+    static func factorialCoding(for model: PredictionFit) -> [String: LinearRegressionModel.InputCoding] {
+        switch model {
+        case .linear(let fit, _): fit.surfaceCoding ?? [:]
+        case .generalized(.binary(let fit)): fit.factorialInputCoding ?? [:]
+        case .generalized(.poisson): [:]
+        }
+    }
+
+    public static func factorialAxes(for model: PredictionFit, in sheet: Worksheet) -> [RegressionPredictor] {
+        let ids = sheet.factorialLayout.map { Set($0.factors) } ?? Set(factorialCoding(for: model).keys)
+        return model.predictors.filter { !$0.isCategorical && ids.contains($0.id) }
+    }
+
+    public static func defaultHoldingValues(for model: PredictionFit, in sheet: Worksheet,
+                                            factorial: Bool = false) -> [String: Cell] {
         let fittedMeans: [String: Double]?
-        if case .linear(let fit, _) = model { fittedMeans = fit.comparisonCovariateMeans }
-        else { fittedMeans = nil }
+        switch model {
+        case .linear(let fit, _): fittedMeans = fit.comparisonCovariateMeans
+        case .generalized(.binary(let fit)) where factorial: fittedMeans = fit.factorialCovariateMeans
+        default: fittedMeans = nil
+        }
+        let coding = factorial && sheet.factorialLayout?.coded == true ? factorialCoding(for: model) : [:]
         var defaults: [String: Cell] = [:]
         for predictor in model.predictors {
             if predictor.isCategorical {
@@ -35,7 +53,8 @@ public struct OverlaidContour: Sendable {
                 defaults[predictor.id] = .number(mean)
             } else if let column = sheet.columns.first(where: { $0.id == predictor.id }),
                       let mean = try? Statistics.center(column.values.prefix(column.dataRowCount).compactMap(\.number)) {
-                defaults[predictor.id] = .number(mean)
+                let natural = coding[predictor.id].map { $0.midpoint + mean * $0.halfSpan } ?? mean
+                if natural.isFinite { defaults[predictor.id] = .number(natural) }
             }
         }
         return defaults
@@ -73,16 +92,28 @@ public struct OverlaidContour: Sendable {
         } ?? []
     }
 
-    static func coordinates(_ column: Column) throws -> [Double] {
-        let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
-        guard let low = values.min(), let high = values.max(), high > low else { throw Statistics.rangeError }
+    static func coordinates(_ column: Column, design: LinearRegressionModel.InputCoding? = nil,
+                            coded: Bool = false) throws -> [Double] {
+        let low: Double, high: Double
+        if let design {
+            low = coded ? -1 : design.midpoint - abs(design.halfSpan)
+            high = coded ? 1 : design.midpoint + abs(design.halfSpan)
+        } else {
+            let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
+            guard let minimum = values.min(), let maximum = values.max(), maximum > minimum else {
+                throw Statistics.rangeError
+            }
+            low = minimum
+            high = maximum
+        }
         let axis = FittedGraphMesh.axis(from: low, to: high, count: 41)
         guard FittedGraphMesh.validAxis(axis) else { throw Statistics.rangeError }
         return axis
     }
 
     static func grid(model: PredictionFit, x: Column, y: Column, fixed: [String:Cell],
-                     xs: [Double], ys: [Double], cancellation: () throws -> Void) throws -> FittedGraphMesh {
+                     xs: [Double], ys: [Double], xUnits: LinearRegressionModel.InputCoding? = nil,
+                     yUnits: LinearRegressionModel.InputCoding? = nil, cancellation: () throws -> Void) throws -> FittedGraphMesh {
         let evaluate: ([Cell]) throws -> Double
         switch model {
         case .linear(let fitted,_): evaluate = try fitted.responseEvaluator()
@@ -92,10 +123,13 @@ public struct OverlaidContour: Sendable {
         }
         var values = model.predictors.map { fixed[$0.id] ?? .missing }
         let xi = model.predictors.firstIndex { $0.id == x.id }, yi = model.predictors.firstIndex { $0.id == y.id }
+        let inputs = xs.map { coordinate in xUnits.map { $0.midpoint + coordinate * $0.halfSpan } ?? coordinate }
         let rows = try ys.map { vertical in
             try cancellation()
-            if let yi { values[yi] = .number(vertical) }
-            return try xs.map { horizontal in
+            if let yi {
+                values[yi] = .number(yUnits.map { $0.midpoint + vertical * $0.halfSpan } ?? vertical)
+            }
+            return try inputs.map { horizontal in
                 if let xi { values[xi] = .number(horizontal) }
                 return try evaluate(values)
             }

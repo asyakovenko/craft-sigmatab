@@ -91,7 +91,7 @@ public struct ContourPlot: Sendable {
     public var isRegular: Bool { fitted.isRegular }
     public let settings: Settings
     public var levels: [Double] { settings.levels ?? [] }
-    public var tableCount: Int { settings.modelPanel == nil ? 3 : 2 }
+    public var tableCount: Int { settings.modelPanel == nil || settings.showsSymbols ? 3 : 2 }
 
     public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: ContourPlot)] {
         tables.indices.dropLast().compactMap { index in
@@ -110,8 +110,7 @@ public struct ContourPlot: Sendable {
               let fitted = FittedGraphMesh(table: grid, isRegular: meta.regular),
               meta.settings.x.logBase == nil || fitted.xs[0] > 0,
               meta.settings.y.logBase == nil || fitted.ys[0] > 0 else { return nil }
-        if meta.settings.modelPanel != nil {
-            guard !meta.settings.showsSymbols else { return nil }
+        if meta.settings.modelPanel != nil && !meta.settings.showsSymbols {
             self.init(response: meta.response, fitted: fitted, samples: [], settings: meta.settings)
             return
         }
@@ -123,7 +122,7 @@ public struct ContourPlot: Sendable {
                   [x, y, z].allSatisfy(\.isFinite) else { return nil }
             return Sample(row: ordinal, x: x, y: y, z: z)
         }
-        guard samples.count == points.rows.count, !samples.isEmpty else { return nil }
+        guard samples.count == points.rows.count, !samples.isEmpty || meta.settings.modelPanel != nil else { return nil }
         self.init(response: meta.response, fitted: fitted, samples: samples, settings: meta.settings)
     }
 
@@ -141,7 +140,7 @@ public struct ContourPlot: Sendable {
             .init(section: Self.metadataSection, title: response, headers: ["Параметры"], rows: [[.text(json)]]),
             fitted.table(section: Self.meshSection, title: response)
         ]
-        if settings.modelPanel == nil {
+        if tableCount == 3 {
             tables.append(.init(section: Self.pointsSection, title: response, headers: ["Строка", "X", "Y", "Z"],
                                 rows: samples.map { [.number(Double($0.row)), .number($0.x), .number($0.y), .number($0.z)] }))
         }
@@ -188,7 +187,7 @@ public struct ContourPlot: Sendable {
     }
 
     static func fitted(response: String, x: Column, y: Column, mesh: FittedGraphMesh,
-                       probability: Bool, settings: Settings) throws -> ContourPlot {
+                       probability: Bool, settings: Settings, designPoints: [Sample] = []) throws -> ContourPlot {
         var options = settings
         if options.levels == nil {
             let values = mesh.values.flatMap { $0 }
@@ -215,7 +214,27 @@ public struct ContourPlot: Sendable {
         options.y.minimum = mesh.ys.first
         options.y.maximum = mesh.ys.last
         guard options.levels.map(validLevels) == true, options.x.valid, options.y.valid else { throw Statistics.rangeError }
-        return ContourPlot(response: response, fitted: mesh, samples: [], settings: options)
+        return ContourPlot(response: response, fitted: mesh, samples: designPoints, settings: options)
+    }
+
+    static func designPoints(x: Column, y: Column, mesh: FittedGraphMesh, sheetCoded: Bool, coded: Bool,
+                             xCoding: LinearRegressionModel.InputCoding?, yCoding: LinearRegressionModel.InputCoding?,
+                             cancellation: () throws -> Void) throws -> [Sample] {
+        func display(_ value: Double, _ coding: LinearRegressionModel.InputCoding?) -> Double {
+            guard coded != sheetCoded, let coding else { return value }
+            return coded ? (value - coding.midpoint) / coding.halfSpan : coding.midpoint + value * coding.halfSpan
+        }
+        var samples: [Sample] = [], seen = Set<Coordinate>()
+        for (row, pair) in zip(x.values.prefix(x.dataRowCount), y.values.prefix(y.dataRowCount)).enumerated() {
+            if row.isMultiple(of: 256) { try cancellation() }
+            guard let x = pair.0.number, let y = pair.1.number, x.isFinite, y.isFinite else { continue }
+            let horizontal = display(x, xCoding), vertical = display(y, yCoding)
+            guard let value = mesh.value(x: horizontal, y: vertical),
+                  seen.insert(Coordinate(x: horizontal, y: vertical)).inserted else { continue }
+            guard samples.count < WorkbookReading.maxCells / 4 else { throw Statistics.rangeError }
+            samples.append(.init(row: row + 1, x: horizontal, y: vertical, z: value))
+        }
+        return samples
     }
 
     static func make(x: Column, y: Column, z: Column, selection: Set<Int>? = nil, settings: Settings = .init(),
