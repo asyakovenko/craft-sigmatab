@@ -126,6 +126,7 @@ MINITAB_EXERCISES="$HOME/Downloads/Lean 6 Sigma/Упражнения GB" \
 MINITAB_CONTROL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/control-charts" \
 MINITAB_ATTRIBUTE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-charts" \
 MINITAB_RARE_EVENT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/rare-event-charts" \
+MINITAB_NONLINEAR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nonlinear-regression" \
 MINITAB_PLS_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/partial-least-squares" \
 MINITAB_STABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stability-study" \
 MINITAB_REGRESSION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/linear-regression" \

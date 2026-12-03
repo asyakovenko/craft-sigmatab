@@ -177,6 +177,33 @@ enum SessionCalculator {
         return ["Formula": expression, "VarPos": positions, "ListSeparator": ",", "DecimalSymbol": "."]
     }
 
+    // Bind the predictors once. Each optimizer evaluation substitutes only parameter values.
+    static func expectation(_ expression: String, sheet: Worksheet, parameters: [String]) throws
+        -> ([Double], () throws -> Void) throws -> [Double]? {
+        let tokens = try tokenize(expression)
+        let indices = Dictionary(uniqueKeysWithValues: parameters.enumerated().map { ($1.uppercased(),$0) })
+        var positions = [(Int,Int)](), columns = Set<String>()
+        for i in tokens.indices.dropLast() {
+            guard case .name(let token) = tokens[i], token.quoted || tokens[i+1] != .symbol("(") else { continue }
+            if let j = indices[token.value.uppercased()] { positions.append((i,j)) }
+            else { columns.insert(try SessionCommands.column(token,in:sheet).id) }
+        }
+        guard Set(positions.map(\.1)).count == parameters.count, columns == Set(sheet.columns.map(\.id)) else {
+            throw SigmaError.invalid("Функция ожидания должна включать каждый предиктор и параметр.")
+        }
+        return { values,cancellation in
+            var bound = tokens
+            for (i,j) in positions { bound[i] = .number(values[j]) }
+            var parser = Parser(tokens:bound,sheet:sheet,assignedFormula:true)
+            let result = try parser.expression(cancellation)
+            guard parser.current == .end, result.kind != .text, result.cells.count == sheet.rowCount else {
+                throw SigmaError.invalid("Функция ожидания должна возвращать число для каждой строки.")
+            }
+            let numbers = result.cells.compactMap(\.number)
+            return numbers.count == sheet.rowCount && numbers.allSatisfy(\.isFinite) ? numbers : nil
+        }
+    }
+
     static func evaluateFormula(_ expression: String, in sheet: Worksheet, cancellation: () throws -> Void) throws -> Value {
         var parser = Parser(tokens: try tokenize(expression), sheet: sheet, assignedFormula: true)
         let value = try parser.expression(cancellation)

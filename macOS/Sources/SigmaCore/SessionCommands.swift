@@ -245,6 +245,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case nonlinearRegression = "NLINEAR"
         case partialLeastSquares = "PLS"
         case orthogonalRegression = "OREG"
         case balancedANOVA = "ANOVA"
@@ -1384,7 +1385,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -2033,6 +2034,7 @@ public enum SessionCommands {
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
         if verb == .shelfLife { return ([try shelfLife(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .nonlinearRegression { return try nonlinearRegression(command,sheet:&sheet,cancellation:cancellation) }
         if verb == .partialLeastSquares { return try partialLeastSquares(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
@@ -2084,7 +2086,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8900,6 +8902,239 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func nonlinearRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], String?) {
+        let source = sheet
+        let error = SigmaError.invalid("Для NLINEAR задайте отклик, предикторы, параметры с начальными значениями и функцию ожидания.")
+        guard command.main.tokens.count == 1 else { throw error }
+        var response: Column?, predictors = [Column](), weight: Column?, expression = ""
+        var names = [String](), starts = [[Double]](), locked = Set<String>(), seen = Set<String>()
+        var maximum = 200, tolerance = 0.00001, confidence = 95.0
+        var outputs = [(String,Token)]()
+        let storage = ["FITS","RESIDUALS","SPARAMETERS","SSEPARAMETERS"]
+        let predictionKeys = ["PFITS","PSEFITS","CLIMITS","PLIMITS"]
+        var predictionTokens = [Token](), predictionOutputs = [(String,[Token])](), intervalType = 0
+        var plots = Set<MovingAverage.ResidualPlot>(), graphVariables = [Column]()
+        let keys = ["RESPONSE","CONTINUOUS","WEIGHT","EXPECTATION","PARAMETER","LOCK","ITERATIONS","TOLERANCE","MARQUARDT","CONFIDENCE",
+                    "NODEFAULT","TMETHOD","TSTARTING","TITERATIONS","TEQUATION","TPARAMETERS","CI","TCORRELATION","TSUMMARY","GFCURVE","PCONTINUOUS","TPREDICTIONS","ITYPE","GFOURPACK","GVARIABLE"] + storage + predictionKeys + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
+        for clause in command.subcommands {
+            let args = Array(clause.tokens.dropFirst())
+            let issue = AtLine(number:clause.number,detail:"Проверьте параметры " + clause.verb + " для NLINEAR.")
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted || key == "PARAMETER" else { throw issue }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token,sheet:source), value.isFinite else { throw issue }
+                return value
+            }
+            switch key {
+            case "RESPONSE","WEIGHT":
+                guard args.count == 1 else { throw issue }
+                let col = try column(args[0],in:source)
+                guard col.kind != .text else { throw issue }
+                if key == "RESPONSE" { response = col } else { weight = col }
+            case "CONTINUOUS":
+                predictors = try expandColumns(args).map { try column($0,in:source) }
+                guard predictors.allSatisfy({ $0.kind != .text }), Set(predictors.map(\.id)).count == predictors.count else { throw issue }
+            case "EXPECTATION":
+                guard let body = clause.assignment, !body.isEmpty else { throw issue }
+                expression = body
+            case "PARAMETER":
+                guard let name = args.first?.value, !name.isEmpty, args.count >= 2,
+                      !names.contains(where: { $0.uppercased() == name.uppercased() }) else { throw issue }
+                names.append(name)
+                starts.append(try args.dropFirst().map(number))
+            case "LOCK": guard !args.isEmpty else { throw issue }; locked = Set(args.map { $0.value.uppercased() })
+            case "ITERATIONS","TOLERANCE","CONFIDENCE":
+                guard args.count == 1 else { throw issue }
+                let v = try number(args[0])
+                if key == "ITERATIONS" { guard let k = Int(exactly:v), k > 0 else { throw issue }; maximum = k }
+                else if key == "TOLERANCE" { tolerance = v }
+                else { guard v > 0, v < 100 else { throw issue }; confidence = v }
+            case "PCONTINUOUS":
+                guard !args.isEmpty else { throw issue }
+                predictionTokens = try expandColumns(args)
+            case "ITYPE":
+                guard args.count == 1, let k = Int(exactly:try number(args[0])), (-1...1).contains(k) else { throw issue }
+                intervalType = k
+            case "GFOURPACK":
+                guard args.isEmpty else { throw issue }
+                plots.formUnion(MovingAverage.ResidualPlot.allCases)
+            case "GVARIABLE":
+                guard !args.isEmpty else { throw issue }
+                graphVariables = try expandColumns(args).map { try column($0,in:source) }
+                guard graphVariables.allSatisfy({ $0.kind != .text }) else { throw issue }
+            case let k where MovingAverage.ResidualPlot(rawValue:k) != nil:
+                guard args.isEmpty else { throw issue }
+                plots.insert(MovingAverage.ResidualPlot(rawValue:k)!)
+            case let k where predictionKeys.contains(k):
+                predictionOutputs.append((k,try expandColumns(args)))
+            case let k where storage.contains(k):
+                guard args.count == 1 else { throw issue }
+                outputs.append((key,args[0]))
+            default: guard args.isEmpty else { throw issue }
+            }
+        }
+        guard let response, !predictors.isEmpty, !names.isEmpty, !expression.isEmpty else { throw error }
+        let inputs = [response] + predictors
+        let identifiers = Set(inputs.flatMap { [$0.id.uppercased(),$0.name.uppercased()] })
+        let allNames = names.map { $0.uppercased() }
+        guard !predictors.contains(where: { $0.id == response.id }), identifiers.isDisjoint(with:allNames),
+              locked.isSubset(of:Set(allNames)) else { throw error }
+        let fixed = Set(names.indices.filter { locked.contains(allNames[$0]) }), free = names.indices.filter { !fixed.contains($0) }
+        let columns = inputs + (weight.map { [$0] } ?? [])
+        let end = columns.map { min($0.values.count,$0.dataRowCount) }.min() ?? 0
+        if let weight, weight.values.contains(where: { ($0.number ?? 0) < 0 }) { throw SigmaError.invalid("Веса должны быть неотрицательными.") }
+        let rows = (0..<end).filter { i in inputs.allSatisfy { $0.values[i].number != nil } && (weight == nil || (weight!.values[i].number ?? 0) > 0) }
+        let y = rows.map { response.values[$0].number! }
+        let weights = rows.map { weight?.values[$0].number ?? 1 }
+        let compact = predictors.map { col in Column(id:col.id,name:col.name,kind:col.kind,values:rows.map { col.values[$0] }) }
+        let modelSheet = Worksheet(id:source.id,name:source.name,rowCount:rows.count,columns:compact)
+        let model = try SessionCalculator.expectation(expression,sheet:modelSheet,parameters:names)
+        let fit = try NonlinearRegression.fit(y:y,weights:weights,starts:starts,locked:fixed,maximum:maximum,tolerance:tolerance,
+            marquardt:seen.contains("MARQUARDT"),cancellation:cancellation,model:model)
+        let mse = fit.sse / Double(fit.df), defaults = !seen.contains("NODEFAULT")
+        var tables = [MinitabProjectTable]()
+        func table(_ title: String, _ headers: [String], _ rows: [[Cell]]) {
+            tables.append(.init(section:nil,title:title,headers:headers,rows:rows))
+        }
+        if defaults || seen.contains("TMETHOD") {
+            table("Метод",["Алгоритм","Максимум итераций","Допуск"],[[.text(seen.contains("MARQUARDT") ? "Левенберга — Марквардта" : "Гаусса — Ньютона"),.number(Double(maximum)),.number(tolerance)]])
+        }
+        if defaults || seen.contains("TSTARTING") {
+            table("Начальные значения",["Параметр","Значение"],names.indices.map { [.text(names[$0]),.number(fit.initial[$0])] })
+        }
+        if defaults || seen.contains("TEQUATION") { table("Уравнение",[response.name],[[.text(expression)]]) }
+        var errors = Array(repeating:Cell.missing,count:names.count)
+        for (k,j) in free.enumerated() { errors[j] = .number(sqrt(fit.covariance[k,k])) }
+        if defaults || seen.contains("TPARAMETERS") {
+            let ci = seen.contains("CI"), t = try StudentT.inverseSurvival((1-confidence/100)/2,df:Double(fit.df))
+            let limits = ["Нижняя ДГ","Верхняя ДГ"]
+            table("Оценки параметров",["Параметр","Оценка","Стандартная ошибка"] + (ci ? limits : []),try names.indices.map { j in
+                var row: [Cell] = [.text(names[j]),.number(fit.parameters[j]),errors[j]]
+                if ci {
+                    row += try errors[j].number.map { try NonlinearRegression.profileInterval(fit,parameter:j,standardError:$0,critical:t,
+                        y:y,weights:weights,locked:fixed,maximum:maximum,tolerance:tolerance,marquardt:seen.contains("MARQUARDT"),
+                        cancellation:cancellation,model:model) } ?? [.missing,.missing]
+                }
+                return row
+            })
+        }
+        if seen.contains("TCORRELATION") {
+            table("Корреляции оценок",["Параметр"] + free.map { names[$0] },free.indices.map { j in
+                [.text(names[free[j]])] + free.indices.map { k in
+                    let d = sqrt(fit.covariance[j,j]*fit.covariance[k,k])
+                    return d > 0 ? .number(fit.covariance[j,k]/d) : .missing
+                }
+            })
+        }
+        if seen.contains("TITERATIONS") {
+            table("Итерации",["Итерация","SSE"] + names,fit.iterations.enumerated().map { [.number(Double($0.offset))] + $0.element.map(Cell.number) })
+        }
+        if defaults || seen.contains("TSUMMARY") {
+            let groups = Dictionary(grouping:rows.indices) { i in compact.map { $0.values[i] } }
+            let pureDF = y.count-groups.count, lackDF = fit.df-pureDF
+            if pureDF > 0, lackDF > 0 {
+                var pure = 0.0
+                for group in groups.values {
+                    let mean = group.reduce(0) { $0 + weights[$1]*y[$1] } / group.reduce(0) { $0 + weights[$1] }
+                    pure += group.reduce(0) { $0 + weights[$1]*pow(y[$1]-mean,2) }
+                }
+                let lack = max(0,fit.sse-pure), f = (lack/Double(lackDF))/(pure/Double(pureDF))
+                let p: Cell = f.isFinite ? .number(try Statistics.fSurvival(f,numeratorDF:Double(lackDF),denominatorDF:Double(pureDF))) : .missing
+                table("Проверка адекватности",["Источник","DF","SS","MS","F","p"],[
+                    [.text("Ошибка"),.number(Double(fit.df)),.number(fit.sse),.number(mse),.missing,.missing],
+                    [.text("Неадекватность"),.number(Double(lackDF)),.number(lack),.number(lack/Double(lackDF)),f.isFinite ? .number(f) : .missing,p],
+                    [.text("Чистая ошибка"),.number(Double(pureDF)),.number(pure),.number(pure/Double(pureDF)),.missing,.missing]])
+            }
+            table("Сводка модели",["Итерации","SSE","DFE","MSE","S"],[[.number(Double(fit.iterations.count-1)),.number(fit.sse),.number(Double(fit.df)),.number(mse),.number(sqrt(mse))]])
+        }
+        if predictors.count == 1, defaults || seen.contains("GFCURVE") {
+            tables.append(.init(section:NonlinearRegression.curveSection,title:response.name,headers:[predictors[0].name,response.name,"Расчёт"],
+                rows:rows.indices.sorted { compact[0].values[$0].number! < compact[0].values[$1].number! }.map { [compact[0].values[$0],.number(y[$0]),.number(fit.fitted[$0])] }))
+        }
+        var predictedColumns = [String:[[Cell]]]()
+        if !predictionTokens.isEmpty {
+            guard predictionTokens.count == predictors.count else { throw error }
+            var vectors = [[Cell]](), constants = Set<Int>(), lengths = Set<Int>()
+            for (j,token) in predictionTokens.enumerated() {
+                if let v = try scalarArgument(token,sheet:source) { vectors.append([.number(v)]); constants.insert(j) }
+                else {
+                    let col = try column(token,in:source)
+                    guard col.kind != .text else { throw error }
+                    let cells = Array(col.values.prefix(col.dataRowCount))
+                    guard cells.allSatisfy({ $0.number != nil }) else { throw error }
+                    lengths.insert(cells.count); vectors.append(cells)
+                }
+            }
+            let count = lengths.first ?? 1
+            guard lengths.count <= 1, count > 0, count <= WorkbookReading.maxCells / max(free.count,predictors.count) else { throw error }
+            let columns = predictors.enumerated().map { j,c in
+                Column(id:c.id,name:c.name,kind:c.kind,values:constants.contains(j) ? Array(repeating:vectors[j][0],count:count) : vectors[j])
+            }
+            let test = Worksheet(id:source.id,name:source.name,rowCount:count,columns:columns)
+            let predict = try SessionCalculator.expectation(expression,sheet:test,parameters:names)
+            guard let values = try predict(fit.parameters,cancellation) else { throw error }
+            var gradient = MixedMatrix(rows:count,columns:free.count)
+            for (k,j) in free.enumerated() {
+                let scale = max(abs(fit.parameters[j]),abs(fit.initial[j]))
+                let h = 1e-6*(scale > 0 ? scale : 1)
+                var plus = fit.parameters, minus = fit.parameters
+                plus[j] += h; minus[j] -= h
+                let high = try predict(plus,cancellation), low = try predict(minus,cancellation)
+                guard high != nil || low != nil else { throw error }
+                for i in values.indices { gradient[i,k] = ((high ?? values)[i]-(low ?? values)[i]) / (high != nil && low != nil ? 2*h : h) }
+            }
+            let t = try StudentT.inverseSurvival((1-confidence/100)/(intervalType == 0 ? 2 : 1),df:Double(fit.df))
+            let lower = intervalType <= 0, upper = intervalType >= 0
+            let predicted = values.indices.map { i -> [Cell] in
+                let se = sqrt(max(0,fit.covariance.quadratic(free.indices.map { gradient[i,$0] })))
+                let ci = t*se, pi = t*sqrt(mse+se*se), v = values[i]
+                return [.number(v),.number(se)] + (lower ? [.number(v-ci)] : []) + (upper ? [.number(v+ci)] : [])
+                    + (lower ? [.number(v-pi)] : []) + (upper ? [.number(v+pi)] : [])
+            }
+            let bounds = (lower ? ["Нижняя"] : []) + (upper ? ["Верхняя"] : [])
+            if defaults || seen.contains("TPREDICTIONS") {
+                table("Прогноз",["Прогноз","SE"] + bounds.map { $0 + " ДГ" } + bounds.map { $0 + " ПГ" },predicted)
+            }
+            let width = bounds.count
+            for (key,range) in [("PFITS",0..<1),("PSEFITS",1..<2),("CLIMITS",2..<(2+width)),("PLIMITS",(2+width)..<(2+2*width))] {
+                predictedColumns[key] = range.map { j in predicted.map { $0[j] } }
+            }
+        }
+        var stored = [Column]()
+        for (key,_) in outputs {
+            var values = [Cell]()
+            switch key {
+            case "SPARAMETERS": values = fit.parameters.map(Cell.number)
+            case "SSEPARAMETERS": values = errors
+            default:
+                values = Array(repeating:.missing,count:source.rowCount)
+                for (i,row) in rows.enumerated() { values[row] = .number(key == "FITS" ? fit.fitted[i] : y[i]-fit.fitted[i]) }
+            }
+            stored.append(Column(id:key,name:key,kind:.numeric,values:values,storedRowCount:values.count))
+        }
+        var destinations = outputs.map(\.1)
+        for (key,tokens) in predictionOutputs where !predictionTokens.isEmpty {
+            guard let series = predictedColumns[key], series.count == tokens.count else { throw error }
+            stored += series.map { Column(id:key,name:key,kind:.numeric,values:$0,storedRowCount:$0.count) }
+            destinations += tokens
+        }
+        if let length = stored.map({ $0.values.count }).max() {
+            for i in stored.indices { stored[i].values += Array(repeating:.missing,count:length-stored[i].values.count) }
+        }
+        let last = stored.isEmpty ? nil : try store(stored,in:&sheet,at:destinations[...]).last
+        var run = AnalysisRun(title:NonlinearRegression.title,worksheet:source.name,worksheetID:source.id,worksheetRevision:source.dataRevision,inputs:inputs.map(\.name),metrics:[])
+        run.minitabSourceColumns = columns.map(\.id)
+        run.minitabCommandLines = command.text.components(separatedBy:.newlines)
+        run.minitabTables = tables
+        if !plots.isEmpty || !graphVariables.isEmpty {
+            var fits = Array<Double?>(repeating:nil,count:source.rowCount), residuals = fits
+            for (i,row) in rows.enumerated() { fits[row] = fit.fitted[i]; residuals[row] = y[i]-fit.fitted[i] }
+            try BalancedANOVA.addResiduals(fits:fits,residuals:residuals,response:response.name,to:&run,plots:plots,variables:graphVariables)
+        }
+        return ([run], last)
     }
 
     private static func partialLeastSquares(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

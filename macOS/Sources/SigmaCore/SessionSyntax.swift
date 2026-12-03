@@ -54,7 +54,7 @@ enum SessionSyntax {
             : ["LREGRESSION", "LREG", "PLS"].contains(command) ? "=*"
             : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "WAFERPLOT", "WAFE", "WAFER", "LPLOT", "LPLO", "CONTOURPLOT", "CONT", "PLTX", "SURFACEPLOT", "SURF", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
             : ["PROBIT", "PROB"].contains(command) ? "=" : "")
-        if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
+        if ["LET", "FORM", "FORMULA", "EXPECTATION", "EXPE"].contains(command), input.count > wordLength {
             var quote: Character?
             var body = input.dropFirst(wordLength).prefix { character in
                 if character == quote { quote = nil }
