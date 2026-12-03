@@ -2,6 +2,83 @@ import XCTest
 @testable import SigmaCore
 
 final class MixtureGridTests: XCTestCase {
+    func testSimplexDesignPlotsFondueAtBothTemperaturesWithoutFitting() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_MIXTURE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MIXTURE_SAMPLES is not set")
+        }
+        let book = try WorkbookReading.read(URL(fileURLWithPath: directory).appendingPathComponent("FondueRecipe.MWX"))
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let result = try SessionCommands.execute("""
+            SPSIMP C5-C7;
+              TYPE 2;
+              SINGLE C5 C6 C7;
+              PROCESS C8;
+              LABEL C2;
+              PANEL.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        XCTAssertEqual(result.reports.count, 1)
+        XCTAssertEqual(result.workbook, book)
+        let tables = try XCTUnwrap(report.minitabTables)
+        let data = tables.filter { $0.section == MixtureGrid.dataSection }
+        XCTAssertEqual(data.map { $0.rows.count }, [9, 9])
+        let plots = MixtureGrid.Plot.plots(in: tables)
+        XCTAssertEqual(plots.map { $0.plot.settings.fixed }, [["Temperature = 80"], ["Temperature = 90"]])
+        XCTAssertEqual(plots.map { $0.plot.boundary.count }, [4, 4])
+        let first = try XCTUnwrap(plots.first?.plot.points.first)
+        XCTAssertEqual(first.sample?.rows, [1])
+        XCTAssertEqual(first.sample?.label, "16")
+        for table in data {
+            let types = table.rows.compactMap { $0[2].number }
+            XCTAssertEqual(types.filter { $0 == 1 }.count, 4)
+            XCTAssertEqual(types.filter { $0 == -1 }.count, 4)
+            XCTAssertEqual(types.filter { $0 == 0 }.count, 1)
+        }
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: target) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports)).write(to: target)
+        let reopened = try WorkbookReading.openProject(target)
+        XCTAssertEqual(reopened.runs.first?.minitabTables, tables)
+    }
+
+    func testSimplexMatrixAndAmountPanels() throws {
+        let names = ["A", "B", "C", "D"]
+        let pure: [[Double]] = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+        let matrixColumns = names.enumerated().map { index, name in
+            Column(id: "C\(index + 1)", name: name, kind: .numeric, values: pure.map { .number($0[index]) })
+        }
+        let matrix = Worksheet(id: 1, name: "Matrix", rowCount: 4, columns: matrixColumns)
+        let matrices = try SessionCommands.execute("""
+            SPSIMP C1-C4;
+              TYPE 1;
+              SINGLE C1 C2 C3 C4.
+            """, workbook: Workbook(name: "Matrix", sheets: [matrix]), sheetID: matrix.id)
+        XCTAssertNil(matrices.issue)
+        XCTAssertEqual(matrices.reports.count, 1)
+        let panels = MixtureGrid.Plot.plots(in: matrices.reports.first?.minitabTables ?? [])
+        XCTAssertEqual(panels.map { $0.plot.points.count }, [3, 3, 3, 3])
+
+        let compositions: [[Double]] = [[2, 0, 0], [0, 2, 0], [0, 0, 2], [4, 0, 0], [0, 4, 0], [0, 0, 4]]
+        var cols = names.prefix(3).enumerated().map { index, name in
+            Column(id: "C\(index + 1)", name: name, kind: .numeric, values: compositions.map { .number($0[index]) })
+        }
+        cols.append(Column(id: "C4", name: "Amount", kind: .numeric, values: compositions.map { .number($0.reduce(0, +)) }))
+        let amounts = Worksheet(id: 2, name: "Amounts", rowCount: 6, columns: cols)
+        let result = try SessionCommands.execute("""
+            SPSIMP C1-C3;
+              TYPE 3;
+              AMOUNT C4;
+              TOTAL 2 4;
+              SEPARATE.
+            """, workbook: Workbook(name: "Amounts", sheets: [amounts]), sheetID: amounts.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let plots = result.reports.flatMap { MixtureGrid.Plot.plots(in: $0.minitabTables ?? []).map(\.plot) }
+        XCTAssertEqual(plots.map { $0.settings.maxima }, [[2, 2, 2], [4, 4, 4]])
+        XCTAssertEqual(plots.map { $0.points.count }, [3, 3])
+    }
+
     func testFondueContourAndSurfaceMatchPublishedSetup() throws {
         guard let directory = ProcessInfo.processInfo.environment["MINITAB_MIXTURE_SAMPLES"] else {
             throw XCTSkip("MINITAB_MIXTURE_SAMPLES is not set")

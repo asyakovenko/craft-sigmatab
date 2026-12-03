@@ -156,6 +156,9 @@ struct CraftSigmaTabApp: App {
                         Button(MixtureRegression.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "MIXREG") }
                         }
+                        Button(MixtureGrid.Kind.simplex.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "SIMPLEX") }
+                        }
                         Button(MixtureTrace.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "TRACE") }
                         }
@@ -571,6 +574,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(MixtureRegression.title, id: "MIXREG") {
             MixtureRegressionDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(MixtureGrid.Kind.simplex.title, id: "SIMPLEX") {
+            SimplexDesignPlotDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(MixtureTrace.title, id: "TRACE") {

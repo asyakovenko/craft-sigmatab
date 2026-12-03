@@ -477,7 +477,7 @@ SET	command	1211	23	session_command_subset
 SET	command	81	24	session_command_subset
 SFIT	subcommand	1152	24	unverified
 SHELFLIFE	command	184	24	session_command_subset
-SIMPLEX	command	385	24	unverified
+SIMPLEX	command	385	24	session_command_subset
 SINTERVAL	command	979	24	session_command_subset
 SIXPACK	command	705	24	session_command_subset
 SLABEL	subcommand	1153	24	unverified
@@ -489,7 +489,7 @@ SPCONT	command	395	25	unverified
 SPDESIGN	command	285	25	session_command_subset
 SPFACTORIAL	command	322	25	unverified
 SPLIT	command	113	25	session_command_subset
-SPSIMP	command	387	25	unverified
+SPSIMP	command	387	25	session_command_subset
 SSCI	command	1000	25	session_command_subset
 SSQ	command	78	25	session_command_subset
 SSTI	command	1001	25	session_command_subset

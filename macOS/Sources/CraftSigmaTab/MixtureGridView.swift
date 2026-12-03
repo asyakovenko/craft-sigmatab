@@ -12,11 +12,12 @@ struct MixtureGridView: View {
     private var levels: [Double] { settings.levels }
     private var isSurface: Bool { settings.kind == .surface }
     private var isOverlay: Bool { !overlayLayers.isEmpty }
+    private var isSimplex: Bool { settings.kind == .simplex }
     private let overlayColors: [Color] = [.blue, .orange, .purple, .teal, .pink, .indigo, .brown, .mint, .red, .green]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if !isOverlay || settings.title != nil {
+            if (!isOverlay && !isSimplex) || settings.title != nil {
                 HStack {
                     Text(settings.title ?? settings.response).font(.headline)
                     Spacer()
@@ -30,7 +31,9 @@ struct MixtureGridView: View {
             }
             if isSurface { surfaceCanvas } else { contourCanvas }
             if !isSurface {
-                if isOverlay { overlayLegend } else { legend }
+                if isOverlay { overlayLegend }
+                else if isSimplex { simplexLegend }
+                else { legend }
                 if let selected, plot.points.indices.contains(selected) {
                     Text(details(selected)).font(.caption.monospacedDigit())
                 }
@@ -42,7 +45,7 @@ struct MixtureGridView: View {
     private var contourCanvas: some View {
         GeometryReader { geometry in
             Canvas { ctx, size in drawContour(ctx, size: size) }
-                .accessibilityLabel(isOverlay ? settings.kind.title : "Изолинии · " + settings.response)
+                .accessibilityLabel(isOverlay || isSimplex ? settings.kind.title : "Изолинии · " + settings.response)
                 .accessibilityValue(settings.names.joined(separator: ", "))
                 .gesture(SpatialTapGesture().onEnded { event in
                     let frame = plotFrame(geometry.size)
@@ -79,6 +82,59 @@ struct MixtureGridView: View {
                     Text(bandLabel(band)).font(.caption2.monospacedDigit())
                 }
             }
+        }
+    }
+
+    private var simplexLegend: some View {
+        let legend = Set(plot.points.map { marker($0.sample?.type) }).sorted()
+        return HStack(spacing: 15) {
+            ForEach(legend, id: \.self) { item in
+                Label(item.label, systemImage: item.symbol)
+                    .foregroundStyle(item.color)
+            }
+            if legend.isEmpty { Text("В этом срезе нет опытов").foregroundStyle(.secondary) }
+        }.font(.caption2)
+    }
+
+    private enum DesignMarker: Int, Comparable, Hashable {
+        case vertex, center, axial, test
+
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+        var label: String {
+            switch self {
+            case .vertex: "Вершина"
+            case .center: "Центр"
+            case .axial: "Осевая точка"
+            case .test: "Опыт"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .vertex: "square.fill"
+            case .center: "diamond.fill"
+            case .axial: "triangle.fill"
+            case .test: "circle.fill"
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .vertex: .teal
+            case .center: .purple
+            case .axial: .orange
+            case .test: .blue
+            }
+        }
+    }
+
+    private func marker(_ type: Int?) -> DesignMarker {
+        switch type {
+        case 1: .vertex
+        case 0: .center
+        case -1: .axial
+        default: .test
         }
     }
 
@@ -119,6 +175,12 @@ struct MixtureGridView: View {
             return settings.names[i] + " = " + format(value)
         }
         let region = point.inside ? "" : " · Вне области эксперимента"
+        if let sample = point.sample {
+            let rows = sample.rows.prefix(12).map(String.init).joined(separator: ", ")
+            let continuation = sample.rows.count > 12 ? "… (\(sample.rows.count))" : ""
+            return (values + [marker(sample.type).label, (sample.rows.count == 1 ? "Строка " : "Строки ") + rows + continuation])
+                .joined(separator: " · ") + region
+        }
         let responses = (isOverlay ? overlayLayers : [plot]).map { layer in
             layer.settings.response + " = " + format(layer.points[index].z)
         }
@@ -149,7 +211,7 @@ struct MixtureGridView: View {
         if isOverlay {
             let shell = outline.map { screen($0.x, $0.y) }
             drawOverlay(ctx, shell: polygonPath(shell), screen: screen)
-        } else {
+        } else if !isSimplex {
             let vertices = plot.points.map { ContourMeshVertex(x: $0.x, y: $0.y, z: $0.z) }
             var bands = Array(repeating: Path(), count: levels.count + 1)
             for face in plot.triangles {
@@ -177,6 +239,27 @@ struct MixtureGridView: View {
             let border = polygonPath(plot.boundary.map { screen($0.x, $0.y) })
             ctx.stroke(border, with: .color(.white.opacity(0.87)), lineWidth: 3)
             ctx.stroke(border, with: .color(.primary.opacity(0.82)), lineWidth: 1.25)
+        }
+        if isSimplex {
+            for point in plot.points {
+                let center = screen(point.x, point.y)
+                let style = marker(point.sample?.type)
+                let box = CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8)
+                let shape: Path
+                switch style {
+                case .vertex: shape = Path(box)
+                case .center: shape = polygonPath([CGPoint(x: center.x, y: box.minY), CGPoint(x: box.maxX, y: center.y),
+                                                   CGPoint(x: center.x, y: box.maxY), CGPoint(x: box.minX, y: center.y)])
+                case .axial: shape = polygonPath([CGPoint(x: center.x, y: box.minY), CGPoint(x: box.maxX, y: box.maxY),
+                                                  CGPoint(x: box.minX, y: box.maxY)])
+                case .test: shape = Path(ellipseIn: box)
+                }
+                ctx.fill(shape, with: .color(style.color))
+                if let label = point.sample?.label {
+                    ctx.draw(Text(label).font(.caption2.monospacedDigit()),
+                             at: CGPoint(x: center.x + 6, y: center.y - 7), anchor: .bottomLeading)
+                }
+            }
         }
         if let selected, plot.points.indices.contains(selected) {
             let sample = plot.points[selected]
@@ -250,7 +333,7 @@ struct MixtureGridView: View {
                          [screen(0, 1 - s), screen(1 - s, 0)]]
             if settings.gridLines != nil {
                 for points in paths {
-                    ctx.stroke(Path { $0.addLines(points) }, with: .color(isOverlay ? .gray.opacity(0.35) : .white.opacity(0.48)),
+                    ctx.stroke(Path { $0.addLines(points) }, with: .color(isOverlay || isSimplex ? .gray.opacity(0.35) : .white.opacity(0.48)),
                                style: StrokeStyle(lineWidth: 0.7, dash: [3, 2]))
                 }
             }

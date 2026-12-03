@@ -9,12 +9,14 @@ public enum MixtureGrid {
         case contour = "MIXCONTOUR"
         case surface = "MIXSURFACE"
         case overlay = "MIXOVER"
+        case simplex = "SIMPLEX"
 
         public var title: String {
             switch self {
             case .contour: "Контурный график смеси"
             case .surface: "Поверхность отклика смеси"
             case .overlay: "Наложенный контур смеси"
+            case .simplex: "Диаграмма плана смеси"
             }
         }
     }
@@ -55,6 +57,13 @@ public enum MixtureGrid {
         public let y: Double
         public let z: Double
         public let inside: Bool
+        public var sample: DesignPoint? = nil
+    }
+
+    public struct DesignPoint: Sendable {
+        public let type: Int?
+        public let rows: [Int]
+        public let label: String?
     }
 
     public struct Settings: Codable, Sendable {
@@ -96,6 +105,7 @@ public enum MixtureGrid {
         }
 
         public var triangles: [SIMD3<Int>] {
+            guard settings.kind != .simplex else { return [] }
             let lengths = settings.rowLengths
             var faces: [SIMD3<Int>] = [], start = 0
             for row in 0..<(lengths.count - 1) {
@@ -126,7 +136,7 @@ public enum MixtureGrid {
             return SIMD2(y + z / 2, z)
         }
 
-        fileprivate init(settings: Settings, points: [Point], boundary: [SIMD2<Double>]) {
+        init(settings: Settings, points: [Point], boundary: [SIMD2<Double>]) {
             self.settings = settings
             self.points = points
             self.boundary = boundary
@@ -149,21 +159,40 @@ public enum MixtureGrid {
                       tables[i].rows.count == 1, tables[i].rows[0].count == 1,
                       case .text(let json) = tables[i].rows[0][0], json.utf8.count <= 32_768,
                       let settings = try? JSONDecoder().decode(Settings.self, from: Data(json.utf8)),
-                      settings.grid.count == 2, settings.grid.allSatisfy({ (2...101).contains($0) }),
                       settings.names.count == (settings.ternary ? 3 : 2),
                       settings.minima.count == settings.names.count, settings.maxima.count == settings.names.count,
                       zip(settings.minima, settings.maxima).allSatisfy({ $0.isFinite && $1.isFinite && $0 < $1 && ($1 - $0).isFinite }),
-                      validLevels(settings.levels), (settings.kind != .overlay || settings.levels.count == 2), settings.fixed.count <= 29,
+                      settings.fixed.count <= 29,
                       settings.scale.map({ $0.count == 2 && $0.allSatisfy(\.isFinite)
                           && $0[0] < $0[1] && ($0[1] - $0[0]).isFinite }) ?? true,
                       settings.gridLines.map({ $0.isFinite && $0 > 0 && $0 < 1 }) ?? true,
-                      tables[i+1].rows.count == settings.rowLengths.reduce(0, +),
                       tables[i+2].rows.count <= 64 else { return nil }
+                let simplex = settings.kind == .simplex
+                if simplex {
+                    guard settings.ternary, settings.levels.isEmpty, settings.grid.isEmpty,
+                          tables[i+1].rows.count <= SimplexDesignPlot.maximumPlotPoints else { return nil }
+                } else {
+                    guard settings.grid.count == 2, settings.grid.allSatisfy({ (2...101).contains($0) }),
+                          validLevels(settings.levels), settings.kind != .overlay || settings.levels.count == 2,
+                          tables[i+1].rows.count == settings.rowLengths.reduce(0, +) else { return nil }
+                }
                 let points = tables[i+1].rows.compactMap { row -> Point? in
-                    guard row.count == 4, let x = row[0].number, let y = row[1].number, let z = row[2].number,
-                          (0...1).contains(x), (0...1).contains(y), z.isFinite,
+                    guard row.count == (simplex ? 6 : 4), let x = row[0].number, let y = row[1].number,
+                          (0...1).contains(x), (0...1).contains(y),
                           !settings.ternary || x + y <= 1 + MixturePlotRegion.tolerance,
                           let flag = row[3].number, flag == 0 || flag == 1 else { return nil }
+                    if simplex {
+                        let raw = row[4].text
+                        guard !raw.isEmpty, raw.utf8.count <= WorkbookReading.maxFile else { return nil }
+                        let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+                        let indices = parts.compactMap { Int($0) }
+                        guard indices.count == parts.count, indices.allSatisfy({ $0 > 0 }) else { return nil }
+                        if let type = row[2].number, Int(exactly: type) == nil { return nil }
+                        let label = row[5] == .missing ? nil : row[5].text
+                        return Point(x: x, y: y, z: 0, inside: flag == 1,
+                                     sample: DesignPoint(type: row[2].number.flatMap(Int.init(exactly:)), rows: indices, label: label))
+                    }
+                    guard let z = row[2].number, z.isFinite else { return nil }
                     return Point(x: x, y: y, z: z, inside: flag == 1)
                 }
                 let border = tables[i+2].rows.compactMap { row -> SIMD2<Double>? in
@@ -178,10 +207,19 @@ public enum MixtureGrid {
 
         func tables() throws -> [MinitabProjectTable] {
             let json = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
+            let simplex = settings.kind == .simplex
+            let headers = simplex ? ["X", "Y", "Тип точки", "В области", "Строки", "Подпись"] : ["X", "Y", "Отклик", "В области"]
+            let rows: [[Cell]] = points.map { p in
+                let flag = Cell.number(p.inside ? 1 : 0)
+                if let sample = p.sample {
+                    return [.number(p.x), .number(p.y), sample.type.map { .number(Double($0)) } ?? .missing, flag,
+                            .text(sample.rows.map(String.init).joined(separator: ",")), sample.label.map(Cell.text) ?? .missing]
+                }
+                return [.number(p.x), .number(p.y), .number(p.z), flag]
+            }
             return [
                 .init(section: MixtureGrid.settingsSection, title: settings.title, headers: ["Параметры"], rows: [[.text(json)]]),
-                .init(section: MixtureGrid.dataSection, title: settings.response, headers: ["X", "Y", "Отклик", "В области"],
-                      rows: points.map { [.number($0.x), .number($0.y), .number($0.z), .number($0.inside ? 1 : 0)] }),
+                .init(section: MixtureGrid.dataSection, title: settings.response, headers: headers, rows: rows),
                 .init(section: MixtureGrid.boundarySection, title: settings.response, headers: ["X", "Y"],
                       rows: boundary.map { [.number($0.x), .number($0.y)] })
             ]
@@ -317,7 +355,7 @@ public enum MixtureGrid {
         return plots
     }
 
-    private static func choose(_ ids: [String], count: Int) -> [[String]] {
+    static func choose(_ ids: [String], count: Int) -> [[String]] {
         if count == 0 { return [[]] }
         guard ids.count >= count else { return [] }
         return (0...(ids.count - count)).flatMap { i in
@@ -447,22 +485,26 @@ public enum MixtureGrid {
         return Plot(settings: settings, points: points, boundary: boundary)
     }
 
-    private static func clip(_ polygon: [SIMD2<Double>], distance: (SIMD2<Double>) -> Double) -> [SIMD2<Double>] {
+    static func clip(_ polygon: [SIMD2<Double>], distance: (SIMD2<Double>) -> Double) -> [SIMD2<Double>] {
         guard var previous = polygon.last else { return [] }
         var result: [SIMD2<Double>] = []
+        func coincides(_ a: SIMD2<Double>?, _ b: SIMD2<Double>) -> Bool {
+            guard let a else { return false }
+            return abs(a.x - b.x) <= tolerance && abs(a.y - b.y) <= tolerance
+        }
         var a = distance(previous)
         for point in polygon {
             let b = distance(point)
             if (a <= tolerance) != (b <= tolerance) {
                 let t = min(1, max(0, a / (a - b)))
                 let crossing = previous + (point - previous) * t
-                if result.last != crossing { result.append(crossing) }
+                if !coincides(result.last, crossing) { result.append(crossing) }
             }
-            if b <= tolerance, result.last != point { result.append(point) }
+            if b <= tolerance, !coincides(result.last, point) { result.append(point) }
             previous = point
             a = b
         }
-        if result.count > 1, result.first == result.last { result.removeLast() }
+        if result.count > 1, coincides(result.first, result[result.count - 1]) { result.removeLast() }
         return result
     }
 

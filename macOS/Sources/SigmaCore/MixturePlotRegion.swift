@@ -9,15 +9,21 @@ struct MixturePlotRegion {
     init(model: MixtureRegression.SavedModel, layout: MixtureDesign.Layout?, total: Double,
          lower requestedLower: [Double]?, upper requestedUpper: [Double]?,
          constraints requestedConstraints: [MixtureDesign.Constraint]?, error: SigmaError) throws {
-        let ids = model.componentIDs
+        try self.init(components: model.componentIDs, fallbackLower: model.design.lower, layout: layout, total: total,
+                      lower: requestedLower, upper: requestedUpper, constraints: requestedConstraints, error: error)
+    }
+
+    init(components ids: [String], fallbackLower: [Double], layout: MixtureDesign.Layout?, total: Double,
+         lower requestedLower: [Double]?, upper requestedUpper: [Double]?,
+         constraints requestedConstraints: [MixtureDesign.Constraint]?, error: SigmaError) throws {
         let count = ids.count
         let layoutIDs = layout?.components ?? []
-        guard total.isFinite, total > 0, count == model.design.lower.count,
+        guard total.isFinite, total > 0, count == fallbackLower.count,
               Set(layoutIDs).count == layoutIDs.count else { throw error }
         let indices = Dictionary(uniqueKeysWithValues: layoutIDs.enumerated().map { ($1, $0) })
         let lower = (requestedLower ?? ids.enumerated().map { i, id in
             guard let layout, let index = indices[id], layout.lower.indices.contains(index) else {
-                return model.design.lower[i] * total
+                return fallbackLower[i] * total
             }
             return layout.lower[index]
         }).map { $0 / total }

@@ -243,6 +243,7 @@ public enum SessionCommands {
         case mixtureRegression = "MIXREG"
         case mixtureTrace = "TRACE"
         case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE", mixtureOverlay = "MIXOVER", mixtureOptimization = "MROPT"
+        case simplexPlot = "SIMPLEX", specialSimplexPlot = "SPSIMP"
         case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
@@ -2105,6 +2106,9 @@ public enum SessionCommands {
             return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
                                   generalLinear: verb == .generalLinearModel, cancellation: cancellation)
         }
+        if verb == .simplexPlot || verb == .specialSimplexPlot {
+            return (try simplexPlot(command, sheet: sheet, special: verb == .specialSimplexPlot, cancellation: cancellation), nil)
+        }
         if let kind = MixtureGrid.Kind(rawValue: verb.rawValue) {
             return (try mixtureGrid(command, sheet: sheet, models: models, kind: kind,
                                     cancellation: cancellation), nil)
@@ -2169,7 +2173,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10827,6 +10831,117 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func simplexPlot(_ command: Command, sheet: Worksheet, special: Bool,
+                                    cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let components = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet).id }
+        let verb = special ? "SPSIMP" : "SIMPLEX"
+        let keys = ["TYPE", "SINGLE", "ALLTRIPLETS", "PANEL", "SEPARATE", "TOTAL", "LOWER", "UPPER", "CLINEAR",
+                    "AMOUNTS", "PROPORTION", "PROPORTIONS", "PSEUDO", "PROCESS", "NOPROCESS", "AMOUNT", "NOAMOUNT",
+                    "LABEL", "CLOW", "CMIDDLE", "CHIGH", "CHOLD", "FLOW", "FMIDDLE", "FHIGH", "FHOLD", "AHOLD",
+                    "CMIN", "FMIN", "FMAX", "SGRID", "TITLE", "ALLLEVELS", "ALLAMOUNTS"]
+        var options = SimplexDesignPlot.Options()
+        if special { options.special = 1 }
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let word = clause.verb, args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для \(verb).")
+            let matches = keys.filter { $0.hasPrefix(word) }
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.contains(word) ? word : (word.count >= 4 && matches.count == 1 ? matches.first : nil) else { throw error }
+            let group = switch key {
+            case "SINGLE","ALLTRIPLETS": "AXES"
+            case "PANEL","SEPARATE": "LAYOUT"
+            case "AMOUNTS","PROPORTION","PROPORTIONS","PSEUDO": "UNITS"
+            case "CLOW","CMIDDLE","CHIGH","CHOLD": "HOLD_BLEND"
+            case "FLOW","FMIDDLE","FHIGH","FHOLD": "HOLD_PROCESS"
+            case "PROCESS","NOPROCESS": "PROCESS_COLUMNS"
+            case "AMOUNT","NOAMOUNT": "AMOUNT_COLUMN"
+            default: key
+            }
+            guard key == "CLINEAR" || seen.insert(group).inserted else { throw error }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            func cells() throws -> [Cell] {
+                if args.count == 1, let input = try? column(args[0], in: sheet), input.kind == .numeric {
+                    return Array(input.values.prefix(input.dataRowCount))
+                }
+                return try args.map { token in
+                    if !token.quoted && token.value == "*" { return .missing }
+                    return .number(try number(token))
+                }
+            }
+            func numbers() throws -> [Double] {
+                let values = try cells(), numeric = values.compactMap(\.number)
+                guard !numeric.isEmpty, numeric.count == values.count, numeric.allSatisfy(\.isFinite) else { throw error }
+                return numeric
+            }
+            switch key {
+            case "TYPE":
+                guard special, args.count == 1, let value = Int(exactly: try number(args[0])), (1...3).contains(value) else { throw error }
+                options.special = value
+            case "SINGLE", "PROCESS":
+                let ids = try expandColumns(args).map { try column($0, in: sheet).id }
+                guard !ids.isEmpty else { throw error }
+                if key == "SINGLE" { options.axes = ids }
+                else { options.processIDs = ids }
+            case "AMOUNT":
+                guard args.count == 1 else { throw error }
+                options.amountID = try column(args[0], in: sheet).id
+            case "LABEL":
+                guard args.count <= 1 else { throw error }
+                options.labelReplicates = args.isEmpty
+                options.labelID = try args.first.map { try column($0, in: sheet).id }
+            case "ALLTRIPLETS", "PANEL", "SEPARATE", "AMOUNTS", "PROPORTION", "PROPORTIONS", "PSEUDO", "NOPROCESS", "NOAMOUNT",
+                 "CLOW", "CMIDDLE", "CHIGH", "FLOW", "FMIDDLE", "FHIGH", "ALLLEVELS", "ALLAMOUNTS":
+                guard args.isEmpty else { throw error }
+                switch key {
+                case "ALLTRIPLETS": options.allTriplets = true
+                case "PANEL": options.panels = true
+                case "SEPARATE": options.panels = false
+                case "PROPORTION", "PROPORTIONS": options.unit = .proportion
+                case "PSEUDO": options.unit = .pseudo
+                case "NOPROCESS": options.processIDs = []
+                case "NOAMOUNT": options.ignoreAmount = true
+                case "CMIDDLE", "CHIGH": options.componentLevel = key == "CHIGH" ? 1 : 0
+                case "FMIDDLE", "FHIGH": options.processLevel = key == "FHIGH" ? 1 : 0
+                case "ALLLEVELS": options.allLevels = true
+                case "ALLAMOUNTS": options.allAmounts = true
+                default: break
+                }
+            case "TOTAL": options.totals = try numbers()
+            case "LOWER": options.lower = try numbers()
+            case "UPPER": options.upper = try numbers()
+            case "CHOLD": options.componentHolds = try numbers()
+            case "CMIN": options.componentMinima = try numbers()
+            case "FHOLD": options.processHolds = try numbers()
+            case "FMIN": options.processMinima = try numbers()
+            case "FMAX": options.processMaxima = try numbers()
+            case "AHOLD":
+                guard args.count == 1 else { throw error }
+                options.amount = try number(args[0])
+            case "CLINEAR":
+                let items = try cells()
+                guard items.count == components.count + 2 else { throw error }
+                let coefficients = items.dropFirst().dropLast().compactMap(\.number)
+                var constraints = options.constraints ?? []
+                guard coefficients.count == components.count, constraints.count < 10 else { throw error }
+                constraints.append(.init(lower: items[0].number, coefficients: coefficients, upper: items[items.count - 1].number))
+                options.constraints = constraints
+            case "TITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                options.title = args[0].value
+            case "SGRID":
+                guard args.count <= 1 else { throw error }
+                options.gridSpacing = try args.first.map(number) ?? (special ? 0.2 : 0.1)
+            default: throw error
+            }
+        }
+        return try SimplexDesignPlot.reports(components: components, sheet: sheet, options: options, command: command.text,
+                                             cancellation: cancellation)
     }
 
     private static func mixtureGrid(_ command: Command, sheet: Worksheet, models: [AnalysisRun], kind: MixtureGrid.Kind,
