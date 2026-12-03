@@ -160,8 +160,7 @@ extension Workbook {
                                      taguchi: TaguchiDesign.Layout? = nil, title: String, sourceID: Int,
                                      cancellation: () throws -> Void) throws -> Int {
         try cancellation()
-        if sheets.count == 1, var sheet = sheets.first, sheet.id == sourceID,
-           sheet.formulas?.isEmpty ?? true, sheet.columns.allSatisfy({ $0.dataRowCount == 0 }) {
+        if sheets.count == 1, var sheet = sheets.first, sheet.id == sourceID, sheet.isBlankForDesign {
             sheet.columns = columns
             sheet.rowCount = columns.first?.values.count ?? 0
             sheet.factorialLayout = layout

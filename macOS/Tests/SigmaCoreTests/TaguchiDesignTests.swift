@@ -2,6 +2,40 @@ import XCTest
 @testable import SigmaCore
 
 final class TaguchiDesignTests: XCTestCase {
+    func testDesignPreservesPreparedEmptyColumnsAndReusesANewSheet() throws {
+        var fresh = Workbook(name: "DOE", sheets: [])
+        let id = try fresh.addSheet(name: "Template")
+        let command = "OADESIGN 4 2 2;\nDESIGN."
+        let initial = try SessionCommands.execute(command, workbook: fresh, sheetID: id)
+        XCTAssertNil(initial.issue)
+        XCTAssertEqual(initial.workbook.sheets.count, 1)
+        XCTAssertEqual(initial.worksheet.id, id)
+
+        var formatted = fresh.sheets[0].columns[0]
+        formatted.columnDescription = "Record operator"
+        for column in [Column(id: "C1", name: "Operator", kind: .text, values: []), formatted] {
+            var prepared = Workbook(name: "DOE", sheets: [])
+            let templateID = try prepared.addSheet(name: "Template", columns: [column])
+            let result = try SessionCommands.execute(command, workbook: prepared, sheetID: templateID)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.workbook.sheets.count, 2)
+            XCTAssertEqual(result.workbook.sheets.first, prepared.sheets.first)
+            XCTAssertNotEqual(result.worksheet.id, templateID)
+            XCTAssertEqual(result.worksheet.taguchiPlan?.arrayColumns, [1, 2])
+        }
+    }
+
+    func testInvalidExplicitArrayColumnLeavesWorkbookUntouched() throws {
+        var book = Workbook(name: "DOE", sheets: [])
+        let id = try book.addSheet(name: "Input")
+        for columns in ["1 99 2", "0 1 2"] {
+            let result = try SessionCommands.execute("OADESIGN 4 2 2;\nCOLUMNS \(columns);\nDESIGN.",
+                                                     workbook: book, sheetID: id)
+            XCTAssertNotNil(result.issue)
+            XCTAssertEqual(result.workbook, book)
+        }
+    }
+
     func testAllPublishedArraysAreBalancedAndOrthogonal() throws {
         XCTAssertEqual(TaguchiDesign.catalogue.count, 21)
         for profile in TaguchiDesign.catalogue {

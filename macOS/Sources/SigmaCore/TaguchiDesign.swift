@@ -161,10 +161,11 @@ public enum TaguchiDesign {
         let defaults = defaultColumns(profile, counts: counts)
         let assigned: [Int]
         if let columns = options.columns {
-            let zeroBased = columns.compactMap { (1...available.count).contains($0) ? $0 - 1 : nil }
-            guard interactions.isEmpty, zeroBased.count == counts.count, Set(zeroBased).count == counts.count,
-                  zip(zeroBased, counts).allSatisfy({ profile.levels[$0] == $1 }) else { throw invalid }
-            assigned = zeroBased
+            guard interactions.isEmpty, columns.count == counts.count, Set(columns).count == counts.count,
+                  zip(columns, counts).allSatisfy({ column, levels in
+                      (1...available.count).contains(column) && profile.levels[column - 1] == levels
+                  }) else { throw invalid }
+            assigned = columns.map { $0 - 1 }
         } else if interactions.isEmpty {
             assigned = defaults
         } else {

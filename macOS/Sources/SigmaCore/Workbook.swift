@@ -348,6 +348,19 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         case constants = "numericConstants"
     }
 
+    init(blankWithID id: Int, name: String) {
+        let initialColumn = Column(id: "C1", name: "C1", kind: .numeric, values: Array(repeating: .missing, count: 12))
+        self.init(id: id, name: name, rowCount: initialColumn.values.count, columns: [initialColumn])
+    }
+
+    var isBlankForDesign: Bool {
+        var blank = columns.isEmpty
+            ? Worksheet(id: id, name: name, rowCount: 0, columns: [])
+            : Worksheet(blankWithID: id, name: name)
+        blank.dataRevision = dataRevision
+        return self == blank
+    }
+
     public init(id: Int, name: String, rowCount: Int, columns: [Column]) {
         self.id = id
         self.name = name

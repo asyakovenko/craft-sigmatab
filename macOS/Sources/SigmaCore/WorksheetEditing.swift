@@ -430,9 +430,7 @@ extension Workbook {
     }
 
     public mutating func addSheet(name: String) throws -> Int {
-        try appendSheet(Worksheet(id: 0, name: nonemptyName(name), rowCount: 12, columns: [
-            Column(id: "C1", name: "C1", kind: .numeric, values: Array(repeating: .missing, count: 12))
-        ]))
+        try appendSheet(Worksheet(blankWithID: 0, name: nonemptyName(name)))
     }
 
     public mutating func addSheet(name: String, columns: [Column], factorialLayout: FactorialAnalysis.Layout? = nil,
