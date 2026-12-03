@@ -21,11 +21,40 @@ struct ContourPlotView: View {
                     Button("Сохранить PNG", action: save)
                 }
             }
-            Canvas { context, size in draw(context, size: size) }
-                .frame(height: 262)
-                .accessibilityLabel("Контурные уровни · " + plot.response)
-                .accessibilityValue(levels.map(format).joined(separator: ", "))
-                .gesture(SpatialTapGesture().onEnded { selected = $0.location })
+            if plot.settings.modelPanel == false, plot.settings.showsLegend {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        canvas.frame(minWidth: 300)
+                        VStack(alignment: .leading, spacing: 5) {
+                            legend
+                            if let footnote = plot.settings.footnote {
+                                Text(footnote).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 130, alignment: .leading)
+                        .padding(.top, 14)
+                    }
+                    stackedPlot
+                }
+            } else {
+                stackedPlot
+            }
+            if let issue { Text(issue).font(.caption).foregroundStyle(.red) }
+        }
+        .frame(maxWidth: 780, alignment: .leading)
+    }
+
+    private var canvas: some View {
+        Canvas { context, size in draw(context, size: size) }
+            .frame(height: 262)
+            .accessibilityLabel("Контурные уровни · " + plot.response)
+            .accessibilityValue(levels.map(format).joined(separator: ", "))
+            .gesture(SpatialTapGesture().onEnded { selected = $0.location })
+    }
+
+    private var stackedPlot: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            canvas
             if plot.settings.showsLegend {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { legend }
@@ -35,9 +64,7 @@ struct ContourPlotView: View {
                 }
             }
             if let footnote = plot.settings.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
-            if let issue { Text(issue).font(.caption).foregroundStyle(.red) }
         }
-        .frame(maxWidth: 780, alignment: .leading)
     }
 
     @ViewBuilder private var legend: some View {
@@ -148,7 +175,8 @@ struct ContourPlotView: View {
                 }
             }
             if settings.showsArea {
-                for index in fills.indices { clipped.fill(fills[index], with: .color(color(index))) }
+                let style = FillStyle(antialiased: settings.modelPanel == nil)
+                for index in fills.indices { clipped.fill(fills[index], with: .color(color(index)), style: style) }
             }
             if settings.showsLines { clipped.stroke(lines, with: .color(.primary.opacity(0.75)), lineWidth: 0.85) }
         }
