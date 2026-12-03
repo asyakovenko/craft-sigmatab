@@ -5,8 +5,9 @@ public struct OverlaidContour: Sendable {
     public static let limitsSection = "MOVERCONT · Границы"
     public static let gridSection = "MOVERCONT · Поверхность"
     public static let holdSection = "MOVERCONT · Фиксированные значения"
+    public static let maximumResponses = 25
     public enum Family: String {
-        case linear, binary, poisson
+        case linear, generalLinear, binary, poisson
     }
 
     public static func model(in run: AnalysisRun) -> PredictionFit? {
@@ -14,9 +15,9 @@ public struct OverlaidContour: Sendable {
         guard run.binaryFactorialAnalysis == nil else { return nil }
         return run.generalizedFit.map(PredictionFit.generalized)
     }
-    public static func family(of model: PredictionFit) -> Family {
+    public static func family(of model: PredictionFit, from run: AnalysisRun? = nil) -> Family {
         switch model {
-        case .linear: .linear
+        case .linear: run?.isGeneralLinearModel == true ? .generalLinear : .linear
         case .generalized(.binary): .binary
         case .generalized(.poisson): .poisson
         }

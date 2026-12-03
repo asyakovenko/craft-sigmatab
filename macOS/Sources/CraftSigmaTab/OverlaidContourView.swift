@@ -14,21 +14,23 @@ struct OverlaidContourView: View {
                     .frame(minWidth:280,minHeight:280)
                     .gesture(SpatialTapGesture().onEnded { marker = $0.location })
                     .accessibilityLabel(plot.title)
-                VStack(alignment:.leading,spacing:10) {
-                    ForEach(plot.layers.indices,id:\.self) { i in
-                        let layer = plot.layers[i]
-                        Text(layer.response).bold()
-                        ForEach([false,true],id:\.self) { high in
-                            HStack {
-                                Path { p in p.move(to:.init(x:0,y:4)); p.addLine(to:.init(x:26,y:4)) }
-                                    .stroke(colors[i%colors.count],style:.init(lineWidth:1.5,dash:high ? [4,3] : [])).frame(width:28,height:8)
-                                Text((high ? layer.limits.upperBound : layer.limits.lowerBound).formatted())
+                ScrollView {
+                    VStack(alignment:.leading,spacing:10) {
+                        ForEach(plot.layers.indices,id:\.self) { i in
+                            let layer = plot.layers[i]
+                            Text(layer.response).bold()
+                            ForEach([false,true],id:\.self) { high in
+                                HStack {
+                                    Path { p in p.move(to:.init(x:0,y:4)); p.addLine(to:.init(x:26,y:4)) }
+                                        .stroke(colors[i%colors.count],style:.init(lineWidth:1.5,dash:high ? [4,3] : [])).frame(width:28,height:8)
+                                    Text((high ? layer.limits.upperBound : layer.limits.lowerBound).formatted())
+                                }
                             }
                         }
-                    }
-                    if !plot.fixed.isEmpty { Text("Фиксированные значения").bold() }
-                    ForEach(plot.fixed,id:\.self) { Text($0) }
-                }.font(.caption)
+                        if !plot.fixed.isEmpty { Text("Фиксированные значения").bold() }
+                        ForEach(plot.fixed,id:\.self) { Text($0) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(width: 155, height: 280).font(.caption)
             }
         }.padding(8)
     }

@@ -9873,18 +9873,24 @@ public enum SessionCommands {
 
     private static func overlaidContour(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
                                        cancellation: () throws -> Void) throws -> AnalysisRun {
-        let invalid = SigmaError.invalid("Для MOVERCONT укажите отклики сохранённых регрессий, две непрерывные оси и границы каждого отклика.")
+        let invalid = SigmaError.invalid("Для MOVERCONT укажите от 1 до \(OverlaidContour.maximumResponses) откликов сохранённых моделей, две непрерывные оси и границы каждого отклика.")
         let responses = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0,in:sheet) }
-        guard !responses.isEmpty, Set(responses.map(\.id)).count == responses.count else { throw invalid }
-        let fits = try responses.map { response -> PredictionFit in
+        guard (1...OverlaidContour.maximumResponses).contains(responses.count),
+              Set(responses.map(\.id)).count == responses.count else { throw invalid }
+        let chosen = try responses.map { response -> (fit: PredictionFit, family: OverlaidContour.Family) in
             for run in models.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
                 if let model = OverlaidContour.model(in:run),
-                   model.responseIdentity.id.map({ $0 == response.id }) ?? (model.responseIdentity.name == response.name) { return model }
+                   model.responseIdentity.id.map({ $0 == response.id }) ?? (model.responseIdentity.name == response.name) {
+                    return (model, OverlaidContour.family(of: model, from: run))
+                }
             }
-            throw SigmaError.invalid("Для «" + response.name + "» отсутствует актуальная модель регрессии.")
+            throw SigmaError.invalid("Для «" + response.name + "» отсутствует актуальная модель.")
         }
-        let family = OverlaidContour.family(of:fits[0])
-        guard fits.allSatisfy({ OverlaidContour.family(of:$0) == family }) else { throw SigmaError.invalid("Выберите модели одного типа.") }
+        let family = chosen[0].family
+        guard chosen.allSatisfy({ $0.family == family }) else {
+            throw SigmaError.invalid("Выберите модели одной процедуры.")
+        }
+        let fits = chosen.map(\.fit)
         var predictors = [RegressionPredictor]()
         for p in fits.flatMap(\.predictors) {
             if let other = predictors.first(where:{ $0.id == p.id }) {

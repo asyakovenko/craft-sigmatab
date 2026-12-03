@@ -120,6 +120,7 @@ struct CraftSigmaTabApp: App {
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id: "regression-factorial-plots-glm") } }
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-glm") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-glm") } }
+                        Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id: "MOVERCONT-glm") } }
                     }
                     Button(GeneralMANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "MANOVA") } }
                     Button(BalancedANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOVA") } }
@@ -440,6 +441,10 @@ struct CraftSigmaTabApp: App {
             OverlaidContourDialog(workspace:workspace,family:.poisson)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
+        Window("Наложенная контурная диаграмма общей линейной модели", id: "MOVERCONT-glm") {
+            OverlaidContourDialog(workspace: workspace, family: .generalLinear)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window("Контурный график вероятностей", id: "RMCONTOUR-binary") {
             OverlaidContourDialog(workspace: workspace, family: .binary, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -449,7 +454,7 @@ struct CraftSigmaTabApp: App {
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Контурный график общей линейной модели", id: "RMCONTOUR-glm") {
-            OverlaidContourDialog(workspace: workspace, mode: .contour, generalLinear: true)
+            OverlaidContourDialog(workspace: workspace, family: .generalLinear, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Трёхмерная поверхность вероятностей", id: "MSURFACE-binary") {
@@ -461,7 +466,7 @@ struct CraftSigmaTabApp: App {
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Трёхмерная поверхность общей линейной модели", id: "MSURFACE-glm") {
-            OverlaidContourDialog(workspace: workspace, mode: .surface, generalLinear: true)
+            OverlaidContourDialog(workspace: workspace, family: .generalLinear, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Оптимизация вероятностей", id: "MMOPT-binary") {

@@ -471,7 +471,12 @@ public enum MinitabProjectWriting {
         let outputs = try tables.map { table -> [String: Any] in
             var payload = commonOutput(classID: 406, version: [1, 5, 1, 3])
             let columns = try table.headers.enumerated().map { index, header in
-                try tableColumn(header, cells: table.rows.map { $0[index] })
+                var cells = table.rows.map { $0[index] }
+                if table.section == OverlaidContour.holdSection, index == 1,
+                   cells.contains(where: { if case .text = $0 { return true }; return false }) {
+                    cells = cells.map { $0.number != nil ? .text($0.text) : $0 }
+                }
+                return try tableColumn(header, cells: cells)
             }
             payload.merge([
                 "Titles": table.title.map { [textOutput($0)] } ?? [], "Footnotes": [], "DefRowCountSet": false,

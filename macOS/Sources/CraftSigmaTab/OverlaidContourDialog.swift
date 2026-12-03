@@ -6,7 +6,6 @@ struct OverlaidContourDialog: View {
     var family: OverlaidContour.Family = .linear
     enum Mode { case overlaid, contour, surface }
     var mode: Mode = .overlaid
-    var generalLinear = false
     private var modelPlot: Bool { mode != .overlaid }
     @Environment(\.dismiss) private var dismiss
     @State private var selected = Set<String>()
@@ -28,9 +27,9 @@ struct OverlaidContourDialog: View {
     @State private var issue: String?
 
     private var regressionFamily: FactorialEffectsPlot.RegressionFamily {
-        if generalLinear { return .generalLinear }
-        return switch family {
+        switch family {
         case .linear: .linear
+        case .generalLinear: .generalLinear
         case .binary: .binary
         case .poisson: .poisson
         }
@@ -40,22 +39,31 @@ struct OverlaidContourDialog: View {
         guard let sheet = workspace.activeSheet else { return [] }
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
-            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision, let model = modelPlot ? regressionFamily.model(in: run) : OverlaidContour.model(in: run),
-                  !generalLinear || model.predictors.filter({ !$0.isCategorical }).count >= 2,
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                  let model = modelPlot ? regressionFamily.model(in: run) : OverlaidContour.model(in: run),
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
-                  OverlaidContour.family(of:model) == family, seen.insert(id).inserted else { return nil }
+                  seen.insert(id).inserted, OverlaidContour.family(of: model, from: run) == family else { return nil }
+            if modelPlot, family == .generalLinear, model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
             return (id,model)
         }
     }
+    private var selectedFits: [PredictionFit] {
+        models.filter { modelPlot ? $0.0 == response : selected.contains($0.0) }.map { $0.1 }
+    }
     private var fields: [RegressionPredictor] {
         var seen = Set<String>()
-        return models.filter { modelPlot ? $0.0 == response : selected.contains($0.0) }.flatMap { $0.1.predictors }.filter { seen.insert($0.id).inserted }
+        return selectedFits.flatMap(\.predictors).filter { seen.insert($0.id).inserted }
     }
     private var continuous: [RegressionPredictor] { fields.filter { !$0.isCategorical } }
+    private func commonLevels(for field: RegressionPredictor) -> [Cell] {
+        let occurrences = selectedFits.flatMap(\.predictors).filter { $0.id == field.id }
+        return field.levels.filter { level in occurrences.allSatisfy { $0.levels.contains(level) } }
+    }
     private func binding(_ store: Binding<[String:String]>,_ id: String) -> Binding<String> {
         Binding(get:{ store.wrappedValue[id] ?? "" },set:{ store.wrappedValue[id] = $0 })
     }
     var body: some View {
+        let noSharedLevel = !modelPlot && fields.contains { $0.isCategorical && commonLevels(for: $0).isEmpty }
         Form {
             if modelPlot {
                 Picker("Отклик", selection: $response) {
@@ -76,19 +84,27 @@ struct OverlaidContourDialog: View {
                 }
             } else {
                 Section("Отклики и допустимые границы") {
-                    ForEach(models, id: \.0) { id, model in
-                        HStack {
-                            Toggle(model.responseIdentity.name, isOn: Binding(get: { selected.contains(id) }, set: { used in
-                                if used { selected.insert(id) } else { selected.remove(id) }
-                            }))
-                            TextField("Нижняя", text: binding($low, id)).frame(width: 100)
-                            TextField("Верхняя", text: binding($high, id)).frame(width: 100)
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            ForEach(models, id: \.0) { id, model in
+                                let label = model.responseIdentity.name
+                                HStack {
+                                    Toggle(label, isOn: Binding(get: { selected.contains(id) }, set: { used in
+                                        if used { selected.insert(id) } else { selected.remove(id) }
+                                    })).disabled(!selected.contains(id) && selected.count >= OverlaidContour.maximumResponses)
+                                    Spacer()
+                                    TextField("Нижняя", text: binding($low, id)).frame(width: 100)
+                                        .accessibilityLabel("Нижняя граница " + label)
+                                    TextField("Верхняя", text: binding($high, id)).frame(width: 100)
+                                        .accessibilityLabel("Верхняя граница " + label)
+                                }
+                            }
                         }
-                    }
+                    }.frame(maxHeight: 220)
                 }
             }
             if models.isEmpty {
-                Text(generalLinear ? "Подгоните общую линейную модель с двумя ковариатами на активном листе."
+                Text(family == .generalLinear ? "Подгоните общую линейную модель на активном листе."
                      : "Подгоните модель выбранного типа на активном листе.")
             }
             if !allPairs {
@@ -98,17 +114,19 @@ struct OverlaidContourDialog: View {
             ForEach(fields.filter { allPairs || ($0.id != x && $0.id != y) }, id: \.id) { field in
                 if field.isCategorical {
                     Picker("Значение " + field.name,selection:binding($held,field.id)) {
-                        ForEach(field.levels,id:\.self) { Text($0.text).tag($0.text) }
+                        ForEach(commonLevels(for: field), id: \.self) { Text($0.text).tag($0.text) }
                     }
                 } else { TextField("Значение " + field.name,text:binding($held,field.id)) }
             }
             TextField("Заголовок",text:$title)
+            if noSharedLevel { Text("У выбранных моделей нет общего уровня одного из факторов.").foregroundStyle(.red) }
             if let message = issue ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) { Text(message).foregroundStyle(.red) }
             HStack {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Построить") { submit() }.keyboardShortcut(.defaultAction)
-                    .disabled((modelPlot ? response.isEmpty : selected.isEmpty) || (!allPairs && x == y) || continuous.count < 2 || workspace.sessionTask != nil)
+                    .disabled((modelPlot ? response.isEmpty : selected.isEmpty) || (!allPairs && x == y)
+                              || continuous.count < 2 || noSharedLevel || workspace.sessionTask != nil)
             }
         }.padding(18).frame(width:560)
         .onAppear {
@@ -117,7 +135,7 @@ struct OverlaidContourDialog: View {
             updateFields()
         }
         .onChange(of: response) { _, _ in
-            if generalLinear { held.removeAll() }
+            if family == .generalLinear { held.removeAll() }
             updateFields()
         }
         .onChange(of:selected) { _,_ in updateFields() }
@@ -132,19 +150,26 @@ struct OverlaidContourDialog: View {
         if ids.count <= 2 { allPairs = false }
         if !ids.contains(x) { x = ids.first ?? "" }
         if !ids.contains(y) || x == y { y = ids.first { $0 != x } ?? "" }
-        if generalLinear, let model = models.first(where: { $0.0 == response })?.1 {
-            let defaults = OverlaidContour.defaultHoldingValues(for: model, in: sheet)
-            for field in fields where held[field.id] == nil {
-                guard let value = defaults[field.id] else { continue }
-                held[field.id] = field.isCategorical ? value.text : value.number.map { String($0) }
+        var defaults: [String: Cell] = [:]
+        if family == .generalLinear {
+            for model in selectedFits {
+                defaults.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet)) { first, _ in first }
             }
-            return
         }
-        for field in fields where held[field.id] == nil {
-            if let level = field.levels.first { held[field.id] = level.text }
-            else if let column = sheet.columns.first(where:{ $0.id == field.id }) {
-                let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
-                if !values.isEmpty { held[field.id] = String(values.reduce(0,+)/Double(values.count)) }
+        for field in fields {
+            if field.isCategorical {
+                let available = commonLevels(for: field)
+                if !available.contains(where: { $0.text == held[field.id] }) {
+                    let first = defaults[field.id].flatMap { available.contains($0) ? $0 : nil } ?? available.first
+                    held[field.id] = first?.text
+                }
+            } else if held[field.id] == nil {
+                if let mean = defaults[field.id]?.number {
+                    held[field.id] = String(mean)
+                } else if let column = sheet.columns.first(where: { $0.id == field.id }) {
+                    let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
+                    if !values.isEmpty { held[field.id] = String(values.reduce(0, +) / Double(values.count)) }
+                }
             }
         }
     }
