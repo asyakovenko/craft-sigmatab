@@ -398,7 +398,7 @@ extension AnalysisRun {
         if let model = storedLinearRegression ?? storedResponseSurface ?? regression?.model ?? factorialPredictionModel {
             let errorDF = regression?.errorDF ?? factorialAnalysis?.fit.errorDF ?? metrics.first { $0.name == "Остаточные степени свободы" }
                 .flatMap { Int(exactly: $0.value) }
-            return .linear(model, errorDF: errorDF)
+            return .linear(model, errorDF: errorDF ?? model.comparisonErrorDF)
         }
         return generalizedFit.map(PredictionFit.generalized)
     }

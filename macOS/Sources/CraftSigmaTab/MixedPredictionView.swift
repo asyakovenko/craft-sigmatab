@@ -199,6 +199,10 @@ struct MixedPredictionView: View {
     }
 
     private func save(_ report: MixedEffectsModel.PredictionReport) {
+        if source.randomBatchStabilityModel != nil, let sheet = sheets.first(where: { $0.id == source.worksheetID }) {
+            addResult(report.report(in: sheet, model: model, modelTable: false, commands: []))
+            return
+        }
         let inputs = mode == .columns ? ["Условия из листа \(scenarioSheet?.name ?? source.worksheet)"]
             : report.rows.first?.settings ?? []
         var parameters = ["Доверие \(report.confidence.formatted(.percent))"]

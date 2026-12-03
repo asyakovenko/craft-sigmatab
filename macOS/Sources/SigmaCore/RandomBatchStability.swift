@@ -212,6 +212,18 @@ extension StabilityStudy {
         var run = AnalysisRun(title: "Исследование стабильности", worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: [response.name,time.name,batch.name],
                               parameters: ["Случайные партии","Уровень объединения партий: \(alpha)"], metrics: metrics)
+        if let selected {
+            run.randomBatchStabilityModel = selected.predictionModel
+        } else {
+            let terms = [RegressionTerm([time.id])]
+            let predictor = RegressionPredictor(id: time.id, name: time.name, levels: [], coding: nil, nested: nil)
+            var model = try LinearRegressionModel.restoredLeastSquares(response: response.name, predictors: [predictor],
+                terms: terms, coefficients: beta, inverseCrossProduct: fixed.map { $0.map { $0 / mse } },
+                confidence: confidence / 100, errorDF: Int(n) - 2, meanSquareError: mse, coding: nil, responsePower: nil)
+            model.responseColumnID = response.id
+            run.storedLinearRegression = model
+            run.fixedBatchStabilityModel = true
+        }
         run.minitabTables = tables
         if !plots.isEmpty || !variables.isEmpty {
             var fits = Array<Double?>(repeating: nil, count: sheet.rowCount), errors = fits

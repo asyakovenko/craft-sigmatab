@@ -15418,15 +15418,15 @@ public enum SessionCommands {
             let worksheetID = sheet.id
             source = models.reversed().first { run in
                 guard run.worksheetID == worksheetID else { return false }
-                if let mixed = run.mixedEffects?.predictionModel {
+                if let mixed = run.randomBatchStabilityModel ?? run.mixedEffects?.predictionModel {
                     return mixed.responseID.map { $0 == response.id } ?? (mixed.response.caseInsensitiveCompare(response.name) == .orderedSame)
                 }
                 guard let identity = run.predictionFit?.responseIdentity else { return false }
                 return identity.id.map { $0 == response.id } ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
             }
         }
-        if let model = source?.mixedEffects?.predictionModel {
-            return try predictMixed(command, sheet: &sheet, model: model, cancellation: cancellation)
+        if let model = source?.randomBatchStabilityModel ?? source?.mixedEffects?.predictionModel {
+            return try predictMixed(command, sheet: &sheet, model: model, stability: source?.randomBatchStabilityModel != nil, cancellation: cancellation)
         }
         guard let source, let fit = source.predictionFit else {
             throw SigmaError.invalid("Для выбранного отклика нет сохранённой модели.")
@@ -15557,10 +15557,10 @@ public enum SessionCommands {
         return (seen.contains("NODEFAULT") && !seen.contains("TPREDICTION") ? [] : [report], stored.last)
     }
 
-    private static func predictMixed(_ command: Command, sheet: inout Worksheet, model: MixedEffectsModel.PredictionModel,
+    private static func predictMixed(_ command: Command, sheet: inout Worksheet, model: MixedEffectsModel.PredictionModel, stability: Bool,
                                      cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
-        let factors = model.variables.filter { $0.kind != .covariate }
-        let covariates = model.variables.filter { $0.kind == .covariate }
+        let factors = stability ? model.variables : model.variables.filter { $0.kind != .covariate }
+        let covariates = stability ? [] : model.variables.filter { $0.kind == .covariate }
         var predictors: [Column]?, covariateColumns: [Column]?, weightColumn: Column?
         var settings: [[Cell]] = [], covariateValues: [[Cell]] = []
         var weightCount = 0
@@ -15583,6 +15583,12 @@ public enum SessionCommands {
                 let columns = try expandColumns(args).map { try column($0, in: sheet) }
                 let count = key == "CPREDICTORS" ? factors.count : key == "CCOVARIATES" ? covariates.count : 1
                 guard count > 0, columns.count == count, key == "CPREDICTORS" || columns.allSatisfy({ $0.kind != .text }) else { throw error }
+                if stability && key == "CPREDICTORS" {
+                    guard zip(factors, columns).allSatisfy({ variable, column in
+                        variable.kind == .covariate || variable.levels.first?.number != nil
+                            ? column.kind == .numeric : column.kind == .text
+                    }) else { throw error }
+                }
                 if key == "CPREDICTORS" { predictors = columns }
                 if key == "CCOVARIATES" { covariateColumns = columns }
                 if key == "CWEIGHT" { weightColumn = columns.first }
@@ -15591,7 +15597,7 @@ public enum SessionCommands {
                 settings.append(try zip(args, factors).map { token, factor in
                     if let index = try SessionCalculator.constantID(token), let value = sheet.resolvedConstant(index)?.cell { return value }
                     if let value = token.number, value.isFinite { return .number(value) }
-                    if token.quoted { return .text(token.value) }
+                    if token.quoted, !stability || factor.kind != .covariate { return .text(token.value) }
                     if token.value == "*", factor.kind == .random { return .missing }
                     throw error
                 })

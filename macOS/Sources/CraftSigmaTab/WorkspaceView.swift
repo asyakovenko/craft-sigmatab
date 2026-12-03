@@ -96,7 +96,7 @@ struct WorkspaceView: View {
                     guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
                     do {
                         let plan = try form.plan(study: study, in: source)
-                        saveResultSheet(study.title, try plan.worksheetColumns())
+                        workspace.saveResultSheet(study.title, try plan.worksheetColumns())
                     } catch { workspace.error = error.localizedDescription }
                 } onCreateFactorial: { form in
                     guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
@@ -254,7 +254,7 @@ struct WorkspaceView: View {
             let projectID = workspace.projectID
             let report = ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
                        optimizerModels: optimizerModels, addResult: workspace.addResult,
-                       addSheet: saveResultSheet, storePrediction: workspace.storePrediction,
+                       addSheet: workspace.saveResultSheet, storePrediction: workspace.storePrediction,
                        storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
                        storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
                        chooseARIMA: { choice in chooseARIMA(choice, from: run) },
@@ -299,19 +299,6 @@ struct WorkspaceView: View {
                 .id("\(workspace.projectID)-\(sheet.id)")
         } else {
             ContentUnavailableView("Нет листов", systemImage: "tablecells")
-        }
-    }
-
-    private func saveResultSheet(_ name: String, _ columns: [Column]) {
-        workspace.changeWorkbook("Сохранить результаты на лист") { workbook in
-            let names = Set(workbook.sheets.map(\.name))
-            var candidate = name
-            var suffix = 2
-            while names.contains(candidate) {
-                candidate = "\(name) (\(suffix))"
-                suffix += 1
-            }
-            return try workbook.addSheet(name: candidate, columns: columns)
         }
     }
 
@@ -363,7 +350,7 @@ struct WorkspaceView: View {
             return
         }
         if destination == .newSheet {
-            saveResultSheet(title, columns)
+            workspace.saveResultSheet(title, columns)
             return
         }
         if destination == .replace {

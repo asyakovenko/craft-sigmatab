@@ -145,25 +145,30 @@ struct StabilityPredictionDialog: View {
     @State private var byColumn = false
 
     var body: some View {
-        let runs = workspace.fixedStabilityRuns
+        let runs = workspace.stabilityRuns
         VStack(alignment: .leading) {
             if let run = runs.first(where: { $0.id == selection }) ?? runs.first,
-               let fit = run.predictionFit, let sheet = workspace.activeSheet {
+               let sheet = workspace.activeSheet {
                 Picker("Отклик", selection: Binding(get: { run.id }, set: { selection = $0 })) {
-                    ForEach(runs) { item in Text(item.storedLinearRegression?.response ?? item.title).tag(item.id) }
+                    ForEach(runs) { item in Text(item.randomBatchStabilityModel?.response ?? item.storedLinearRegression?.response ?? item.title).tag(item.id) }
                 }
-                Picker("Значения предикторов", selection: $byColumn) {
-                    Text("Ввести отдельные значения").tag(false)
-                    Text("Использовать столбцы листа").tag(true)
-                }
-                if byColumn {
-                    GeneralizedBatchView(fit: fit, model: run, sheet: sheet, addResult: workspace.addResult,
-                                         store: workspace.storePrediction).id(run.id)
-                } else {
-                    StabilityPredictionRows(fit: fit, run: run, sheet: sheet, addResult: workspace.addResult).id(run.id)
+                if let mixed = run.randomBatchStabilityModel {
+                    MixedPredictionView(model: mixed, source: run, sheets: workspace.project?.workbook.sheets ?? [sheet],
+                                        addResult: workspace.addResult, addSheet: workspace.saveResultSheet).id(run.id)
+                } else if let fit = run.predictionFit {
+                    Picker("Значения предикторов", selection: $byColumn) {
+                        Text("Ввести отдельные значения").tag(false)
+                        Text("Использовать столбцы листа").tag(true)
+                    }
+                    if byColumn {
+                        GeneralizedBatchView(fit: fit, model: run, sheet: sheet, addResult: workspace.addResult,
+                                             store: workspace.storePrediction).id(run.id)
+                    } else {
+                        StabilityPredictionRows(fit: fit, run: run, sheet: sheet, addResult: workspace.addResult).id(run.id)
+                    }
                 }
             } else {
-                Text("На активном листе нет сохранённой модели с фиксированными партиями.")
+                Text("На активном листе нет сохранённой модели исследования стабильности.")
             }
         }.padding().frame(minWidth: 400)
     }

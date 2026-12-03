@@ -50,6 +50,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var responseSurface: Bool? = nil
     public var definitiveScreening: Bool? = nil
     public internal(set) var storedResponseSurface: LinearRegressionModel? = nil
+    public internal(set) var randomBatchStabilityModel: MixedEffectsModel.PredictionModel? = nil
     public internal(set) var fixedBatchStabilityModel: Bool? = nil
     public internal(set) var storedLinearRegression: LinearRegressionModel? = nil
     public internal(set) var storedFactorialRegression: LinearRegressionModel? = nil

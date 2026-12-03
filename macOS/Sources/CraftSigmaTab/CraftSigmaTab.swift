@@ -88,7 +88,7 @@ struct CraftSigmaTabApp: App {
                         Button(StabilityWorksheetDialog.title + "…") { if workspace.commitEditing() { openWindow(id: "SSWORKSHEET") } }
                         Button("Исследование стабильности…") { if workspace.commitEditing() { openWindow(id: "SHELFLIFE") } }
                         Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "stability-predict") } }
-                            .disabled(workspace.fixedStabilityRuns.isEmpty)
+                            .disabled(workspace.stabilityRuns.isEmpty)
                     }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -622,10 +622,10 @@ final class Workspace {
         return manager
     }()
 
-    var fixedStabilityRuns: [AnalysisRun] {
+    var stabilityRuns: [AnalysisRun] {
         guard let sheet = activeSheet else { return [] }
         return project?.runs.filter {
-            $0.fixedBatchStabilityModel == true && $0.storedLinearRegression != nil &&
+            (($0.fixedBatchStabilityModel == true && $0.storedLinearRegression != nil) || $0.randomBatchStabilityModel != nil) &&
                 $0.worksheetID == sheet.id && $0.worksheetRevision == sheet.dataRevision
         } ?? []
     }
@@ -831,6 +831,19 @@ final class Workspace {
             } catch {
                 self.error = "Не удалось создать файл \(suffix.uppercased()). \(error.localizedDescription)"
             }
+        }
+    }
+
+    func saveResultSheet(_ name: String, _ columns: [Column]) {
+        changeWorkbook("Сохранить результаты на лист") { workbook in
+            let names = Set(workbook.sheets.map(\.name))
+            var candidate = name
+            var suffix = 2
+            while names.contains(candidate) {
+                candidate = "\(name) (\(suffix))"
+                suffix += 1
+            }
+            return try workbook.addSheet(name: candidate, columns: columns)
         }
     }
 

@@ -32,7 +32,7 @@ final class StabilityStudyTests: XCTestCase {
         }
         let random = try WorkbookReading.openProject(directory.appendingPathComponent("ShelfLifeRandomBatches_model.MWX"))
         XCTAssertFalse(random.runs.contains { $0.fixedBatchStabilityModel == true })
-        XCTAssertEqual(random.workbook.sheets.first?.unimportedModelCount, 1)
+        XCTAssertNotNil(random.runs.first?.randomBatchStabilityModel)
     }
 
     func testPredictAfterFittingFixedBatchStability() throws {
@@ -61,6 +61,41 @@ final class StabilityStudyTests: XCTestCase {
         XCTAssertTrue(reopened.runs.contains { $0.minitabTables?.contains { $0.title == "Срок годности" } == true })
         let model = try XCTUnwrap(reopened.runs.first { $0.fixedBatchStabilityModel == true }?.storedLinearRegression)
         XCTAssertEqual(try model.predict([.number(54.79), .text("2")]).predictionUpper, 93.40013557, accuracy: 1e-7)
+    }
+
+    func testRandomStabilityForecastFromAnalysisAndOriginalModel() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_STABILITY_SAMPLES"] else {
+            throw XCTSkip("MINITAB_STABILITY_SAMPLES is not set")
+        }
+        let directory = URL(fileURLWithPath: folder)
+        let original = try WorkbookReading.openProject(directory.appendingPathComponent("ShelfLifeRandomBatches_model.MWX"))
+        let raw = try WorkbookReading.openProject(directory.appendingPathComponent("ShelfLifeRandomBatches.MWX"))
+        let study = try SessionCommands.execute("SHELFLIFE;\nRESPONSE C4;\nTIME C2;\nBATCH C3;\nRANDOM;\nLSPEC 90.",
+                                               workbook: raw.workbook, sheetID: raw.workbook.sheets[0].id)
+        XCTAssertNil(study.issue)
+        for project in [original, SigmaProject(workbook: study.workbook, runs: study.reports)] {
+            let sheet = project.workbook.sheets[0]
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            for loaded in [project, try WorkbookReading.openProject(url)] {
+                let result = try SessionCommands.execute("PREDICT C4;\nKPREDICTORS 53.18 \"1\";\nKPREDICTORS 53.18 *.",
+                    workbook: loaded.workbook, sheetID: sheet.id, availableModels: loaded.runs)
+                XCTAssertNil(result.issue)
+                let rows = try XCTUnwrap(result.reports.first?.mixedPrediction?.rows)
+                XCTAssertEqual(rows.count, 2)
+                XCTAssertNil(rows.last?.conditional)
+                let marginal = try XCTUnwrap(rows.first?.marginal)
+                let conditional = try XCTUnwrap(rows.first?.conditional)
+                for (estimate, expected) in [(marginal,[92.68067826,0.38119344,91.84453872,93.51681780,90.14547917,95.21587735]),
+                                             (conditional,[94.37412956,0.32480667,93.71801415,95.03024496,93.27735058,95.47090853])] {
+                    let ci = try XCTUnwrap(estimate.confidenceInterval), pi = try XCTUnwrap(estimate.predictionInterval)
+                    for (value, reference) in zip([estimate.value,estimate.standardError,ci.lower,ci.upper,pi.lower,pi.upper], expected) {
+                        XCTAssertEqual(value, reference, accuracy: 1e-6)
+                    }
+                }
+            }
+        }
     }
 
     func testRandomBatchLimitsAndResidualsUseOnlyCompleteRows() throws {

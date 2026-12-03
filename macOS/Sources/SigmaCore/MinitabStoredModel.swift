@@ -179,7 +179,11 @@ struct MinitabStoredModel: Decodable {
         }
     }
 
-    private struct RowSelection: Decodable { let RowCt: Int }
+    private struct RowSelection: Decodable {
+        let RowCt: Int
+        let UseAllRows: Bool?
+        let Blocks: [UInt8]?
+    }
 
     private let ClassId: Int
     private let ModelType: Int
@@ -205,6 +209,14 @@ struct MinitabStoredModel: Decodable {
     private let IsMLE: Bool?
     private let CountsVarId: Int?
     private let WeightsVarId: Int?
+
+    private let Beta: [Double]?
+    private let RandomTermPred: [Double]?
+    private let RandomTermLevelCt: [Int]?
+    private let G: [[Double]]?
+    private let PhiAdj: [[Double]]?
+    private let ErrorVariance: Double?
+    private let VarianceOfVarComp: [[Double]]?
 
     static func restore(_ declarations: [(Entry, Int)], objects: [Entry], sheetURI: String,
                         worksheet: Worksheet, archive: Any? = nil) -> [AnalysisRun] {
@@ -257,6 +269,8 @@ struct MinitabStoredModel: Decodable {
         switch decoded.ModelType {
         case 7, 9:
             guard let saved = run.storedGeneralizedModel, restored.storedGeneralizedModel == saved else { return nil }
+        case 10 where restored.randomBatchStabilityModel != nil:
+            guard restored.randomBatchStabilityModel == run.randomBatchStabilityModel else { return nil }
         case 1, 2, 5, 8, 10, 11:
             guard case .linear(var model, _)? = restored.predictionFit,
                   case .linear(let saved, _)? = run.predictionFit else { return nil }
@@ -275,6 +289,9 @@ struct MinitabStoredModel: Decodable {
     }
 
     private func report(family: Int, worksheet: Worksheet) -> AnalysisRun? {
+        if family == 10, ModelTermList.ModelPredictors.contains(where: { $0.Random }) {
+            return randomStabilityReport(in: worksheet)
+        }
         if [1, 2, 5, 8, 10, 11].contains(family) { return leastSquaresReport(family: family, worksheet: worksheet) }
         guard family == 7 || family == 9 else { return nil }
         let binary = family == 7
@@ -377,6 +394,102 @@ struct MinitabStoredModel: Decodable {
             parameters: options,
             metrics: [AnalysisMetric("Строк в исходной модели", Double(RowsToUse.RowCt)),
                       AnalysisMetric("Остаточные степени свободы", Double(ErrorDF))], storedGeneralizedModel: stored)
+    }
+
+    private func randomStabilityReport(in sheet: Worksheet) -> AnalysisRun? {
+        let fields = ModelTermList.ModelPredictors
+        guard ClassId == 1314, ModelType == 10, ModelAnalysisType == 10, ModelTermList.ClassId == 1315,
+              fields.count == 3, fields[0].PredictorID == -1, fields[0].PredictorType == 6,
+              Lambda == 1, HasWeights == false, IsMLE == false, AnalysisUnit == 0,
+              !BinaryCoding, !IsEventTrial, !IsCategoricalResponse, LinkFunctionType == 0, IntervalType == 0,
+              Confidence > 0, Confidence < 1, let beta = Beta, beta.count == 2, beta.allSatisfy(\.isFinite),
+              let error = ErrorVariance, error > 0, error.isFinite, error == MeanSquareError,
+              let spread = G, let effects = RandomTermPred, effects.allSatisfy(\.isFinite),
+              let adjustment = PhiAdj, let uncertainty = VarianceOfVarComp else { return nil }
+        let x = fields[1], group = fields[2]
+        let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        guard let time = columns["C\(x.ColumnID)"], let batch = columns["C\(group.ColumnID)"],
+              let response = columns["C\(ResponseVarId)"], response.kind == .numeric,
+              Set([time.id, batch.id, response.id]).count == 3, let predictor = x.bind(column: time),
+              !predictor.isCategorical, group.ClassId == 1316, group.PredictorWasFit, group.Random,
+              group.PredictorType == 2, group.NestingPredictorIDs.isEmpty,
+              group.DataType == 1 && batch.kind == .numeric || group.DataType == 2 && batch.kind == .text else { return nil }
+        let levels = group.levels, k = levels.count
+        let terms = ModelTermList.ModelTerms.map(\.PredictorIds)
+        let slopes = terms.count == 4
+        let expected = [[-1], [x.PredictorID], [group.PredictorID]]
+        guard terms == expected + (slopes ? [[x.PredictorID, group.PredictorID]] : []),
+              k >= 2, Set(levels).count == k, RandomTermLevelCt == (slopes ? [k, k] : [k]),
+              effects.count == k * (slopes ? 2 : 1), spread.count == effects.count,
+              spread.allSatisfy({ $0.count == effects.count }) else { return nil }
+        let variances = slopes ? [spread[0][0], spread[k][k]] : [spread[0][0]]
+        guard variances.allSatisfy({ $0 > 0 && $0.isFinite }),
+              spread.indices.allSatisfy({ i in spread.indices.allSatisfy { j in spread[i][j] == (i == j ? variances[i/k] : 0) } })
+              else { return nil }
+        let rows = (0..<sheet.rowCount).filter { i in
+            [time, batch, response].allSatisfy { $0.values.indices.contains(i) && $0.values[i] != .missing }
+        }
+        let n = rows.count
+        guard n == RowsToUse.RowCt, n > 2, n <= WorkbookReading.maxCells / n,
+              RowsToUse.UseAllRows == true ? n == sheet.rowCount :
+                RowsToUse.Blocks == MinitabCategoryPlotWriting.rowSelection(rows)["Blocks"] as? [UInt8] else { return nil }
+        let times = rows.compactMap { time.values[$0].number }
+        guard times.count == n, let scale = times.map(abs).max(), scale > 0, scale.isFinite else { return nil }
+        let levelIndex = Dictionary(uniqueKeysWithValues: zip(levels, levels.indices))
+        var groups = Array(repeating: [Int](), count: k), residuals = [Double]()
+        var design = MixedMatrix(rows: n, columns: 2)
+        // Henderson's equations use y - Xβ - Zu divided by the residual weight (one here).
+        for (i, row) in rows.enumerated() {
+            guard let g = levelIndex[batch.values[row]], let y = response.values[row].number else { return nil }
+            design[i, 0] = 1
+            design[i, 1] = times[i]
+            groups[g].append(i)
+            residuals.append(y - beta[0] - beta[1] * times[i] - effects[g] - (slopes ? times[i] * effects[k + g] : 0))
+        }
+        guard !groups.contains(where: \.isEmpty), residuals.allSatisfy(\.isFinite) else { return nil }
+        // Verify that the archived BLUPs still refer to these exact training rows and level ordering.
+        for (g, indices) in groups.enumerated() {
+            for term in variances.indices {
+                let value = variances[term] / error * indices.reduce(0.0) { $0 + residuals[$1] * (term == 0 ? 1 : times[$1]) }
+                let saved = effects[term*k + g]
+                guard value.isFinite, abs(value - saved) <= 1e-6 * max(1, abs(saved)) else { return nil }
+            }
+        }
+        let ratios = variances.enumerated().map { i, v in v / error * (i == 0 ? 1 : scale * scale) }
+        let units = variances.indices.map { ($0 == 0 ? 1 : scale * scale) / error } + [1 / error]
+        func covariance(_ values: [[Double]], units: [Double]) -> Data? {
+            let size = units.count
+            guard values.count == size, values.allSatisfy({ $0.count == size }) else { return nil }
+            var m = MixedMatrix(rows: size, columns: size)
+            for i in 0..<size { for j in 0..<size {
+                let v = values[i][j]
+                guard v.isFinite, abs(v - values[j][i]) <= 1e-9 * max(1, abs(v)) else { return nil }
+                m[i,j] = v * units[i] * units[j]
+            } }
+            guard m.inversePositiveDefinite() != nil else { return nil }
+            return m.packed
+        }
+        guard let component = covariance(uncertainty, units: units),
+              let adjusted = covariance(adjustment, units: Array(repeating: 1 / sqrt(error), count: 2)),
+              let average = x.Mean, average.isFinite else { return nil }
+        let intercept = MixedEffectsModel.PredictionModel.Effect(label: batch.name, keyIDs: [batch.id],
+            levels: levels.map { [$0] }, rows: groups)
+        var random = [intercept]
+        if slopes {
+            random.append(.init(label: time.name + " × " + batch.name, keyIDs: [batch.id], levels: intercept.levels,
+                                rows: groups, covariateIDs: [time.id], trainingMultipliers: times.map { $0 / scale }, multiplierScale: scale))
+        }
+        var run = AnalysisRun(title: "Сохранённая модель исследования стабильности · " + response.name,
+            worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+            inputs: [response.name, time.name, batch.name], parameters: ["Случайные партии"],
+            metrics: [.init("Полные наблюдения", Double(n))])
+        run.randomBatchStabilityModel = .init(response: response.name, variables: [
+            .init(id: time.id, name: time.name, kind: .covariate, levels: [], average: average, minimum: times.min(), maximum: times.max()),
+            .init(id: batch.id, name: batch.name, kind: .random, levels: levels, average: nil, minimum: nil, maximum: nil)],
+            confidence: Confidence, predictors: [predictor], terms: [], effects: random, trainingDesign: design.packed,
+            centers: [0,0], scales: [1,1], beta: beta, responseCenter: 0, errorVariance: error, ratios: ratios,
+            residual: residuals, componentCovariance: component, responseID: response.id, adjustedFixedCovariance: adjusted)
+        return run
     }
 
     private func leastSquaresReport(family: Int, worksheet: Worksheet) -> AnalysisRun? {

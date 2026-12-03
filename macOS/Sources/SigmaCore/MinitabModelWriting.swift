@@ -43,13 +43,13 @@ enum MinitabModelWriting {
               design.names.count == parameters.estimates.count,
               let response = model.responseColumnID.flatMap({ columns[$0] }) ?? sheet.columns.first(where: { $0.name == model.response }),
               let responseID = Int(response.id.dropFirst()),
-              let errorDF = fitted?.errorDF ?? run.metrics.first(where: { $0.name == "Остаточные степени свободы" }).flatMap({ Int(exactly: $0.value) }),
+              let errorDF = fitted?.errorDF ?? model.comparisonErrorDF ?? run.metrics.first(where: { $0.name == "Остаточные степени свободы" }).flatMap({ Int(exactly: $0.value) }),
               errorDF > 0 else { return nil }
         let rows: [Int]
         if stability {
             guard let inputIDs = run.minitabSourceColumns else { return nil }
-            let inputs = inputIDs.compactMap { columns[$0] }
-            guard inputs.count == inputIDs.count else { return nil }
+            let inputs = inputIDs.prefix(3).compactMap { columns[$0] }
+            guard inputs.count == min(3, inputIDs.count) else { return nil }
             rows = (0..<sheet.rowCount).filter { i in inputs.allSatisfy { $0.values.indices.contains(i) && $0.values[i] != .missing } }
         } else {
             rows = Array(0..<sheet.rowCount)
@@ -268,6 +268,109 @@ enum MinitabModelWriting {
         guard let bytes = try? JSONSerialization.data(withJSONObject: record),
               MinitabStoredModel.canReadRecord(bytes, family: family, worksheet: sheet)
               else { return nil }
+        return record
+    }
+
+    private static func randomStabilityRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
+        guard let model = run.randomBatchStabilityModel, model.variables.count == 2,
+              let time = sheet.columns.first(where: { $0.id == model.variables[0].id }),
+              let batch = sheet.columns.first(where: { $0.id == model.variables[1].id }),
+              let response = sheet.columns.first(where: { $0.id == model.responseID }),
+              let timeID = Int(time.id.dropFirst()), let batchID = Int(batch.id.dropFirst()),
+              let responseID = Int(response.id.dropFirst()) else { return nil }
+        let error = model.errorVariance, levels = model.variables[1].levels, k = levels.count
+        let blocks = model.effects.count, q = blocks * k, width = 2 + q
+        let rows = (0..<sheet.rowCount).filter { row in
+            [response,time,batch].allSatisfy { $0.values.indices.contains(row) && $0.values[row] != .missing }
+        }
+        guard (1...2).contains(blocks), k >= 2, Set(levels).count == k, width <= LikelihoodRegression.maxParameters,
+              rows.count == model.residual.count, rows.count <= WorkbookReading.maxCells / width,
+              let selection = rowSelection(rows, total: sheet.rowCount), model.beta.count == 2,
+              model.scales.count == 2, model.centers.count == 2, model.ratios.count == blocks,
+              error > 0, model.ratios.allSatisfy({ $0 > 0 }) else { return nil }
+        let levelIDs = Dictionary(uniqueKeysWithValues: zip(levels, levels.indices))
+        var design = MixedMatrix(rows: rows.count, columns: width)
+        var fixed = MixedMatrix(rows: rows.count, columns: 2)
+        var y = [Double]()
+        for (i, row) in rows.enumerated() {
+            guard let x = time.values[row].number, let value = response.values[row].number,
+                  let level = levelIDs[batch.values[row]] else { return nil }
+            y.append(value)
+            fixed[i,0] = 1; fixed[i,1] = x
+            design[i,0] = 1; design[i,1] = x; design[i,2 + level] = 1
+            if blocks == 2 { design[i,2 + k + level] = x }
+        }
+        let variances = model.effects.indices.map { model.ratios[$0] * error / model.effects[$0].scale / model.effects[$0].scale }
+        var info = design.multiply(design, transpose: true)
+        for i in 0..<width { for j in 0..<width { info[i,j] /= error } }
+        var g = MixedMatrix(rows: q, columns: q)
+        for i in 0..<q {
+            g[i,i] = variances[i/k]
+            info[2+i,2+i] += 1 / g[i,i]
+        }
+        guard let joint = info.inversePositiveDefinite()?.matrix,
+              let working = fixed.multiply(fixed, transpose: true).inversePositiveDefinite()?.matrix,
+              let adjusted = try? model.fixedCovarianceColumns(names: ["Intercept",time.name]),
+              let low = y.min(), let high = y.max(), let mean = try? Statistics.center(y) else { return nil }
+        let phiAdj = adjusted.map { $0.values.compactMap(\.number) }
+        let component = model.componentCovarianceColumns(names: (0...blocks).map(String.init)).map { $0.values.compactMap(\.number) }
+        guard component.count == blocks+1, component.allSatisfy({ $0.count == blocks+1 }),
+              phiAdj.count == 2, phiAdj.allSatisfy({ $0.count == 2 }) else { return nil }
+        let coefs = joint.multiply(design.multiply(.init(column: y), transpose: true)).values.map { $0 / error }
+        let beta = Array(coefs.prefix(2)), random = Array(coefs.dropFirst(2))
+        func submatrix(_ m: MixedMatrix, _ rows: Range<Int>, _ cols: Range<Int>) -> [[Double]] {
+            rows.map { i in cols.map { j in m[i,j] } }
+        }
+        let x = 0..<2, z = 2..<width
+        // For C = (W'W/σ² + G^-1)^-1, each variance derivative is C (-dC^-1) C.
+        var d11 = [[[Double]]](), d21 = [[[Double]]](), d22 = [[[Double]]]()
+        for block in 0...blocks {
+            var a: MixedMatrix
+            if block == blocks {
+                a = joint.multiply(design, transposeOther: true)
+                for i in 0..<width { for j in 0..<a.columns { a[i,j] /= error } }
+            } else {
+                a = MixedMatrix(rows: width, columns: k)
+                for i in 0..<width { for j in 0..<k { a[i,j] = joint[i,2+block*k+j] / variances[block] } }
+            }
+            let derivative = a.multiply(a, transposeOther: true)
+            d11.append(submatrix(derivative,x,x)); d21.append(submatrix(derivative,x,z)); d22.append(submatrix(derivative,z,z))
+        }
+        let missing = WorkbookReading.minitabMissingNumber
+        let numerical = model.variables[0]
+        let predictors = [predictor(id: -1, column: 0, name: "C0", values: [], range: (missing,missing), average: missing),
+                          predictor(id: 0, column: timeID, name: time.name, values: [], range: (numerical.minimum ?? missing,numerical.maximum ?? missing), average: numerical.average ?? missing)]
+        var factor = category(.init(id: batch.id, name: batch.name, levels: levels, coding: .effects, nested: nil),
+                              id: 1, column: batchID, kind: batch.kind, binaryCoding: false, letter: "A")
+        factor["Random"] = true
+        var terms = x.map { i in term(ids: [i-1], label: i == 0 ? "Constant" : time.name, estimates: [beta[i]],
+                                      errors: [sqrt(phiAdj[i][i])], factor: nil) }
+        let labels = [batch.name, time.name + "*" + batch.name]
+        for i in 0..<blocks {
+            var item = term(ids: i == 0 ? [1] : [0,1], label: labels[i], estimates: [], errors: [], factor: nil)
+            item["TermLevelLabels"] = levels.map { GageWorksheet.identifier($0) }
+            terms.append(item)
+        }
+        var record: [String: Any] = ["ClassId": 1314, "ModelType": 10, "ModelAnalysisType": 10, "AnalysisUnit": 0,
+            "DisplayUnit": 1, "ResponseLabel": response.name, "ResponseVarId": responseID,
+            "MeanSquareError": error, "ErrorDF": 0, "CovarianceMatrix": matrix(working), "UncodedCovarianceMatrix": [],
+            "Mean": mean, "ResponseMin": low, "ResponseMax": high, "Confidence": model.confidence, "IntervalType": 0,
+            "LinkFunctionType": 0, "IsHierarchical": true, "RowsToUse": selection, "R": [], "Z": [], "Rho": missing,
+            "GeoMean": missing, "Lambda": 1, "Goal": -1, "Dispersion": missing, "Target": missing, "CountsVarId": -1,
+            "EventSubscript": -1, "ModelTerms": ([time.name] + labels.prefix(blocks)).joined(separator: " "),
+            "ModelTermList": ["ClassId": 1315, "ModelPredictors": predictors + [factor], "ModelTerms": terms, "Class_Version": [1,1]],
+            "Class_Version": [1,6]]
+        setDefaults(in: &record)
+        let sizes = Array(repeating: k, count: blocks)
+        let fields: [String: Any] = ["LevelsRotateSlowToFast": true, "Beta": beta, "RandomTermPred": random, "Coefs": random,
+            "Phi": submatrix(joint,x,x), "PhiAdj": phiAdj, "G": matrix(g), "GAfter": matrix(g),
+            "DerivC11": d11, "DerivC21": d21, "DerivC22": d22, "C21": submatrix(joint,z,x), "C22": submatrix(joint,z,z),
+            "ErrorVariance": error, "NumOfVarComp": blocks, "VarianceOfVarComp": component,
+            "VarianceOfVarCompAfter": [[missing]], "RandomTermLevelCt": sizes, "RandomTermLevelCtAfter": sizes,
+            "RandomTermVarianceZero": Array(repeating: false, count: blocks+1)]
+        record.merge(fields) { _, new in new }
+        guard let bytes = try? JSONSerialization.data(withJSONObject: record),
+              MinitabStoredModel.canReadRecord(bytes, family: 10, worksheet: sheet) else { return nil }
         return record
     }
 
@@ -496,8 +599,9 @@ enum MinitabModelWriting {
             // An imported command snapshot describes a report, and its active model is read from the worksheet graph.
             if run.minitabGraphCommand != nil && run.factorialAnalysis?.isVariabilityAnalysis == true { continue }
             let saved = MinitabStoredModel.retainedRecord(run, sheet: sheet)
-                ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet)
-            if run.fixedBatchStabilityModel == true, let id = run.storedLinearRegression?.responseColumnID,
+                ?? randomStabilityRecord(run, sheet: sheet) ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet)
+            if run.fixedBatchStabilityModel == true || run.randomBatchStabilityModel != nil,
+               let id = run.randomBatchStabilityModel?.responseID ?? run.storedLinearRegression?.responseColumnID,
                let number = Int(id.dropFirst()), records[number] == nil,
                saved == nil || responses.count >= 128 {
                 throw SigmaError.invalid("Модель исследования стабильности не помещается в поддерживаемый формат Minitab. Сохраните проект в формате SigmaTab.")
@@ -515,7 +619,7 @@ enum MinitabModelWriting {
             responses.append(response)
             records[response] = record
             parents[response] = dependencies
-            if run.factorialAnalysis?.isVariabilityAnalysis == true || run.fixedBatchStabilityModel == true {
+            if run.factorialAnalysis?.isVariabilityAnalysis == true || run.fixedBatchStabilityModel == true || run.randomBatchStabilityModel != nil {
                 onStoredModel?(run.id, record)
             }
         }

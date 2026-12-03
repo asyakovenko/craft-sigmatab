@@ -91,7 +91,7 @@ extension MixedEffectsModel {
         public var showMarginal: Bool? = nil
         public var showConditional: Bool? = nil
 
-        func report(in sheet: Worksheet, model: PredictionModel, modelTable: Bool, commands: [String]) -> AnalysisRun {
+        public func report(in sheet: Worksheet, model: PredictionModel, modelTable: Bool, commands: [String]) -> AnalysisRun {
             var report = AnalysisRun(title: "Прогноз · \(model.response)", worksheet: sheet.name, worksheetID: sheet.id,
                                      worksheetRevision: sheet.dataRevision, inputs: [model.response],
                                      parameters: ["Доверие \(confidence.formatted(.percent))"], metrics: [], mixedPrediction: self)
@@ -102,7 +102,7 @@ extension MixedEffectsModel {
             }
             let columns = worksheetColumns()
             for (conditional, visible, from) in [(true, showConditional, 2), (false, showMarginal, 10)] where visible != false {
-                let table = [columns[0]] + columns[from..<(from + 8)]
+                let table = Array(columns.prefix(2)) + columns[from..<(from + 8)]
                 let indices = rows.indices.filter { !conditional || rows[$0].conditional != nil }
                 if !indices.isEmpty {
                     tables.append(MinitabProjectTable(section: nil, title: conditional ? "Условный прогноз" : "Маргинальный прогноз",
