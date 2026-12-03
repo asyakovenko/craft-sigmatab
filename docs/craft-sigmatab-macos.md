@@ -367,7 +367,7 @@ FACPLOT C12;
   FULL.
 ```
 
-Графики и модель Ultrasonic Cleaner восстановлены в Craft из MPX и SigmaTab. Для бинарного отклика подогнанные значения показаны как вероятности событий. [Исходные данные и модель Minitab](https://support.minitab.com/en-us/datasets/doe-data-sets/ultrasonic-cleaner-data/) · [Численная сверка](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/definitive-screening/facplot-screening-comparison.tsv)
+Графики и модели Ultrasonic Cleaner и Pretzel Color восстанавливаются в Craft из MPX и SigmaTab. Для бинарного отклика подогнанные значения показаны как вероятности событий. В MPX модель BSCREEN хранится как снимок Craft и после открытия доступна для перестроения графиков. [Исходные данные и модель Minitab](https://support.minitab.com/en-us/datasets/doe-data-sets/ultrasonic-cleaner-data/) · [Численная сверка](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/definitive-screening/facplot-screening-comparison.tsv)
 
 ## Наложенная контурная диаграмма поверхности отклика
 

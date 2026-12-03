@@ -91,6 +91,20 @@ final class RegressionFactorialPlotTests: XCTestCase {
             let expected = try model.predict([.number(x), .number(y)]).probability
             XCTAssertEqual(try XCTUnwrap(row[2].number), expected, accuracy: 1e-9)
         }
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let project = SigmaProject(workbook: outcome.workbook, runs: outcome.reports)
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        XCTAssertEqual(restored.runs.last?.minitabTables?.filter(FactorialEffectsPlot.isPlotTable), [panel])
+        let repeated = try SessionCommands.execute(command, workbook: restored.workbook, sheetID: sheet.id,
+                                                   availableModels: restored.runs)
+        XCTAssertNil(repeated.issue, repeated.issue ?? "")
+        XCTAssertEqual(repeated.reports.first?.minitabTables, [panel])
+
+        let data = try WorkbookReading.read(file)
+        XCTAssertEqual(data.sheets.first?.columns.map(\.values), sheet.columns.map(\.values))
     }
 
     func testResponseSurfaceFactorialPlotsUseNaturalAxesAndFittedCurves() throws {

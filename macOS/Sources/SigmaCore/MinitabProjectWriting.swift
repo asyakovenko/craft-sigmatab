@@ -32,6 +32,7 @@ public enum MinitabProjectWriting {
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
                 || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
                 || run.factorialAnalysis != nil || run.binaryFactorialAnalysis?.responseSurface == true
+                || run.binaryFactorialAnalysis?.isDefinitiveScreening == true
                 || run.oneWayANOVA != nil || run.responseOptimization != nil
                 || run.mixedPredictionModel != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
@@ -196,8 +197,12 @@ public enum MinitabProjectWriting {
             let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
                                   CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
                 ? run.minitabGraphs ?? [] : []
+            let binary = run.binaryFactorialAnalysis
+            let binarySnapshotKey: MinitabProjectOutput.ExtraKey? = binary?.responseSurface == true ? .binaryResponseSurface
+                : binary?.isDefinitiveScreening == true ? .binaryDefinitiveScreening : nil
             guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty
-                    || run.timeSeriesPlot != nil || run.attributeAgreement != nil || run.mixedPredictionModel != nil else { continue }
+                    || run.timeSeriesPlot != nil || run.attributeAgreement != nil || run.mixedPredictionModel != nil
+                    || binarySnapshotKey != nil else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -359,10 +364,9 @@ public enum MinitabProjectWriting {
                 snapshots[MinitabProjectOutput.ExtraKey.factorialAnalysis.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: factorial, historical: outdated).encodedText()
             }
-            if let binary = run.binaryFactorialAnalysis, binary.responseSurface == true {
+            if let binary, let binarySnapshotKey {
                 try binary.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.binaryResponseSurface.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: binary, historical: outdated).encodedText()
+                snapshots[binarySnapshotKey.rawValue] = try MinitabProjectOutput.Snapshot(result: binary, historical: outdated).encodedText()
             }
             if let anova = run.oneWayANOVA {
                 snapshots[MinitabProjectOutput.ExtraKey.oneWayANOVA.rawValue] =

@@ -86,6 +86,10 @@ public enum BinaryFactorialAnalysis {
         public internal(set) var screeningEffects: ScreeningEffects? = nil
         public internal(set) var responseSurface: Bool? = nil
 
+        var isDefinitiveScreening: Bool {
+            screening == true && plackettBurman != true && responseSurface != true
+        }
+
         public var title: String {
             if responseSurface == true { return BinaryFactorialAnalysis.surfaceTitle }
             if plackettBurman == true { return BinaryFactorialAnalysis.plackettBurmanTitle }

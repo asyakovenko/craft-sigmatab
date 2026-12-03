@@ -392,6 +392,7 @@ final class MinitabProjectOutput: Decodable {
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
         case factorialAnalysis = "CraftSigmaTab.FactorialAnalysis.v1"
         case binaryResponseSurface = "CraftSigmaTab.BinaryResponseSurface.v1"
+        case binaryDefinitiveScreening = "CraftSigmaTab.BinaryDefinitiveScreening.v1"
         case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
         case responseOptimization = "CraftSigmaTab.ResponseOptimization.v1"
         case mixedEffectsModel = "CraftSigmaTab.MixedEffectsModel.v1"
@@ -875,14 +876,14 @@ final class MinitabProjectOutput: Decodable {
     let normalCapability: Snapshot<NormalCapability.Result>?
     let moodMedian: Snapshot<MoodMedianTest.Result>?
     let factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
-    let binaryResponseSurface: Snapshot<BinaryFactorialAnalysis.Result>?
+    let binaryDesign: Snapshot<BinaryFactorialAnalysis.Result>?
     let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
     let responseOptimization: Snapshot<ResponseOptimizer.Result>?
     let mixedEffectsModel: Snapshot<MixedEffectsModel.PredictionModel>?
     var hasSnapshot: Bool {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
             || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
-            || responseOptimization != nil || mixedEffectsModel != nil || binaryResponseSurface != nil
+            || responseOptimization != nil || mixedEffectsModel != nil || binaryDesign != nil
     }
     private let damagedSnapshot: Bool
     private let listSeparator: String
@@ -909,9 +910,13 @@ final class MinitabProjectOutput: Decodable {
         normalCapability = decode(.normalCapability) { try $0.validate() }
         moodMedian = decode(.moodMedian) { try $0.validate() }
         factorialAnalysis = decode(.factorialAnalysis) { try $0.validate() }
-        binaryResponseSurface = decode(.binaryResponseSurface) {
-            try $0.validate()
-            guard $0.responseSurface == true else { throw WorkbookReading.archiveError }
+        let hasBinarySurface = extra?.contains(.binaryResponseSurface) == true
+        let hasBinaryScreening = extra?.contains(.binaryDefinitiveScreening) == true
+        let binaryKey: ExtraKey = hasBinaryScreening ? .binaryDefinitiveScreening : .binaryResponseSurface
+        binaryDesign = hasBinarySurface && hasBinaryScreening ? nil : decode(binaryKey) { result in
+            try result.validate()
+            guard hasBinaryScreening ? result.isDefinitiveScreening : result.responseSurface == true
+            else { throw WorkbookReading.archiveError }
         }
         oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
         responseOptimization = decode(.responseOptimization) { try $0.validate() }
@@ -923,7 +928,7 @@ final class MinitabProjectOutput: Decodable {
             || extra?.contains(.normalCapability) == true && normalCapability == nil
             || extra?.contains(.moodMedian) == true && moodMedian == nil
             || extra?.contains(.factorialAnalysis) == true && factorialAnalysis == nil
-            || extra?.contains(.binaryResponseSurface) == true && binaryResponseSurface == nil
+            || (hasBinarySurface || hasBinaryScreening) && binaryDesign == nil
             || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
             || extra?.contains(.responseOptimization) == true && responseOptimization == nil
             || extra?.contains(.mixedEffectsModel) == true && mixedEffectsModel == nil

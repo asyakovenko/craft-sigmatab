@@ -31,9 +31,7 @@ public enum FactorialEffectsPlot {
         public var isResponseDesign: Bool { self == .responseSurface || self == .definitiveScreening }
 
         public func model(in run: AnalysisRun) -> PredictionFit? {
-            let binaryScreening = run.binaryFactorialAnalysis?.screening == true
-                && run.binaryFactorialAnalysis?.plackettBurman != true
-            let screening = run.definitiveScreening == true || binaryScreening
+            let screening = run.definitiveScreening == true || run.binaryFactorialAnalysis?.isDefinitiveScreening == true
             switch (self, run.generalizedFit) {
             case (.definitiveScreening, _) where screening:
                 return run.predictionFit

@@ -9180,7 +9180,7 @@ public enum SessionCommands {
                                                               block: block, center: center, weight: weight, order: order,
                                                               options: binaryOptions, cancellation: cancellation)
                 var report = outcome.result.report(in: sheet)
-                if surface {
+                if surface || outcome.result.isDefinitiveScreening {
                     report.minitabCommandLines = command.text.components(separatedBy: .newlines)
                     report.minitabSourceColumns = ([response, trials] + factors + covariates + [block, weight, order].compactMap { $0 }).map(\.id)
                 }
