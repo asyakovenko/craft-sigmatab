@@ -22,6 +22,24 @@ public struct OverlaidContour: Sendable {
         }
     }
 
+    public static func defaultHoldingValues(for model: PredictionFit, in sheet: Worksheet) -> [String: Cell] {
+        let fittedMeans: [String: Double]?
+        if case .linear(let fit, _) = model { fittedMeans = fit.comparisonCovariateMeans }
+        else { fittedMeans = nil }
+        var defaults: [String: Cell] = [:]
+        for predictor in model.predictors {
+            if predictor.isCategorical {
+                defaults[predictor.id] = predictor.levels.min(by: Cell.levelPrecedes)
+            } else if let mean = fittedMeans?[predictor.id], mean.isFinite {
+                defaults[predictor.id] = .number(mean)
+            } else if let column = sheet.columns.first(where: { $0.id == predictor.id }),
+                      let mean = try? Statistics.center(column.values.prefix(column.dataRowCount).compactMap(\.number)) {
+                defaults[predictor.id] = .number(mean)
+            }
+        }
+        return defaults
+    }
+
     public struct Layer: Sendable {
         public let response: String
         public let limits: ClosedRange<Double>

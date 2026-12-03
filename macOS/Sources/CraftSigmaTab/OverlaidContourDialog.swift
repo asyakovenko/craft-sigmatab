@@ -6,6 +6,7 @@ struct OverlaidContourDialog: View {
     var family: OverlaidContour.Family = .linear
     enum Mode { case overlaid, contour, surface }
     var mode: Mode = .overlaid
+    var generalLinear = false
     private var modelPlot: Bool { mode != .overlaid }
     @Environment(\.dismiss) private var dismiss
     @State private var selected = Set<String>()
@@ -27,7 +28,8 @@ struct OverlaidContourDialog: View {
     @State private var issue: String?
 
     private var regressionFamily: FactorialEffectsPlot.RegressionFamily {
-        switch family {
+        if generalLinear { return .generalLinear }
+        return switch family {
         case .linear: .linear
         case .binary: .binary
         case .poisson: .poisson
@@ -39,6 +41,7 @@ struct OverlaidContourDialog: View {
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision, let model = modelPlot ? regressionFamily.model(in: run) : OverlaidContour.model(in: run),
+                  !generalLinear || model.predictors.filter({ !$0.isCategorical }).count >= 2,
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
                   OverlaidContour.family(of:model) == family, seen.insert(id).inserted else { return nil }
             return (id,model)
@@ -84,7 +87,10 @@ struct OverlaidContourDialog: View {
                     }
                 }
             }
-            if models.isEmpty { Text("Подгоните модель выбранного типа на активном листе.") }
+            if models.isEmpty {
+                Text(generalLinear ? "Подгоните общую линейную модель с двумя ковариатами на активном листе."
+                     : "Подгоните модель выбранного типа на активном листе.")
+            }
             if !allPairs {
                 Picker("Ось X", selection: $x) { ForEach(continuous, id: \.id) { Text($0.name).tag($0.id) } }
                 Picker("Ось Y", selection: $y) { ForEach(continuous, id: \.id) { Text($0.name).tag($0.id) } }
@@ -110,7 +116,10 @@ struct OverlaidContourDialog: View {
             else { selected = Set(models.prefix(2).map(\.0)) }
             updateFields()
         }
-        .onChange(of: response) { _, _ in updateFields() }
+        .onChange(of: response) { _, _ in
+            if generalLinear { held.removeAll() }
+            updateFields()
+        }
         .onChange(of:selected) { _,_ in updateFields() }
         .onChange(of:workspace.sessionTask == nil) { _,done in
             if done && submitted && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
@@ -123,6 +132,14 @@ struct OverlaidContourDialog: View {
         if ids.count <= 2 { allPairs = false }
         if !ids.contains(x) { x = ids.first ?? "" }
         if !ids.contains(y) || x == y { y = ids.first { $0 != x } ?? "" }
+        if generalLinear, let model = models.first(where: { $0.0 == response })?.1 {
+            let defaults = OverlaidContour.defaultHoldingValues(for: model, in: sheet)
+            for field in fields where held[field.id] == nil {
+                guard let value = defaults[field.id] else { continue }
+                held[field.id] = field.isCategorical ? value.text : value.number.map { String($0) }
+            }
+            return
+        }
         for field in fields where held[field.id] == nil {
             if let level = field.levels.first { held[field.id] = level.text }
             else if let column = sheet.columns.first(where:{ $0.id == field.id }) {

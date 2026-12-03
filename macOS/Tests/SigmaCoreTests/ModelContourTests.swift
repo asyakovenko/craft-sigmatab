@@ -2,6 +2,74 @@ import XCTest
 @testable import SigmaCore
 
 final class ModelContourTests: XCTestCase {
+    func testGLMModelPlotsUseTrainingMeanDefaultsAndTheSameFittedGrid() throws {
+        var data = [[Cell]](repeating: [], count: 5)
+        for group in ["B", "A"] {
+            for x in [-1.0, 2] {
+                for y in [2.0, 5] {
+                    for z in [8.0, 12] {
+                        let response = 40 + 3*x - 2*y + 4*z + x*y + (group == "B" ? 10 : 0)
+                        for offset in [-1.0, 1] {
+                            let row: [Cell] = [.number(x), .number(y), .number(z), .text(group), .number(response + offset)]
+                            for index in data.indices { data[index].append(row[index]) }
+                        }
+                    }
+                }
+            }
+        }
+        let excluded: [Cell] = [.number(2), .number(5), .number(99), .text("B"), .missing]
+        for index in data.indices { data[index].append(excluded[index]) }
+        let names = ["X", "Y", "Z", "Group", "Strength"]
+        let columns = data.indices.map { index in
+            Column(id: "C\(index + 1)", name: names[index], kind: index == 3 ? .text : .numeric,
+                   values: data[index])
+        }
+        let sheet = Worksheet(id: 1, name: "Model plots", rowCount: data[0].count, columns: columns)
+        let result = try SessionCommands.execute("""
+            GLM;
+              RESPONSE C5;
+              CONTINUOUS C1 C2 C3;
+              CATEGORICAL C4;
+              TERMS C1 C2 C3 C4 C1*C2.
+            REGRESS;
+              RESPONSE C5;
+              CONTINUOUS C1.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let fit = try XCTUnwrap(result.reports.compactMap { FactorialEffectsPlot.RegressionFamily.generalLinear.model(in: $0) }.first)
+        let held = OverlaidContour.defaultHoldingValues(for: fit, in: sheet)
+        XCTAssertEqual(held["C3"], .number(10))
+        XCTAssertEqual(held["C4"], .text("A"))
+        let source = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let commands = """
+            RMCONTOUR "general_linear_model|1";
+              SINGLE 1 2;
+              HOLD 0 0 10;
+              CHOLD "A";
+              LEVELS 70 85 100.
+            MSURFACE "general_linear_model|1";
+              SINGLE 1 2;
+              HOLD 0 0 10;
+              CHOLD "A".
+            RMCONTOUR "general_linear_model|1";
+              SINGLE 1 2;
+              HOLD 0 0 8;
+              CHOLD "B".
+            """
+        let plots = try execute(commands, source: source)
+        XCTAssertNil(plots.issue)
+        XCTAssertEqual(plots.reports.count, 3)
+        let contour = try XCTUnwrap(ContourPlot.plots(in: plots.reports[0].minitabTables ?? []).first?.plot)
+        let surface = try XCTUnwrap(ScatterPlot3D.plots(in: plots.reports[1].minitabTables ?? []).first?.plot)
+        let override = try XCTUnwrap(ContourPlot.plots(in: plots.reports[2].minitabTables ?? []).first?.plot)
+        XCTAssertEqual(surface.mesh?.values, contour.mesh)
+        XCTAssertEqual(contour.mesh[0][0], 71, accuracy: 1e-9)
+        XCTAssertEqual(override.mesh[40][40], 88, accuracy: 1e-9)
+        XCTAssertEqual(contour.settings.footnote, "Z = 10, Group = A")
+        XCTAssertEqual(override.settings.footnote, "Z = 8, Group = B")
+    }
+
     func testProbabilityAndCountMeshesSurviveMPX() throws {
         let examples = [
             ("MINITAB_LOGISTIC_SAMPLES", "CreditSurvey.MWX",
