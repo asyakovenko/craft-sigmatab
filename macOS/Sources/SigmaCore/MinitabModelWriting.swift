@@ -587,7 +587,7 @@ enum MinitabModelWriting {
     }
 
     static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String,
-                      onStoredModel: ((UUID, [String: Any]) -> Void)? = nil) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
+                      onStoredModel: ((AnalysisRun, [String: Any]) -> Void)? = nil) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
                                                                            screenings: [String], stability: [String], screeningResponses: [Int]) {
         let columnOffsets = Dictionary(uniqueKeysWithValues: sheet.columns.enumerated().compactMap { index, column in
             Int(column.id.dropFirst()).map { ($0, index) }
@@ -619,9 +619,7 @@ enum MinitabModelWriting {
             responses.append(response)
             records[response] = record
             parents[response] = dependencies
-            if run.factorialAnalysis?.isVariabilityAnalysis == true || run.fixedBatchStabilityModel == true || run.randomBatchStabilityModel != nil {
-                onStoredModel?(run.id, record)
-            }
+            onStoredModel?(run, record)
         }
         responses.reverse()
         let formulas = sheet.formulas ?? [:]

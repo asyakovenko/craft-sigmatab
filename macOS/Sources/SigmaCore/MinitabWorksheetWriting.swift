@@ -36,7 +36,7 @@ public enum MinitabWorksheetWriting {
 
     static func document(_ source: Worksheet, identifier: String = UUID().uuidString.lowercased(),
                          uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:], manualFormulas: Bool = false,
-                         onStoredModel: ((UUID, [String: Any]) -> Void)? = nil) throws -> [String: Any] {
+                         onStoredModel: ((AnalysisRun, [String: Any]) -> Void)? = nil) throws -> [String: Any] {
         var sheet = source
         // Archived formula references point to concrete entries in the worksheet variable list.
         for id in 998...1000 where sheet.constants?[id] == nil &&

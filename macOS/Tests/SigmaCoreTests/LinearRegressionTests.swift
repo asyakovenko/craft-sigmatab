@@ -74,10 +74,14 @@ final class LinearRegressionTests: XCTestCase {
         _ = try project.workbook.addSheet(name: "Первый лист")
         project.workbook.sheets.swapAt(0, 1)
         let exported = try reopen(MinitabProjectWriting.encode(project), suffix: "mpx")
+        XCTAssertEqual(exported.runs.map(\.title), project.runs.map(\.title))
+        let resaved = try reopen(MinitabProjectWriting.encode(exported), suffix: "mpx")
+        XCTAssertEqual(resaved.runs.map(\.title), project.runs.map(\.title))
         XCTAssertEqual(exported.runs.filter { $0.storedLinearRegression != nil }.map(\.worksheetID), [1, 1])
         XCTAssertEqual(exported.runs.compactMap(\.minitabLinearRegressionRecord), records)
         project.workbook.sheets[1].dataRevision = UUID()
         let stale = try reopen(MinitabProjectWriting.encode(project), suffix: "mpx")
+        XCTAssertEqual(stale.runs.count, original.count)
         XCTAssertTrue(stale.runs.compactMap(\.storedLinearRegression).isEmpty)
 
         let fit = try LinearRegression.fit(response: sheet.columns[1], predictors: Array(sheet.columns[2...4]),
