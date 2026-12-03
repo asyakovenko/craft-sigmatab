@@ -366,8 +366,19 @@ struct MixtureOptimizerWindow: View {
 struct ResponseOptimizerResultView: View {
     let result: ResponseOptimizer.Result
     @State private var settings: [Cell] = []
-    @State private var factorIndex = 0
+    @State private var factorIndex: Int
     @State private var measure: ResponseOptimizer.ProfileMeasure = .composite
+
+    init(result: ResponseOptimizer.Result) {
+        self.result = result
+        let firstVariable = result.factors.firstIndex { factor in
+            switch factor.domain {
+            case .range(let low, let high): low < high
+            case .levels(let values): values.count > 1
+            }
+        }
+        _factorIndex = State(initialValue: firstVariable ?? 0)
+    }
 
     private var current: [Cell] { settings.isEmpty ? result.optimum.settings : settings }
     private var solution: ResponseOptimizer.Solution? {
