@@ -156,7 +156,8 @@ public enum GeneralFactorialDesign {
 
 extension Workbook {
     mutating func storeFactorialPlan(_ columns: [Column], layout: FactorialAnalysis.Layout? = nil,
-                                     surface: ResponseSurfaceAnalysis.Layout? = nil, title: String, sourceID: Int,
+                                     surface: ResponseSurfaceAnalysis.Layout? = nil, mixture: MixtureDesign.Layout? = nil,
+                                     title: String, sourceID: Int,
                                      cancellation: () throws -> Void) throws -> Int {
         try cancellation()
         if sheets.count == 1, var sheet = sheets.first, sheet.id == sourceID,
@@ -165,6 +166,7 @@ extension Workbook {
             sheet.rowCount = columns.first?.values.count ?? 0
             sheet.factorialLayout = layout
             sheet.responseSurfacePlan = surface
+            sheet.mixturePlan = mixture
             try replaceSheet(sheet, cancellation: cancellation)
             return sheet.id
         }
@@ -174,6 +176,7 @@ extension Workbook {
             name = "\(title) (\(suffix))"
             suffix += 1
         }
-        return try addSheet(name: name, columns: columns, factorialLayout: layout, responseSurfacePlan: surface)
+        return try addSheet(name: name, columns: columns, factorialLayout: layout, responseSurfacePlan: surface,
+                            mixturePlan: mixture)
     }
 }

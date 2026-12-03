@@ -98,7 +98,7 @@ struct QuickDesignsDialog: View {
                     } else {
                         Stepper("Повторы: \(replicates)", value: $replicates, in: 1...50)
                     }
-                    Section("Факторы и уровни") {
+                    Section(selection.kind == .mixture ? "Компоненты и границы долей" : "Факторы и уровни") {
                         ForEach(inputs.indices, id: \.self) { index in
                             factorFields(index, kind: selection.kind)
                         }
@@ -166,13 +166,14 @@ struct QuickDesignsDialog: View {
         case .responseSurface: "Главные эффекты, взаимодействия и кривизна"
         case .screening: "Отбор значимых факторов"
         case .splitPlot: "Трудноизменяемые факторы (split-plot)"
+        case .mixture: "Состав смеси и отклик"
         }
     }
 
     private func factorFields(_ index: Int, kind: QuickDesigns.Kind) -> some View {
         let letter = DefinitiveScreeningDesign.factorNames[index]
         let factor = $inputs[index]
-        return DisclosureGroup("Фактор \(inputs[index].name)") {
+        return DisclosureGroup((kind == .mixture ? "Компонент " : "Фактор ") + inputs[index].name) {
             TextField("Имя фактора", text: factor.name).accessibilityLabel("Имя фактора \(letter)")
             if kind == .screening {
                 Picker("Тип фактора", selection: factor.continuous) {
@@ -187,6 +188,9 @@ struct QuickDesignsDialog: View {
             if kind == .generalFactorial {
                 TextField("Уровни по одному на строку", text: factor.levels, axis: .vertical).lineLimit(2...7)
                     .accessibilityLabel("Уровни фактора \(letter)")
+            } else if kind == .mixture {
+                TextField("Нижняя граница доли", text: factor.low).accessibilityLabel("Нижняя граница \(letter)")
+                TextField("Верхняя граница доли", text: factor.high).accessibilityLabel("Верхняя граница \(letter)")
             } else {
                 TextField("Нижний уровень", text: factor.low).accessibilityLabel("Нижний уровень \(letter)")
                 TextField("Верхний уровень", text: factor.high).accessibilityLabel("Верхний уровень \(letter)")
@@ -201,7 +205,8 @@ struct QuickDesignsDialog: View {
                              continuous: selected == .screening ? screeningCount : min(continuous, count), kind: selected)
         if lastSelection != next {
             inputs = DefinitiveScreeningDesign.factorNames.prefix(next.count).enumerated().map { index, name in
-                FactorInput(name: name, continuous: index < next.continuous, hardToChange: selected == .splitPlot && index == 0)
+                FactorInput(name: name, continuous: selected == .mixture || index < next.continuous,
+                            hardToChange: selected == .splitPlot && index == 0, low: selected == .mixture ? "0" : "-1")
             }
             replicates = selected == .splitPlot ? 2 : 1
             subplotReplicates = 1

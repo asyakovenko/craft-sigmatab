@@ -238,6 +238,9 @@ public enum SessionCommands {
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
         case splitPlotDesign = "SPDESIGN"
+        case simplexCentroidDesign = "SCDESIGN"
+        case simplexLatticeDesign = "SLDESIGN"
+        case extremeVerticesDesign = "EVDESIGN"
         case plackettBurman = "PBDESIGN"
         case generalFactorialDesign = "FDESIGN"
         case boxBehnkenDesign = "BBDESIGN"
@@ -1039,6 +1042,27 @@ public enum SessionCommands {
                     lastColumnID = nil
                 }
                 if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, [.simplexCentroidDesign, .simplexLatticeDesign, .extremeVerticesDesign].contains(verb) {
+                let kind: MixtureDesign.Kind = verb == .simplexCentroidDesign ? .centroid
+                    : verb == .simplexLatticeDesign ? .lattice : .extremeVertices
+                let source = sheet
+                var draft = sheet
+                let (plan, save, brief, stored) = try mixtureDesign(command, kind: kind, sheet: &draft, cancellation: cancellation)
+                if save {
+                    sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                    if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                    updatesFormulaModeOrAllSheets = true
+                    lastColumnID = nil
+                } else if let stored {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true,
+                                             preservingRevisionWhenPadding: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if brief > 0 { reports.append(plan.report(in: save ? sheet : source, brief: brief, stored: save)) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2112,7 +2136,8 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+        case .twoLevelFactorial, .splitPlotDesign, .simplexCentroidDesign, .simplexLatticeDesign,
+             .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -10447,6 +10472,165 @@ public enum SessionCommands {
         report.minitabSourceColumns = ([response] + factors).map(\.id)
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return report
+    }
+
+    private static func mixtureDesign(_ command: Command, kind: MixtureDesign.Kind, sheet: inout Worksheet,
+                                      cancellation: () throws -> Void) throws -> (MixtureDesign.Plan, Bool, Int, String?) {
+        func integer(_ token: Token) throws -> Int? {
+            try scalarArgument(token, sheet: sheet).flatMap { Int(exactly: $0) }
+        }
+        let inputs = Array(command.main.tokens.dropFirst())
+        guard let first = inputs.first, let count = try integer(first), (2...20).contains(count),
+              inputs.count == 1 || (kind == .lattice && inputs.count == 2) else {
+            throw SigmaError.invalid("Укажите число компонентов плана смеси.")
+        }
+        var names = Array(DefinitiveScreeningDesign.factorNames.prefix(count))
+        var degree = 1
+        if inputs.count == 2 {
+            guard let value = try integer(inputs[1]) else { throw Statistics.rangeError }
+            degree = value
+        }
+        var totals = [1.0], lower = Array(repeating: 0.0, count: count), upper: [Double]?
+        var unit = MixtureDesign.Unit.amount, repeats = 1
+        var pointRepeats: [Int: Int] = [:], constraints: [MixtureDesign.Constraint] = []
+        var nProcess = 0, denominator = 1, fraction: Int?
+        var processNames: [String]?, levels: [Cell]?
+        var center = false, axial = false, random = false, save = false, brief = 2
+        var seed: UInt64?
+        var written: [(String, [Token])] = []
+        var seen = Set<String>()
+        let keys = ["DEGREE", "AUGMENT", "AXIAL", "CENTER", "ALLREP", "REPS", "TOTAL", "LOWER", "UPPER",
+                    "PSEUDO", "PROPORTIONS", "LINEAR", "PROC", "LEVELS", "RANDOMIZE", "DESIGN", "NAMES",
+                    "PNAMES", "STOTAL", "SLOWER", "SUPPER", "SLINEAR", "BRIEF"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let tokens = Array(clause.tokens.dropFirst()), word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для плана смеси.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { word == $0 || (word.count == 4 && $0.hasPrefix(word)) }),
+                  key == "LINEAR" || seen.insert(key).inserted else { throw error }
+            func oneInteger() throws -> Int {
+                guard tokens.count == 1, let value = try integer(tokens[0]) else { throw error }
+                return value
+            }
+            func numbers(allowMissing: Bool = false) throws -> [Double?] {
+                if tokens.count == 1, (tokens[0].quoted || columnNumber(tokens[0].value) != nil),
+                   let col = try find(tokens[0], in: sheet), col.kind == .numeric {
+                    let values = Array(col.values.prefix(col.dataRowCount)).map(\.number)
+                    guard allowMissing || values.allSatisfy({ $0 != nil }) else { throw error }
+                    return values
+                }
+                return try tokens.map { token in
+                    if allowMissing, !token.quoted, token.value == "*" { return nil }
+                    guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return number
+                }
+            }
+            switch key {
+            case "DEGREE":
+                guard kind != .centroid, inputs.count == 1 else { throw error }
+                degree = try oneInteger()
+            case "AUGMENT", "AXIAL", "CENTER", "PSEUDO", "PROPORTIONS", "DESIGN":
+                guard tokens.isEmpty else { throw error }
+                switch key {
+                case "CENTER":
+                    guard kind != .centroid else { throw error }
+                    center = true
+                case "PSEUDO", "PROPORTIONS":
+                    guard unit == .amount else { throw error }
+                    unit = key == "PSEUDO" ? .pseudo : .proportion
+                case "DESIGN": save = true
+                default: axial = true
+                }
+            case "ALLREP": repeats = try oneInteger()
+            case "REPS":
+                guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else { throw error }
+                for index in stride(from: 0, to: tokens.count, by: 2) {
+                    guard let point = try integer(tokens[index]), let times = try integer(tokens[index + 1]),
+                          pointRepeats.updateValue(times, forKey: point) == nil else { throw error }
+                }
+            case "TOTAL": totals = try numbers().compactMap { $0 }
+            case "LOWER", "UPPER":
+                let values = try numbers().compactMap { $0 }
+                guard values.count == count else { throw error }
+                if key == "LOWER" { lower = values } else { upper = values }
+            case "LINEAR":
+                let values = try numbers(allowMissing: true)
+                guard kind == .extremeVertices, values.count == count + 2 else { throw error }
+                let coefficients = values.dropFirst().dropLast().compactMap { $0 }
+                guard coefficients.count == count else { throw error }
+                constraints.append(.init(lower: values[0], coefficients: coefficients, upper: values[count + 1]))
+            case "PROC":
+                let values = try tokens.compactMap { try integer($0) }
+                guard (1...3).contains(values.count), values.count == tokens.count, (1...7).contains(values[0]) else { throw error }
+                nProcess = values[0]
+                if values.count >= 2 { denominator = values[1] }
+                if values.count == 3 { fraction = denominator == 1 && values[2] == 1 ? nil : values[2] }
+            case "LEVELS":
+                levels = try tokens.map { token in
+                    if token.quoted { return .text(token.value) }
+                    guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return .number(number)
+                }
+            case "NAMES", "PNAMES":
+                guard save, !tokens.isEmpty, tokens.allSatisfy(\.quoted) else { throw error }
+                if key == "NAMES" {
+                    guard tokens.count == count else { throw error }
+                    names = tokens.map(\.value)
+                } else { processNames = tokens.map(\.value) }
+            case "RANDOMIZE":
+                random = true
+                if !tokens.isEmpty { seed = UInt64(try oneInteger().magnitude) }
+            case "BRIEF":
+                brief = try oneInteger()
+                guard (0...3).contains(brief) else { throw error }
+            case "STOTAL", "SLOWER", "SUPPER", "SLINEAR":
+                let destinations = try expandColumns(tokens)
+                guard key == "SLINEAR" ? kind == .extremeVertices && !destinations.isEmpty : destinations.count == 1 else { throw error }
+                written.append((key, destinations))
+            default: throw error
+            }
+        }
+        guard !totals.isEmpty, !(save && !written.isEmpty),
+              levels.map({ $0.count == 2 * nProcess }) ?? true,
+              processNames.map({ $0.count == nProcess }) ?? true else { throw Statistics.rangeError }
+        let maxBounds = upper ?? Array(repeating: totals.max()!, count: count)
+        let components = names.indices.map { MixtureDesign.Component(names[$0], lower: lower[$0], upper: maxBounds[$0]) }
+        var options = MixtureDesign.Options(kind: kind, components: components)
+        options.center = center
+        options.axial = axial
+        options.degree = degree
+        options.totals = totals
+        options.unit = unit
+        options.replicates = repeats
+        options.pointReplicates = pointRepeats
+        options.constraints = constraints
+        options.processDenominator = denominator
+        options.processFraction = fraction
+        options.randomize = random
+        options.seed = seed
+        options.process = (0..<nProcess).map { index in
+            .init(processNames?[index] ?? "X\(index + 1)", low: levels?[2 * index] ?? .number(-1),
+                  high: levels?[2 * index + 1] ?? .number(1))
+        }
+        let plan = try MixtureDesign.make(options, cancellation: cancellation)
+        var columns: [Column] = [], destinations: [Token] = []
+        for (key, tokens) in written {
+            let output: [[Double?]]
+            switch key {
+            case "STOTAL": output = [totals.map(Optional.some)]
+            case "SLOWER": output = [lower.map(Optional.some)]
+            case "SUPPER": output = [maxBounds.map(Optional.some)]
+            default:
+                guard tokens.count == constraints.count else { throw Statistics.rangeError }
+                output = constraints.map { [$0.lower] + $0.coefficients.map(Optional.some) + [$0.upper] }
+            }
+            columns += output.map {
+                Column(id: "", name: "", kind: .numeric, values: $0.map { $0.map(Cell.number) ?? .missing })
+            }
+            destinations += tokens
+        }
+        let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
+        return (plan, save, brief, stored)
     }
 
     private static func splitPlotDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

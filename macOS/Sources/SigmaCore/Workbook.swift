@@ -297,6 +297,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var factorialLayout: FactorialAnalysis.Layout?
     public internal(set) var variabilityInputs: [String: VariabilityPreprocessing.Binding]?
     public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
+    public internal(set) var mixturePlan: MixtureDesign.Layout?
     public struct Description: Codable, Equatable, Sendable {
         public var creator = ""
         public var date = ""
@@ -341,6 +342,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
+        case mixturePlan
         case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
@@ -570,6 +572,7 @@ public enum WorkbookReading {
             worksheet.factorialLayout = sheet.Data.DOE?.layout(for: columns)
             worksheet.variabilityInputs = sheet.Data.DOE?.variability?.bindings(for: columns)
             worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
+            worksheet.mixturePlan = sheet.Data.DOE?.mixture(for: columns)
             if let layout = worksheet.factorialLayout, sheet.Data.DOE?.hasStockAnalysis == true,
                let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
                let payload = document["Data"] as? [String: Any], let doe = payload["DOE"] as? [String: Any] {
@@ -640,7 +643,8 @@ public enum WorkbookReading {
                 unhandled.append("\(link.Name): сохранённые модели без импорта (\(missingModels))")
             }
             worksheetList.append(worksheet)
-            if sheet.Data.HasDOE == true, worksheet.factorialLayout == nil, worksheet.responseSurfacePlan == nil { unhandled.append("\(link.Name): план эксперимента (DOE)") }
+            if sheet.Data.HasDOE == true, worksheet.factorialLayout == nil, worksheet.responseSurfacePlan == nil,
+               worksheet.mixturePlan == nil { unhandled.append("\(link.Name): план эксперимента (DOE)") }
         }
         let commands = meta.Commands?.Items ?? []
         let saved = commands.count
@@ -1095,6 +1099,9 @@ private struct RawFactorialLayout: Decodable {
         let CFactors: [Int]?
         let WPCol: Int?
         let HTCFactors: [Int]?
+        let ProcVars: [Int]?
+        let MixAmountCol: Int?
+        let MixTotal: Double?
     }
 
     private struct Created: Decodable {
@@ -1142,6 +1149,14 @@ private struct RawFactorialLayout: Decodable {
         let Fraction: Int?
         let Factors: [Level]?
         let CFactors: [Level]?
+        let ProcVars: [Level]?
+        let MixTotal: Double?
+        let MixTotals: [Double]?
+        let NumMixTotals: Int?
+        let NumConstraints: Int?
+        let LinearConstraint: [Double]?
+        let Degree: Int?
+        let DisplayUnit: Int?
     }
 
     private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData }
@@ -1172,6 +1187,54 @@ private struct RawFactorialLayout: Decodable {
         } else {
             created = nil
         }
+    }
+
+    func mixture(for columns: [Column]) -> MixtureDesign.Layout? {
+        guard let base, base.DesignType == 2, let created, created.TypeOfDesign == 0,
+              let type = created.DOEDesign, let kind = MixtureDesign.Kind(rawValue: type),
+              let factors = created.Factors else { return nil }
+        let available = Dictionary(uniqueKeysWithValues: columns.map { ($0.id, $0) })
+        func id(_ index: Int?) -> String? {
+            guard let index, index > 0, available["C\(index)"] != nil else { return nil }
+            return "C\(index)"
+        }
+        let componentNumbers = base.FactorsColumns.filter { $0 > 0 }
+        let processNumbers = (base.ProcVars ?? []).filter { $0 > 0 }
+        let components = componentNumbers.compactMap { id($0) }, process = processNumbers.compactMap { id($0) }
+        let count = components.count
+        guard (2...20).contains(count), count == componentNumbers.count, process.count == processNumbers.count,
+              factors.count >= count, process.count <= 7, (created.ProcVars?.count ?? 0) >= process.count,
+              let standard = id(base.StdOrdrCol), let run = id(base.RunOrdrCol),
+              let point = id(base.CtPtCol), let block = id(base.BlockCol) else { return nil }
+        let amount = id(base.MixAmountCol)
+        if let value = base.MixAmountCol, value > 0, amount == nil { return nil }
+        let quantitative = [standard, run, point, block] + components + [amount].compactMap { $0 }
+        guard quantitative.allSatisfy({ available[$0]?.kind == .numeric }) else { return nil }
+        let lower = factors.prefix(count).compactMap(\.LowLevelDouble)
+        let upper = factors.prefix(count).compactMap(\.HighLevelDouble)
+        let processLevels = (created.ProcVars ?? []).prefix(process.count).compactMap { $0.values(general: false) }
+        let numberOfTotals = created.NumMixTotals ?? 0
+        guard (0...5).contains(numberOfTotals), lower.count == count, upper.count == count,
+              zip(lower, upper).allSatisfy({ $0 >= 0 && $0 <= $1 }), processLevels.count == process.count else { return nil }
+        let total = numberOfTotals > 0 ? Array((created.MixTotals ?? []).prefix(numberOfTotals))
+            : [created.MixTotal ?? base.MixTotal ?? 1]
+        let constraintCount = created.NumConstraints ?? 0
+        let values = created.LinearConstraint ?? []
+        guard total.count == max(1, numberOfTotals), total.allSatisfy({ $0.isFinite && $0 > 0 }),
+              (0...10).contains(constraintCount), values.count >= 52 * constraintCount else { return nil }
+        let missing = WorkbookReading.minitabMissingNumber
+        let constraints: [MixtureDesign.Constraint] = (0..<constraintCount).map { index in
+            let start = index * 52
+            return .init(lower: values[start] == missing ? nil : values[start],
+                         coefficients: Array(values[(start + 1)..<(start + 1 + count)]),
+                         upper: values[start + 1 + count] == missing ? nil : values[start + 1 + count])
+        }
+        let layout = MixtureDesign.Layout(kind: kind, degree: created.Degree ?? 1, components: components,
+                                          lower: lower, upper: upper, total: total,
+                                          unit: created.DisplayUnit == 0 ? .proportion : created.DisplayUnit == 1 ? .pseudo : .amount,
+                                          constraints: constraints, process: process, processLevels: processLevels, amount: amount,
+                                          standardOrder: standard, runOrder: run, pointType: point, block: block)
+        return Set(layout.columnIDs).count == layout.columnIDs.count ? layout : nil
     }
 
     func responseSurface(for columns: [Column]) -> ResponseSurfaceAnalysis.Layout? {

@@ -31,6 +31,7 @@ enum MinitabFactorialDesignFormat {
     }
 
     static func encode(_ sheet: Worksheet, screeningResponses: [Int] = []) throws -> [String: Any]? {
+        if let mixture = sheet.mixturePlan { return try encodeMixture(mixture, sheet: sheet) }
         // The stock Analysis and CustomTerms records refer to the original worksheet layout.
         if let identity = sheet.minitabIdentity, let original = identity.stockDesign,
            sheet.dataRevision == original.compatibleRevision, sheet.rowCount == original.rowCount,
@@ -226,7 +227,85 @@ enum MinitabFactorialDesignFormat {
             "Filler": "", "CFactors": categoricalRecords, "Assistant": false, "Goal": -1,
             "Target": WorkbookReading.minitabMissingNumber, "Class_Version": [3]
         ]
-        // The flags carry only the worksheet design. They do not activate saved analyses or graphs.
+        var doe = envelope(custom: custom, design: design)
+        if screening, !screeningResponses.isEmpty {
+            let objects: [[String: Any]] = screeningResponses.map { response in
+                ["Response": response, "UseBlocks": 0, "Covariates": "", "Terms": Array(repeating: 0, count: termCount),
+                 "UseCenter": 0, "CustomTerms": [], "VariabilityAnalysis": 0]
+            }
+            doe["HasFFModels"] = true
+            doe["FFModels"] = ["ClassId": 0, "DOEObjects_Size_DEP": objects.count, "DOEObjects": objects,
+                               "Weights": Array(repeating: "", count: objects.count), "MLE": Array(repeating: false, count: objects.count)]
+        }
+        return VariabilityPreprocessing.archive(doe, sheet: sheet)
+    }
+
+    private static func encodeMixture(_ layout: MixtureDesign.Layout, sheet: Worksheet) throws -> [String: Any] {
+        let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        let error = SigmaError.invalid("Проверьте столбцы плана смеси «\(sheet.name)» перед экспортом.")
+        func pad<T>(_ values: [T], to count: Int, with value: T) -> [T] {
+            values + Array(repeating: value, count: count - values.count)
+        }
+        func number(_ id: String) -> Int { Int(id.dropFirst()) ?? 0 }
+        let count = layout.components.count
+        guard (2...20).contains(count), (1...5).contains(layout.total.count), layout.process.count <= 7,
+              count == layout.lower.count, count == layout.upper.count, layout.process.count == layout.processLevels.count,
+              layout.constraints.count <= 10, layout.constraints.allSatisfy({ $0.coefficients.count == count }),
+              layout.columnIDs.allSatisfy({ columns[$0] != nil && number($0) > 0 }) else { throw error }
+        let definitions = zip(layout.components.indices, layout.components).map { index, id in
+            factorRecord(columns[id]?.name ?? "", levels: [.number(layout.lower[index]), .number(layout.upper[index])],
+                         isText: false, general: false)
+        }
+        let process = try zip(layout.process, layout.processLevels).map { id, levels in
+            let isText = columns[id]?.kind == .text
+            guard valid(levels, isText: isText) else { throw error }
+            return factorRecord("", levels: levels, isText: isText, general: false)
+        }
+        let blank = factorRecord("", levels: [], isText: false, general: false)
+        let custom: [String: Any] = [
+            "ClassId": 0, "DesignType": 2, "BlockCol": number(layout.block), "CtPtCol": number(layout.pointType),
+            "StdOrdrCol": number(layout.standardOrder), "RunOrdrCol": number(layout.runOrder),
+            "FactorsColumns": pad(layout.components.map(number), to: 50, with: 0), "FactorsString": "",
+            "Blocks": "", "CenterPts": "", "StdOrdr": "", "RunOrdr": "", "EffectsSN": false,
+            "EffectsMeans": false, "EffectsStdDev": false, "UseIns": false, "StoreSN": false, "StoreMeans": false,
+            "StoreStdDev": false, "StoreCoeff": false, "SpecifyValues": false, "UncodedDesign": true,
+            "AllSumToOne": false, "MixAmountCol": layout.amount.map(number) ?? 0, "TotalsCol": 0,
+            "LowerCol": 0, "UpperCol": 0, "LinearCols": pad([Int](), to: 10, with: 0),
+            "ProcVars": pad(layout.process.map(number), to: 7, with: 0), "MixTotal": layout.total[0],
+            "ProcVarString": "", "HTCFactorsString": "", "HTCFactors": [0, 0, 0], "WPColString": "",
+            "WPCol": 0, "CFactors": pad([Int](), to: 10, with: 0), "Class_Version": [3]
+        ]
+        let missing = WorkbookReading.minitabMissingNumber
+        let linear: [Double] = layout.constraints.flatMap { constraint in
+            let values: [Double] = [constraint.lower ?? missing] + constraint.coefficients + [constraint.upper ?? missing]
+            return pad(values, to: 52, with: 0)
+        }
+        let runCount = layout.components.compactMap { columns[$0]?.dataRowCount }.max() ?? 0
+        let design: [String: Any] = [
+            "ClassId": 0, "Alias": 0, "DisplayOrder": 0,
+            "DisplayUnit": layout.unit == .amount ? 2 : layout.unit == .pseudo ? 1 : 0,
+            "DOEDesign": layout.kind.rawValue, "FoldType": 0, "FractionType": 0, "Results": 0,
+            "RandomizeRuns": false, "StoreDesign": true, "UseCustomLabels": true, "UseCustomLevels": false,
+            "UseCustomCntrPts": false, "UseCustomAlpha": false, "UseCustomBase": false, "HalfDesign": false,
+            "HasDesign": true, "AugmentDesign": false, "FactorCt": count, "Runs": 0, "NRuns": runCount,
+            "CenterPoints": 0, "CenterAxialPoints": 0, "Replicates": 0, "Blocks": 0, "BlocksSelection": 0,
+            "DesignSelection": 0, "RunsSelection": 0, "FoldFactor": 0, "Fraction": 0, "RandomBase": 0,
+            "InteractionOrder": 0, "AddFactors": 0, "BlocksAdded": 0, "Degree": layout.degree,
+            "NumberOfTerms": count, "Terms": pad(Array(1...count), to: 255, with: 0), "Alpha": 0.0,
+            "MixTotal": layout.total[0], "AddBlocks": pad([String](), to: 6, with: ""), "DisplayUnitProcVar": 0,
+            "StoreParameters": false, "AugmentCenter": false, "UseSelectedReps": false, "ProcVar": process.count,
+            "TypeOfDesign": 0, "IdOfFraction": 0, "NumMixTotals": layout.total.count, "NumConstraints": layout.constraints.count,
+            "PointTypes": pad([Int](), to: 22, with: 0), "RepValues": pad([Int](), to: 22, with: 0),
+            "MixTotals": pad(layout.total, to: 5, with: 0), "LinearConstraint": pad(linear, to: 520, with: 0),
+            "AmountColumnName": layout.amount.flatMap { columns[$0]?.name } ?? "", "Filler_DEP": "",
+            "Replicate": false, "BlockReps": false, "QuarterDesign": false, "Factors": pad(definitions, to: 50, with: blank),
+            "ProcVars": pad(process, to: 7, with: blank), "HTCFactorCt": 1, "WPCt": 0, "WPSize": 0,
+            "SPRepCt": 1, "Filler": "", "CFactors": [], "Assistant": false, "Goal": -1, "Target": missing, "Class_Version": [3]
+        ]
+        return envelope(custom: custom, design: design)
+    }
+
+    private static func envelope(custom: [String: Any], design: [String: Any]) -> [String: Any] {
         var doe: [String: Any] = [
             "ClassId": 0, "Class_Version": [4], "HasCustomDesign": true, "HasCDLCustomDesign": true,
             "CustomDesign": custom, "CDesign": design
@@ -238,16 +317,7 @@ enum MinitabFactorialDesignFormat {
             "HasInnerOuterAnalysis", "HasFFModels", "HasMixtureModels", "HasResponseModels", "HasOADesign", "HasOAAnalysis",
             "HasOAPredict", "HasVariabilityData", "HasVariabilityAnalysis", "HasPreprocessData", "HasCustomTerms", "HasMROptimize"
         ] { doe[flag] = false }
-        if screening, !screeningResponses.isEmpty {
-            let objects: [[String: Any]] = screeningResponses.map { response in
-                ["Response": response, "UseBlocks": 0, "Covariates": "", "Terms": Array(repeating: 0, count: termCount),
-                 "UseCenter": 0, "CustomTerms": [], "VariabilityAnalysis": 0]
-            }
-            doe["HasFFModels"] = true
-            doe["FFModels"] = ["ClassId": 0, "DOEObjects_Size_DEP": objects.count, "DOEObjects": objects,
-                               "Weights": Array(repeating: "", count: objects.count), "MLE": Array(repeating: false, count: objects.count)]
-        }
-        return VariabilityPreprocessing.archive(doe, sheet: sheet)
+        return doe
     }
 
     private static func factorRecord(_ name: String, levels: [Cell], isText: Bool, general: Bool,

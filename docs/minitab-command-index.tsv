@@ -143,7 +143,7 @@ ENDWHILE	command	1199	15	unverified
 ENDWHILE	command	1199	27	unverified
 ERASE	command	114	15	session_command_subset
 ETESTPLAN	command	759	15	session_command_subset
-EVDESIGN	command	367	15	unverified
+EVDESIGN	command	367	15	session_command_subset
 EWMACHART	command	583	15	session_command_subset
 EXCLUDE	subcommand	1109	15	unverified
 EXCLUDE	subcommand	1109	17	unverified
@@ -468,7 +468,7 @@ SAME	subcommand	1149	24	unverified
 SAMPLE	command	90	24	unverified
 SAVE	command	45	24	unverified
 SCALE	subcommand	1149	24	unverified
-SCDESIGN	command	371	24	unverified
+SCDESIGN	command	371	24	session_command_subset
 SCHART	command	471	24	session_command_subset
 SCREEN	command	261	24	session_command_subset
 SEPARATE	subcommand	1152	24	unverified
@@ -481,7 +481,7 @@ SIMPLEX	command	385	24	unverified
 SINTERVAL	command	979	24	session_command_subset
 SIXPACK	command	705	24	session_command_subset
 SLABEL	subcommand	1153	24	unverified
-SLDESIGN	command	374	25	unverified
+SLDESIGN	command	374	25	session_command_subset
 SLICE	subcommand	1154	25	unverified
 SOFFSET	subcommand	1155	25	unverified
 SORT	command	109	25	session_command_subset

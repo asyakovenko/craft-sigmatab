@@ -2,7 +2,7 @@ import Foundation
 
 public enum QuickDesigns {
     public enum Kind: String, CaseIterable, Sendable {
-        case twoLevel, generalFactorial, responseSurface, screening, splitPlot
+        case twoLevel, generalFactorial, responseSurface, screening, splitPlot, mixture
 
         public var title: String {
             switch self {
@@ -11,15 +11,16 @@ public enum QuickDesigns {
             case .responseSurface: ResponseSurfaceDesign.title
             case .screening: DefinitiveScreeningDesign.title
             case .splitPlot: SplitPlotDesign.title
+            case .mixture: "План смеси"
             }
         }
 
         public static func choices(factors: Int, continuous: Int) -> [Self] {
             if (7...48).contains(factors) { return [.screening] }
             guard (2...6).contains(factors), (0...factors).contains(continuous) else { return [] }
-            if continuous == 0 { return [.twoLevel, .generalFactorial, .splitPlot] }
-            if continuous >= 2 { return [.twoLevel, .responseSurface, .splitPlot] }
-            return [.twoLevel, .splitPlot]
+            if continuous == 0 { return [.twoLevel, .generalFactorial, .splitPlot, .mixture] }
+            if continuous >= 2 { return [.twoLevel, .responseSurface, .splitPlot, .mixture] }
+            return [.twoLevel, .splitPlot, .mixture]
         }
     }
 
@@ -63,7 +64,12 @@ public enum QuickDesigns {
             throw SigmaError.invalid("Укажите имя отклика, отличное от имён факторов и служебных столбцов.")
         }
         for factor in factors {
-            if factor.continuous {
+            if kind == .mixture {
+                guard factor.levels.count == 2, let low = factor.levels[0].number, let high = factor.levels[1].number,
+                      low.isFinite, high.isFinite, low >= 0, low <= high, high <= 1 else {
+                    throw SigmaError.invalid("Укажите границы доли компонента «\(factor.name)» от 0 до 1.")
+                }
+            } else if factor.continuous {
                 guard factor.levels.count == 2, let low = factor.levels[0].number, let high = factor.levels[1].number,
                       low.isFinite, high.isFinite, low < high else {
                     throw SigmaError.invalid("Укажите возрастающие числовые уровни для «\(factor.name)».")
@@ -122,6 +128,23 @@ public enum QuickDesigns {
             let plan = try SplitPlotDesign.make(request, cancellation: cancellation)
             id = try plan.store(in: &result, worksheetID: sourceID, cancellation: cancellation)
             report = { plan.report(in: $0, brief: 4, stored: true) }
+        case .mixture:
+            let components = factors.compactMap { factor -> MixtureDesign.Component? in
+                guard let low = factor.levels[0].number, let high = factor.levels[1].number else { return nil }
+                return .init(factor.name, lower: low, upper: high)
+            }
+            let remainder = 1 - components.map(\.lower).reduce(0, +)
+            let bounded = components.contains { $0.upper + 1e-10 < $0.lower + remainder }
+            var request = MixtureDesign.Options(kind: bounded ? .extremeVertices : .lattice, components: components)
+            // The published three-component Quick Design has 15 runs at the default bounds.
+            request.degree = bounded ? 2 : 4
+            request.center = bounded
+            request.axial = bounded
+            request.replicates = replicates
+            request.randomize = randomize
+            let plan = try MixtureDesign.make(request, cancellation: cancellation)
+            id = try plan.store(in: &result, worksheetID: sourceID, cancellation: cancellation)
+            report = { plan.report(in: $0, brief: 3, stored: true) }
         case .responseSurface, .screening:
             let screening = kind == .screening
             var request = ResponseSurfaceDesign.Options(kind: screening ? .definitiveScreening : .centralComposite,

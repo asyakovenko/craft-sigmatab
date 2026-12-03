@@ -161,6 +161,7 @@ extension Worksheet {
         if factorialLayout?.center == id { factorialLayout?.center = nil }
         if factorialLayout?.runOrder == id { factorialLayout?.runOrder = nil }
         if factorialLayout?.standardOrder == id { factorialLayout?.standardOrder = nil }
+        if mixturePlan?.columnIDs.contains(id) == true { mixturePlan = nil }
         if responseSurfacePlan?.columns.factors.contains(id) == true { responseSurfacePlan = nil }
         if responseSurfacePlan?.columns.block == id { responseSurfacePlan?.columns.block = nil }
         if responseSurfacePlan?.columns.center == id { responseSurfacePlan?.columns.center = nil }
@@ -434,10 +435,12 @@ extension Workbook {
     }
 
     public mutating func addSheet(name: String, columns: [Column], factorialLayout: FactorialAnalysis.Layout? = nil,
-                                  responseSurfacePlan: ResponseSurfaceAnalysis.Layout? = nil) throws -> Int {
+                                  responseSurfacePlan: ResponseSurfaceAnalysis.Layout? = nil,
+                                  mixturePlan: MixtureDesign.Layout? = nil) throws -> Int {
         var sheet = Worksheet(id: 0, name: try nonemptyName(name), rowCount: columns.first?.values.count ?? 0, columns: columns)
         sheet.factorialLayout = factorialLayout
         sheet.responseSurfacePlan = responseSurfacePlan
+        sheet.mixturePlan = mixturePlan
         return try appendSheet(sheet)
     }
 
