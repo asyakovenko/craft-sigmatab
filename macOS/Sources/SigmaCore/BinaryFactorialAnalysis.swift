@@ -5,6 +5,8 @@ public enum BinaryFactorialAnalysis {
     public static let generalTitle = "Двоичный отклик в общем полном факторном плане"
     public static let screeningTitle = "Двоичный отклик в определяющем отсеивающем плане"
     public static let plackettBurmanTitle = "Двоичный отклик в плане Плакетта — Бермана"
+    public static let surfaceTitle = "Анализ бинарного отклика плана поверхности"
+    public static let surfaceTableSection = "BRSREG"
 
     public enum Output: String, CaseIterable, Sendable {
         case fits = "FITS", residuals = "RESIDUALS", standardized = "SRESIDUALS", deleted = "TRESIDUALS"
@@ -48,6 +50,7 @@ public enum BinaryFactorialAnalysis {
         public var selection: RegressionSelection?
         public var allEffectTerms: Int?
         public var plackettBurman = false
+        public var responseSurface = false
         public init() {}
     }
 
@@ -81,15 +84,18 @@ public enum BinaryFactorialAnalysis {
         public internal(set) var selection: RegressionSelection? = nil
         public internal(set) var plackettBurman: Bool? = nil
         public internal(set) var screeningEffects: ScreeningEffects? = nil
+        public internal(set) var responseSurface: Bool? = nil
 
         public var title: String {
+            if responseSurface == true { return BinaryFactorialAnalysis.surfaceTitle }
             if plackettBurman == true { return BinaryFactorialAnalysis.plackettBurmanTitle }
             if screening == true { return BinaryFactorialAnalysis.screeningTitle }
             return generalFactors == nil ? BinaryFactorialAnalysis.title : BinaryFactorialAnalysis.generalTitle
         }
 
         public var margin: Double {
-            let alpha = ScreeningEffects.significance(confidence: fit.model.confidence, selection: screening == true ? selection : nil)
+            let alpha = ScreeningEffects.significance(confidence: fit.model.confidence,
+                selection: screening == true || responseSurface == true ? selection : nil)
             return -Statistics.normalQuantile(alpha / 2)
         }
 
@@ -133,13 +139,40 @@ public enum BinaryFactorialAnalysis {
             return values
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        public func report(in sheet: Worksheet, sourceColumns: [String]? = nil) -> AnalysisRun {
             var parameters = selection.map { [$0.method.title] } ?? []
             if let selection, selection.method == .information { parameters.append(selection.useBIC ? "BIC" : "AICc") }
-            return AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+            var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                         worksheetRevision: sheet.dataRevision,
                         inputs: [fit.model.response, trialsColumn] + (generalFactors?.map(\.name) ?? factors.map(\.name)),
                         parameters: parameters, metrics: [], binaryFactorialAnalysis: self)
+            if responseSurface == true {
+                run.responseSurface = true
+                run.minitabTables = surfaceTables
+                run.minitabSourceColumns = sourceColumns
+            }
+            return run
+        }
+
+        private var surfaceTables: [MinitabProjectTable] {
+            func value(_ number: Double?) -> Cell { number.map(Cell.number) ?? .missing }
+            let section = BinaryFactorialAnalysis.surfaceTableSection
+            let summary = MinitabProjectTable(section: section, title: "Сводка модели",
+                headers: ["События", "Испытания", "Девиансное R²", "Скорр. R²", "AIC", "AICc", "BIC"],
+                rows: [[.number(fit.events), .number(fit.trials), value(fit.devianceRSquared),
+                        value(fit.adjustedDevianceRSquared), .number(fit.aic), value(fit.aicc), .number(fit.bic)]])
+            let coefficients = MinitabProjectTable(section: section, title: "Кодированные коэффициенты",
+                headers: ["Член", "Коэффициент", "SE", "VIF"],
+                rows: fit.coefficients.enumerated().map { index, row in
+                    [.text(row.term), .number(row.estimate), .number(row.standardError),
+                     value(fit.factorial?.vif[index])]
+                })
+            let deviance = MinitabProjectTable(section: section, title: "Анализ девианса",
+                headers: ["Источник", "Степени свободы", "Девианс", "Средний девианс", "p"],
+                rows: fit.factorial?.deviance.map {
+                    [.text($0.name), .number(Double($0.df)), .number($0.deviance), value($0.mean), value($0.p)]
+                } ?? [])
+            return [summary, coefficients, deviance]
         }
 
         func validate() throws {
@@ -172,6 +205,19 @@ public enum BinaryFactorialAnalysis {
                            block: Column? = nil, center: Column? = nil, weight: Column? = nil, order: Column? = nil,
                            options: Options = Options(), cancellation: () throws -> Void = {}) throws -> Outcome {
         var options = options
+        if options.responseSurface {
+            options.model.binaryResponseSurface = true
+            let categories = (options.model.screeningCategories ?? []).union(factors.filter { $0.kind == .text }.map(\.id))
+            options.model.screeningCategories = categories
+            let continuous = factors.filter { !categories.contains($0.id) }
+            let containsBlocks = block.map { column in
+                options.model.terms?.contains(RegressionTerm([column.id])) ?? true
+            } ?? true
+            guard (2...10).contains(factors.count), continuous.count >= 2, center == nil,
+                  options.model.terms?.allSatisfy({ $0.predictorIDs.count <= 2 }) ?? true, containsBlocks else {
+                throw SigmaError.invalid("Укажите от 2 до 10 факторов, не менее двух непрерывных, члены до второго порядка и выбранный блок в модели.")
+            }
+        }
         let screening = options.model.screeningCategories != nil
         if screening { options.model.screeningCategories?.formUnion(factors.filter { $0.kind == .text }.map(\.id)) }
         guard response.kind == .numeric, trials.kind == .numeric, options.selection == nil || (screening && options.start == nil),
@@ -194,10 +240,11 @@ public enum BinaryFactorialAnalysis {
                                                    additionalInputs: [trials], options: options.model, cancellation: cancellation)
         }
         let general = options.model.generalFull
+        let groupsTerms = general || options.responseSurface
         let indexedTerms = Dictionary(grouping: design.terms.indices, by: { design.terms[$0].predictors })
         var used: Set<[String]> = []
         let grouped = design.terms.enumerated().compactMap { index, term -> (name: String, columns: [Int], label: String)? in
-            if general || term.kind == .block {
+            if groupsTerms || term.kind == .block {
                 guard used.insert(term.predictors).inserted, let indices = indexedTerms[term.predictors] else { return nil }
                 let name = term.kind == .block ? term.kind.title : term.predictors.compactMap { design.names[$0] }.joined(separator: " × ")
                 return (name, indices.map { $0 + 1 }, term.kind == .block ? "" : term.label)
@@ -217,7 +264,7 @@ public enum BinaryFactorialAnalysis {
                                          confidence: options.model.confidence, link: options.link, factorial: controls,
                                          cancellation: cancellation)
         let effects: [FactorialAnalysis.Effect]
-        if general, let statistics = fit.factorial {
+        if groupsTerms, let statistics = fit.factorial {
             effects = zip(grouped, statistics.deviance.dropFirst()).compactMap { term, row in
                 guard !term.label.isEmpty, let p = row.p else { return nil }
                 let z = term.columns.count == 1 ? fit.coefficients[term.columns[0]].z
@@ -231,7 +278,12 @@ public enum BinaryFactorialAnalysis {
             }
         }
         let odds: [Odds]
-        if let categories = options.model.screeningCategories {
+        if options.responseSurface, let categories = options.model.screeningCategories {
+            let continuous = try screeningOdds(design, fit: fit, factors: factors, covariates: covariates,
+                categories: categories, increments: options.oddsIncrements, surface: true)
+            let categorical = try generalOdds(design, fit: fit, covariates: [], increments: nil, categories: categories)
+            odds = continuous + categorical
+        } else if let categories = options.model.screeningCategories {
             odds = try screeningOdds(design, fit: fit, factors: factors, covariates: covariates,
                                     categories: categories, increments: options.oddsIncrements)
         } else {
@@ -256,7 +308,8 @@ public enum BinaryFactorialAnalysis {
                             order: order?.numbers, sourceRowCount: response.values.count,
                             uncodedEquation: general || hasCategories ? nil : design.equation(fit.coefficients.map(\.estimate)), odds: odds,
                             generalFactors: general ? design.levelDescriptions : nil, means: means)
-        result.screening = screening ? true : nil
+        result.screening = screening && !options.responseSurface ? true : nil
+        result.responseSurface = options.responseSurface ? true : nil
         result.plackettBurman = options.plackettBurman ? true : nil
         result.selection = options.selection
         if screening {
@@ -281,7 +334,7 @@ public enum BinaryFactorialAnalysis {
             }
         }
         if let inputs = design.predictionInputs(rows: rows, covariates: covariates, general: general,
-                                                screeningCategories: options.model.screeningCategories) {
+                screeningCategories: options.model.screeningCategories, binaryResponseSurface: options.responseSurface) {
             result.predictionModel = fit.model.usingFactorialDesign(inputs)
         }
         return Outcome(result: result, matrix: design.matrix(rows: rows))
@@ -330,7 +383,7 @@ public enum BinaryFactorialAnalysis {
     }
 
     private static func generalOdds(_ design: FactorialAnalysis.Prepared, fit: BinaryLogistic.Result,
-                                    covariates: [Column], increments: [Double]?) throws -> [Odds] {
+                                    covariates: [Column], increments: [Double]?, categories: Set<String>? = nil) throws -> [Odds] {
         let steps = increments ?? Array(repeating: 1, count: covariates.count)
         guard steps.count == covariates.count, steps.allSatisfy({ $0.isFinite && $0 != 0 }) else {
             throw SigmaError.invalid("Укажите один конечный ненулевой шаг для каждой ковариаты.")
@@ -362,7 +415,7 @@ public enum BinaryFactorialAnalysis {
                        variance: covariance[index][index] * step * step)
         }
         let categorical = design.levels.flatMap { id, levels -> [Odds] in
-            guard let indices = main[id], indices.count == levels.count - 1 else { return [] }
+            guard categories?.contains(id) ?? true, let indices = main[id], indices.count == levels.count - 1 else { return [] }
             let columns = indices.map { $0 + 1 }
             let estimates = columns.map { fit.coefficients[$0].estimate }
             let effects = estimates + [-estimates.reduce(0, +)]
@@ -381,31 +434,35 @@ public enum BinaryFactorialAnalysis {
 
     private static func screeningOdds(_ design: FactorialAnalysis.Prepared, fit: BinaryLogistic.Result,
                                       factors: [Column], covariates: [Column], categories: Set<String>,
-                                      increments: [Double]?) throws -> [Odds] {
+                                      increments: [Double]?, surface: Bool = false) throws -> [Odds] {
         let continuous = factors.filter { !categories.contains($0.id) } + covariates
-        let steps = increments ?? Array(repeating: 1, count: continuous.count)
+        let levels = Dictionary(uniqueKeysWithValues: design.levels)
+        func halfRange(_ id: String) -> Double {
+            guard let values = levels[id], values.count == 2, let low = values[0].number, let high = values[1].number else { return 1 }
+            return high / 2 - low / 2
+        }
+        let steps = increments ?? continuous.map { surface ? abs(halfRange($0.id)) : 1 }
         guard steps.count == continuous.count, steps.allSatisfy({ $0.isFinite && $0 != 0 }) else {
             throw SigmaError.invalid("Укажите конечный ненулевой шаг для каждого непрерывного фактора и ковариаты.")
         }
         guard fit.model.link == .logit else { return [] }
         let byID = Dictionary(uniqueKeysWithValues: zip(continuous.map(\.id), steps))
-        let levels = Dictionary(uniqueKeysWithValues: design.levels)
         let crossed = Set(design.terms.filter { $0.predictors.count > 1 }.flatMap(\.predictors))
         let interval = fit.model.intervalKind
         let critical = interval.criticalValue(fit.model.confidence)
         return zip(design.terms, fit.coefficients.dropFirst()).compactMap { term, coefficient in
-            guard term.kind != .block, term.predictors.count == 1, let id = term.predictors.first,
-                  !crossed.contains(id) else { return nil }
+            guard term.kind != .block, term.predictors.count == 1, let id = term.predictors.first else { return nil }
+            if crossed.contains(id) {
+                guard surface, let step = byID[id] else { return nil }
+                return Odds(name: coefficient.term, unit: step.formatted(), ratio: nil, lower: nil, upper: nil)
+            }
             let unit: String, delta: Double
-            if categories.contains(id), let pair = levels[id] {
+            if !surface, categories.contains(id), let pair = levels[id] {
                 unit = "\(pair[1].text) / \(pair[0].text)"
                 delta = 2
             } else if let step = byID[id] {
-                let span = levels[id].flatMap { values in
-                    values[0].number.flatMap { low in values[1].number.map { $0 / 2 - low / 2 } }
-                } ?? 1
                 unit = step.formatted()
-                delta = step / span
+                delta = step / halfRange(id)
             } else { return nil }
             func ratio(_ logRatio: Double) -> Double? {
                 let value = exp(logRatio)

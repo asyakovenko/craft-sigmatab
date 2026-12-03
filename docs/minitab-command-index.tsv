@@ -46,7 +46,7 @@ BREAK	command	1201	12	unverified
 BREG	command	179	12	session_command_subset
 BRIEF	command	1208	12	unverified
 BRPREDICT	command	851	12	unverified
-BRSREG	command	354	12	unverified
+BRSREG	command	354	12	session_command_subset
 BRTMODEL	command	849	12	unverified
 BRTREE	command	843	12	unverified
 BSCREEN	command	269	12	session_command_subset

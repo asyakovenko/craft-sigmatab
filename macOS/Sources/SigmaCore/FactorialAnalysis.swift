@@ -104,6 +104,8 @@ public enum FactorialAnalysis {
         public var curvature = true
         public var generalFull = false
         public var screeningCategories: Set<String>?
+        var binaryResponseSurface = false
+        var binarySurfaceCategoryCodes: Set<String> = []
         var regressionInterval = PredictionIntervalKind.twoSided
         public init() {}
     }
@@ -369,14 +371,14 @@ public enum FactorialAnalysis {
         }
 
         func predictionInputs(rows: [Int], covariates: [Column], general: Bool,
-                              screeningCategories: Set<String>? = nil) -> PredictionInputs? {
+                              screeningCategories: Set<String>? = nil, binaryResponseSurface: Bool = false) -> PredictionInputs? {
             // A prediction averaged over blocks uses zero for each centered block contrast.
             let used = Set(terms.filter { $0.kind != .block && $0.kind != .curvature }.flatMap(\.predictors))
             var inputs: [RegressionPredictor] = []
             var coding: [String: LinearRegressionModel.InputCoding] = [:]
             for (id, levels) in levels where used.contains(id) {
                 let name = names[id] ?? id
-                if general {
+                if general || (binaryResponseSurface && screeningCategories?.contains(id) == true) {
                     inputs.append(.init(id: id, name: name, levels: levels, coding: .effects, nested: nil))
                 } else if screeningCategories?.contains(id) != true,
                           levels.count == 2, let low = levels[0].number, let high = levels[1].number {
@@ -519,6 +521,9 @@ public enum FactorialAnalysis {
         let n = response.values.count
         let screening = options.screeningCategories != nil
         let categories = (options.screeningCategories ?? []).union(factors.filter { $0.kind == .text }.map(\.id))
+        func usesContrasts(_ id: String) -> Bool {
+            options.generalFull || (options.binaryResponseSurface && categories.contains(id))
+        }
         let maxFactors = screening ? 48 : options.generalFull ? 15 : 50
         guard n >= 2, response.kind != .text, (2...maxFactors).contains(factors.count), covariates.count <= 50,
               Set(roles.map(\.id)).count == roles.count, roles.allSatisfy({ $0.values.count == n }),
@@ -552,7 +557,7 @@ public enum FactorialAnalysis {
         let natural = try factors.map { column -> [Cell] in
             let observed = Set(used.filter { !isCenter($0) }.map { column.values[$0] })
             let ordered = column.levelOrder?.filter(observed.contains)
-            if options.generalFull {
+            if usesContrasts(column.id) {
                 let levels = options.levels[column.id] ?? (ordered?.count == observed.count ? ordered! : observed.sorted(by: Cell.levelPrecedes))
                 guard (2...100).contains(levels.count), Set(levels).count == levels.count,
                       levels.allSatisfy({ cell in
@@ -592,13 +597,15 @@ public enum FactorialAnalysis {
                 }
             }
             let levels: [Cell]
-            if options.coded && column.kind != .text && !screening {
+            if options.binarySurfaceCategoryCodes.contains(column.id) {
+                levels = natural[index].indices.map { .number(Double($0 + 1)) }
+            } else if options.coded && column.kind != .text && !screening {
                 levels = options.generalFull ? (1...natural[index].count).map { .number(Double($0)) } : [.number(-1), .number(1)]
             } else {
                 levels = natural[index]
             }
             let transform: LinearRegressionModel.InputCoding?
-            if !options.generalFull, let low = natural[index][0].number, let high = natural[index][1].number {
+            if !usesContrasts(column.id), let low = natural[index][0].number, let high = natural[index][1].number {
                 transform = .init(low: low, high: high)
             } else {
                 transform = nil
@@ -609,7 +616,7 @@ public enum FactorialAnalysis {
                 if transform != nil, isCenter(row) { return .number(0) }
                 let value = column.values[row]
                 if let level = position[value] {
-                    return .number(options.generalFull ? Double(level) : level == 0 ? -1 : 1)
+                    return .number(usesContrasts(column.id) ? Double(level) : level == 0 ? -1 : 1)
                 }
                 if let transform, let number = value.number, number.isFinite {
                     return options.coded ? value : try transform.encode(value)
@@ -643,12 +650,10 @@ public enum FactorialAnalysis {
         var termCount = max(0, blockLevels.count - 2)
         for ids in normalized {
             var width = 1
-            if options.generalFull {
-                for id in ids {
-                    let factorWidth = widths[id] ?? 1
-                    guard factorWidth <= capacity / width else { throw Statistics.rangeError }
-                    width *= factorWidth
-                }
+            for id in ids where usesContrasts(id) {
+                let factorWidth = widths[id] ?? 1
+                guard factorWidth <= capacity / width else { throw Statistics.rangeError }
+                width *= factorWidth
             }
             termCount += width
             guard termCount <= capacity else { throw Statistics.rangeError }
@@ -695,7 +700,7 @@ public enum FactorialAnalysis {
                 let effect = symbol.count == ids.count
                 let kind: Kind = effect ? .effect(ids.count) : .covariate
                 let label = effect ? symbol.joined(separator: factors.count > 15 ? "×" : "") : options.generalFull ? termName : ""
-                let indices = ids.map { options.generalFull ? factorIDs.firstIndex(of: $0) : nil }
+                let indices = ids.map { usesContrasts($0) ? factorIDs.firstIndex(of: $0) : nil }
                 var contrasts = [[Int]]()
                 contrasts.append([])
                 for index in indices {
@@ -722,7 +727,8 @@ public enum FactorialAnalysis {
                         guard product.isFinite else { throw Statistics.rangeError }
                         return .number(product)
                     }
-                    append(coefficientName, kind, label, predictors: ids, contrast: options.generalFull ? contrast : nil, values: values)
+                    append(coefficientName, kind, label, predictors: ids,
+                           contrast: options.generalFull || options.binaryResponseSurface ? contrast : nil, values: values)
                 }
             }
         }

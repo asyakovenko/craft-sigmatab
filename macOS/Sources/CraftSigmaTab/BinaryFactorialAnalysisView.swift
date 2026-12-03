@@ -33,7 +33,8 @@ struct BinaryFactorialAnalysisView: View {
     @MainActor private func save() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = result.screening == true ? "BSCREEN.png" : result.generalFactors == nil ? "BFFACTORIAL.png" : "BGFACTORIAL.png"
+        panel.nameFieldStringValue = result.responseSurface == true ? "BRSREG.png"
+            : result.screening == true ? "BSCREEN.png" : result.generalFactors == nil ? "BFFACTORIAL.png" : "BGFACTORIAL.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try Self.render(result, tint: tint).write(to: url, options: .atomic)

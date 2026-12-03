@@ -29,6 +29,8 @@ struct FactorialAnalysisFields: View {
         var residual = FactorialAnalysis.Residual.raw
         var graphs: Set<FactorialAnalysis.Graph> = [.pareto]
         var screening = false
+        var responseSurface = false
+        var categorical = Set<String>()
         var quadratic = false
         var modelSelection: RegressionSelection.Method?
         var useBIC = false
@@ -37,12 +39,17 @@ struct FactorialAnalysisFields: View {
         var alphaRemove = ""
         private var defaultsApplied = false
 
-        init(screening: Bool = false) { self.screening = screening }
+        init(screening: Bool = false, responseSurface: Bool = false) {
+            self.screening = screening
+            self.responseSurface = responseSurface
+            self.quadratic = responseSurface
+        }
 
         mutating func applyDefaults(in sheet: Worksheet, variability: Bool = false) {
             guard !defaultsApplied else { return }
             defaultsApplied = true
-            let layout = screening ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true) : sheet.factorialLayout
+            let layout = screening || responseSurface
+                ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: screening) : sheet.factorialLayout
             guard let layout else { return }
             general = !variability && layout.isGeneralFull == true
             factors = layout.factors
@@ -50,7 +57,7 @@ struct FactorialAnalysisFields: View {
                 let values = sheet.columns.first { $0.id == id }?.values ?? []
                 return Set(values.filter { $0 != .missing }).count > 1 ? id : nil
             }
-            center = screening ? nil : layout.center.flatMap { id in
+            center = screening || responseSurface ? nil : layout.center.flatMap { id in
                 sheet.columns.first { $0.id == id }?.values.contains(.number(0)) == true ? id : nil
             }
             order = layout.runOrder
@@ -59,10 +66,12 @@ struct FactorialAnalysisFields: View {
                 response = prepared.id
                 usePreparedCounts(in: sheet)
             }
-            if screening {
+            if screening || responseSurface {
+                if responseSurface { categorical = sheet.responseSurfacePlan?.categorical ?? [] }
                 let reserved = Set(factors + [layout.block, layout.center, layout.runOrder, layout.standardOrder].compactMap { $0 })
                 let responses = sheet.columns.filter { $0.kind == .numeric && !reserved.contains($0.id) }
-                trials = responses.first { $0.name.localizedCaseInsensitiveContains("trials") }?.id ?? responses.dropFirst().first?.id
+                trials = responses.first { $0.name.localizedCaseInsensitiveContains("trials")
+                    || (responseSurface && $0.name.localizedCaseInsensitiveContains("samples")) }?.id ?? responses.dropFirst().first?.id
                 response = responses.first { $0.id != trials }?.id
             }
         }
@@ -102,7 +111,7 @@ struct FactorialAnalysisFields: View {
             }
             let covariates = covariates.compactMap(column)
             let plackettBurman = screening && sheet.factorialLayout?.plackettBurmanRuns != nil
-            let block = column(block), center = (general || (screening && !plackettBurman)) ? nil : column(center)
+            let block = column(block), center = (responseSurface || general || (screening && !plackettBurman)) ? nil : column(center)
             var options = FactorialAnalysis.Options()
             options.confidence = percent / 100
             options.generalFull = general
@@ -110,9 +119,10 @@ struct FactorialAnalysisFields: View {
             options.residual = residual
             options.graphs = general ? graphs.intersection(FactorialAnalysis.Graph.residuals.union([.pareto])) : graphs
             options.intervalType = interval.rawValue
-            let layout = screening ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true) : sheet.factorialLayout
-            if screening {
-                let categories = plackettBurman ? [] : sheet.responseSurfacePlan?.categorical ?? []
+            let layout = screening || responseSurface
+                ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: screening) : sheet.factorialLayout
+            if screening || responseSurface {
+                let categories = responseSurface ? categorical : plackettBurman ? [] : sheet.responseSurfacePlan?.categorical ?? []
                 options.screeningCategories = categories.union(columns.filter { $0.kind == .text }.map(\.id)).intersection(factors)
             }
             let extra = (covariates + [block, center].compactMap { $0 }).map { RegressionTerm([$0.id]) }
@@ -124,7 +134,7 @@ struct FactorialAnalysisFields: View {
             let entries = parseTerms(customTerms)
             if !entries.isEmpty {
                 options.terms = extra + entries
-            } else if screening {
+            } else if screening || responseSurface {
                 let categories = options.screeningCategories ?? []
                 let fullQuadratic = quadratic && !plackettBurman
                 let squares = fullQuadratic ? factors.filter { !categories.contains($0) }.map { RegressionTerm([$0, $0]) } : []
@@ -134,7 +144,7 @@ struct FactorialAnalysisFields: View {
             }
             options.meanTerms = parseTerms(meanTerms)
             for factor in columns {
-                if general {
+                if general || (responseSurface && options.screeningCategories?.contains(factor.id) == true) {
                     if let levels = layout?.levels[factor.id] ?? factor.levelOrder {
                         options.levels[factor.id] = levels
                     }
@@ -190,6 +200,7 @@ struct FactorialAnalysisFields: View {
             options.pearson = pearson
             options.sequential = sequential
             options.plackettBurman = screening && sheet.factorialLayout?.plackettBurmanRuns != nil
+            options.responseSurface = responseSurface
             options.allEffectTerms = allEffectTerms
             if let modelSelection {
                 var selection = RegressionSelection(method: modelSelection)
@@ -233,7 +244,7 @@ struct FactorialAnalysisFields: View {
             .onChange(of: form.variabilityMethod) { _, method in
                 if method == .maximumLikelihood && form.residual == .deleted { form.residual = .standardized }
             }
-        } else if !form.screening {
+        } else if !form.screening && !form.responseSurface {
             Toggle("Общий полный факторный план", isOn: $form.general)
         }
         if binary {
@@ -247,7 +258,15 @@ struct FactorialAnalysisFields: View {
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(sheet.columns.filter { $0.id != form.response && !form.covariates.contains($0.id) && !specialIDs.contains($0.id) }) { column in
                     Toggle(column.name, isOn: selection($form.factors, id: column.id))
-                    if form.factors.contains(column.id) && !form.coded && !form.general {
+                    if form.responseSurface && form.factors.contains(column.id) && column.kind != .text {
+                        Toggle("Категориальный", isOn: Binding(
+                            get: { form.categorical.contains(column.id) },
+                            set: { on in
+                                if on { form.categorical.insert(column.id) } else { form.categorical.remove(column.id) }
+                            }))
+                            .font(.caption).padding(.leading, 15)
+                    }
+                    if form.factors.contains(column.id) && !form.coded && !form.general && !form.categorical.contains(column.id) {
                         Toggle("Поменять уровни", isOn: Binding(
                             get: { form.reversed.contains(column.id) },
                             set: { on in
@@ -261,7 +280,7 @@ struct FactorialAnalysisFields: View {
             }
             .padding(.top, 7)
         }
-        if form.screening {
+        if form.screening || form.responseSurface {
             if form.customTerms.isEmpty, sheet.factorialLayout?.plackettBurmanRuns == nil {
                 Toggle("Полная квадратичная модель", isOn: $form.quadratic)
             }
@@ -299,7 +318,7 @@ struct FactorialAnalysisFields: View {
                     && (!variability || $0.id != form.trials) }
                 let controls = candidates.filter { !form.covariates.contains($0.id) }
                 picker("Блоки", value: $form.block, choices: controls)
-                if !form.general && (!form.screening || sheet.factorialLayout?.plackettBurmanRuns != nil) {
+                if !form.responseSurface && !form.general && (!form.screening || sheet.factorialLayout?.plackettBurmanRuns != nil) {
                     picker("Центральные точки", value: $form.center, choices: controls.filter { $0.kind == .numeric })
                 }
                 if !variability {
@@ -331,7 +350,7 @@ struct FactorialAnalysisFields: View {
                         else { form.graphs.remove(graph) }
                     }))
                 }
-                if form.screening && !form.graphs.isDisjoint(with: FactorialAnalysis.Graph.effects) {
+                if (form.screening || form.responseSurface) && !form.graphs.isDisjoint(with: FactorialAnalysis.Graph.effects) {
                     Picker("Члены на графиках", selection: $form.allEffectTerms) {
                         Text("Только члены модели").tag(Int?.none)
                         if form.modelSelection == nil {
@@ -375,5 +394,60 @@ struct FactorialAnalysisFields: View {
             if enabled { values.wrappedValue.append(id) }
             else { values.wrappedValue.removeAll { $0 == id } }
         })
+    }
+}
+
+struct BinaryResponseSurfaceDialog: View {
+    @Bindable var workspace: Workspace
+    @Environment(\.dismissWindow) private var dismissWindow
+    @State private var form = FactorialAnalysisFields.Form(responseSurface: true)
+    @State private var task: Task<Void, Never>?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let sheet = workspace.activeSheet {
+                Form { FactorialAnalysisFields(sheet: sheet, form: $form, binary: true) }
+                    .formStyle(.grouped)
+                    .onAppear { form.applyDefaults(in: sheet) }
+                    .disabled(task != nil)
+                if let error { Text(error).foregroundStyle(.red) }
+                HStack {
+                    Spacer()
+                    Button("Отмена") { dismissWindow(id: "BRSREG") }.keyboardShortcut(.cancelAction)
+                    Button("Выполнить", action: run).keyboardShortcut(.defaultAction)
+                        .disabled(task != nil || workspace.sessionTask != nil)
+                }
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 560, minHeight: 570)
+        .onDisappear { task?.cancel() }
+    }
+
+    private func run() {
+        guard workspace.commitEditing(), let source = workspace.activeSheet else { return }
+        let form = self.form
+        let projectID = workspace.projectID
+        let columns = form.factors + form.covariates + [form.response, form.trials, form.block, form.weight, form.order].compactMap { $0 }
+        error = nil
+        task = Task {
+            defer { task = nil }
+            let computation = Task.detached(priority: .userInitiated) {
+                try form.binaryOutcome(in: source, cancellation: Task.checkCancellation).result.report(in: source, sourceColumns: columns)
+            }
+            do {
+                let report = try await withTaskCancellationHandler(operation: { try await computation.value },
+                    onCancel: { computation.cancel() })
+                try Task.checkCancellation()
+                guard workspace.projectID == projectID, workspace.activeSheet?.dataRevision == source.dataRevision else { return }
+                workspace.addResult(report)
+                dismissWindow(id: "BRSREG")
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 }

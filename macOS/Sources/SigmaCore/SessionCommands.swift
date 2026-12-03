@@ -276,6 +276,7 @@ public enum SessionCommands {
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
         case binaryDefinitiveScreening = "BSCREEN"
+        case binaryResponseSurface = "BRSREG"
         case generalFactorialAnalysis = "GFACTORIAL"
         case binaryFactorialAnalysis = "BFFACTORIAL"
         case generalBinaryFactorialAnalysis = "BGFACTORIAL"
@@ -1163,13 +1164,14 @@ public enum SessionCommands {
                 return
             }
             if verb == .factorialAnalysis || verb == .variabilityFactorialAnalysis || verb == .binaryFactorialAnalysis || verb == .binaryDefinitiveScreening
-                || verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis {
+                || verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis || verb == .binaryResponseSurface {
                 let source = sheet
                 var draft = source
                 let screening = verb == .binaryDefinitiveScreening
-                let binary = verb == .binaryFactorialAnalysis || verb == .generalBinaryFactorialAnalysis || screening
+                let surface = verb == .binaryResponseSurface
+                let binary = verb == .binaryFactorialAnalysis || verb == .generalBinaryFactorialAnalysis || screening || surface
                 let general = verb == .generalFactorialAnalysis || verb == .generalBinaryFactorialAnalysis
-                let (results, stored) = try factorialAnalysis(command, binary: binary, general: general, screening: screening,
+                let (results, stored) = try factorialAnalysis(command, binary: binary, general: general, screening: screening, surface: surface,
                                                               variability: verb == .variabilityFactorialAnalysis, sheet: &draft,
                                                               cancellation: cancellation)
                 if draft != source {
@@ -2205,7 +2207,7 @@ public enum SessionCommands {
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
         case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube, .fittedFactorialCube, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .modelOptimization, .factorialPlots, .oneWayANOVA,
-             .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
+             .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign, .binaryResponseSurface:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
             return try predict(command, sheet: &sheet, models: models, cancellation: cancellation)
@@ -8847,13 +8849,13 @@ public enum SessionCommands {
         return written.last?.id
     }
 
-    private static func factorialAnalysis(_ command: Command, binary: Bool, general: Bool, screening: Bool,
+    private static func factorialAnalysis(_ command: Command, binary: Bool, general: Bool, screening: Bool, surface: Bool,
                                           variability: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], String?) {
         guard sheet.factorialLayout?.splitPlot == nil else {
             throw SigmaError.invalid("План с целыми участками требует модели с отдельной ошибкой целых участков.")
         }
-        let name = variability ? "VFACTORIAL" : screening ? "BSCREEN" : binary
+        let name = variability ? "VFACTORIAL" : screening ? "BSCREEN" : surface ? "BRSREG" : binary
             ? (general ? "BGFACTORIAL" : "BFFACTORIAL") : (general ? "GFACTORIAL" : "FFACTORIAL")
         let syntax = AtLine(number: command.main.number, detail: "Укажите \(name) с подкомандами RESPONSE и FACTOR.")
         guard command.main.tokens.count == 1 else { throw syntax }
@@ -8877,12 +8879,13 @@ public enum SessionCommands {
         keys.formUnion(FactorialAnalysis.Graph.allCases.map(\.rawValue))
         keys.formUnion(storage.keys)
         keys.formUnion(general ? ["NLEVELS"] : ["CTPT", "INUNIT"])
+        if surface { keys.formUnion(["CFACTOR", "CNUM", "CLEVELS"]) }
         if binary {
             keys.formUnion(["EVNAME", "WEIGHT", "SEQDEVIANCE", "PEARSON", "HGROUP", "ITERATION", "CTOLERANCE",
                             "START", "XPWXINVERSE", "THOSMER"])
             keys.formUnion(links.keys)
-            if general || screening { keys.formUnion(["TODDS", "INCREMENT"]) }
-            if screening {
+            if general || screening || surface { keys.formUnion(["TODDS", "INCREMENT"]) }
+            if screening || surface {
                 keys.formUnion(["AICCORRECTED", "BICRITERION", "AENTER", "AREMOVE", "ENTER", "FORCE", "HIERARCHICAL",
                                 "ALLTERMS", "CATEGORICAL", "ALWAYS", "ATEND", "SINGLE", "MULTIPLE", "NOHIERARCHICAL", "GALLEFFECTS"])
                 keys.formUnion(RegressionSelection.Method.allCases.filter { $0 != .validation }.map(\.rawValue))
@@ -8898,6 +8901,9 @@ public enum SessionCommands {
         options.generalFull = general
         var binaryOptions = BinaryFactorialAnalysis.Options()
         let screeningLayout = screening ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: true) : nil
+        let surfaceLayout = surface ? ResponseSurfaceAnalysis.designColumns(for: sheet, screening: false) : nil
+        binaryOptions.responseSurface = surface
+        if surface { options.coded = surfaceLayout?.coded ?? false }
         if screening {
             binaryOptions.plackettBurman = screeningLayout?.plackettBurmanRuns != nil
             options.screeningCategories = binaryOptions.plackettBurman ? [] : sheet.responseSurfacePlan?.categorical ?? []
@@ -8915,13 +8921,15 @@ public enum SessionCommands {
         var adjustedCovariates: [Column] = []
         var variabilityMethod = FactorialAnalysis.VariabilityMethod.leastSquares
         var factors: [Column] = [], covariates: [Column] = [], levels: [Cell]?
+        var surfaceCategories: [Column] = [], surfaceCategoryLevels: [Cell]?
         var levelCounts: [Int]?
         var seen: Set<String> = [], graphs: Set<FactorialAnalysis.Graph> = []
         var output: [(String, [Token])] = []
         var matrixID: Int?, covarianceID: Int?
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
-            let verb = variability && clause.verb == "FACTORS" ? "FACTOR" : clause.verb
+            let verb = variability && clause.verb == "FACTORS" ? "FACTOR"
+                : surface && clause.verb == "CATONLY" ? "CATEGORICAL" : clause.verb
             let choices = keys.filter { verb.count >= 4 && $0.hasPrefix(verb) }
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(verb) для \(name).")
             guard clause.tokens.first?.quoted == false,
@@ -8978,6 +8986,7 @@ public enum SessionCommands {
                     guard !args.isEmpty else { throw error }
                     adjustedCovariates = try expandColumns(args).map { try column($0, in: sheet) }
                 case "FACTOR": factors = try expandColumns(args).map { try column($0, in: sheet) }
+                case "CFACTOR": surfaceCategories = try expandColumns(args).map { try column($0, in: sheet) }
                 case "COVARIATES": covariates = try expandColumns(args).map { try column($0, in: sheet) }
                 case "BLOCKS": block = try column(one(), in: sheet)
                 case "CTPT": center = try column(one(), in: sheet)
@@ -8992,17 +9001,20 @@ public enum SessionCommands {
                     let unit = try integer()
                     guard unit == 0 || unit == 1 else { throw error }
                     options.coded = unit == 0
-                case "LEVELS":
-                    if args.count == 1, let source = try find(args[0], in: sheet) {
-                        levels = Array(source.values.prefix(source.dataRowCount))
+                case "LEVELS", "CLEVELS":
+                    let tokens = surface ? args.filter { $0.quoted || $0.value != "," } : args
+                    let values: [Cell]
+                    if key == "LEVELS", tokens.count == 1, let source = try find(tokens[0], in: sheet) {
+                        values = Array(source.values.prefix(source.dataRowCount))
                     } else {
-                        levels = try args.map { value in
+                        values = try tokens.map { value in
                             if value.quoted { return .text(value.value) }
                             guard let number = try scalarArgument(value, sheet: sheet) else { throw error }
                             return .number(number)
                         }
                     }
-                case "NLEVELS":
+                    if key == "LEVELS" { levels = values } else { surfaceCategoryLevels = values }
+                case "NLEVELS", "CNUM":
                     levelCounts = try args.map { token in
                         guard let number = try scalarArgument(token, sheet: sheet), let count = Int(exactly: number),
                               (2...100).contains(count) else { throw error }
@@ -9082,10 +9094,42 @@ public enum SessionCommands {
             let ids = Set(factors.map(\.id))
             options.screeningCategories = options.screeningCategories?.intersection(ids)
             options.levels = screeningLayout?.levels.filter { ids.contains($0.key) } ?? [:]
+        }
+        if screening || surface {
             if let selectionMethod {
                 selection.method = selectionMethod
                 binaryOptions.selection = selection
             } else if !seen.isDisjoint(with: selectionKeys) { throw syntax }
+        }
+        if surface {
+            let categoryIDs = Set(surfaceCategories.map(\.id))
+            let ids = Set((factors + surfaceCategories).map(\.id))
+            guard factors.count >= 2, factors.allSatisfy({ $0.kind != .text }),
+                  ids.count == factors.count + surfaceCategories.count,
+                  levels.map({ $0.count == 2 * factors.count && $0.allSatisfy({ $0.number?.isFinite == true }) }) ?? true,
+                  (surfaceCategoryLevels == nil) == (levelCounts == nil) else { throw syntax }
+            options.screeningCategories = categoryIDs
+            options.levels = surfaceLayout?.levels.filter { ids.contains($0.key) } ?? [:]
+            if let levels {
+                for (index, factor) in factors.enumerated() {
+                    options.levels[factor.id] = Array(levels[(2 * index)..<(2 * index + 2)])
+                }
+            }
+            if let sizes = levelCounts, let values = surfaceCategoryLevels {
+                guard sizes.count == surfaceCategories.count, values.count == sizes.reduce(0, +) else { throw syntax }
+                options.binarySurfaceCategoryCodes = categoryIDs
+                var offset = 0
+                for (column, count) in zip(surfaceCategories, sizes) {
+                    options.levels[column.id] = Array(values[offset..<(offset + count)])
+                    offset += count
+                }
+            }
+            factors += surfaceCategories
+            if options.terms == nil {
+                let terms = try FactorialAnalysis.factorialTerms(factors.map(\.id), through: 2)
+                let squares = factors.filter { !categoryIDs.contains($0.id) }.map { RegressionTerm([$0.id, $0.id]) }
+                options.terms = [block?.id].compactMap { $0 }.map { RegressionTerm([$0]) } + terms + squares
+            }
         }
         guard !responses.isEmpty, !factors.isEmpty, Set(responses.map(\.id)).count == responses.count,
               output.allSatisfy({ $0.1.count == responses.count }) else { throw syntax }
@@ -9093,7 +9137,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Укажите члены модели в MEANS перед использованием TMEANS или SMEANS.")
         }
         if general && ((levels == nil) != (levelCounts == nil)) { throw syntax }
-        if let levels {
+        if !surface, let levels {
             let counts = levelCounts ?? Array(repeating: 2, count: factors.count)
             guard counts.count == factors.count, levels.count == counts.reduce(0, +),
                   Set(factors.map(\.id)).count == factors.count else { throw syntax }
@@ -9103,7 +9147,7 @@ public enum SessionCommands {
                 offset += count
             }
             if general { options.coded = true }
-        } else if !screening, let layout = sheet.factorialLayout, (layout.isGeneralFull == true) == general,
+        } else if !screening, !surface, let layout = sheet.factorialLayout, (layout.isGeneralFull == true) == general,
                   Set(factors.map(\.id)).isSubset(of: Set(layout.factors)) {
             let ids = Set(factors.map(\.id))
             options.levels = layout.levels.filter { ids.contains($0.key) }
@@ -9133,7 +9177,12 @@ public enum SessionCommands {
                 let outcome = try BinaryFactorialAnalysis.fit(response: response, trials: trials, factors: factors, covariates: covariates,
                                                               block: block, center: center, weight: weight, order: order,
                                                               options: binaryOptions, cancellation: cancellation)
-                reports.append(outcome.result.report(in: sheet))
+                var report = outcome.result.report(in: sheet)
+                if surface {
+                    report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                    report.minitabSourceColumns = ([response, trials] + factors + covariates + [block, weight, order].compactMap { $0 }).map(\.id)
+                }
+                reports.append(report)
                 matrix = outcome.matrix
                 covariance = covarianceID == nil ? [] : try outcome.covarianceColumns()
                 requested += output.map { ($0.0, $0.1[index], outcome.result.values(for: BinaryFactorialAnalysis.Output(rawValue: $0.0)!)) }

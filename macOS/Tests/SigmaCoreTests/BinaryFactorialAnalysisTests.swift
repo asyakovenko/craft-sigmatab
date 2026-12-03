@@ -2,6 +2,89 @@ import XCTest
 @testable import SigmaCore
 
 final class BinaryFactorialAnalysisTests: XCTestCase {
+    func testTraySealBinaryResponseSurfaceCommandStoresAndRestoresFittedModel() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"] else {
+            throw XCTSkip("MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES is not set")
+        }
+        let source = try WorkbookReading.openProject(URL(fileURLWithPath: path).appendingPathComponent("TraySeal.MWX"))
+        let sheet = try XCTUnwrap(source.workbook.sheets.first)
+        let outcome = try SessionCommands.execute("""
+        BRSREG;
+          RESPONSE C8 C9;
+          FACTOR C5-C7;
+          TERMS C5 C6 C7 C5*C5 C6*C6 C7*C7 C5*C6 C5*C7 C6*C7;
+          LEVELS 1.5 3.5, 220 270, 50 65;
+          INUNIT 1;
+          EVNAME "Event";
+          GPARETO;
+          GFOURPACK;
+          SECOEFFICIENTS C10;
+          FITS C11;
+          XMATRIX M1.
+        PREDICT C8;
+          KPREDICTORS 2.5 245 57.5.
+        """, workbook: source.workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        let report = try XCTUnwrap(outcome.reports.first)
+        let result = try XCTUnwrap(report.binaryFactorialAnalysis)
+        XCTAssertEqual(result.title, "Анализ бинарного отклика плана поверхности")
+        XCTAssertEqual(result.fit.events, 9_637)
+        XCTAssertEqual(result.fit.trials, 12_000)
+        XCTAssertEqual(result.fit.coefficients[0].estimate, 3.0207503969, accuracy: 1e-8)
+        let deviance = try XCTUnwrap(result.fit.factorial?.deviance.first { $0.name == "Ошибка" })
+        XCTAssertEqual(deviance.deviance, 23.40427114, accuracy: 1e-8)
+        XCTAssertEqual(result.graphs, FactorialAnalysis.Graph.residuals.union([.pareto]))
+        XCTAssertEqual(try XCTUnwrap(outcome.worksheet.columns.first { $0.id == "C11" }?.values.first?.number),
+                       0.6856417168, accuracy: 1e-9)
+        XCTAssertEqual(try outcome.worksheet.matrixColumns(1).count, 10)
+        let prediction = try XCTUnwrap(outcome.reports.last?.generalizedPrediction)
+        guard case .fitted(let estimate) = prediction.rows.first else { return XCTFail("Missing fitted probability") }
+        XCTAssertEqual(estimate.fit, 0.9535028058, accuracy: 1e-8)
+
+        let project = SigmaProject(workbook: outcome.workbook, runs: [report])
+        XCTAssertFalse(project.isOutdated(report))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        XCTAssertEqual(restored.runs.first?.binaryFactorialAnalysis, result)
+        XCTAssertEqual(restored.runs.first?.predictionFit, report.predictionFit)
+    }
+
+    func testBinaryResponseSurfaceGroupsCategoricalContrastsAndUsesLevelLabels() throws {
+        let values: [[Double]] = [
+            [-1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1],
+            [-1, -1, 1, 1, -1, -1, 1, 1, -1, -1, 1, 1],
+            [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3],
+            [25, 32, 28, 38, 46, 54, 52, 63, 67, 75, 72, 82],
+            Array(repeating: 100, count: 12)
+        ]
+        let columns = zip(["A", "B", "Material code", "Events", "Trials"], values).enumerated().map { index, column in
+            Column(id: "C\(index + 1)", name: column.0, kind: .numeric, values: column.1.map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Surface", rowCount: 12, columns: columns)
+        let result = try SessionCommands.execute("""
+        BRSREG;
+          RESPONSE C4 C5;
+          FACTOR C1 C2;
+          CFACTOR C3;
+          CNUM 3;
+          CLEVELS "Acrylic" "Nylon" "Polyester";
+          INUNIT 0;
+          TERMS C1 C2 C3.
+        """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: sheet.id)
+        XCTAssertNil(result.issue, result.issue ?? "")
+        let fit = try XCTUnwrap(result.reports.first?.binaryFactorialAnalysis)
+        XCTAssertEqual(fit.fit.factorial?.deviance.first { $0.name == "Material code" }?.df, 2)
+        let model = try XCTUnwrap(fit.predictionModel)
+        XCTAssertEqual(model.predictors.last?.levels, ["Acrylic", "Nylon", "Polyester"].map(Cell.text))
+        for (index, label) in ["Acrylic", "Nylon", "Polyester"].enumerated() {
+            let estimated = try model.predict([.number(-1), .number(-1), .text(label)])
+            XCTAssertEqual(estimated.probability, fit.fit.observations[index * 4].probability, accuracy: 1e-12)
+        }
+    }
+
     func testPretzelColorEffectsAndCandidates() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_BINARY_SCREEN_EFFECTS"] else {
             throw XCTSkip("MINITAB_BINARY_SCREEN_EFFECTS is not set")

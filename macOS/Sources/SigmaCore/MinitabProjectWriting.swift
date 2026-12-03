@@ -31,7 +31,8 @@ public enum MinitabProjectWriting {
             // A detached or stale table remains a historical result with its original output formatting.
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
                 || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
-                || run.factorialAnalysis != nil || run.oneWayANOVA != nil || run.responseOptimization != nil
+                || run.factorialAnalysis != nil || run.binaryFactorialAnalysis?.responseSurface == true
+                || run.oneWayANOVA != nil || run.responseOptimization != nil
                 || run.mixedPredictionModel != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
@@ -357,6 +358,11 @@ public enum MinitabProjectWriting {
             if let factorial = run.factorialAnalysis {
                 snapshots[MinitabProjectOutput.ExtraKey.factorialAnalysis.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: factorial, historical: outdated).encodedText()
+            }
+            if let binary = run.binaryFactorialAnalysis, binary.responseSurface == true {
+                try binary.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.binaryResponseSurface.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: binary, historical: outdated).encodedText()
             }
             if let anova = run.oneWayANOVA {
                 snapshots[MinitabProjectOutput.ExtraKey.oneWayANOVA.rawValue] =

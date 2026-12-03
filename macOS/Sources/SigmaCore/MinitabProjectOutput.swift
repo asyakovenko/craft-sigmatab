@@ -381,7 +381,8 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
     }
 }
 
-struct MinitabProjectOutput: Decodable {
+// Decoding many optional, typed reports must not keep their inline payloads in the worksheet parser's stack frame.
+final class MinitabProjectOutput: Decodable {
     enum ExtraKey: String, CodingKey {
         case fittedLine = "CraftSigmaTab.FittedLine.v1"
         case attributeAgreement = "CraftSigmaTab.AttributeAgreement.v1"
@@ -390,6 +391,7 @@ struct MinitabProjectOutput: Decodable {
         case normalCapability = "CraftSigmaTab.NormalCapability.v1"
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
         case factorialAnalysis = "CraftSigmaTab.FactorialAnalysis.v1"
+        case binaryResponseSurface = "CraftSigmaTab.BinaryResponseSurface.v1"
         case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
         case responseOptimization = "CraftSigmaTab.ResponseOptimization.v1"
         case mixedEffectsModel = "CraftSigmaTab.MixedEffectsModel.v1"
@@ -873,13 +875,14 @@ struct MinitabProjectOutput: Decodable {
     let normalCapability: Snapshot<NormalCapability.Result>?
     let moodMedian: Snapshot<MoodMedianTest.Result>?
     let factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
+    let binaryResponseSurface: Snapshot<BinaryFactorialAnalysis.Result>?
     let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
     let responseOptimization: Snapshot<ResponseOptimizer.Result>?
     let mixedEffectsModel: Snapshot<MixedEffectsModel.PredictionModel>?
     var hasSnapshot: Bool {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
             || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
-            || responseOptimization != nil || mixedEffectsModel != nil
+            || responseOptimization != nil || mixedEffectsModel != nil || binaryResponseSurface != nil
     }
     private let damagedSnapshot: Bool
     private let listSeparator: String
@@ -906,6 +909,10 @@ struct MinitabProjectOutput: Decodable {
         normalCapability = decode(.normalCapability) { try $0.validate() }
         moodMedian = decode(.moodMedian) { try $0.validate() }
         factorialAnalysis = decode(.factorialAnalysis) { try $0.validate() }
+        binaryResponseSurface = decode(.binaryResponseSurface) {
+            try $0.validate()
+            guard $0.responseSurface == true else { throw WorkbookReading.archiveError }
+        }
         oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
         responseOptimization = decode(.responseOptimization) { try $0.validate() }
         mixedEffectsModel = decode(.mixedEffectsModel) { try $0.validateStored() }
@@ -916,6 +923,7 @@ struct MinitabProjectOutput: Decodable {
             || extra?.contains(.normalCapability) == true && normalCapability == nil
             || extra?.contains(.moodMedian) == true && moodMedian == nil
             || extra?.contains(.factorialAnalysis) == true && factorialAnalysis == nil
+            || extra?.contains(.binaryResponseSurface) == true && binaryResponseSurface == nil
             || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
             || extra?.contains(.responseOptimization) == true && responseOptimization == nil
             || extra?.contains(.mixedEffectsModel) == true && mixedEffectsModel == nil

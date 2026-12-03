@@ -729,6 +729,7 @@ public enum WorkbookReading {
                         let capability = content.normalCapability?.result
                         let mood = content.moodMedian?.result
                         let factorial = content.factorialAnalysis?.result
+                        let binarySurface = content.binaryResponseSurface?.result
                         let anova = content.oneWayANOVA?.result
                         let optimization = content.responseOptimization?.result
                         let mixedModel = content.mixedEffectsModel?.result
@@ -741,13 +742,14 @@ public enum WorkbookReading {
                             || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
+                            || content.binaryResponseSurface?.historical == true
                             || content.responseOptimization?.historical == true || content.mixedEffectsModel?.historical == true
                             || tTest?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
-                        let title = archivedTitle ?? factorial?.title ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
+                        let title = archivedTitle ?? factorial?.title ?? binarySurface?.title ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
                         let probabilityLabels = GroupedProbabilityPlot.savedLabels(in: selection.tables, lines: lines,
                             source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
@@ -778,6 +780,9 @@ public enum WorkbookReading {
                         let optimizerInputs = optimization?.targets.map(\.response)
                         let mixedInputs = mixedModel.map { [$0.response] + $0.variables.map(\.name) }
                         var inputs = (snapshotInputs ?? optimizerInputs) ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        if let binarySurface {
+                            inputs = [binarySurface.fit.model.response, binarySurface.trialsColumn] + binarySurface.factors.map(\.name)
+                        }
                         if let mixedInputs { inputs = mixedInputs }
                         if inputs.isEmpty, let charts = controlCharts, !charts.isEmpty,
                            charts.allSatisfy({ $0.kind == .individuals || $0.kind == .movingRange }),
@@ -792,7 +797,9 @@ public enum WorkbookReading {
                                               metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
                                               oneWayANOVA: anova, moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
-                                              gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial)
+                                              gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial,
+                                              binaryFactorialAnalysis: binarySurface)
+                        if binarySurface != nil { run.responseSurface = true }
                         run.fittedLine = line
                         run.responseOptimization = optimization
                         run.storedMixedEffectsModel = mixedModel
