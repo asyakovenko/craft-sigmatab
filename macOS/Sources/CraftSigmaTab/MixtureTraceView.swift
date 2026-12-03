@@ -11,7 +11,7 @@ struct MixtureTraceView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(plot.title).font(.headline)
             Chart {
-                RuleMark(x: .value("Опорная смесь", 0))
+                RuleMark(x: .value("Опорная смесь", 0.0))
                     .foregroundStyle(.secondary.opacity(0.6))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 RuleMark(y: .value("Опорный отклик", plot.referenceY))
@@ -37,6 +37,7 @@ struct MixtureTraceView: View {
                 return palette[index % palette.count]
             })
             .chartXScale(domain: plot.xDomain)
+            .chartXAxis { xAxis }
             .chartYScale(domain: plot.yDomain)
             .chartXAxisLabel(plot.xLabel)
             .chartYAxisLabel(plot.yLabel)
@@ -46,6 +47,15 @@ struct MixtureTraceView: View {
         }
         .padding(.vertical, 4)
         .frame(maxWidth: 800, alignment: .leading)
+    }
+
+    private var xAxis: some AxisContent {
+        let format: FloatingPointFormatStyle<Double> = .number.precision(.significantDigits(1...4))
+        return AxisMarks(values: .automatic(desiredCount: 6)) {
+            AxisGridLine()
+            AxisTick()
+            AxisValueLabel(format: format)
+        }
     }
 
     private func dash(_ code: Int) -> [CGFloat] {
