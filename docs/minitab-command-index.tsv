@@ -283,7 +283,7 @@ MIDPOINT	subcommand	1087	19	unverified
 MIDPOINT	subcommand	1087	20	unverified
 MIXCONTOUR	command	393	19	unverified
 MIXOVER	command	401	19	unverified
-MIXREG	command	377	19	unverified
+MIXREG	command	377	19	session_command_subset
 MIXSURFACE	command	398	19	unverified
 MLABEL	command	1201	16	unverified
 MLABEL	command	1201	19	unverified

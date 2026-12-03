@@ -240,6 +240,7 @@ public enum SessionCommands {
         case splitPlotDesign = "SPDESIGN"
         case taguchiDesign = "OADESIGN"
         case taguchiAnalysis = "ROBUST"
+        case mixtureRegression = "MIXREG"
         case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
@@ -1451,14 +1452,14 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.mixtureRegression, .taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
                 let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power,
-                                         preservingRevisionWhenPadding: verb == .taguchiAnalysis || verb == .taguchiPrediction || verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
+                                         preservingRevisionWhenPadding: verb == .mixtureRegression || verb == .taguchiAnalysis || verb == .taguchiPrediction || verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression || verb == .ordinalLogistic || verb == .nominalLogistic, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
@@ -2096,6 +2097,7 @@ public enum SessionCommands {
             return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
                                   generalLinear: verb == .generalLinearModel, cancellation: cancellation)
         }
+        if verb == .mixtureRegression { return try mixtureRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .taguchiAnalysis { return try taguchiAnalysis(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .taguchiPrediction { return try taguchiPrediction(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
@@ -2153,7 +2155,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10648,6 +10650,253 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func mixtureRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let error = AtLine(number: command.main.number, detail: "Укажите отклики, знак = и компоненты для MIXREG.")
+        let operands = Array(command.main.tokens.dropFirst())
+        guard let equal = operands.firstIndex(where: { !$0.quoted && $0.value == "=" }),
+              equal > 0, equal + 1 < operands.count else { throw error }
+        let responses = try expandColumns(Array(operands[..<equal])).map { try column($0, in: sheet) }
+        let terms = try modelTerms(Array(operands[(equal + 1)...]), sheet: sheet, error: error).map(\.predictorIDs)
+        var process: [Column] = [], amount: Column?, blocks: Column?, lower: [Double]?
+        var unit: MixtureDesign.Unit?, pseudo = false, preset: MixtureRegression.Order?
+        var confidence = 0.95, brief = 2, save = false, residualType = 1
+        var plots = Set<MovingAverage.ResidualPlot>(), graphVariables: [Column] = [], orderColumn: Column?
+        var prediction: [Token]?, predictionBlock: Token?, matrix: Int?
+        var outputs: [(String, [Token])] = []
+        let stores = ["FITS", "RESIDUALS", "SRESIDUALS", "TRESIDUALS", "COEFFICIENTS", "HI", "COOKD", "DFITS",
+                      "PSFITS", "PSEFIT", "CLIMITS", "PLIMITS"]
+        let orders = MixtureRegression.Order.allCases
+        let keys = ["PROC", "AMOUNT", "INUNIT", "PSEUDO", "LOWER", "BLOCKS", "CONFIDENCE", "BRIEF", "DESIGN",
+                    "RTYPE", "GFOURPACK", "GVARIABLE", "ORDER", "PREDICT", "PBLOCK", "XMATRIX"] + stores
+            + MovingAverage.ResidualPlot.allCases.map(\.rawValue) + orders.map(\.rawValue)
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst()), word = clause.verb
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для MIXREG.")
+            let matches = keys.filter { $0.hasPrefix(word) }
+            guard !clause.tokens[0].quoted,
+                  let key = keys.contains(word) ? word : (word.count >= 4 && matches.count == 1 ? matches[0] : nil),
+                  seen.insert(key).inserted else { throw invalid }
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+                return value
+            }
+            if let fitOrder = MixtureRegression.Order(rawValue: key) {
+                guard args.isEmpty, preset == nil else { throw invalid }
+                preset = fitOrder
+            } else if stores.contains(key) {
+                let targets = try expandColumns(args)
+                let count = ["CLIMITS", "PLIMITS"].contains(key) ? 2 * responses.count : responses.count
+                guard targets.count == count else { throw invalid }
+                outputs.append((key, targets))
+            } else if let plot = MovingAverage.ResidualPlot(rawValue: key) {
+                guard args.isEmpty || (plot == .order && args.count == 1) else { throw invalid }
+                plots.insert(plot)
+                if let token = args.first { orderColumn = try column(token, in: sheet) }
+            } else {
+                switch key {
+                case "PROC":
+                    process = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard !process.isEmpty else { throw invalid }
+                case "LOWER": lower = try args.map(number)
+                case "PREDICT": prediction = try expandColumns(args)
+                case "PBLOCK":
+                    guard args.count == 1 else { throw invalid }
+                    predictionBlock = args[0]
+                case "AMOUNT", "BLOCKS", "ORDER":
+                    guard args.count == 1 else { throw invalid }
+                    let source = try column(args[0], in: sheet)
+                    if key == "AMOUNT" { amount = source }
+                    else if key == "BLOCKS" { blocks = source }
+                    else { orderColumn = source }
+                case "INUNIT", "CONFIDENCE", "BRIEF", "RTYPE":
+                    guard args.count == 1 else { throw invalid }
+                    let value = try number(args[0])
+                    switch key {
+                    case "INUNIT":
+                        switch value {
+                        case 0: unit = .pseudo
+                        case 1: unit = .proportion
+                        case 2: unit = .amount
+                        default: throw invalid
+                        }
+                    case "CONFIDENCE":
+                        guard value > 0, value < 100 else { throw invalid }
+                        confidence = value / 100
+                    case "BRIEF":
+                        guard let parsed = Int(exactly: value), (0...3).contains(parsed) else { throw invalid }
+                        brief = parsed
+                    default:
+                        guard let parsed = Int(exactly: value), (1...3).contains(parsed) else { throw invalid }
+                        residualType = parsed
+                    }
+                case "GFOURPACK":
+                    guard args.count <= 1 else { throw invalid }
+                    plots.formUnion(MovingAverage.ResidualPlot.allCases)
+                    if let token = args.first { orderColumn = try column(token, in: sheet) }
+                case "GVARIABLE":
+                    graphVariables = try expandColumns(args).map { try column($0, in: sheet) }
+                    guard !graphVariables.isEmpty else { throw invalid }
+                case "PSEUDO", "DESIGN":
+                    guard args.isEmpty else { throw invalid }
+                    if key == "DESIGN" { save = true } else { pseudo = true }
+                case "XMATRIX":
+                    guard args.count == 1, let id = try matrixNumber(args[0], in: sheet), id > 0 else { throw invalid }
+                    matrix = id
+                default: throw invalid
+                }
+            }
+        }
+        let covariates = Set(process.map(\.id))
+        let componentIDs = terms.compactMap { $0.count == 1 ? $0[0] : nil }
+            .filter { !covariates.contains($0) && $0 != amount?.id && $0 != blocks?.id }
+        let components = try componentIDs.map { try column(Token(value: $0), in: sheet) }
+        let explicit = terms.filter { $0.count > 1 }
+        guard preset == nil || explicit.isEmpty,
+              predictionBlock == nil || (prediction != nil && blocks != nil),
+              prediction == nil || blocks == nil || predictionBlock != nil else { throw error }
+        let source = sheet
+        let fits = try MixtureRegression.fit(sheet: source, responses: responses, components: components, process: process,
+                                            amount: amount, blocks: blocks, input: unit ?? source.mixturePlan?.unit ?? .proportion,
+                                            pseudo: pseudo, lower: lower, order: preset ?? .quadratic,
+                                            explicit: explicit, confidence: confidence, cancellation: cancellation)
+        let predictionInputs = components + process + [amount].compactMap { $0 }
+        var scenarios: [[String: Cell]] = []
+        if let prediction {
+            guard !predictionInputs.isEmpty, prediction.count == predictionInputs.count else { throw error }
+            let arguments = prediction + [predictionBlock].compactMap { $0 }
+            let variables = predictionInputs + [blocks].compactMap { $0 }
+            let values = try zip(arguments, variables).map { token, variable -> [Cell] in
+                if !token.quoted, let number = try scalarArgument(token, sheet: source) { return [.number(number)] }
+                if token.quoted, variable.kind == .text { return [.text(token.value)] }
+                let column = try column(token, in: source)
+                return Array(column.values.prefix(column.dataRowCount))
+            }
+            let count = values.map(\.count).max() ?? 0
+            guard count > 0, count <= WorkbookReading.maxCells / variables.count,
+                  values.allSatisfy({ $0.count == 1 || $0.count == count }) else { throw error }
+            let ids = variables.map(\.id)
+            scenarios = (0..<count).map { row in
+                Dictionary(uniqueKeysWithValues: zip(ids, values.map { $0[$0.count == 1 ? 0 : row] }))
+            }
+        }
+        let newPredictions = try fits.map { item in
+            try scenarios.map { scenario in try cancellation(); return try item.saved.predict(scenario) }
+        }
+        var reports: [AnalysisRun] = [], values: [Column] = [], destinations: [Token] = []
+        let sourceIDs = responses.map(\.id) + predictionInputs.map(\.id) + [blocks?.id].compactMap { $0 }
+        func numeric(_ value: Double?) -> Cell {
+            guard let value, value.isFinite else { return .missing }
+            return .number(value)
+        }
+        func deleted(_ row: RegressionObservation, fit: LinearRegressionResult) -> Double? {
+            guard let residual = row.standardizedResidual, fit.errorDF > 1,
+                  Double(fit.errorDF) > residual * residual else { return nil }
+            return residual * sqrt(Double(fit.errorDF - 1) / (Double(fit.errorDF) - residual * residual))
+        }
+        for (index, item) in fits.enumerated() {
+            let fit = item.fit
+            var fitted = Array<Double?>(repeating: nil, count: source.rowCount)
+            var residuals = fitted
+            for row in fit.observations {
+                fitted[row.row - 1] = row.fitted
+                residuals[row.row - 1] = residualType == 1 ? row.residual
+                    : (residualType == 2 ? row.standardizedResidual : deleted(row, fit: fit))
+            }
+            var report = AnalysisRun(title: MixtureRegression.title, worksheet: source.name, worksheetID: source.id,
+                                     worksheetRevision: source.dataRevision, inputs: [item.response.name] + predictionInputs.map(\.name), metrics: [])
+            report.minitabTables = brief > 0 ? item.tables : []
+            report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            report.minitabSourceColumns = sourceIDs
+            if save { report.mixtureModel = item.saved }
+            if brief > 0 {
+                let rows = fit.observations.filter {
+                    brief == 3 || abs($0.standardizedResidual ?? 0) > 2 || $0.leverage > fit.leverageThreshold
+                }.sorted { lhs, rhs in
+                    guard let orderColumn else { return lhs.row < rhs.row }
+                    let a = orderColumn.values[lhs.row - 1], b = orderColumn.values[rhs.row - 1]
+                    return a == b ? lhs.row < rhs.row : Cell.levelPrecedes(a, b)
+                }.map { row -> [Cell] in
+                    [.number(Double(row.row)), item.response.values[row.row - 1], .number(row.fitted),
+                     numeric(residuals[row.row - 1]), numeric(row.standardizedResidual), .number(row.leverage)]
+                }
+                if !rows.isEmpty {
+                    report.minitabTables?.append(.init(section: nil, title: "Подгонка и остатки",
+                        headers: ["Строка", "Отклик", "Подгонка", "Остаток", "Ст. остаток", "Рычаг"], rows: rows))
+                }
+                if !newPredictions[index].isEmpty {
+                    report.minitabTables?.append(.init(section: nil, title: "Прогноз",
+                        headers: ["Подгонка", "SE", "Ниж. ДИ", "Верх. ДИ", "Ниж. ПИ", "Верх. ПИ"],
+                        rows: newPredictions[index].map { prediction in
+                            [prediction.value, prediction.standardError, prediction.meanLower, prediction.meanUpper,
+                             prediction.predictionLower, prediction.predictionUpper].map(Cell.number)
+                        }))
+                }
+            }
+            if !plots.isEmpty || !graphVariables.isEmpty {
+                var arrangedFits = fitted, arrangedResiduals = residuals, variables = graphVariables
+                if let orderColumn, plots.contains(.order) {
+                    let ordered = orderColumn.values.indices.sorted {
+                        orderColumn.values[$0] == orderColumn.values[$1] ? $0 < $1
+                            : Cell.levelPrecedes(orderColumn.values[$0], orderColumn.values[$1])
+                    }
+                    arrangedFits = ordered.map { fitted[$0] }
+                    arrangedResiduals = ordered.map { residuals[$0] }
+                    variables = graphVariables.map { column in
+                        Column(id: column.id, name: column.name, kind: column.kind, values: ordered.map { column.values[$0] })
+                    }
+                }
+                try BalancedANOVA.addResiduals(fits: arrangedFits, residuals: arrangedResiduals, response: item.response.name,
+                                               to: &report, plots: plots, variables: variables)
+            }
+            if brief > 0 || save || !plots.isEmpty || !graphVariables.isEmpty { reports.append(report) }
+        }
+        for (key, targets) in outputs {
+            var output: [[Cell]] = []
+            for (index, item) in fits.enumerated() {
+                let fit = item.fit
+                if ["CLIMITS", "PLIMITS", "PSFITS", "PSEFIT"].contains(key) {
+                    guard !newPredictions[index].isEmpty else { throw error }
+                    let predicted = newPredictions[index]
+                    switch key {
+                    case "CLIMITS": output += [predicted.map { .number($0.meanLower) }, predicted.map { .number($0.meanUpper) }]
+                    case "PLIMITS": output += [predicted.map { .number($0.predictionLower) }, predicted.map { .number($0.predictionUpper) }]
+                    case "PSEFIT": output.append(predicted.map { .number($0.standardError) })
+                    default: output.append(predicted.map { .number($0.value) })
+                    }
+                } else if key == "COEFFICIENTS" {
+                    output.append(fit.coefficients.map { .number($0.estimate) })
+                } else {
+                    var rows = Array(repeating: Cell.missing, count: source.rowCount)
+                    for row in fit.observations {
+                        let value: Double?
+                        switch key {
+                        case "FITS": value = row.fitted
+                        case "RESIDUALS": value = row.residual
+                        case "SRESIDUALS": value = row.standardizedResidual
+                        case "TRESIDUALS": value = deleted(row, fit: fit)
+                        case "HI": value = row.leverage
+                        case "COOKD": value = row.cooksDistance
+                        default: value = deleted(row, fit: fit).map { $0 * sqrt(row.leverage / (1 - row.leverage)) }
+                        }
+                        rows[row.row - 1] = numeric(value)
+                    }
+                    output.append(rows)
+                }
+            }
+            destinations += targets
+            values += output.map { Column(id: "", name: "", kind: .numeric, values: $0, storedRowCount: $0.count) }
+        }
+        if let matrix {
+            guard let first = fits.first, fits.count == 1 else { throw error }
+            let projected = Worksheet(id: source.id, name: source.name, rowCount: source.rowCount, columns: first.predictors)
+            let values = try first.fit.designColumns(in: projected, cancellation: cancellation)
+            sheet.setMatrix(values.map { $0.map(Optional.some) }, id: matrix)
+        }
+        return (reports, try storeRectangularResults(values, in: &sheet, at: destinations))
     }
 
     private static func taguchiAnalysis(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

@@ -153,6 +153,9 @@ struct CraftSigmaTabApp: App {
                         Button(MixtureDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "mixture-design") }
                         }
+                        Button(MixtureRegression.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "MIXREG") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -553,6 +556,10 @@ struct CraftSigmaTabApp: App {
         Window(MixtureDesign.title, id: "mixture-design") {
             MixtureDesignDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(MixtureRegression.title, id: "MIXREG") {
+            MixtureRegressionDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(SplitPlotDesign.title, id: "SPDESIGN") {
             QuickDesignsDialog(workspace: workspace, splitOnly: true)

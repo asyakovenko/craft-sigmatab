@@ -28,6 +28,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public let metrics: [AnalysisMetric]
     public var tTestPlots: TTestPlots? = nil
     public var minitabTables: [MinitabProjectTable]? = nil
+    public internal(set) var mixtureModel: MixtureRegression.SavedModel? = nil
     public internal(set) var taguchiModels: [TaguchiAnalysis.SavedModel]? = nil
     public var minitabCommandLines: [String]? = nil
     public internal(set) var offersCollectionForm: Bool?

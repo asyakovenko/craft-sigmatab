@@ -1252,7 +1252,7 @@ public enum LinearRegression {
         return result
     }
 
-    fileprivate static func anovaRow(_ name: String, df: Int, ss: Double, errorMS: Double? = nil,
+    static func anovaRow(_ name: String, df: Int, ss: Double, errorMS: Double? = nil,
                                 errorDF: Int = 0) throws -> RegressionANOVARow {
         let ms = ss / Double(df)
         guard ss.isFinite, ms.isFinite else { throw Statistics.rangeError }
