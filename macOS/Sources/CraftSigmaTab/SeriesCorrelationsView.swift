@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SigmaCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -227,7 +228,7 @@ enum SessionGraphFile {
             throw SigmaError.invalid("GSAVE не заменяет существующий файл «\(existing.path)».")
         }
         var temporary: [URL] = []
-        var written = 0
+        var written: [(destination: URL, fileNumber: NSNumber)] = []
         defer { for url in temporary { try? manager.removeItem(at: url) } }
         do {
             for (index, destination) in destinations.enumerated() {
@@ -239,15 +240,25 @@ enum SessionGraphFile {
             }
             for (source, destination) in zip(temporary, destinations) {
                 try Task.checkCancellation()
-                try manager.linkItem(at: source, to: destination)
-                written += 1
+                guard let fileNumber = try manager.attributesOfItem(atPath: source.path)[.systemFileNumber] as? NSNumber else {
+                    throw SigmaError.invalid("Не удалось определить номер подготовленного файла GSAVE.")
+                }
+                try source.withUnsafeFileSystemRepresentation { sourcePath in
+                    try destination.withUnsafeFileSystemRepresentation { destinationPath in
+                        guard let sourcePath, let destinationPath else {
+                            throw SigmaError.invalid("Недопустимый путь файла GSAVE.")
+                        }
+                        guard renamex_np(sourcePath, destinationPath, UInt32(RENAME_EXCL)) == 0 else {
+                            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                        }
+                    }
+                }
+                written.append((destination, fileNumber))
             }
         } catch {
-            for index in 0..<written {
-                let destination = destinations[index]
-                let original = (try? manager.attributesOfItem(atPath: temporary[index].path))?[.systemFileNumber] as? NSNumber
+            for (destination, fileNumber) in written {
                 let current = (try? manager.attributesOfItem(atPath: destination.path))?[.systemFileNumber] as? NSNumber
-                if let original, original == current { try? manager.removeItem(at: destination) }
+                if fileNumber == current { try? manager.removeItem(at: destination) }
             }
             if error is CancellationError { throw error }
             throw SigmaError.invalid("Ошибка GSAVE. \(error.localizedDescription)")

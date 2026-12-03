@@ -92,7 +92,7 @@ struct FactorialEffectsPlotView: View {
                 Text(measureInCaption ? measure : section.replacingOccurrences(of: "FACPLOT · ", with: ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            let continuous = table.rows.first?[0].number != nil
+            let continuous = settings == nil && table.rows.first?[0].number != nil
             let chart = Chart {
                 if let reference {
                     RuleMark(y: .value("Общая средняя", reference)).lineStyle(StrokeStyle(dash: [5, 4])).foregroundStyle(.secondary)
