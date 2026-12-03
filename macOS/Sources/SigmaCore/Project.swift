@@ -135,6 +135,11 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public let factorSorted: Bool?
     public let factorCutoff: Double?
 
+    public var linearRegressionForFactorialPlot: LinearRegressionModel? {
+        guard fixedBatchStabilityModel != true, responseSurface != true else { return nil }
+        return storedLinearRegression ?? regression?.model
+    }
+
     public var factorialPredictionModel: LinearRegressionModel? {
         storedFactorialRegression ?? factorialAnalysis?.predictionModel
     }

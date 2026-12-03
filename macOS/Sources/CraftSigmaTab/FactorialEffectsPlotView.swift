@@ -42,6 +42,23 @@ struct FactorialEffectsPlotView: View {
                         }
                     }
                 }
+            } else if settings == nil && tables.contains(where: { $0.rows.first?[0].number != nil }) {
+                let mainPanels = tables.filter { $0.headers[1].isEmpty }
+                if !mainPanels.isEmpty {
+                    let means = mainPanels.flatMap { $0.rows.compactMap { $0[2].number } }
+                    let shared = (means.min() ?? lo)...(means.max() ?? hi)
+                    horizontalPanels {
+                        HStack {
+                            ForEach(mainPanels.indices,id:\.self) { i in panel(mainPanels[i],domain:shared).frame(width:230) }
+                        }
+                    }
+                }
+                ForEach(tables.indices,id:\.self) { i in
+                    if !tables[i].headers[1].isEmpty {
+                        let means = tables[i].rows.compactMap { $0[2].number }
+                        panel(tables[i],domain:(means.min() ?? lo)...(means.max() ?? hi))
+                    }
+                }
             } else if main {
                 horizontalPanels {
                     HStack {
@@ -74,6 +91,7 @@ struct FactorialEffectsPlotView: View {
                 Text(section.replacingOccurrences(of: "FACPLOT · ", with: ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            let continuous = table.rows.first?[0].number != nil
             let chart = Chart {
                 if let reference {
                     RuleMark(y: .value("Общая средняя", reference)).lineStyle(StrokeStyle(dash: [5, 4])).foregroundStyle(.secondary)
@@ -85,7 +103,10 @@ struct FactorialEffectsPlotView: View {
                             .foregroundStyle(by: .value(legend, series))
                         let point = PointMark(x: .value(axis, level), y: .value(measure, mean))
                             .foregroundStyle(by: .value(legend, series))
-                        if settings != nil && grouped {
+                        if continuous, let x = table.rows[index][0].number {
+                            LineMark(x:.value(axis,x),y:.value(measure,mean),series:.value(legend,series))
+                                .foregroundStyle(by:.value(legend,series)).lineStyle(by:.value(legend,series))
+                        } else if settings != nil && grouped {
                             line.lineStyle(by: .value(legend, series))
                             point.symbol(by: .value(legend, series))
                         } else {
@@ -95,8 +116,7 @@ struct FactorialEffectsPlotView: View {
                     }
                 }
             }
-            .chartXScale(domain: levels)
-            .chartYAxis { AxisMarks(position: settings == nil ? .trailing : .leading) }
+            .chartYAxis { AxisMarks(position: settings == nil && !continuous ? .trailing : .leading) }
             .chartYScale(domain: domain, range: .plotDimension(padding: 10))
             .chartXAxisLabel(axis)
             .chartYAxisLabel(settings == nil ? measure : "Среднее")
@@ -105,10 +125,15 @@ struct FactorialEffectsPlotView: View {
             .frame(height: 205)
             .accessibilityLabel(table.title ?? axis)
             if settings != nil {
-                chart
+                chart.chartXScale(domain:levels)
                     .chartForegroundStyleScale(range: [Color.blue, .red, .green, .purple, .orange, .brown, .cyan])
                     .chartSymbolScale(range: [BasicChartSymbolShape.circle, .square, .diamond, .triangle, .plus, .cross])
-            } else { chart }
+            } else if continuous {
+                let xs = table.rows.compactMap { $0[0].number }
+                chart.chartXScale(domain:(xs.min() ?? 0)...(xs.max() ?? 1),range:.plotDimension(padding:6))
+                    .chartForegroundStyleScale(range:[Color.blue,.red,.green,.purple,.orange,.brown,.cyan])
+                    .chartLegend(position:.trailing)
+            } else { chart.chartXScale(domain:levels) }
         }
     }
 }

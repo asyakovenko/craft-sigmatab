@@ -364,13 +364,13 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
 
     func factorialMeanEvaluator(in sheet: Worksheet, fitted: LinearRegressionResult?,
                                 levels: [String: [Cell]]) throws -> ([String: Cell]) throws -> Double {
-        let error = SigmaError.invalid("Для факторных графиков нужна сохранённая модель без вложенных факторов и степеней.")
+        let error = SigmaError.invalid("Для факторных графиков нужна сохранённая модель без вложенных факторов.")
         let width = coefficients.count
         let limit = factorialProjection?.width ?? width
         guard (1...2_000).contains(limit), centers.count == width, scales.count == width,
               scales.allSatisfy({ $0.isFinite && $0 > 0 }),
               predictors.allSatisfy({ $0.nested == nil }), Set(predictors.map(\.id)).count == predictors.count,
-              modelTerms.allSatisfy({ Set($0.predictorIDs).count == $0.predictorIDs.count }) else { throw error }
+              modelTerms.allSatisfy({ term in predictors.allSatisfy { p in (levels[p.id] == nil && !p.isCategorical) || term.predictorIDs.filter { $0 == p.id }.count <= 1 } }) else { throw error }
         let design = try RegressionDesign(predictors: predictors, terms: additionalTerms ?? [], limit: limit,
                                           limitError: error, explicitTerms: explicitTerms, includeConstant: hasConstant)
         guard factorialProjection?.validate(layoutWidth: design.names.count, fittedWidth: width)

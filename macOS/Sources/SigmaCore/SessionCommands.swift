@@ -9860,16 +9860,30 @@ public enum SessionCommands {
     private static func factorialPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
                                        cancellation: () throws -> Void) throws -> AnalysisRun {
         guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите столбец отклика для FACPLOT.") }
-        let response = try column(command.main.tokens[1], in: sheet)
-        let source = models.reversed().first { run in
-            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision else { return false }
-            guard let model = run.factorialPredictionModel ?? run.factorialAnalysis?.fit.model else { return false }
-            return model.responseColumnID.map { $0 == response.id }
-                ?? (model.response.caseInsensitiveCompare(response.name) == .orderedSame)
+        let selector = command.main.tokens[1]
+        let parts = selector.quoted ? selector.value.split(separator:"|") : []
+        let source: AnalysisRun?, response: Column
+        if parts.count == 2, parts[0] == "multiple_regression" {
+            let candidates = models.filter { $0.linearRegressionForFactorialPlot != nil }
+            guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw Statistics.rangeError }
+            let run = candidates[index-1]
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                  let model = run.linearRegressionForFactorialPlot else { throw SigmaError.invalid("Модель отсутствует на активном листе или устарела.") }
+            source = run
+            response = try column(Token(value:model.responseColumnID ?? model.response),in:sheet)
+        } else {
+            response = try column(selector,in:sheet)
+            source = models.reversed().first { run in
+                guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                      let model = run.factorialPredictionModel ?? run.linearRegressionForFactorialPlot else { return false }
+                return model.responseColumnID.map { $0 == response.id }
+                    ?? (model.response.caseInsensitiveCompare(response.name) == .orderedSame)
+            }
         }
-        guard let source, let model = source.factorialPredictionModel else {
-            throw SigmaError.invalid("Подгоните факторную модель для выбранного отклика на текущем листе.")
+        guard let source, let model = source.factorialPredictionModel ?? source.linearRegressionForFactorialPlot else {
+            throw SigmaError.invalid("Для выбранного отклика нужна актуальная сохранённая модель.")
         }
+        let regression = source.factorialPredictionModel == nil
         let keys = ["FACTORS", "GMAIN", "GINT", "LOWER", "GMODEL"]
         var seen = Set<String>(), factors: [Column] = []
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -9887,7 +9901,7 @@ public enum SessionCommands {
             }
         }
         if factors.isEmpty {
-            let ids = sheet.factorialLayout?.factors ?? model.predictors
+            let ids = regression ? model.predictors.map(\.id) : sheet.factorialLayout?.factors ?? model.predictors
                 .filter { $0.isCategorical || model.surfaceCoding?[$0.id] != nil }.map(\.id)
             factors = ids.compactMap { id in sheet.columns.first { $0.id == id } }
         }
@@ -9896,10 +9910,10 @@ public enum SessionCommands {
         }
         let defaults = seen.isDisjoint(with: ["GMAIN", "GINT"])
         let tables = try FactorialEffectsPlot.tables(response: response, factors: factors, sheet: sheet, model: model,
-                                                     fit: source.factorialAnalysis?.fit, main: defaults || seen.contains("GMAIN"),
+                                                     fit: regression ? source.regression : source.factorialAnalysis?.fit, regression: regression, main: defaults || seen.contains("GMAIN"),
                                                      interactions: (defaults && factors.count >= 2) || seen.contains("GINT"),
                                                      cancellation: cancellation)
-        var report = AnalysisRun(title: FactorialEffectsPlot.title, worksheet: sheet.name, worksheetID: sheet.id,
+        var report = AnalysisRun(title: regression ? "Факторные графики для " + response.name : FactorialEffectsPlot.title, worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])
         report.minitabTables = tables
         report.minitabSourceColumns = ([response] + factors).map(\.id)

@@ -84,6 +84,9 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
                 Menu("Регрессия") {
+                    Menu("Регрессия") {
+                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots") } }
+                    }
                     Menu("Исследование стабильности") {
                         Button(StabilityWorksheetDialog.title + "…") { if workspace.commitEditing() { openWindow(id: "SSWORKSHEET") } }
                         Button("Исследование стабильности…") { if workspace.commitEditing() { openWindow(id: "SHELFLIFE") } }
@@ -404,6 +407,10 @@ struct CraftSigmaTabApp: App {
         Window(StabilityWorksheetDialog.title, id: "SSWORKSHEET") {
             StabilityWorksheetDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window("Факторные графики",id:"regression-factorial-plots") {
+            RegressionFactorialPlotsDialog(workspace:workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {
             OrdinalLogisticDialog(workspace: workspace)
