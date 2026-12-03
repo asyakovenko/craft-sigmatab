@@ -239,6 +239,7 @@ public enum SessionCommands {
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
         case splitPlotDesign = "SPDESIGN"
+        case customTwoLevel = "CFFD", customGeneralFactorial = "CGFD", customSplitPlot = "CSPD"
         case taguchiDesign = "OADESIGN"
         case taguchiAnalysis = "ROBUST"
         case optimalMixtureDesign = "OPTDES"
@@ -1106,6 +1107,14 @@ public enum SessionCommands {
                     lastColumnID = nil
                 }
                 if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let kind = verb.flatMap({ ExistingFactorialDesign.Kind(rawValue: $0.rawValue) }) {
+                let options = try customFactorialDesign(command, kind: kind, sheet: sheet)
+                let draft = try ExistingFactorialDesign.define(in: sheet, options: options, cancellation: cancellation)
+                try working.replaceSheet(draft, cancellation: cancellation)
+                sheet = working.sheets.first { $0.id == sheetID } ?? draft
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2189,7 +2198,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -9093,6 +9102,11 @@ public enum SessionCommands {
                 offset += count
             }
             if general { options.coded = true }
+        } else if !screening, let layout = sheet.factorialLayout, (layout.isGeneralFull == true) == general,
+                  Set(factors.map(\.id)).isSubset(of: Set(layout.factors)) {
+            let ids = Set(factors.map(\.id))
+            options.levels = layout.levels.filter { ids.contains($0.key) }
+            if !seen.contains("INUNIT") { options.coded = layout.coded }
         }
         if variability, !seen.contains("COUNT"), let response = responses.first,
            let binding = sheet.variabilityInputs?[response.id] {
@@ -12265,6 +12279,85 @@ public enum SessionCommands {
         options.signalName = signalName ?? "Signal"
         options.signalLevels = signalLevels ?? []
         return (try TaguchiDesign.make(options, cancellation: cancellation), save)
+    }
+
+    private static func customFactorialDesign(_ command: Command, kind: ExistingFactorialDesign.Kind,
+                                              sheet: Worksheet) throws -> ExistingFactorialDesign.Options {
+        let factors = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        var options = ExistingFactorialDesign.Options(kind: kind, factors: factors.map(\.id))
+        var counts: [Int]?, levels: [Cell]?
+        var seen = Set<String>()
+        let keys = ["INUNIT", "SORDER", "RORDER", "CTPT", "BLOCKS", "LEVELS", "CNUM", "CLEVELS", "WP", "HTC"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let word = clause.verb == "PTTYPE" || clause.verb == "PTTY" ? "CTPT" : clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(kind.rawValue).")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { word == $0 || (word.count == 4 && $0.hasPrefix(word)) }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func one() throws -> Token {
+                guard args.count == 1, let token = args.first else { throw error }
+                return token
+            }
+            func integer(_ token: Token) throws -> Int {
+                guard let value = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)) else { throw error }
+                return value
+            }
+            switch key {
+            case "SORDER": options.standardOrder = try column(one(), in: sheet).id
+            case "RORDER": options.runOrder = try column(one(), in: sheet).id
+            case "CTPT": options.pointType = try column(one(), in: sheet).id
+            case "BLOCKS": options.block = try column(one(), in: sheet).id
+            case "WP":
+                guard kind == .splitPlot else { throw error }
+                let token = try one()
+                if token.number != nil { options.wholePlotSize = try integer(token) }
+                else { options.wholePlots = try column(token, in: sheet).id }
+            case "HTC":
+                guard kind == .splitPlot, !args.isEmpty else { throw error }
+                options.hardToChange = try expandColumns(args).map { try column($0, in: sheet).id }
+            case "INUNIT":
+                let flags = try args.map(integer)
+                guard (1...2).contains(flags.count), flags.allSatisfy({ $0 == 0 || $0 == 1 }) else { throw error }
+                options.coded = flags[0] == 0
+            case "CNUM":
+                guard kind == .generalFull else { throw error }
+                let values = try args.map(integer)
+                guard values.count == factors.count, values.allSatisfy({ (2...100).contains($0) }) else { throw error }
+                counts = values
+            case "LEVELS", "CLEVELS":
+                guard levels == nil, key != "CLEVELS" || kind == .generalFull else { throw error }
+                let tokens = args.filter { $0.quoted || $0.value != "," }
+                guard !tokens.isEmpty else { throw error }
+                levels = try tokens.map { token in
+                    if token.quoted { return .text(token.value) }
+                    guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                    return .number(value)
+                }
+            default: throw error
+            }
+        }
+        if counts != nil || levels != nil {
+            let sizes = counts ?? factors.map { column in
+                kind == .generalFull ? ExistingFactorialDesign.suggestedLevels(for: column, kind: kind, coded: options.coded).count : 2
+            }
+            guard sizes.allSatisfy({ (2...100).contains($0) }),
+                  levels.map({ $0.count == sizes.reduce(0, +) }) ?? true else {
+                throw SigmaError.invalid("Количество заданных уровней не соответствует факторам и CNUM.")
+            }
+            var offset = 0
+            for (factor, size) in zip(factors, sizes) {
+                if let levels {
+                    options.levels[factor.id] = Array(levels[offset..<(offset + size)])
+                } else {
+                    let defaults = ExistingFactorialDesign.suggestedLevels(for: factor, kind: kind, coded: options.coded)
+                    guard size == defaults.count else { throw SigmaError.invalid("Проверьте число уровней фактора «\(factor.name)».") }
+                    options.levels[factor.id] = defaults
+                }
+                offset += size
+            }
+        }
+        return options
     }
 
     private static func splitPlotDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

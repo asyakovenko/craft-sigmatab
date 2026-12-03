@@ -68,9 +68,11 @@ CD	command	1204	13	unverified
 CDF	command	92	13	session_command_subset
 CENTER	command	81	13	session_command_subset
 CFAUTOMATICALLY	command	136	13	session_command_subset
+CFFD	command			session_command_subset
 CFMANUALLY	command	136	13	session_command_subset
 CFNOW	command	137	13	session_command_subset
 CFORMAT	command	133	13	session_command_subset
+CGFD	command			session_command_subset
 CHART	command	1012	13	session_command_subset
 CIBOX	subcommand	1078	13	unverified
 CLIMITS	command	1079	13	unverified
@@ -92,6 +94,7 @@ CORRELATION	command	161	13	session_command_subset
 COUNT	command	77	13	session_command_subset
 COVARIANCE	command	163	13	session_command_subset
 COXREGRESSION	command	811	13	session_command_subset
+CSPD	command			session_command_subset
 CTPREDICT	command	841	13	unverified
 CTREE	command	835	14	unverified
 CUSUM	command	590	14	session_command_subset

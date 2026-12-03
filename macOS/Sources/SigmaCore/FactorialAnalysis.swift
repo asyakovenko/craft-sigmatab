@@ -570,11 +570,11 @@ public enum FactorialAnalysis {
                 fallback = ordered?.count == 2 ? ordered! : observedOrder
             }
             let levels = options.levels[column.id] ?? fallback
-            guard levels.count == 2, levels[0] != levels[1],
-                  levels.allSatisfy({ level in
-                      if column.kind == .text, case .text = level { return true }
-                      return column.kind != .text && (level.number?.isFinite ?? false)
-                  }) else { throw SigmaError.invalid("Для «\(column.name)» укажите два уровня.") }
+            let numeric = column.kind != .text && MinitabFactorialDesignFormat.valid(levels, isText: false)
+            let labelled = (column.kind == .text || options.coded) && MinitabFactorialDesignFormat.valid(levels, isText: true)
+            guard levels.count == 2, numeric || labelled else {
+                throw SigmaError.invalid("Для «\(column.name)» укажите два уровня.")
+            }
             return levels
         }
         let usedSet = Set(used)
@@ -593,14 +593,24 @@ public enum FactorialAnalysis {
             } else {
                 levels = natural[index]
             }
+            let transform: LinearRegressionModel.InputCoding?
+            if !options.generalFull, let low = natural[index][0].number, let high = natural[index][1].number {
+                transform = .init(low: low, high: high)
+            } else {
+                transform = nil
+            }
             let position = Dictionary(uniqueKeysWithValues: levels.enumerated().map { ($0.element, $0.offset) })
             return try (0..<n).map { row -> Cell in
                 guard usedSet.contains(row) else { return .missing }
-                if column.kind != .text, isCenter(row) { return .number(0) }
-                guard let level = position[column.values[row]] else {
-                    throw SigmaError.invalid("Строка \(row + 1) содержит неизвестный уровень фактора «\(column.name)».")
+                if transform != nil, isCenter(row) { return .number(0) }
+                let value = column.values[row]
+                if let level = position[value] {
+                    return .number(options.generalFull ? Double(level) : level == 0 ? -1 : 1)
                 }
-                return .number(options.generalFull ? Double(level) : level == 0 ? -1 : 1)
+                if let transform, let number = value.number, number.isFinite {
+                    return options.coded ? value : try transform.encode(value)
+                }
+                throw SigmaError.invalid("Строка \(row + 1) содержит неизвестный уровень фактора «\(column.name)».")
             }
         }
         let named = Dictionary(uniqueKeysWithValues: roles.map { ($0.id, $0.name) })

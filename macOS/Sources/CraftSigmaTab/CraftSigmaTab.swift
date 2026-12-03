@@ -185,6 +185,9 @@ struct CraftSigmaTabApp: App {
                         Button(SplitPlotDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "SPDESIGN") }
                         }
+                        Button(ExistingFactorialDesign.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "custom-factorial-design") }
+                        }
                     }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Мощность и объём выборки") {
@@ -578,6 +581,9 @@ struct CraftSigmaTabApp: App {
         Window(QuickDesignsDialog.title, id: "quick-designs") {
             QuickDesignsDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(ExistingFactorialDesign.title, id: "custom-factorial-design") {
+            ExistingFactorialDesignDialog(workspace: workspace).id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(TaguchiDesign.title, id: "OADESIGN") {
             TaguchiDesignDialog(workspace: workspace).id(workspace.projectID)

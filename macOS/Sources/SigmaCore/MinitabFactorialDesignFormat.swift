@@ -61,7 +61,7 @@ enum MinitabFactorialDesignFormat {
         if let splitPlot {
             guard surface == nil, !general, plackettBurman == nil,
                   splitPlot.isValid(factors: layout.factors, roles: ids, columns: Set(available.keys)),
-                  available[splitPlot.wholePlots]?.kind == .numeric else { throw error }
+                  available[splitPlot.wholePlots]?.kind != .dateSerial else { throw error }
         }
         let categories = surface?.categorical ?? []
         let categoryIDs = factors.map(\.id).filter(categories.contains)
@@ -80,7 +80,7 @@ enum MinitabFactorialDesignFormat {
         var cubeBlocks = Set<Cell>(), starBlocks = Set<Cell>()
         var centerCount = 0
         for row in 0..<runCount {
-            if centers?[row] == .number(0) {
+            if (surface != nil || (!general && splitPlot == nil)), centers?[row] == .number(0) {
                 centerCount += 1
             } else {
                 let setting = factors.map { $0.values[row] }
@@ -97,7 +97,8 @@ enum MinitabFactorialDesignFormat {
         }
 
         var definitions = try factors.enumerated().map { index, factor -> [String: Any] in
-            let isText = factor.kind == .text
+            let codedLabels = layout.coded && layout.levels[factor.id]?.first.map { $0.number == nil } == true
+            let isText = factor.kind == .text || codedLabels
             let categorical = categories.contains(factor.id)
             let observed = Set(groups.keys.map { $0[index] })
             let ordered = factor.levelOrder?.filter(observed.contains)

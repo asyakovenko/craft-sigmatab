@@ -1336,7 +1336,7 @@ private struct RawFactorialLayout: Decodable {
             let hardColumns = base.HTCFactors?.filter { $0 > 0 } ?? []
             let hard = hardColumns.compactMap(id)
             guard hard.count == hardColumns.count,
-                  let whole = id(base.WPCol), columnByID[whole]?.kind == .numeric,
+                  let whole = id(base.WPCol), columnByID[whole]?.kind != .dateSerial,
                   let metadata = splitMetadata(created, whole: whole, hard: hard, factors: factors,
                                                roles: roles, columns: Set(columnByID.keys)) else { return nil }
             layout.splitPlot = metadata
