@@ -731,7 +731,7 @@ public enum WorkbookReading {
                             source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
                         let probabilityInputs = probabilityLabels?.inputs ?? NormalityTest.savedInput(in: selection.tables).map { [$0] }
                         let hasFactorialPlots = selection.tables.contains { FactorialEffectsPlot.isPlotTable($0) || $0.section == RawEffectsPlot.panelSection || AnalysisOfMeans.isPlotTable($0) || $0.title == BalancedANOVA.tableTitle || $0.title?.hasPrefix("Критерии MANOVA для ") == true }
-                        let hasTableInputs = mood != nil || anova != nil || title == CrossTabulation.title || title == OrthogonalRegression.title || hasFactorialPlots
+                        let hasTableInputs = mood != nil || anova != nil || title == CrossTabulation.title || [OrthogonalRegression.title, NonlinearRegression.title, PartialLeastSquares.title, OrdinalLogistic.title].contains(title) || hasFactorialPlots
                         let tableInputs = hasTableInputs ? sourceColumns.compactMap { id in
                             source?.columns.first { $0.id == id }?.name
                         } : []

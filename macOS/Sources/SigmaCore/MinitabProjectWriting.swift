@@ -422,7 +422,10 @@ public enum MinitabProjectWriting {
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let chartLine = isControlChart && (verb == mainVerb || chartInputs.contains { $0 == verb || $0.prefix(4) == verb })
             let nonlinearVariables = ["RESPONSE","CONTINUOUS","WEIGHT","GVARIABLE","EXPECTATION","PCONTINUOUS","PFITS","PSEFITS","CLIMITS","PLIMITS","FITS","RESIDUALS","SPARAMETERS","SSEPARAMETERS"]
-            let hasVariables = (["NLINEAR","NLIN"].contains(mainVerb) && nonlinearVariables.contains { $0 == verb || $0.prefix(4) == verb }) || mainVerb == "PLS" || (mainVerb == "OREG" && (["OREG", "PREDICT", "PRED", "GVARIABLE", "GVAR"].contains(verb) || OrthogonalRegression.storageOptions.contains { $0 == verb || $0.prefix(4) == verb })) || (["MANOVA", "MANO"].contains(mainVerb) && ([mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb) || GeneralMANOVA.storedSeries.contains { $0 == verb || $0.prefix(4) == verb })) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
+            let ordinal = ["OLOGISTIC","OLOG"].contains(mainVerb)
+            let ordinalStores = ["COEFFICIENTS","SECOEFFICIENTS","EPROBABILITY","CUMPROBABILITY","NTRIALS","NOCCUR"]
+            let ordinalOutput = ordinal && ordinalStores.contains { $0 == verb || $0.prefix(4) == verb }
+            let hasVariables = ordinalOutput || (ordinal && ["OLOGISTIC","FACTORS","FREQUENCY","START","ORDER","REFERENCE"].contains { $0 == verb || $0.prefix(4) == verb }) || (["NLINEAR","NLIN"].contains(mainVerb) && nonlinearVariables.contains { $0 == verb || $0.prefix(4) == verb }) || mainVerb == "PLS" || (mainVerb == "OREG" && (["OREG", "PREDICT", "PRED", "GVARIABLE", "GVAR"].contains(verb) || OrthogonalRegression.storageOptions.contains { $0 == verb || $0.prefix(4) == verb })) || (["MANOVA", "MANO"].contains(mainVerb) && ([mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb) || GeneralMANOVA.storedSeries.contains { $0 == verb || $0.prefix(4) == verb })) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "ANOM", "MAIN", "INTERACT", "INTE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
@@ -431,7 +434,7 @@ public enum MinitabProjectWriting {
                 let token = match.output
                 let column: String?
                 if token.first == "'" {
-                    let namedInput = chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA", "MANO", "MANOVA", "OREG", "PLS", "NLINEAR", "NLIN"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
+                    let namedInput = ordinal || chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA", "MANO", "MANOVA", "OREG", "PLS", "NLINEAR", "NLIN"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
                     guard namedInput else { return nil }
                     let name = token.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
                     column = columnNames[name.uppercased()]
@@ -441,7 +444,7 @@ public enum MinitabProjectWriting {
                 guard let column, let identifier = columnIDs[column] else { return nil }
                 let range = NSRange(match.range, in: original)
                 return ["Begin": range.location, "Length": range.length, "Variables": [identifier],
-                        "Output": storesTTest, "Class_Version": [2]]
+                        "Output": storesTTest || ordinalOutput, "Class_Version": [2]]
             }
             return ["Original": original, "Expression": "", "Slots": slots, "TemplateExpression": "", "Class_Version": [2]]
         }

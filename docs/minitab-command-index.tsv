@@ -362,7 +362,7 @@ OADESIGN	command	414	21	unverified
 OAPREDICT	command	420	21	unverified
 ODBC	command	40	21	unverified
 OLAB	subcommand	1131	21	unverified
-OLOGISTIC	command	214	21	unverified
+OLOGISTIC	command	214	21	session_command_subset
 ONERATE	command	156	21	session_command_subset
 ONERATE	subcommand	991	21	session_command_subset
 ONET	command	149	21	session_command_subset

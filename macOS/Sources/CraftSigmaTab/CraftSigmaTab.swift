@@ -90,6 +90,7 @@ struct CraftSigmaTabApp: App {
                         Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "stability-predict") } }
                             .disabled(workspace.stabilityRuns.isEmpty)
                     }
+                    Button(OrdinalLogistic.title + "…") { if workspace.commitEditing() { openWindow(id: "OLOGISTIC") } }
                     Button(NonlinearRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "NLINEAR") } }
                     Button(PartialLeastSquares.title + "…") { if workspace.commitEditing() { openWindow(id: "PLS") } }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
@@ -402,6 +403,10 @@ struct CraftSigmaTabApp: App {
         Window(StabilityWorksheetDialog.title, id: "SSWORKSHEET") {
             StabilityWorksheetDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(OrdinalLogistic.title, id: "OLOGISTIC") {
+            OrdinalLogisticDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(NonlinearRegression.title, id: "NLINEAR") {
             NonlinearRegressionDialog(workspace: workspace)
