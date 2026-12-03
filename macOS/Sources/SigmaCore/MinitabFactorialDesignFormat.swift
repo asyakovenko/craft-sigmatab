@@ -31,6 +31,7 @@ enum MinitabFactorialDesignFormat {
     }
 
     static func encode(_ sheet: Worksheet, screeningResponses: [Int] = []) throws -> [String: Any]? {
+        if let taguchi = sheet.taguchiPlan { return try MinitabTaguchiDesignFormat.encode(taguchi, sheet: sheet) }
         if let mixture = sheet.mixturePlan { return try encodeMixture(mixture, sheet: sheet) }
         // The stock Analysis and CustomTerms records refer to the original worksheet layout.
         if let identity = sheet.minitabIdentity, let original = identity.stockDesign,
@@ -227,7 +228,11 @@ enum MinitabFactorialDesignFormat {
             "Filler": "", "CFactors": categoricalRecords, "Assistant": false, "Goal": -1,
             "Target": WorkbookReading.minitabMissingNumber, "Class_Version": [3]
         ]
-        var doe = envelope(custom: custom, design: design)
+        var doe = envelope()
+        doe["HasCustomDesign"] = true
+        doe["HasCDLCustomDesign"] = true
+        doe["CustomDesign"] = custom
+        doe["CDesign"] = design
         if screening, !screeningResponses.isEmpty {
             let objects: [[String: Any]] = screeningResponses.map { response in
                 ["Response": response, "UseBlocks": 0, "Covariates": "", "Terms": Array(repeating: 0, count: termCount),
@@ -302,14 +307,18 @@ enum MinitabFactorialDesignFormat {
             "ProcVars": pad(process, to: 7, with: blank), "HTCFactorCt": 1, "WPCt": 0, "WPSize": 0,
             "SPRepCt": 1, "Filler": "", "CFactors": [], "Assistant": false, "Goal": -1, "Target": missing, "Class_Version": [3]
         ]
-        return envelope(custom: custom, design: design)
+        var doe = envelope()
+        doe["HasCustomDesign"] = true
+        doe["HasCDLCustomDesign"] = true
+        doe["CustomDesign"] = custom
+        doe["CDesign"] = design
+        return doe
     }
 
-    private static func envelope(custom: [String: Any], design: [String: Any]) -> [String: Any] {
-        var doe: [String: Any] = [
-            "ClassId": 0, "Class_Version": [4], "HasCustomDesign": true, "HasCDLCustomDesign": true,
-            "CustomDesign": custom, "CDesign": design
-        ]
+    static func envelope() -> [String: Any] {
+        var doe: [String: Any] = ["ClassId": 0, "Class_Version": [4]]
+        doe["HasCustomDesign"] = false
+        doe["HasCDLCustomDesign"] = false
         for flag in [
             "HasDesign", "HasAnalysis", "HasPlotMain", "HasPlotCube", "HasPlotInteract", "HasPlotContour", "HasPlotSurface",
             "HasPlotOptimize", "HasPlotMixSimplex", "HasPlotMixTrace", "HasPlotMixContour", "HasPlotMixSurface",

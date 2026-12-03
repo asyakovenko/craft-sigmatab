@@ -2,7 +2,7 @@ import Foundation
 
 public enum QuickDesigns {
     public enum Kind: String, CaseIterable, Sendable {
-        case twoLevel, generalFactorial, responseSurface, screening, splitPlot, mixture
+        case twoLevel, generalFactorial, responseSurface, screening, splitPlot, mixture, taguchi
 
         public var title: String {
             switch self {
@@ -12,13 +12,14 @@ public enum QuickDesigns {
             case .screening: DefinitiveScreeningDesign.title
             case .splitPlot: SplitPlotDesign.title
             case .mixture: "План смеси"
+            case .taguchi: "План Тагути"
             }
         }
 
         public static func choices(factors: Int, continuous: Int) -> [Self] {
             if (7...48).contains(factors) { return [.screening] }
             guard (2...6).contains(factors), (0...factors).contains(continuous) else { return [] }
-            if continuous == 0 { return [.twoLevel, .generalFactorial, .splitPlot, .mixture] }
+            if continuous == 0 { return [.twoLevel, .generalFactorial, .splitPlot, .mixture, .taguchi] }
             if continuous >= 2 { return [.twoLevel, .responseSurface, .splitPlot, .mixture] }
             return [.twoLevel, .splitPlot, .mixture]
         }
@@ -49,7 +50,7 @@ public enum QuickDesigns {
 
     public static func create(_ kind: Kind, factors: [Factor], response: String, replicates: Int = 1,
                               in workbook: Workbook, sourceID: Int, randomize: Bool = true,
-                              splitPlot: SplitPlotSettings = .init(),
+                              splitPlot: SplitPlotSettings = .init(), taguchiRuns: Int? = nil,
                               cancellation: () throws -> Void = {}) throws -> (workbook: Workbook, report: AnalysisRun) {
         let continuous = factors.filter(\.continuous)
         guard workbook.sheets.contains(where: { $0.id == sourceID }),
@@ -64,7 +65,12 @@ public enum QuickDesigns {
             throw SigmaError.invalid("Укажите имя отклика, отличное от имён факторов и служебных столбцов.")
         }
         for factor in factors {
-            if kind == .mixture {
+            if kind == .taguchi {
+                let kind: Column.Kind = factor.levels.first?.number == nil ? .text : .numeric
+                guard (2...3).contains(factor.levels.count), TaguchiDesign.validLevels(factor.levels, kind: kind) else {
+                    throw SigmaError.invalid("Укажите два или три уровня для «\(factor.name)».")
+                }
+            } else if kind == .mixture {
                 guard factor.levels.count == 2, let low = factor.levels[0].number, let high = factor.levels[1].number,
                       low.isFinite, high.isFinite, low >= 0, low <= high, high <= 1 else {
                     throw SigmaError.invalid("Укажите границы доли компонента «\(factor.name)» от 0 до 1.")
@@ -145,6 +151,16 @@ public enum QuickDesigns {
             let plan = try MixtureDesign.make(request, cancellation: cancellation)
             id = try plan.store(in: &result, worksheetID: sourceID, cancellation: cancellation)
             report = { plan.report(in: $0, brief: 3, stored: true) }
+        case .taguchi:
+            let ordered = factors.filter { $0.levels.count == 2 } + factors.filter { $0.levels.count == 3 }
+            let choices = TaguchiDesign.profiles(for: ordered.map { $0.levels.count })
+            guard let profile = choices.first(where: { taguchiRuns == nil || $0.runs == taguchiRuns }) else {
+                throw SigmaError.invalid("Выберите число опытов для сочетания уровней плана Тагути.")
+            }
+            let settings = ordered.map { TaguchiDesign.Factor($0.name, levels: $0.levels) }
+            let plan = try TaguchiDesign.make(.init(profile: profile, factors: settings), cancellation: cancellation)
+            id = try plan.store(in: &result, worksheetID: sourceID, cancellation: cancellation)
+            report = { plan.report(in: $0) }
         case .responseSurface, .screening:
             let screening = kind == .screening
             var request = ResponseSurfaceDesign.Options(kind: screening ? .definitiveScreening : .centralComposite,

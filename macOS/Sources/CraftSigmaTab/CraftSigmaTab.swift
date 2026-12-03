@@ -135,6 +135,11 @@ struct CraftSigmaTabApp: App {
                     Button(QuickDesignsDialog.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "quick-designs") }
                     }
+                    Menu("Тагути") {
+                        Button(TaguchiDesign.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "OADESIGN") }
+                        }
+                    }
                     Menu("Планы смесей") {
                         Button(MixtureDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "mixture-design") }
@@ -523,6 +528,9 @@ struct CraftSigmaTabApp: App {
         Window(QuickDesignsDialog.title, id: "quick-designs") {
             QuickDesignsDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(TaguchiDesign.title, id: "OADESIGN") {
+            TaguchiDesignDialog(workspace: workspace).id(workspace.projectID)
         }.windowResizability(.contentSize)
         Window(MixtureDesign.title, id: "mixture-design") {
             MixtureDesignDialog(workspace: workspace)
@@ -913,6 +921,7 @@ final class Workspace {
         catch { self.error = error.localizedDescription; return }
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
         if sheet.formulas?.isEmpty == false { details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.") }
+        if sheet.taguchiPlan != nil { details.append("В файл войдёт план Тагути.") }
         if sheet.mixturePlan != nil { details.append("В файл войдёт план смеси листа.") }
         if sheet.factorialLayout != nil { details.append("В файл войдёт факторный план листа.") }
         if !sheet.storedMatrixIDs.isEmpty { details.append("В файл войдут числовые матрицы листа.") }
@@ -941,6 +950,9 @@ final class Workspace {
         let matrixSheets = project.workbook.sheets.filter { !$0.storedMatrixIDs.isEmpty }.map(\.name)
         if !matrixSheets.isEmpty {
             details.append("Матрицы на листах «" + matrixSheets.joined(separator: "», «") + "» войдут в MPX.")
+        }
+        if project.workbook.sheets.contains(where: { $0.taguchiPlan != nil }) {
+            details.append("В файл войдут планы Тагути.")
         }
         if project.workbook.sheets.contains(where: { $0.mixturePlan != nil }) {
             details.append("В файл войдут планы смесей.")

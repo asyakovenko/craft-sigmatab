@@ -17,6 +17,7 @@ struct QuickDesignsDialog: View {
         var low = "-1"
         var high = "1"
         var levels = "1\n2\n3"
+        var taguchiLevels = "1 2"
 
         func factor(multilevel: Bool) throws -> QuickDesigns.Factor {
             let values: [Cell]
@@ -50,6 +51,7 @@ struct QuickDesignsDialog: View {
     @State private var blockOnReplicates = false
     @State private var profileIndex = 0
     @State private var fraction = 0
+    @State private var taguchiRuns = 0
     @State private var inputs: [FactorInput] = []
     @State private var issue: String?
 
@@ -65,6 +67,12 @@ struct QuickDesignsDialog: View {
 
     private var profile: SplitPlotDesign.Profile? {
         profiles.indices.contains(profileIndex) ? profiles[profileIndex] : profiles.first
+    }
+
+    private var taguchiRunChoices: [Int] {
+        let counts = inputs.compactMap { try? TaguchiDesign.Factor.parseLevels($0.taguchiLevels).count }
+        guard counts.count == inputs.count, counts.allSatisfy({ (2...3).contains($0) }) else { return [] }
+        return Array(Set(TaguchiDesign.profiles(for: counts).map(\.runs))).sorted()
     }
 
     var body: some View {
@@ -95,6 +103,14 @@ struct QuickDesignsDialog: View {
                             }
                         }
                         if profile == nil { Text("Выберите от одного до трёх трудноизменяемых факторов и хотя бы один легкоизменяемый.") }
+                    } else if selection.kind == .taguchi {
+                        if !taguchiRunChoices.isEmpty {
+                            Picker("Число опытов", selection: $taguchiRuns) {
+                                ForEach(taguchiRunChoices, id: \.self) { Text(String($0)).tag($0) }
+                            }
+                        } else {
+                            Text("Укажите два или три уровня для каждого фактора.")
+                        }
                     } else {
                         Stepper("Повторы: \(replicates)", value: $replicates, in: 1...50)
                     }
@@ -143,6 +159,7 @@ struct QuickDesignsDialog: View {
                     Button("Создать план", action: create).keyboardShortcut(.defaultAction)
                         .disabled(response.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                   || (lastSelection?.kind == .splitPlot && profile == nil)
+                                  || (lastSelection?.kind == .taguchi && taguchiRunChoices.isEmpty)
                                   || workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 } else {
                     Button("Далее", action: configure).keyboardShortcut(.defaultAction)
@@ -154,6 +171,9 @@ struct QuickDesignsDialog: View {
         .onChange(of: count) { _, newCount in continuous = min(continuous, newCount) }
         .onChange(of: choices) { _, newChoices in
             if let first = newChoices.first, !newChoices.contains(kind) { kind = first }
+        }
+        .onChange(of: taguchiRunChoices) { _, choices in
+            if !choices.contains(taguchiRuns) { taguchiRuns = choices.first ?? 0 }
         }
         .onChange(of: hardCount) { _, _ in profileIndex = 0; fraction = 0 }
         .onChange(of: profileIndex) { _, _ in fraction = 0 }
@@ -167,6 +187,7 @@ struct QuickDesignsDialog: View {
         case .screening: "Отбор значимых факторов"
         case .splitPlot: "Трудноизменяемые факторы (split-plot)"
         case .mixture: "Состав смеси и отклик"
+        case .taguchi: "Устойчивость к неконтролируемым факторам"
         }
     }
 
@@ -185,7 +206,9 @@ struct QuickDesignsDialog: View {
                 Toggle("Трудноизменяемый фактор", isOn: factor.hardToChange)
                     .accessibilityLabel("Трудноизменяемый фактор \(letter)")
             }
-            if kind == .generalFactorial {
+            if kind == .taguchi {
+                TextField("Уровни через пробел", text: factor.taguchiLevels).accessibilityLabel("Уровни фактора \(letter)")
+            } else if kind == .generalFactorial {
                 TextField("Уровни по одному на строку", text: factor.levels, axis: .vertical).lineLimit(2...7)
                     .accessibilityLabel("Уровни фактора \(letter)")
             } else if kind == .mixture {
@@ -213,6 +236,7 @@ struct QuickDesignsDialog: View {
             blockOnReplicates = false
             profileIndex = 0
             fraction = 0
+            if selected == .taguchi { taguchiRuns = taguchiRunChoices.first ?? 0 }
             lastSelection = next
         }
         editing = true
@@ -222,14 +246,21 @@ struct QuickDesignsDialog: View {
         guard let selection = lastSelection, !workspace.loading, workspace.sessionTask == nil, workspace.commitEditing(),
               let sheetID = workspace.activeSheet?.id, let workbook = workspace.project?.workbook else { return }
         do {
-            let factors = try inputs.map { try $0.factor(multilevel: selection.kind == .generalFactorial) }
+            let factors = try inputs.map { input in
+                if selection.kind == .taguchi {
+                    return QuickDesigns.Factor(input.name, levels: try TaguchiDesign.Factor.parseLevels(input.taguchiLevels),
+                                               continuous: false)
+                }
+                return try input.factor(multilevel: selection.kind == .generalFactorial)
+            }
             var splitPlot = QuickDesigns.SplitPlotSettings()
             splitPlot.profile = splitOnly ? profile : nil
             splitPlot.subplotReplicates = subplotReplicates
             splitPlot.blockOnReplicates = blockOnReplicates
             splitPlot.fraction = fraction == 0 ? nil : fraction
             let design = try QuickDesigns.create(selection.kind, factors: factors, response: response,
-                                                 replicates: replicates, in: workbook, sourceID: sheetID, splitPlot: splitPlot)
+                                                 replicates: replicates, in: workbook, sourceID: sheetID, splitPlot: splitPlot,
+                                                 taguchiRuns: selection.kind == .taguchi ? taguchiRuns : nil)
             workspace.changeWorkbook(Self.title) { book in
                 book = design.workbook
                 return design.report.worksheetID

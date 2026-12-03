@@ -238,6 +238,7 @@ public enum SessionCommands {
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
         case splitPlotDesign = "SPDESIGN"
+        case taguchiDesign = "OADESIGN"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
         case extremeVerticesDesign = "EVDESIGN"
@@ -1063,6 +1064,18 @@ public enum SessionCommands {
                     lastColumnID = stored
                 }
                 if brief > 0 { reports.append(plan.report(in: save ? sheet : source, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .taguchiDesign {
+                let (plan, save) = try taguchiDesign(command, sheet: sheet, cancellation: cancellation)
+                if save {
+                    sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                    if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                    updatesFormulaModeOrAllSheets = true
+                    lastColumnID = nil
+                }
+                reports.append(plan.report(in: sheet))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2136,7 +2149,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10631,6 +10644,88 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func taguchiDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (TaguchiDesign.Plan, Bool) {
+        let invalid = SigmaError.invalid("Укажите для OADESIGN число опытов и одну или две пары «уровни и число факторов».")
+        func integer(_ token: Token) throws -> Int {
+            guard let value = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)) else { throw invalid }
+            return value
+        }
+        let arguments = try command.main.tokens.dropFirst().map(integer)
+        guard [3, 5].contains(arguments.count) else { throw invalid }
+        var counts: [Int] = []
+        for index in stride(from: 1, to: arguments.count, by: 2) {
+            guard (2...8).contains(arguments[index]), (1...31).contains(arguments[index + 1]),
+                  !counts.contains(arguments[index]) else { throw invalid }
+            counts += Array(repeating: arguments[index], count: arguments[index + 1])
+        }
+        guard let profile = TaguchiDesign.profiles(for: counts).first(where: { $0.runs == arguments[0] }) else { throw invalid }
+        var names = counts.indices.map(TaguchiDesign.factorLabel)
+        var levels = counts.flatMap { (1...$0).map { Cell.number(Double($0)) } }
+        var arrayColumns: [Int]?, signalName: String?, signalLevels: [Double]?
+        var pairs: [Token] = [], seen = Set<String>()
+        var save = false
+        let keys = ["LEVELS", "COLUMNS", "INTERACTIONS", "DESIGN", "NAMES", "SNAME", "SLEVEL"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let tokens = Array(clause.tokens.dropFirst()), word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для OADESIGN.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { word == $0 || (word.count == 4 && $0.hasPrefix(word)) }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "LEVELS":
+                guard tokens.count == levels.count else { throw error }
+                levels = try tokens.map { token in
+                    if token.quoted { return .text(token.value) }
+                    guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                    return .number(number)
+                }
+            case "COLUMNS": arrayColumns = try tokens.map(integer)
+            case "INTERACTIONS":
+                guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else { throw error }
+                pairs = tokens
+            case "DESIGN":
+                guard tokens.isEmpty else { throw error }
+                save = true
+            case "NAMES":
+                guard save, tokens.count == counts.count, tokens.allSatisfy(\.quoted) else { throw error }
+                names = tokens.map(\.value)
+            case "SNAME":
+                guard save, tokens.count == 1, tokens[0].quoted else { throw error }
+                signalName = tokens[0].value
+            case "SLEVEL":
+                guard save, !tokens.isEmpty, tokens.allSatisfy({ !$0.quoted }) else { throw error }
+                let line = tokens.map(\.value).joined(separator: " ")
+                let rows: [Substring] = [Substring(line)]
+                let values = try SessionPattern.values(rows[...], sheet: sheet, text: false, decimalComma: false,
+                                                      limit: nil, cancellation: cancellation)
+                let numeric = values.compactMap(\.number)
+                guard numeric.count == values.count, numeric.count >= 2 else { throw error }
+                signalLevels = numeric
+            default: throw error
+            }
+        }
+        guard (signalName == nil) == (signalLevels == nil) else { throw invalid }
+        var start = 0
+        let factors = zip(names, counts).map { name, count in
+            defer { start += count }
+            return TaguchiDesign.Factor(name, levels: Array(levels[start..<(start + count)]))
+        }
+        func factorIndex(_ token: Token) throws -> Int {
+            if !token.quoted, let column = columnNumber(token.value), (1...factors.count).contains(column) { return column - 1 }
+            guard let index = names.firstIndex(where: { $0.caseInsensitiveCompare(token.value) == .orderedSame }) else { throw invalid }
+            return index
+        }
+        var options = TaguchiDesign.Options(profile: profile, factors: factors)
+        options.columns = arrayColumns
+        options.interactions = try stride(from: 0, to: pairs.count, by: 2).map {
+            TaguchiDesign.Interaction(try factorIndex(pairs[$0]), try factorIndex(pairs[$0 + 1]))
+        }
+        options.signalName = signalName ?? "Signal"
+        options.signalLevels = signalLevels ?? []
+        return (try TaguchiDesign.make(options, cancellation: cancellation), save)
     }
 
     private static func splitPlotDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

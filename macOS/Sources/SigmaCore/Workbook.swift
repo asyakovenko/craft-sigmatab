@@ -298,6 +298,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var variabilityInputs: [String: VariabilityPreprocessing.Binding]?
     public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
     public internal(set) var mixturePlan: MixtureDesign.Layout?
+    public internal(set) var taguchiPlan: TaguchiDesign.Layout?
     public struct Description: Codable, Equatable, Sendable {
         public var creator = ""
         public var date = ""
@@ -342,7 +343,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
-        case mixturePlan
+        case mixturePlan, taguchiPlan
         case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
@@ -573,6 +574,7 @@ public enum WorkbookReading {
             worksheet.variabilityInputs = sheet.Data.DOE?.variability?.bindings(for: columns)
             worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
             worksheet.mixturePlan = sheet.Data.DOE?.mixture(for: columns)
+            worksheet.taguchiPlan = sheet.Data.DOE?.taguchi?.layout(for: columns)
             if let layout = worksheet.factorialLayout, sheet.Data.DOE?.hasStockAnalysis == true,
                let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
                let payload = document["Data"] as? [String: Any], let doe = payload["DOE"] as? [String: Any] {
@@ -644,7 +646,7 @@ public enum WorkbookReading {
             }
             worksheetList.append(worksheet)
             if sheet.Data.HasDOE == true, worksheet.factorialLayout == nil, worksheet.responseSurfacePlan == nil,
-               worksheet.mixturePlan == nil { unhandled.append("\(link.Name): план эксперимента (DOE)") }
+               worksheet.mixturePlan == nil, worksheet.taguchiPlan == nil { unhandled.append("\(link.Name): план эксперимента (DOE)") }
         }
         let commands = meta.Commands?.Items ?? []
         let saved = commands.count
@@ -1159,7 +1161,7 @@ private struct RawFactorialLayout: Decodable {
         let DisplayUnit: Int?
     }
 
-    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData }
+    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData, HasOADesign, OADesign }
     private struct AnalysisOptions: Decodable { let ModelExists: Bool? }
     private struct FactorialModels: Decodable { let DOEObjects: [IgnoredObject]? }
     let hasStockAnalysis: Bool
@@ -1167,9 +1169,12 @@ private struct RawFactorialLayout: Decodable {
     private let hasCustomDesign: Bool?
     private let base: Base?
     private let created: Created?
+    let taguchi: MinitabTaguchiDesignFormat.RawDesign?
 
     init(from decoder: any Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
+        taguchi = (try? container?.decode(Bool.self, forKey: .HasOADesign)) == true
+            ? try? container?.decode(MinitabTaguchiDesignFormat.RawDesign.self, forKey: .OADesign) : nil
         variability = try? container?.decode(VariabilityPreprocessing.Archive.self, forKey: .VariabilityData)
         hasCustomDesign = try? container?.decode(Bool.self, forKey: .HasCustomDesign)
         let analysis = try? container?.decode(AnalysisOptions.self, forKey: .Analysis)
