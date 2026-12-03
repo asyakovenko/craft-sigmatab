@@ -10801,7 +10801,7 @@ public enum SessionCommands {
         let fit: PredictionFit
         let design: OverlaidContour.Family?
         if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])),
-               !family.isResponseDesign || (!surface && family == .definitiveScreening) {
+               family != .responseSurface {
             let candidates = models.compactMap { run in
                 let model = family == .definitiveScreening
                     ? OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: family) : family.model(in: run)
@@ -10818,7 +10818,7 @@ public enum SessionCommands {
             let matching = models.reversed().lazy.compactMap { run -> (fit: PredictionFit, design: OverlaidContour.Family?, current: Bool)? in
                 guard run.worksheetID == sheet.id else { return nil }
                 let factorialFit = run.factorialGraphModel
-                let screeningFit = surface ? nil : OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening)
+                let screeningFit = OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening)
                 guard let fitted = screeningFit ?? factorialFit ?? OverlaidContour.model(in: run) else { return nil }
                 let identity = fitted.responseIdentity
                 let matches = identity.id.map { $0 == response.id }

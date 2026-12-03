@@ -69,7 +69,79 @@ final class ModelContourTests: XCTestCase {
         XCTAssertEqual(replayedPlot.settings.footnote, referencePlot.settings.footnote)
     }
 
-    func testBinaryScreeningContourUsesPredictedEventProbabilities() throws {
+    func testScreeningSurfaceMatchesReferenceAndRestoresView() throws {
+        let source = try project("ultrasonic_cleaner_model.MWX", fixture: "MINITAB_DSD_SAMPLES")
+        let directory = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"])
+        let file = URL(fileURLWithPath: directory).appending(path: "rmcontour-screening-reference.tsv")
+        let reference = try String(contentsOf: file, encoding: .utf8).split(whereSeparator: \.isNewline).dropFirst()
+        let requested = """
+        MSURFACE "definitive_screening_model|1";
+          SINGLE 5 1;
+          HOLD 0 10 5.5 10 0;
+          LEVELS 620 760;
+          WIREFRAME;
+          ESIZE 1.5;
+          VPOSITION 2 -5 2;
+          TITLE "Sweep and Train";
+          GSAVE "screening-surface.png".
+        """
+        let outcome = try execute("""
+        \(requested)
+        MSURFACE C12;
+          SINGLE 2 4;
+          INUNIT 0.
+        MSURFACE C12;
+          ALLPAIRS;
+          PANEL.
+        MSURFACE C12;
+          ALLPAIRS;
+          SEPARATE.
+        """, source: source)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        XCTAssertEqual(outcome.reports.count, 13)
+        XCTAssertEqual(outcome.graphExports.first?.path, "screening-surface.png")
+        let groups = outcome.reports.map { ScatterPlot3D.plots(in: $0.minitabTables ?? []).map(\.plot) }
+        let surface = try XCTUnwrap(groups.first?.first)
+        XCTAssertEqual(surface.heading, "Sweep and Train")
+        XCTAssertEqual(surface.settings.footnote, "Burst = 10, Quiet = \(Cell.number(5.5).text), Center = 10")
+        XCTAssertEqual(surface.settings.axes.map(\.label), ["Sweep", "Train", "Power"])
+        XCTAssertEqual(surface.settings.axes[2].minimum, 620)
+        XCTAssertEqual(surface.settings.axes[2].maximum, 760)
+        XCTAssertEqual(surface.settings.surfaceStyle?.wireframe, true)
+        XCTAssertEqual(surface.settings.surfaceStyle?.edgeWidth, 1.5)
+        XCTAssertEqual(surface.settings.position, SIMD3(2, -5, 2))
+        let mesh = try XCTUnwrap(surface.mesh)
+        let expected = reference.filter { $0.hasPrefix("Sweep\tTrain\t") }.compactMap { $0.split(separator: "\t").last.flatMap(Double.init) }
+        XCTAssertEqual(expected.count, 1681)
+        XCTAssertEqual(mesh.values.joined().count, expected.count)
+        let maximumError = zip(mesh.values.joined(), expected).map { abs($0 - $1) }.max()
+        XCTAssertLessThan(try XCTUnwrap(maximumError), 1e-9)
+        let coded = try XCTUnwrap(groups.dropFirst().first?.first?.mesh)
+        XCTAssertEqual([coded.xs.first, coded.xs.last, coded.ys.first, coded.ys.last], [-1, 1, -1, 1])
+        let panel = try XCTUnwrap(groups.dropFirst(2).first)
+        XCTAssertEqual(panel.count, 10)
+        XCTAssertTrue(panel.allSatisfy { $0.settings.modelPanel == true })
+        let separate = groups.dropFirst(3).compactMap { $0.first?.mesh?.values }
+        XCTAssertTrue(panel.compactMap { $0.mesh?.values } == separate)
+
+        let selectedRuns = Array(outcome.reports.prefix(3))
+        let project = SigmaProject(workbook: outcome.workbook, runs: source.runs + selectedRuns)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        let saved = try XCTUnwrap(restored.runs.first { $0.title == selectedRuns.first?.title })
+        let savedSurface = try XCTUnwrap(ScatterPlot3D.plots(in: saved.minitabTables ?? []).first?.plot)
+        XCTAssertTrue(savedSurface.mesh?.values == mesh.values)
+        XCTAssertEqual(savedSurface.settings.position, surface.settings.position)
+        XCTAssertEqual(savedSurface.settings.surfaceStyle?.wireframe, true)
+        let replay = try execute(requested, source: restored)
+        XCTAssertNil(replay.issue, replay.issue ?? "")
+        let replayed = try XCTUnwrap(ScatterPlot3D.plots(in: replay.reports.first?.minitabTables ?? []).first?.plot)
+        XCTAssertTrue(replayed.mesh?.values == mesh.values)
+    }
+
+    func testBinaryScreeningGraphsUsePredictedEventProbabilities() throws {
         let fixture = "MINITAB_BINARY_DSD_SAMPLES"
         let source = try project("PretzelColor.MWX", fixture: fixture)
         let folder = try XCTUnwrap(ProcessInfo.processInfo.environment[fixture])
@@ -81,10 +153,13 @@ final class ModelContourTests: XCTestCase {
         RMCONTOUR "definitive_screening_model|1".
         RMCONTOUR C16;
           INUNIT 0.
+        MSURFACE C16;
+          INUNIT 0.
         """, source: project)
         XCTAssertNil(outcome.issue, outcome.issue ?? "")
         let plot = try XCTUnwrap(ContourPlot.plots(in: outcome.reports.first?.minitabTables ?? []).first?.plot)
-        let coded = try XCTUnwrap(ContourPlot.plots(in: outcome.reports.last?.minitabTables ?? []).first?.plot)
+        let coded = try XCTUnwrap(ContourPlot.plots(in: outcome.reports.dropFirst().first?.minitabTables ?? []).first?.plot)
+        let surface = try XCTUnwrap(ScatterPlot3D.plots(in: outcome.reports.last?.minitabTables ?? []).first?.plot)
         let model = try XCTUnwrap(fit.reports.compactMap { $0.binaryFactorialAnalysis?.predictionModel }.first)
         let x = try XCTUnwrap(plot.xs.first)
         let y = try XCTUnwrap(plot.ys.first)
@@ -92,6 +167,9 @@ final class ModelContourTests: XCTestCase {
         XCTAssertEqual(plot.mesh[0][0], try model.predict([.number(x), .number(y)]).probability, accuracy: 1e-9)
         XCTAssertEqual([coded.xs.first, coded.xs.last, coded.ys.first, coded.ys.last], [-1, 1, -1, 1])
         XCTAssertTrue(zip(coded.mesh.joined(), plot.mesh.joined()).allSatisfy { abs($0 - $1) < 1e-9 })
+        XCTAssertTrue(surface.mesh?.values == coded.mesh)
+        XCTAssertEqual(surface.settings.axes[2].minimum, 0)
+        XCTAssertEqual(surface.settings.axes[2].maximum, 1)
     }
 
     func testFactorialContourAndSurfaceUseFactorAxesAndHeldCovariate() throws {

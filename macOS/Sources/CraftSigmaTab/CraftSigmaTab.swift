@@ -191,6 +191,9 @@ struct CraftSigmaTabApp: App {
                         Button(ContourPlot.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "screening-contour") }
                         }
+                        Button(ScatterPlot3D.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "screening-surface") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -701,6 +704,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(ContourPlot.title, id: "screening-contour") {
             OverlaidContourDialog(workspace: workspace, family: .definitiveScreening, mode: .contour)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ScatterPlot3D.surfaceTitle, id: "screening-surface") {
+            OverlaidContourDialog(workspace: workspace, family: .definitiveScreening, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.surfaceTitle, id: "CRSD") {
