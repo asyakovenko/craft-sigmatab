@@ -179,12 +179,17 @@ extension MixedEffectsModel {
 
         var fixedModelTerms: [RegressionTerm] { explicitTerms ?? (predictors.map { RegressionTerm([$0.id]) } + terms) }
 
+        var factorialTerms: [RegressionTerm] {
+            let random = randomModelTerms ?? effects.map {
+                let keys = $0.label.contains(" (") ? Array($0.keyIDs.prefix(1)) : $0.keyIDs
+                return RegressionTerm(keys + ($0.covariateIDs ?? []))
+            }
+            return fixedModelTerms + random
+        }
+
         var comparisonTerms: [RegressionTerm] {
             let factors = Set(variables.filter { $0.kind != .covariate }.map(\.id))
-            let random = randomModelTerms ?? effects.filter { $0.covariateIDs == nil }.map {
-                RegressionTerm($0.label.contains(" (") ? Array($0.keyIDs.prefix(1)) : $0.keyIDs)
-            }
-            return (fixedModelTerms + random).filter { Set($0.predictorIDs).isSubset(of: factors) }
+            return factorialTerms.filter { Set($0.predictorIDs).isSubset(of: factors) }
         }
 
         var comparisonParents: [String: [String]] {
@@ -329,6 +334,33 @@ extension MixedEffectsModel {
                               collectWeights: false, cancellation: cancellation).map(\.mean)
         }
 
+        func factorialMeans(for panels: [[String]], cancellation: () throws -> Void) throws
+            -> [[(settings: [String: Cell], value: Double, conditional: Bool)]] {
+            guard !panels.isEmpty else { return [] }
+            let problem = try prepare()
+            let parents = comparisonParents
+            var remaining = WorkbookReading.maxCells / 3
+            return try panels.map { panel in
+                var levels: [String: [Cell]] = [:]
+                for (index, id) in panel.enumerated() where problem.variables[id]?.kind == .covariate {
+                    guard let variable = problem.variables[id], let low = variable.minimum, let high = variable.maximum,
+                          low < high else { throw Statistics.rangeError }
+                    let curved = index == 0 && factorialTerms.contains { $0.predictorIDs.filter { $0 == id }.count > 1 }
+                    let segments = curved ? 100 : 1
+                    levels[id] = (0...segments).map {
+                        let share = Double($0) / Double(segments)
+                        return .number((1 - share) * low + share * high)
+                    }
+                }
+                let means = try meanContrasts([RegressionTerm(panel)], parents: parents, deviations: [:],
+                                              interval: .twoSided, problem: problem, collectWeights: false,
+                                              plotLevels: levels, cancellation: cancellation)
+                remaining -= means.count
+                guard remaining >= 0 else { throw Statistics.rangeError }
+                return means.map { ($0.settings, $0.mean.value, $0.mean.kind == .conditional) }
+            }
+        }
+
         private struct MeanContrast {
             let mean: FittedMean
             var settings: [String: Cell] = [:]
@@ -340,6 +372,7 @@ extension MixedEffectsModel {
 
         private func meanContrasts(_ terms: [RegressionTerm], parents: [String: [String]], deviations: [String: Double],
                                    interval: PredictionIntervalKind, problem: Prepared, collectWeights: Bool,
+                                   plotLevels: [String: [Cell]]? = nil,
                                    cancellation: () throws -> Void) throws -> [MeanContrast] {
             let predictorByID = Dictionary(uniqueKeysWithValues: predictors.map { ($0.id, $0) })
             let covariates = variables.filter { $0.kind == .covariate }
@@ -356,7 +389,7 @@ extension MixedEffectsModel {
             var result: [MeanContrast] = []
             let tail = (1 - confidence) / (interval == .twoSided ? 2 : 1)
             for term in terms {
-                let factors = term.predictorIDs.filter { problem.variables[$0]?.kind != .covariate }
+                let factors = term.predictorIDs.filter { plotLevels != nil || problem.variables[$0]?.kind != .covariate }
                 guard term.predictorIDs.allSatisfy({ problem.variables[$0] != nil }) else { throw Statistics.rangeError }
                 let label = term.predictorIDs.compactMap { problem.variables[$0]?.name }.joined(separator: " × ")
                 if factors.isEmpty {
@@ -384,7 +417,8 @@ extension MixedEffectsModel {
                     remaining.remove(next.id)
                 }
                 let context = order.filter { !factors.contains($0) }
-                let fittedCombination = effects.first { Set($0.keyIDs) == required }
+                let groupIDs = required.filter { problem.variables[$0]?.kind != .covariate }
+                let fittedCombination = effects.first { Set($0.keyIDs) == groupIDs }
                 let randomContexts = order.reduce(into: [String: [[Cell]]]()) { contexts, id in
                     guard let ancestors = parents[id], !ancestors.isEmpty, problem.variables[id]?.kind == .random,
                           let effect = effects.first(where: { Set($0.keyIDs).isSuperset(of: [id] + ancestors) }) else { return }
@@ -397,7 +431,7 @@ extension MixedEffectsModel {
                     if depth < order.count {
                         let id = order[depth]
                         guard let variable = problem.variables[id] else { throw Statistics.rangeError }
-                        var levels = variable.levels
+                        var levels = plotLevels?[id] ?? variable.levels
                         if let nested = predictorByID[id]?.nested {
                             let parentLevels = nested.ancestorIDs.compactMap { selected[$0] }
                             levels = nested.groups.first(where: { $0.parentLevels == parentLevels })?.levels ?? []
@@ -436,9 +470,25 @@ extension MixedEffectsModel {
                     let raw = problem.design.row(encoded)
                     let normalized = raw.indices.map { (raw[$0] - centers[$0]) / scales[$0] }
                     var value = responseCenter + LinearRegression.dot(normalized, beta)
+                    let conditional = known.contains { $0 != nil }
+                    if plotLevels != nil {
+                        let multipliers = effects.map { effect in
+                            (effect.covariateIDs ?? []).reduce(1.0) {
+                                $0 * (selected[$1]?.number ?? covariateValues[$1] ?? .nan)
+                            } / effect.scale
+                        }
+                        var unusedWeights: [Double] = []
+                        addRandomEffects(known: known, multipliers: multipliers, projection: problem.projection,
+                                         value: &value, weights: &unusedWeights)
+                        guard value.isFinite else { throw Statistics.rangeError }
+                        let mean = FittedMean(term: label, level: "", kind: conditional ? .conditional : .marginal,
+                                              value: value, standardError: nil, standardDeviation: nil,
+                                              df: nil, t: nil, p: nil, lower: nil, upper: nil)
+                        result.append(.init(mean: mean, settings: selected))
+                        return
+                    }
                     var weights = problem.leverageDesign.multiply(MixedMatrix(column: normalized)).values
                     addRandomEffects(known: known, multipliers: randomMultipliers, projection: problem.projection, value: &value, weights: &weights)
-                    let conditional = known.contains { $0 != nil }
                     let gradient = errorGradient(weights: weights, known: known, multipliers: randomMultipliers)
                     let variance = LinearRegression.dot(problem.varianceRatios, gradient)
                     let correction: Double = conditional ? 0 : (problem.marginalCorrection?.quadratic(normalized) ?? 0)
@@ -558,12 +608,17 @@ extension MixedEffectsModel {
             let fixedCovariance: MixedMatrix
         }
 
-        private func prepare() throws -> Prepared {
+        func validateStored() throws {
+            _ = try predictionLayout()
+        }
+
+        private func predictionLayout() throws -> (training: MixedMatrix, design: RegressionDesign,
+                                                     variables: [String: PredictionVariable], levels: [[[Cell]: [Int]]]) {
             let n = residual.count, p = beta.count
             let ids = variables.map(\.id)
             let damaged = SigmaError.invalid("Сохранённые параметры прогноза повреждены.")
             guard n > 0, n <= WorkbookReading.maxCells / n, p > 0, p < n,
-                  Set(ids).count == ids.count, effects.count == ratios.count,
+                  Set(ids).count == ids.count, Set(predictors.map(\.id)).count == predictors.count, effects.count == ratios.count,
                   errorVariance > 0, errorVariance.isFinite, responseCenter.isFinite,
                   ratios.allSatisfy({ $0 >= 0 && $0.isFinite }), ratios.reduce(1, +).isFinite,
                   residualDiagonal.map({ $0.count == n && $0.allSatisfy { $0 > 0 && $0.isFinite } }) != false,
@@ -593,6 +648,13 @@ extension MixedEffectsModel {
                 guard all.count == n, Set(all).count == n else { throw damaged }
                 return Dictionary(uniqueKeysWithValues: zip(effect.levels, effect.rows))
             }
+            return (training, design, variablesByID, levels)
+        }
+
+        private func prepare() throws -> Prepared {
+            let (training, design, variablesByID, levels) = try predictionLayout()
+            let n = residual.count, p = beta.count
+            let damaged = SigmaError.invalid("Сохранённые параметры прогноза повреждены.")
             var h = MixedMatrix.identity(n)
             if let residualDiagonal {
                 for row in 0..<n { h[row, row] = residualDiagonal[row] }

@@ -82,6 +82,53 @@ final class MixedEffectsModelTests: XCTestCase {
         XCTAssertThrowsError(try model.predict([.init(values: [columns[1].id: .number(9)])], confidence: 0.95))
     }
 
+    func testFactorialPlotsUseConditionalMeansAndReopenFromMPX() throws {
+        let workbook = try sample("Alfalfa.MWX")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let command = """
+            REML;
+              RESPONSE C1;
+              CATEGORICAL C2 C3;
+              RANDOM C3;
+              TERMS C2 C3.
+            FACPLOT C1;
+              FACTORS C2 C3;
+              GMAIN;
+              GINT;
+              FULL;
+              GALL.
+            """
+        let result = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let report = try XCTUnwrap(result.reports.last)
+        let panels = try XCTUnwrap(report.minitabTables)
+        XCTAssertEqual(panels.map(\.title), ["Variety", "Field", "Variety × Field", "Field × Variety"])
+        XCTAssertTrue(panels.allSatisfy(FactorialEffectsPlot.isPlotTable))
+        XCTAssertEqual(try XCTUnwrap(panels[0].rows.first?[2].number), 3.48, accuracy: 1e-8)
+        let y = sheet.columns[0].values.compactMap(\.number)
+        let grandMean = y.reduce(0, +) / Double(y.count)
+        XCTAssertEqual(try XCTUnwrap(panels[1].rows.first?[2].number), grandMean + 0.405339102214, accuracy: 1e-7)
+        XCTAssertEqual(panels[1].section, "FACPLOT · Условные средние")
+        XCTAssertEqual(panels[2].section, "FACPLOT · Средние по данным")
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.last?.minitabTables, panels)
+        let commandAfterReading = """
+            FACPLOT "mixed_effects_model|1";
+              FACTORS C2 C3;
+              GMAIN;
+              GMODEL.
+            """
+        let replay = try SessionCommands.execute(commandAfterReading, workbook: reopened.workbook, sheetID: reopened.workbook.sheets[0].id,
+                                                 availableModels: reopened.runs)
+        XCTAssertNil(replay.issue)
+        XCTAssertEqual(replay.reports.first?.minitabTables, Array(panels.prefix(2)))
+    }
+
     func testCrossedFactorsWithCovariateREMLAndML() throws {
         let columns = try XCTUnwrap(sample("CrossedIntercepts.csv").sheets.first).columns
         for (method, expected, slope) in [(MixedEffectsModel.Estimation.reml, [3.377910929, 1.952264678, 0.443076063], 2.082782069),

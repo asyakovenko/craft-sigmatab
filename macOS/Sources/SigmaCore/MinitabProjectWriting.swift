@@ -31,7 +31,8 @@ public enum MinitabProjectWriting {
             // A detached or stale table remains a historical result with its original output formatting.
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
                 || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
-                || run.factorialAnalysis != nil || run.oneWayANOVA != nil || run.responseOptimization != nil { continue }
+                || run.factorialAnalysis != nil || run.oneWayANOVA != nil || run.responseOptimization != nil
+                || run.mixedPredictionModel != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -135,6 +136,7 @@ public enum MinitabProjectWriting {
             try run.factorialAnalysis?.validate()
             try run.oneWayANOVA?.validate()
             try run.responseOptimization?.validate()
+            try run.mixedPredictionModel?.validateStored()
             let analysisTables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
             try run.toleranceSampleSize?.validate()
@@ -197,7 +199,7 @@ public enum MinitabProjectWriting {
                                   CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
                 ? run.minitabGraphs ?? [] : []
             guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty
-                    || run.timeSeriesPlot != nil || run.attributeAgreement != nil else { continue }
+                    || run.timeSeriesPlot != nil || run.attributeAgreement != nil || run.mixedPredictionModel != nil else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -365,6 +367,10 @@ public enum MinitabProjectWriting {
             if let optimization = run.responseOptimization {
                 snapshots[MinitabProjectOutput.ExtraKey.responseOptimization.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: optimization, historical: outdated).encodedText()
+            }
+            if let mixed = run.mixedPredictionModel {
+                snapshots[MinitabProjectOutput.ExtraKey.mixedEffectsModel.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: mixed, historical: outdated).encodedText()
             }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,

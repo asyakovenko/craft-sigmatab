@@ -53,6 +53,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var randomBatchStabilityModel: MixedEffectsModel.PredictionModel? = nil
     public internal(set) var fixedBatchStabilityModel: Bool? = nil
     public internal(set) var storedLinearRegression: LinearRegressionModel? = nil
+    public internal(set) var storedMixedEffectsModel: MixedEffectsModel.PredictionModel? = nil
     public internal(set) var storedFactorialRegression: LinearRegressionModel? = nil
     public internal(set) var surfacePlot: ResponseSurfaceGrid? = nil
     public internal(set) var responseOptimization: ResponseOptimizer.Result? = nil
@@ -146,6 +147,10 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
 
     public var factorialPredictionModel: LinearRegressionModel? {
         storedFactorialRegression ?? factorialAnalysis?.predictionModel
+    }
+
+    public var mixedPredictionModel: MixedEffectsModel.PredictionModel? {
+        mixedEffects?.predictionModel ?? storedMixedEffectsModel
     }
 
     public var factorialCovariateMeans: [String: Double] {
@@ -400,6 +405,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try run.surfacePlot?.validate()
             try run.fittedLine?.validate()
             try run.responseOptimization?.validate()
+            try run.storedMixedEffectsModel?.validateStored()
             try run.minitabTables?.forEach { try $0.validate() }
             try run.pareto?.validate()
             try run.processRunChart?.validate()

@@ -10338,23 +10338,29 @@ public enum SessionCommands {
         let selector = command.main.tokens[1]
         let parts = selector.quoted ? selector.value.split(separator:"|") : []
         let source: AnalysisRun, response: Column
-        let model: PredictionFit
+        let model: FactorialEffectsPlot.Model
         let unavailable = SigmaError.invalid("Для выбранного отклика нужна актуальная сохранённая модель.")
-        func fittedModel(_ run: AnalysisRun) -> PredictionFit? {
-            if let fit = run.factorialPredictionModel { return .linear(fit, errorDF: nil) }
-            return FactorialEffectsPlot.RegressionFamily.linear.model(in: run)
+        func fittedModel(_ run: AnalysisRun) -> FactorialEffectsPlot.Model? {
+            if let fit = run.mixedPredictionModel { return .mixed(fit) }
+            if let fit = run.factorialPredictionModel { return .regression(.linear(fit, errorDF: nil)) }
+            let fit = FactorialEffectsPlot.RegressionFamily.linear.model(in: run)
                 ?? FactorialEffectsPlot.RegressionFamily.binary.model(in: run)
                 ?? FactorialEffectsPlot.RegressionFamily.poisson.model(in: run)
+            return fit.map(FactorialEffectsPlot.Model.regression)
         }
-        if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
-            let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
+        let family = parts.count == 2 ? FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) : nil
+        if parts.count == 2, family != nil || parts[0] == FactorialEffectsPlot.mixedFamily {
+            let candidates = models.compactMap { run -> (AnalysisRun, FactorialEffectsPlot.Model)? in
+                if let family { return family.model(in: run).map { (run, .regression($0)) } }
+                return run.mixedPredictionModel.map { (run, .mixed($0)) }
+            }
             guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw Statistics.rangeError }
             (source, model) = candidates[index - 1]
             guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw unavailable }
             response = try column(Token(value: model.responseIdentity.id ?? model.responseIdentity.name), in: sheet)
         } else {
             response = try column(selector, in: sheet)
-            guard let selected = models.reversed().lazy.compactMap({ run -> (AnalysisRun, PredictionFit)? in
+            guard let selected = models.reversed().lazy.compactMap({ run -> (AnalysisRun, FactorialEffectsPlot.Model)? in
                 guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
                       let fit = fittedModel(run) else { return nil }
                 let identity = fit.responseIdentity
@@ -10386,9 +10392,15 @@ public enum SessionCommands {
             }
         }
         if factors.isEmpty {
-            let surface = source.factorialPredictionModel?.surfaceCoding
-            let ids = regression ? model.predictors.map(\.id) : sheet.factorialLayout?.factors ?? model.predictors
-                .filter { $0.isCategorical || surface?[$0.id] != nil }.map(\.id)
+            let ids: [String]
+            switch model {
+            case .mixed(let fit):
+                ids = fit.variables.map(\.id)
+            case .regression(let fit):
+                let surface = source.factorialPredictionModel?.surfaceCoding
+                ids = regression ? fit.predictors.map(\.id) : sheet.factorialLayout?.factors ?? fit.predictors
+                    .filter { $0.isCategorical || surface?[$0.id] != nil }.map(\.id)
+            }
             factors = ids.compactMap { id in sheet.columns.first { $0.id == id } }
         }
         guard !seen.isSuperset(of: ["FULL", "LOWER"]), !seen.isSuperset(of: ["GMODEL", "GALL"]) else {
@@ -10397,16 +10409,22 @@ public enum SessionCommands {
         guard !seen.contains("GINT") || factors.count >= 2 else {
             throw SigmaError.invalid("Для графика взаимодействия нужны минимум два фактора.")
         }
-        if seen.contains("GALL"), case .generalized = model {
-            throw SigmaError.invalid("GALL доступна для линейных моделей.")
-        }
         let defaults = seen.isDisjoint(with: ["GMAIN", "GINT"])
         let interactions = seen.contains("GINT") || (defaults && (2...15).contains(factors.count))
-        let tables = try FactorialEffectsPlot.tables(response: response, factors: factors, sheet: sheet, model: model,
-                                                     source: source, regression: regression, main: defaults || seen.contains("GMAIN"),
-                                                     interactions: interactions, full: seen.contains("FULL"),
-                                                     allTerms: seen.contains("GALL"),
+        let main = defaults || seen.contains("GMAIN"), full = seen.contains("FULL"), allTerms = seen.contains("GALL")
+        let tables: [MinitabProjectTable]
+        switch model {
+        case .mixed(let fit):
+            tables = try FactorialEffectsPlot.mixedTables(response: response, factors: factors, model: fit,
+                                                          main: main, interactions: interactions, full: full,
+                                                          allTerms: allTerms, cancellation: cancellation)
+        case .regression(let fit):
+            if allTerms, case .generalized = fit { throw SigmaError.invalid("GALL доступна для линейных моделей.") }
+            tables = try FactorialEffectsPlot.tables(response: response, factors: factors, sheet: sheet, model: fit,
+                                                     source: source, regression: regression, main: main,
+                                                     interactions: interactions, full: full, allTerms: allTerms,
                                                      cancellation: cancellation)
+        }
         var report = AnalysisRun(title: title ?? (regression ? "Факторные графики для " + response.name : FactorialEffectsPlot.title), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])
         report.minitabTables = tables
@@ -16496,14 +16514,14 @@ public enum SessionCommands {
             let worksheetID = sheet.id
             source = models.reversed().first { run in
                 guard run.worksheetID == worksheetID else { return false }
-                if let mixed = run.randomBatchStabilityModel ?? run.mixedEffects?.predictionModel {
+                if let mixed = run.randomBatchStabilityModel ?? run.mixedPredictionModel {
                     return mixed.responseID.map { $0 == response.id } ?? (mixed.response.caseInsensitiveCompare(response.name) == .orderedSame)
                 }
                 guard let identity = run.predictionFit?.responseIdentity else { return false }
                 return identity.id.map { $0 == response.id } ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
             }
         }
-        if let model = source?.randomBatchStabilityModel ?? source?.mixedEffects?.predictionModel {
+        if let model = source?.randomBatchStabilityModel ?? source?.mixedPredictionModel {
             return try predictMixed(command, sheet: &sheet, model: model, stability: source?.randomBatchStabilityModel != nil, cancellation: cancellation)
         }
         guard let source, let fit = source.predictionFit else {

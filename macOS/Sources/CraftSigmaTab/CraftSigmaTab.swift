@@ -123,6 +123,9 @@ struct CraftSigmaTabApp: App {
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id: "MOVERCONT-glm") } }
                         Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-glm") } }
                     }
+                    Menu("Модель со смешанными эффектами") {
+                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id: "factorial-plots-mixed") } }
+                    }
                     Button(GeneralMANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "MANOVA") } }
                     Button(BalancedANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOVA") } }
                     Button(RawEffectsPlot.mainTitle + "…") { if workspace.commitEditing() { openWindow(id: "MAIN") } }
@@ -496,6 +499,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window("Факторные графики общей линейной модели", id: "regression-factorial-plots-glm") {
             RegressionFactorialPlotsDialog(workspace: workspace, family: .generalLinear)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Факторные графики модели со смешанными эффектами", id: "factorial-plots-mixed") {
+            RegressionFactorialPlotsDialog(workspace: workspace, mixedEffects: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {

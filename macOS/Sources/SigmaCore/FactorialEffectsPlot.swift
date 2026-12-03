@@ -2,8 +2,21 @@ import Foundation
 
 public enum FactorialEffectsPlot {
     public static let title = "Графики факторного плана"
+    public static let mixedFamily = "mixed_effects_model"
     private static let fittedSection = "FACPLOT · Подогнанные средние"
+    private static let conditionalSection = "FACPLOT · Условные средние"
     private static let observedSection = "FACPLOT · Средние по данным"
+
+    enum Model {
+        case regression(PredictionFit), mixed(MixedEffectsModel.PredictionModel)
+
+        var responseIdentity: (id: String?, name: String) {
+            switch self {
+            case .regression(let fit): fit.responseIdentity
+            case .mixed(let fit): (fit.responseID, fit.response)
+            }
+        }
+    }
 
     public enum RegressionFamily: String {
         case linear = "multiple_regression"
@@ -29,12 +42,96 @@ public enum FactorialEffectsPlot {
     }
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
-        (table.section == fittedSection || table.section == observedSection)
+        (table.section == fittedSection || table.section == observedSection || table.section == conditionalSection)
             && table.title != nil && table.headers.count == 3 && !table.rows.isEmpty
             && table.rows.allSatisfy { row in
                 guard row.count == 3, row[0] != .missing, case .text = row[1] else { return false }
                 return row[2].number?.isFinite == true
             }
+    }
+
+    private static func panels(for factors: [Column], main: Bool, interactions: Bool, full: Bool) -> [[Column]] {
+        var panels = main ? factors.map { [$0] } : []
+        if interactions {
+            for i in factors.indices {
+                for j in factors.indices where i < j {
+                    panels.append([factors[i], factors[j]])
+                    if full { panels.append([factors[j], factors[i]]) }
+                }
+            }
+        }
+        return panels
+    }
+
+    private static func modeled(_ panel: [Column], terms: Set<Set<String>>) -> Bool {
+        let ids = Set(panel.map(\.id))
+        return panel.count == 1 ? terms.contains(ids) : terms.contains { ids.isSubset(of: $0) }
+    }
+
+    private static func observedTable(response: Column, panel: [Column], continuousAxis: Bool,
+                                      cancellation: () throws -> Void) throws -> MinitabProjectTable {
+        let axis = panel[0], legend = panel.dropFirst().first
+        let observed = try RawEffectsPlot.tables(response: response, factors: Array(panel.reversed()),
+                                                 interaction: legend != nil, full: false, title: nil,
+                                                 lower: nil, upper: nil, cancellation: cancellation)[1]
+        let rows = observed.rows.map { row in
+            [continuousAxis ? row[0] : .text(row[0].text), .text(row[1].text), row[2]]
+        }
+        return .init(section: observedSection, title: observed.title, headers: [axis.name, legend?.name ?? "", "Среднее"], rows: rows)
+    }
+
+    static func mixedTables(response: Column, factors: [Column], model: MixedEffectsModel.PredictionModel,
+                            main: Bool, interactions: Bool, full: Bool, allTerms: Bool,
+                            cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+        let maximum = interactions ? 15 : 50
+        let modelIDs = Set(model.variables.map(\.id))
+        let ids = factors.map(\.id)
+        guard (1...maximum).contains(ids.count), Set(ids).count == ids.count, Set(ids).isSubset(of: modelIDs) else {
+            throw SigmaError.invalid("Выберите разные переменные сохранённой модели со смешанными эффектами.")
+        }
+        let terms = Set(model.factorialTerms.map { Set($0.predictorIDs) })
+        let candidates = panels(for: factors, main: main, interactions: interactions, full: full)
+        let fitted = candidates.filter { modeled($0, terms: terms) }
+        guard allTerms ? !candidates.isEmpty : !fitted.isEmpty else {
+            throw SigmaError.invalid("В модели нет выбранных главных эффектов или парных взаимодействий.")
+        }
+        var points = try model.factorialMeans(for: fitted.map { $0.map(\.id) }, cancellation: cancellation).makeIterator()
+        let choices = allTerms ? candidates : fitted
+        var remaining = WorkbookReading.maxCells / 3
+        return try choices.map { panel in
+            try cancellation()
+            let axis = panel[0], legend = panel.dropFirst().first
+            let numeric = model.variables.first { $0.id == axis.id }?.kind == .covariate
+            let table: MinitabProjectTable
+            if modeled(panel, terms: terms), let fittedPoints = points.next() {
+                let selected = Set(panel.map(\.id))
+                func level(_ factor: Column, in settings: [String: Cell]) throws -> String {
+                    guard let value = settings[factor.id] else { throw Statistics.rangeError }
+                    let parents = model.comparisonFactorIDs(RegressionTerm([factor.id])).subtracting(selected)
+                    let labels = model.variables.filter { parents.contains($0.id) }.compactMap { variable in
+                        settings[variable.id].map { variable.name + " = " + $0.text }
+                    }
+                    return labels.isEmpty ? value.text : value.text + " (" + labels.joined(separator: ", ") + ")"
+                }
+                let rows = try fittedPoints.map { point -> [Cell] in
+                    guard let x = point.settings[axis.id] else { throw Statistics.rangeError }
+                    let axisValue = numeric ? x : .text(try level(axis, in: point.settings))
+                    let series = try legend.map { try level($0, in: point.settings) } ?? "Среднее"
+                    return [axisValue, .text(series), .number(point.value)]
+                }
+                guard !rows.isEmpty else {
+                    throw SigmaError.invalid("Для выбранных факторов нет допустимых сочетаний уровней.")
+                }
+                table = .init(section: fittedPoints.contains { $0.conditional } ? conditionalSection : fittedSection,
+                              title: panel.map(\.name).joined(separator: " × "),
+                              headers: [axis.name, legend?.name ?? "", "Среднее"], rows: rows)
+            } else {
+                table = try observedTable(response: response, panel: panel, continuousAxis: numeric, cancellation: cancellation)
+            }
+            remaining -= table.rows.count
+            guard remaining >= 0 else { throw Statistics.rangeError }
+            return table
+        }
     }
 
     static func tables(response: Column, factors: [Column], sheet: Worksheet, model: PredictionFit,
@@ -122,21 +219,9 @@ public enum FactorialEffectsPlot {
                                           scales: fitted.scales, estimates: fitted.estimates, means: means,
                                           inverse: fitted.link.inverse)
         }
-        let modeled = Set(terms.map { Set($0.predictorIDs) })
-        func inModel(_ panel: [Column]) -> Bool {
-            let ids = Set(panel.map(\.id))
-            if panel.count == 1 { return modeled.contains(ids) }
-            return modeled.contains { ids.isSubset(of: $0) }
-        }
-        var panels = main ? factors.map { [$0] } : []
-        if interactions {
-            for i in factors.indices {
-                for j in factors.indices where i < j {
-                    panels.append([factors[i], factors[j]])
-                    if full { panels.append([factors[j], factors[i]]) }
-                }
-            }
-        }
+        let modelTerms = Set(terms.map { Set($0.predictorIDs) })
+        func inModel(_ panel: [Column]) -> Bool { modeled(panel, terms: modelTerms) }
+        var panels = Self.panels(for: factors, main: main, interactions: interactions, full: full)
         if !allTerms { panels = panels.filter(inModel) }
         guard !panels.isEmpty else {
             throw SigmaError.invalid("В модели нет выбранных главных эффектов или парных взаимодействий.")
@@ -152,17 +237,11 @@ public enum FactorialEffectsPlot {
             try cancellation()
             let axis = panel[0], legend = panel.dropFirst().first
             if !inModel(panel) {
-                let observed = try RawEffectsPlot.tables(response: response, factors: Array(panel.reversed()),
-                                                         interaction: legend != nil, full: false, title: nil,
-                                                         lower: nil, upper: nil, cancellation: cancellation)
-                let rows = observed[1].rows.map { row in
-                    let x = continuous.contains(axis.id) ? row[0] : .text(row[0].text)
-                    return [x, .text(row[1].text), row[2]]
-                }
-                rowBudget -= rows.count
+                let observed = try observedTable(response: response, panel: panel, continuousAxis: continuous.contains(axis.id),
+                                                  cancellation: cancellation)
+                rowBudget -= observed.rows.count
                 guard rowBudget >= 0 else { throw SigmaError.invalid("Слишком много комбинаций уровней для факторных графиков.") }
-                return .init(section: observedSection, title: observed[1].title,
-                             headers: [axis.name, legend?.name ?? "", "Среднее"], rows: rows)
+                return observed
             }
             var axisLevels = levels[axis.id] ?? []
             let polynomial = terms.contains { $0.predictorIDs.filter { $0 == axis.id }.count > 1 }
