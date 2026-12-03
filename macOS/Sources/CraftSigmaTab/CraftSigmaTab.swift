@@ -131,6 +131,11 @@ struct CraftSigmaTabApp: App {
                     Button(RawEffectsPlot.mainTitle + "…") { if workspace.commitEditing() { openWindow(id: "MAIN") } }
                     Button(RawEffectsPlot.interactionTitle + "…") { if workspace.commitEditing() { openWindow(id: "INTERACT") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Планирование экспериментов") {
+                    Button(QuickDesignsDialog.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "quick-designs") }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Мощность и объём выборки") {
                     Button("Объём выборки для оценивания…") {
                         if workspace.commitEditing() { openWindow(id: "SSCI") }
@@ -504,6 +509,10 @@ struct CraftSigmaTabApp: App {
         Window("Факторные графики модели со смешанными эффектами", id: "factorial-plots-mixed") {
             RegressionFactorialPlotsDialog(workspace: workspace, mixedEffects: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(QuickDesignsDialog.title, id: "quick-designs") {
+            QuickDesignsDialog(workspace: workspace)
+                .id(workspace.projectID)
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {
             OrdinalLogisticDialog(workspace: workspace)
