@@ -2,6 +2,62 @@ import XCTest
 @testable import SigmaCore
 
 final class ResponseOptimizerTests: XCTestCase {
+    func testMixtureJointOptimumAndStorePreserveDesign() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_MIXTURE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MIXTURE_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("FondueRecipe.MWX")
+        let workbook = try WorkbookReading.read(url)
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let fits = (9...11).map { response in
+            """
+            MIXREG C\(response) = C5 C6 C7 C5*C6 C6*C7 C5*C8 C6*C8 C7*C8;
+              PROC C8;
+              INUNIT 1;
+              DESIGN.
+            """
+        }.joined(separator: "\n")
+        let result = try SessionCommands.execute(fits + "\n" + """
+            MROPT C9-C11;
+              GOAL 3 2 1;
+              MINACCEPT 60 1.5 0.5;
+              MAXACCEPT 100 3 1.5;
+              TARGET 100 2 0.5;
+              IMPORTANCE 2 1 1;
+              DSTORE C12;
+              OPTIPLOT.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.last)
+        let optimization = try XCTUnwrap(report.responseOptimization)
+        let best = optimization.optimum
+        XCTAssertEqual(best.settings.compactMap(\.number).count, 4)
+        for (value, expected) in zip(best.settings.compactMap(\.number), [0.3, 0.3, 0.4, 82.2249863184]) {
+            XCTAssertEqual(value, expected, accuracy: 2e-5)
+        }
+        XCTAssertEqual(best.desirability, 0.68559881938, accuracy: 1e-7)
+        let saved = try XCTUnwrap(result.workbook.sheets.first?.columns.last)
+        XCTAssertEqual(saved.id, "C12")
+        XCTAssertEqual(saved.dataRowCount, 18)
+        XCTAssertEqual(try XCTUnwrap(saved.values[2].number), 0.64603240393, accuracy: 1e-8)
+        XCTAssertEqual(result.workbook.sheets.first?.dataRevision, sheet.dataRevision)
+        let edited = try XCTUnwrap(optimization.adjustedSettings(0, to: .number(0.4), from: best.settings))
+        XCTAssertEqual(edited.prefix(3).compactMap(\.number).reduce(0, +), 1, accuracy: 1e-12)
+        XCTAssertNotEqual(try optimization.evaluate(edited).desirability, best.desirability)
+        let profile = optimization.profile(for: 0, at: best.settings)
+        XCTAssertEqual(profile.count, 41)
+        XCTAssertTrue(profile.allSatisfy { $0.1 != nil })
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        XCTAssertFalse(project.isOutdated(report))
+        try MinitabProjectWriting.encode(project).write(to: destination)
+        let reopened = try WorkbookReading.openProject(destination)
+        let restored = try XCTUnwrap(reopened.runs.last?.responseOptimization)
+        XCTAssertEqual(restored, optimization)
+        XCTAssertEqual(try restored.evaluate(edited), try optimization.evaluate(edited))
+    }
+
     func testGLMJointOptimumUsesOneProcedureAndRetainsFittedIntervals() throws {
         let x = [0.0, 0, 5, 5, 10, 10, 0, 0, 5, 5, 10, 10]
         let group = Array(repeating: Cell.text("A"), count: 6) + Array(repeating: Cell.text("B"), count: 6)

@@ -165,6 +165,9 @@ struct CraftSigmaTabApp: App {
                         Button(MixtureGrid.Kind.overlay.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "MIXOVER") }
                         }
+                        Button("Оптимизация откликов смеси…") {
+                            if workspace.commitEditing() { openWindow(id: "MROPT") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -582,6 +585,10 @@ struct CraftSigmaTabApp: App {
             MixtureGridDialog(workspace: workspace, isOverlay: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
+        Window("Оптимизация откликов смеси", id: "MROPT") {
+            MixtureOptimizerWindow(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
         Window(SplitPlotDesign.title, id: "SPDESIGN") {
             QuickDesignsDialog(workspace: workspace, splitOnly: true)
                 .id(workspace.projectID)

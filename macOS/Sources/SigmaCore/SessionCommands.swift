@@ -242,7 +242,7 @@ public enum SessionCommands {
         case taguchiAnalysis = "ROBUST"
         case mixtureRegression = "MIXREG"
         case mixtureTrace = "TRACE"
-        case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE", mixtureOverlay = "MIXOVER"
+        case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE", mixtureOverlay = "MIXOVER", mixtureOptimization = "MROPT"
         case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
@@ -1448,13 +1448,13 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .mixtureContour || verb == .mixtureSurface || verb == .mixtureOverlay || verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
+            let usesModel = verb == .mixtureContour || verb == .mixtureSurface || verb == .mixtureOverlay || verb == .mixtureOptimization || verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.mixtureRegression, .taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.mixtureRegression, .mixtureOptimization, .taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1468,6 +1468,12 @@ public enum SessionCommands {
             }
             if let boxCox = effect.reports.first?.boxCoxTimeSeries, boxCox.inputsAreUnchanged(from: previous, to: sheet) {
                 reports.append(boxCox.report(in: sheet))
+            } else if verb == .mixtureOptimization || verb == .modelOptimization {
+                reports += effect.reports.map { result in
+                    var current = result
+                    current.worksheetRevision = sheet.dataRevision
+                    return current
+                }
             } else {
                 reports += effect.reports
             }
@@ -2117,6 +2123,7 @@ public enum SessionCommands {
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
         if verb == .modelOptimization { return try optimizeResponse(command, sheet: &sheet, models: models, cancellation: cancellation) }
+        if verb == .mixtureOptimization { return try optimizeMixture(command, sheet: &sheet, models: models, cancellation: cancellation) }
         if verb == .overlaidContour { return ([try overlaidContour(command,sheet:sheet,models:models,cancellation:cancellation)],nil) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
@@ -2162,7 +2169,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10020,6 +10027,169 @@ public enum SessionCommands {
         run.minitabSourceColumns = sources.map(\.id)
         run.minitabCommandLines = command.text.components(separatedBy:.newlines)
         return run
+    }
+
+    private static func optimizeMixture(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                        cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let invalid = AtLine(number: command.main.number, detail: "Для MROPT нужны актуальные модели смеси на одном листе и цели откликов.")
+        let responses = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        guard (1...10).contains(responses.count), Set(responses.map(\.id)).count == responses.count else { throw invalid }
+        let available = MixtureTrace.available(in: models, sheet: sheet)
+        let chosen = try responses.map { response in
+            guard let fit = available.first(where: { $0.model.responseColumnID == response.id }) else {
+                throw AtLine(number: command.main.number, detail: "Сохраните модель «" + response.name + "» через MIXREG и DESIGN.")
+            }
+            return fit
+        }
+        let first = chosen[0]
+        let components = first.componentIDs
+        let processes = first.processIDs
+        let columns = try first.design.sources.map { try column(Token(value: $0), in: sheet) }
+        let layout = sheet.mixturePlan.flatMap { Set($0.components) == Set(components) ? $0 : nil }
+        let keys = ["GOAL", "MINACCEPT", "MAXACCEPT", "TARGET", "UTWEIGHTS", "UTWEIGHT", "IMPORTANCE",
+                    "START", "OPTIPLOT", "DSTORE", "TOTAL", "LOWER", "UPPER", "LINEAR", "INUNIT", "FLEVELS", "MIXTURE"]
+        var values: [String: [Double]] = [:]
+        var seen = Set<String>(), rules: [MixtureDesign.Constraint] = []
+        var rangeTokens: [Token]?, startTokens: [Token]?, destination: Token?
+        var coded = false, plot = false
+        func number(_ token: Token) throws -> Double {
+            guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid }
+            return value
+        }
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let word = clause.verb, args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду " + word + " для MROPT.")
+            let matches = keys.filter { $0.hasPrefix(word) && $0 != "UTWEIGHT" }
+            guard clause.tokens.first?.quoted == false,
+                  let match = keys.contains(word) ? word : (word.count >= 4 && matches.count == 1 ? matches.first : nil)
+            else { throw error }
+            let key = match == "UTWEIGHT" ? "UTWEIGHTS" : match
+            guard key == "LINEAR" || seen.insert(key).inserted else { throw error }
+            switch key {
+            case "OPTIPLOT", "MIXTURE":
+                guard args.isEmpty else { throw error }
+                if key == "OPTIPLOT" { plot = true }
+            case "DSTORE":
+                guard args.count == 1 else { throw error }
+                destination = args[0]
+            case "START": startTokens = args
+            case "FLEVELS":
+                guard args.count == 2 * processes.count else { throw error }
+                rangeTokens = args
+            case "INUNIT":
+                guard args.count == 1, [0, 1].contains(try number(args[0])) else { throw error }
+                coded = try number(args[0]) == 0
+            case "LINEAR":
+                guard args.count == components.count + 2, rules.count < 10 else { throw error }
+                let lower = try args[0].value == "*" ? nil : number(args[0])
+                let upper = try args.last?.value == "*" ? nil : number(args[args.count - 1])
+                rules.append(.init(lower: lower, coefficients: try args.dropFirst().dropLast().map(number), upper: upper))
+            default:
+                if args.count == 1, let source = try? column(args[0], in: sheet), source.kind == .numeric {
+                    let cells = source.values.prefix(source.dataRowCount)
+                    let numbers = cells.compactMap(\.number)
+                    guard numbers.count == cells.count, numbers.allSatisfy(\.isFinite) else { throw error }
+                    values[key] = numbers
+                } else { values[key] = try args.map(number) }
+            }
+        }
+        let n = responses.count
+        guard let goals = values["GOAL"], let lows = values["MINACCEPT"],
+              let highs = values["MAXACCEPT"], let targets = values["TARGET"],
+              [goals, lows, highs, targets, values["UTWEIGHTS"] ?? lows, values["IMPORTANCE"] ?? lows].allSatisfy({ $0.count == n })
+        else { throw invalid }
+        let objectives = try chosen.indices.map { index -> ResponseOptimizer.Target in
+            let goal: ResponseOptimizer.Goal
+            switch goals[index] {
+            case 1: goal = .minimize
+            case 2: goal = .target
+            case 3: goal = .maximize
+            default: throw invalid
+            }
+            guard lows[index] <= targets[index], targets[index] <= highs[index] else { throw invalid }
+            return .init(model: chosen[index].model, goal: goal, lower: lows[index], target: targets[index], upper: highs[index],
+                         weight: values["UTWEIGHTS"]?[index] ?? 1, importance: values["IMPORTANCE"]?[index] ?? 1)
+        }
+        let amounts = first.amountID == nil ? [] : first.design.coding.last?.levels.compactMap(\.number) ?? []
+        let defaultTotals = !amounts.isEmpty ? amounts : [layout?.total.first ?? 1]
+        let totals = values["TOTAL"] ?? defaultTotals
+        guard (1...5).contains(totals.count), Set(totals).count == totals.count,
+              totals.allSatisfy({ $0.isFinite && $0 > 0 }),
+              first.amountID != nil || totals.count == 1 else { throw invalid }
+        let processFactors = try processes.enumerated().map { index, id -> ResponseOptimizer.Factor in
+            let levels = first.design.coding[index].levels
+            let domain: ResponseOptimizer.Factor.Domain
+            if let low = levels.first?.number, let high = levels.last?.number {
+                let bounds = try rangeTokens.map { try [number($0[2 * index]), number($0[2 * index + 1])] } ?? [low, high]
+                guard low <= bounds[0], bounds[0] <= bounds[1], bounds[1] <= high else { throw invalid }
+                domain = .range(bounds[0], bounds[1])
+            } else {
+                let bounds = rangeTokens.map { [.text($0[2 * index].value), .text($0[2 * index + 1].value)] } ?? levels
+                guard !bounds.isEmpty, bounds.allSatisfy(levels.contains) else { throw invalid }
+                domain = .levels(bounds[0] == bounds.last ? [bounds[0]] : bounds)
+            }
+            return .init(id: id, name: columns[components.count + index].name, domain: domain)
+        }
+        var results: [ResponseOptimizer.Result] = []
+        for total in totals {
+            try cancellation()
+            if let low = amounts.min(), let high = amounts.max(), !(low...high).contains(total) { throw invalid }
+            let region = try MixturePlotRegion(model: first, layout: layout, total: total, lower: values["LOWER"], upper: values["UPPER"],
+                                              constraints: rules.isEmpty ? nil : rules, error: .invalid("Проверьте границы и ограничения смеси."))
+            let vertices = try MixtureDesign.vertices(lower: region.lower, upper: region.upper, constraints: region.constraints,
+                                                       cancellation: cancellation)
+            let mixture = try MixtureOptimization(models: chosen, total: total, region: region, vertices: vertices)
+            var factors = components.enumerated().map { index, id in
+                ResponseOptimizer.Factor(id: id, name: columns[index].name,
+                    domain: .range(mixture.minimumBlends[index][index] * mixture.scale, mixture.maximumBlends[index][index] * mixture.scale))
+            } + processFactors
+            if let id = first.amountID {
+                factors.append(.init(id: id, name: columns.last?.name ?? id, domain: .range(total, total)))
+            }
+            let start: [Cell]? = try startTokens.map { tokens in
+                guard tokens.count == factors.count else { throw invalid }
+                return try tokens.enumerated().map { index, token in
+                    if case .levels = factors[index].domain {
+                        if coded {
+                            let value = try number(token)
+                            let levels = first.design.coding[index - components.count].levels
+                            guard abs(value) == 1, levels.count == 2 else { throw invalid }
+                            return value < 0 ? levels[0] : levels[1]
+                        }
+                        return .text(token.value)
+                    }
+                    let value = try number(token)
+                    if coded && (components.count..<(components.count + processes.count)).contains(index) {
+                        let levels = first.design.coding[index - components.count].levels
+                        guard let low = levels.first?.number, let high = levels.last?.number, (-1...1).contains(value) else { throw invalid }
+                        return .number(low / 2 + high / 2 + value * (high / 2 - low / 2))
+                    }
+                    return .number(value)
+                }
+            }
+            var result = try ResponseOptimizer.optimize(targets: objectives, factors: factors, start: start, mixture: mixture,
+                project: mixture.projector(vertices: vertices, halfSpaces: region.halfSpaces), cancellation: cancellation)
+            result.output = plot ? [.plot, .parameters, .solution, .prediction] : [.parameters, .solution, .prediction]
+            results.append(result)
+        }
+        var stored: String?
+        if let destination, let result = results.first {
+            let sourceIDs = first.design.sources + responses.map(\.id) + [first.design.blocks].compactMap { $0 }
+            if let column = try? column(destination, in: sheet), sourceIDs.contains(column.id) {
+                throw AtLine(number: command.main.number, detail: "Столбец DSTORE не может заменять входные данные модели.")
+            }
+            let rows = (0..<sheet.rowCount).map { row in columns.map { $0.values[row] } }
+            let blocks = try first.design.blocks.map { try column(Token(value: $0), in: sheet).values }
+            let desirabilities = try result.desirabilities(rows, worksheetValues: true, blocks: blocks, cancellation: cancellation)
+            let output = Column(id: "", name: "Совокупная желательность", kind: .numeric, values: desirabilities)
+            stored = try store([output], in: &sheet, at: [destination][...]).first
+        }
+        let reports = results.map { result in
+            var run = result.report(in: sheet)
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            return run
+        }
+        return (reports, stored)
     }
 
     private static func optimizeResponse(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],

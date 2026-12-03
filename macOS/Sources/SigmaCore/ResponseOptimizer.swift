@@ -146,22 +146,29 @@ public enum ResponseOptimizer {
         var intervalKind: PredictionIntervalKind?
         var start: [Cell]?
         var output: Set<Output>?
+        var mixture: MixtureOptimization? = nil
 
         public var showsPlot: Bool { output?.contains(.plot) ?? true }
 
         public func evaluate(_ settings: [Cell], includeIntervals: Bool = true) throws -> Solution {
-            let plan = try Plan(targets: targets, factors: factors)
-            guard settings.count == factors.count,
-                  zip(factors, settings).allSatisfy({ $0.contains($1) }),
-                  let evaluated = plan.evaluate(settings) else {
+            let plan = try Plan(targets: targets, factors: factors, mixture: mixture)
+            guard plan.accepts(settings), let evaluated = plan.evaluate(settings) else {
                 throw SigmaError.invalid("Для этих настроек невозможно вычислить все отклики.")
             }
             return plan.solution(evaluated, includeIntervals: includeIntervals, confidence: confidence, interval: intervalKind)
         }
 
+        public func adjustedSettings(_ index: Int, to value: Cell, from settings: [Cell]) -> [Cell]? {
+            guard factors.indices.contains(index), settings.count == factors.count, factors[index].contains(value) else { return nil }
+            if let mixture, index < mixture.count { return mixture.adjusted(settings, component: index, value: value) }
+            var adjusted = settings
+            adjusted[index] = value
+            return adjusted
+        }
+
         public func profile(for index: Int, at settings: [Cell], measure: ProfileMeasure = .composite) -> [(Cell, Double?)] {
             guard factors.indices.contains(index), settings.count == factors.count,
-                  let plan = try? Plan(targets: targets, factors: factors) else { return [] }
+                  let plan = try? Plan(targets: targets, factors: factors, mixture: mixture) else { return [] }
             let values: [Cell]
             switch factors[index].domain {
             case .range:
@@ -169,10 +176,9 @@ public enum ResponseOptimizer {
             case .levels(let levels):
                 values = levels
             }
-            var varied = settings
             return values.map {
-                varied[index] = $0
-                guard let evaluation = plan.evaluate(varied) else { return ($0, nil) }
+                guard let varied = adjustedSettings(index, to: $0, from: settings),
+                      let evaluation = plan.evaluate(varied) else { return ($0, nil) }
                 switch measure {
                 case .composite: return ($0, exp(evaluation.logDesirability))
                 case .fitted(let response):
@@ -184,11 +190,12 @@ public enum ResponseOptimizer {
         }
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
-            var run = AnalysisRun(title: ResponseOptimizer.title, worksheet: sheet.name, worksheetID: sheet.id,
+            var run = AnalysisRun(title: mixture == nil ? ResponseOptimizer.title : MixtureOptimization.title, worksheet: sheet.name, worksheetID: sheet.id,
                                   worksheetRevision: sheet.dataRevision, inputs: targets.map(\.response), metrics: [])
             run.responseOptimization = self
             run.minitabTables = exportTables
             run.minitabSourceColumns = targets.compactMap { $0.model.responseIdentity.id } + factors.map(\.id)
+                + [mixture?.designs.first?.blocks].compactMap { $0 }
             return run
         }
 
@@ -230,27 +237,29 @@ public enum ResponseOptimizer {
             return tables
         }
 
-        func desirabilities(_ scenarios: [[Cell]], cancellation: () throws -> Void) throws -> [Cell] {
-            let plan = try Plan(targets: targets, factors: factors)
-            return try scenarios.map { values in
+        func desirabilities(_ scenarios: [[Cell]], worksheetValues: Bool = false, blocks: [Cell]? = nil,
+                            cancellation: () throws -> Void) throws -> [Cell] {
+            let plan = try Plan(targets: targets, factors: factors, mixture: mixture)
+            return try scenarios.enumerated().map { row, values in
                 try cancellation()
                 guard values.count == factors.count, !values.contains(.missing),
-                      let evaluated = plan.evaluate(values) else { return .missing }
+                      let evaluated = plan.evaluate(values, worksheetValues: worksheetValues,
+                                                    block: blocks.flatMap({ $0.indices.contains(row) ? $0[row] : .missing }))
+                else { return .missing }
                 return .number(exp(evaluated.logDesirability))
             }
         }
 
         func validate() throws {
-            guard optimum.settings.count == factors.count,
-                  zip(factors, optimum.settings).allSatisfy({ $0.contains($1) }),
+            let plan = try Plan(targets: targets, factors: factors, mixture: mixture)
+            guard plan.accepts(optimum.settings),
                   optimum.responses.map(\.name) == targets.map(\.response),
                   confidence.map({ $0 > 0 && $0 < 1 }) ?? true,
-                  start.map({ values in values.count == factors.count && zip(factors, values).allSatisfy { $0.contains($1) } }) ?? true,
+                  start.map(plan.accepts) ?? true,
                   optimum.responses.allSatisfy({ $0.value.isFinite && (0...1).contains($0.desirability) }),
                   (0...1).contains(optimum.desirability) else {
                 throw SigmaError.invalid("Повреждён результат оптимизации отклика.")
             }
-            _ = try Plan(targets: targets, factors: factors)
         }
     }
 
@@ -274,8 +283,9 @@ public enum ResponseOptimizer {
         let indices: [[Int]]
         let evaluators: [([Cell]) throws -> Double]
         let weights: [Double]
+        let mixture: MixtureOptimization?
 
-        init(targets: [Target], factors: [Factor]) throws {
+        init(targets: [Target], factors: [Factor], mixture: MixtureOptimization?) throws {
             guard (1...64).contains(targets.count), (1...128).contains(factors.count),
                   Set(factors.map(\.id)).count == factors.count,
                   targets.allSatisfy(\.valid) else {
@@ -283,21 +293,36 @@ public enum ResponseOptimizer {
             }
             let byID = Dictionary(uniqueKeysWithValues: factors.enumerated().map { ($0.element.id, $0.offset) })
             let error = SigmaError.invalid("Проверьте диапазоны и уровни всех факторов.")
-            self.indices = try targets.map { target in
-                try target.model.predictors.map { predictor in
-                    guard let index = byID[predictor.id], predictor.nested == nil else { throw error }
-                    switch factors[index].domain {
-                    case .range(let low, let high):
-                        guard !predictor.isCategorical, low.isFinite, high.isFinite, low <= high,
-                              (high - low).isFinite else { throw error }
-                    case .levels(let levels):
-                        guard predictor.isCategorical, !levels.isEmpty, Set(levels).count == levels.count,
-                              Set(levels).isSubset(of: Set(predictor.levels)) else { throw error }
+            self.mixture = mixture
+            if let mixture {
+                try mixture.validate(targetCount: targets.count, factors: factors)
+                guard factors.allSatisfy({ factor in
+                    switch factor.domain {
+                    case .range(let low, let high): low.isFinite && high.isFinite && low <= high
+                    case .levels(let levels): !levels.isEmpty && Set(levels).count == levels.count && !levels.contains(.missing)
                     }
-                    return index
+                }), targets.allSatisfy({ target in
+                    if case .linear = target.model { return true }
+                    return false
+                }) else { throw error }
+                indices = []
+            } else {
+                indices = try targets.map { target in
+                    try target.model.predictors.map { predictor in
+                        guard let index = byID[predictor.id], predictor.nested == nil else { throw error }
+                        switch factors[index].domain {
+                        case .range(let low, let high):
+                            guard !predictor.isCategorical, low.isFinite, high.isFinite, low <= high,
+                                  (high - low).isFinite else { throw error }
+                        case .levels(let levels):
+                            guard predictor.isCategorical, !levels.isEmpty, Set(levels).count == levels.count,
+                                  Set(levels).isSubset(of: Set(predictor.levels)) else { throw error }
+                        }
+                        return index
+                    }
                 }
+                guard Set(indices.flatMap { $0 }).count == factors.count else { throw error }
             }
-            guard Set(indices.flatMap { $0 }).count == factors.count else { throw error }
             evaluators = try targets.map { target in
                 switch target.model {
                 case .linear(let model, _): return try model.responseEvaluator()
@@ -312,13 +337,30 @@ public enum ResponseOptimizer {
             self.factors = factors
         }
 
-        func evaluate(_ settings: [Cell]) -> Evaluation? {
+        func accepts(_ settings: [Cell]) -> Bool {
+            guard settings.count == factors.count else { return false }
+            if let mixture {
+                return mixture.proportions(settings) != nil
+                    && zip(factors.dropFirst(mixture.count), settings.dropFirst(mixture.count)).allSatisfy { $0.contains($1) }
+            }
+            return zip(factors, settings).allSatisfy { $0.contains($1) }
+        }
+
+        func inputs(_ index: Int, from settings: [Cell], worksheetValues: Bool = false, block: Cell? = nil) throws -> [Cell] {
+            if let mixture, case .linear(let fit, _) = targets[index].model {
+                return try mixture.codedInputs(in: settings, target: index, model: fit, worksheetValues: worksheetValues, block: block)
+            }
+            return indices[index].map { settings[$0] }
+        }
+
+        func evaluate(_ settings: [Cell], worksheetValues: Bool = false, block: Cell? = nil) -> Evaluation? {
             var values: [Double] = []
             var desirabilities: [Double] = []
             var logDesirability = 0.0
             var violation = 0.0
             for index in targets.indices {
-                guard let value = try? evaluators[index](indices[index].map { settings[$0] }) else { return nil }
+                guard let value = try? evaluators[index](inputs(index, from: settings, worksheetValues: worksheetValues, block: block)),
+                      value.isFinite else { return nil }
                 let target = targets[index]
                 let fraction = target.satisfaction(value)
                 let logIndividual = fraction > 0 ? target.weight * log(fraction) : -Double.infinity
@@ -334,10 +376,9 @@ public enum ResponseOptimizer {
         func solution(_ value: Evaluation, includeIntervals: Bool, confidence: Double?, interval: PredictionIntervalKind?) -> Solution {
             let responses = targets.indices.map { index in
                 let model = targets[index].model
-                let inputs = indices[index].map { value.settings[$0] }
                 var row = Response(name: targets[index].response, value: value.values[index],
                                    desirability: value.desirabilities[index], interval: nil)
-                if includeIntervals {
+                if includeIntervals, let inputs = try? inputs(index, from: value.settings) {
                     switch model {
                     case .linear(let fit, let errorDF):
                         if confidence == nil && interval == nil, let legacy = try? fit.predict(inputs) {
@@ -358,21 +399,29 @@ public enum ResponseOptimizer {
     public static func optimize(targets: [Target], factors: [Factor], start: [Cell]? = nil,
                                 confidence: Double? = nil, interval: PredictionIntervalKind? = nil,
                                 cancellation: () throws -> Void = {}) throws -> Result {
-        let plan = try Plan(targets: targets, factors: factors)
+        try optimize(targets: targets, factors: factors, start: start, confidence: confidence, interval: interval,
+                     mixture: nil, cancellation: cancellation)
+    }
+
+    static func optimize(targets: [Target], factors: [Factor], start: [Cell]? = nil,
+                         confidence: Double? = nil, interval: PredictionIntervalKind? = nil,
+                         mixture: MixtureOptimization?, project: ([Cell]) -> [Cell] = { $0 },
+                         cancellation: () throws -> Void) throws -> Result {
+        let plan = try Plan(targets: targets, factors: factors, mixture: mixture)
         let free = factors.indices.filter { factors[$0].varies }
         let error = SigmaError.invalid("Не удалось вычислить отклики в заданных диапазонах.")
         guard confidence.map({ $0 > 0 && $0 < 1 }) ?? true,
-              start.map({ values in values.count == factors.count && zip(factors, values).allSatisfy { $0.contains($1) } }) ?? true else {
+              start.map(plan.accepts) ?? true else {
             throw SigmaError.invalid("Проверьте уровень доверия и начальные значения факторов.")
         }
         func result(_ best: Evaluation) -> Result {
             Result(targets: targets, factors: factors, optimum: plan.solution(best, includeIntervals: true, confidence: confidence, interval: interval),
-                   confidence: confidence, intervalKind: interval, start: start)
+                   confidence: confidence, intervalKind: interval, start: start, mixture: mixture)
         }
         func evaluate(_ position: [Double]) -> Evaluation? {
             var settings = factors.map { $0.value(at: 0) }
             for (index, factor) in free.enumerated() { settings[factor] = factors[factor].value(at: position[index]) }
-            return plan.evaluate(settings)
+            return plan.evaluate(project(settings))
         }
         if free.isEmpty {
             guard let fixed = evaluate([]) else { throw error }
@@ -394,14 +443,17 @@ public enum ResponseOptimizer {
                 return draw()
             }
         }
-        if let start {
-            points[0] = free.map { index in
+        func normalized(_ settings: [Cell]) -> [Double] {
+            free.map { index in
                 switch factors[index].domain {
-                case .range(let low, let high): return (start[index].number! - low) / (high - low)
-                case .levels(let values): return (Double(values.firstIndex(of: start[index])!) + 0.5) / Double(values.count)
+                case .range(let low, let high):
+                    return min(1, max(0, ((settings[index].number ?? low) - low) / (high - low)))
+                case .levels(let values):
+                    return (Double(values.firstIndex(of: settings[index]) ?? 0) + 0.5) / Double(values.count)
                 }
             }
         }
+        if let start { points[0] = normalized(start) }
         var scores = points.map(evaluate)
         func bestIndex() -> Int {
             scores.indices.reduce(0) { scores[$1]?.beats(scores[$0]) == true ? $1 : $0 }
@@ -440,6 +492,17 @@ public enum ResponseOptimizer {
         let index = bestIndex()
         guard var best = scores[index] else { throw error }
         var position = points[index]
+        if let mixture, let blend = mixture.proportions(best.settings) {
+            // At a constrained optimum, evaluate nearby exact vertices before refining the process settings.
+            let endpoints = Set(mixture.minimumBlends + mixture.maximumBlends).sorted { $0.lexicographicallyPrecedes($1) }
+            for endpoint in endpoints where zip(endpoint, blend).allSatisfy({ abs($0 - $1) < 1e-4 }) {
+                let settings = endpoint.map { Cell.number($0 * mixture.scale) } + best.settings.dropFirst(mixture.count)
+                if let value = plan.evaluate(settings), value.beats(best) {
+                    best = value
+                    position = normalized(settings)
+                }
+            }
+        }
         var step = 0.125
         while step > 1e-10 && best.logDesirability < -1e-10 {
             for (coordinate, factor) in free.enumerated() {

@@ -23,6 +23,8 @@ struct ResponseOptimizerForm: View {
     var includeAll = false
     let selected: String
     let worksheet: Worksheet
+    var optimizeMixture: (([ResponseOptimizer.Target]) throws -> Void)? = nil
+    var busy = false
     let addResult: (AnalysisRun) -> Void
 
     @State private var objectives: [String: Objective] = [:]
@@ -50,7 +52,7 @@ struct ResponseOptimizerForm: View {
                     objectiveRow(model)
                 }
             }
-            if !predictors.isEmpty {
+            if optimizeMixture == nil && !predictors.isEmpty {
                 Grid(alignment: .leading, horizontalSpacing: 9, verticalSpacing: 8) {
                     GridRow {
                         Text("Фактор").font(.caption)
@@ -61,8 +63,9 @@ struct ResponseOptimizerForm: View {
                 }
                 Text("Чтобы зафиксировать непрерывный фактор, задайте одинаковые границы.")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Найти решение", action: optimize).buttonStyle(.borderedProminent)
             }
+            Button("Найти решение", action: optimize).buttonStyle(.borderedProminent)
+                .disabled(active.isEmpty || busy)
             if let error { Text(error).foregroundStyle(.red).font(.callout) }
         }
         .padding(12)
@@ -167,6 +170,11 @@ struct ResponseOptimizerForm: View {
                     upper: row.goal == .maximize ? nil : number(row.high, "Верхняя · \(name)"),
                     weight: number(row.weight, "Вес · \(name)"), importance: number(row.importance, "Важность · \(name)"))
             }
+            if let optimizeMixture {
+                try optimizeMixture(targets)
+                error = nil
+                return
+            }
             let factors = try predictors.map { factor in
                 let row = limits[factor.id] ?? defaultLimits(factor.id)
                 let domain: ResponseOptimizer.Factor.Domain
@@ -223,6 +231,83 @@ struct RegressionOptimizerWindow: View {
     }
 }
 
+struct MixtureOptimizerWindow: View {
+    @Bindable var workspace: Workspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var total = ""
+    @State private var storeIn = ""
+    @State private var submitted = false
+
+    var body: some View {
+        ScrollView {
+            if let sheet = workspace.activeSheet {
+                let fits = MixtureTrace.available(in: workspace.project?.runs ?? [], sheet: sheet)
+                if let first = fits.first {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if fits.contains(where: { $0.amountID != nil }) {
+                            TextField("Количество смеси", text: $total, prompt: Text("По плану"))
+                        }
+                        TextField("Сохранить желательность в столбец", text: $storeIn, prompt: Text("Например C12"))
+                        ResponseOptimizerForm(models: fits.map { .linear($0.model, errorDF: nil) },
+                                              includeAll: fits.count <= 10, selected: first.model.response, worksheet: sheet,
+                                              optimizeMixture: { try run($0) }, busy: workspace.sessionTask != nil,
+                                              addResult: workspace.addResult)
+                        if submitted, let message = workspace.sessionIssue ?? workspace.error {
+                            Text(message).foregroundStyle(.red)
+                        }
+                    }
+                } else {
+                    Text("Сначала выполните анализ смеси на этом листе.")
+                }
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 700, minHeight: 350)
+        .onChange(of: workspace.sessionTask == nil) { _, finished in
+            if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
+        }
+    }
+
+    private func run(_ targets: [ResponseOptimizer.Target]) throws {
+        guard workspace.commitEditing(), !targets.isEmpty else { return }
+        let ids = targets.compactMap(\.model.responseIdentity.id)
+        guard ids.count == targets.count, ids.count <= 10 else {
+            throw SigmaError.invalid("Выберите от одного до десяти откликов смеси.")
+        }
+        let goals = targets.map { target in
+            switch target.goal {
+            case .minimize: "1"
+            case .target: "2"
+            case .maximize: "3"
+            }
+        }
+        func arguments(_ list: [Double]) -> String { list.map { String($0) }.joined(separator: " ") }
+        var lines = ["MROPT " + ids.joined(separator: " "), "GOAL " + goals.joined(separator: " "),
+                     "MINACCEPT " + arguments(targets.map { $0.lower ?? $0.target }),
+                     "MAXACCEPT " + arguments(targets.map { $0.upper ?? $0.target }),
+                     "TARGET " + arguments(targets.map(\.target)), "UTWEIGHTS " + arguments(targets.map(\.weight)),
+                     "IMPORTANCE " + arguments(targets.map(\.importance)), "OPTIPLOT"]
+        let merged = total.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !merged.isEmpty {
+            let amounts = merged.split(whereSeparator: \.isWhitespace).compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
+            guard amounts.count == merged.split(whereSeparator: \.isWhitespace).count,
+                  amounts.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+                throw SigmaError.invalid("Укажите положительное количество смеси.")
+            }
+            lines.append("TOTAL " + arguments(amounts))
+        }
+        let destination = storeIn.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !destination.isEmpty {
+            guard destination.first == "C", let number = Int(destination.dropFirst()), (1...2_048).contains(number) else {
+                throw SigmaError.invalid("Укажите столбец от C1 до C2048.")
+            }
+            lines.append("DSTORE C" + String(number))
+        }
+        submitted = true
+        workspace.runSession(lines.joined(separator: ";\n") + ".", action: "Оптимизация откликов смеси")
+    }
+}
+
 struct ResponseOptimizerResultView: View {
     let result: ResponseOptimizer.Result
     @State private var settings: [Cell] = []
@@ -242,8 +327,9 @@ struct ResponseOptimizerResultView: View {
                 let factor = result.factors[index]
                 let value = current[index]
                 let selection = Binding(get: { current[index] }, set: { newValue in
-                    settings = current
-                    settings[index] = newValue
+                    if let coordinated = result.adjustedSettings(index, to: newValue, from: current) {
+                        settings = coordinated
+                    }
                 })
                 switch factor.domain {
                 case .range(let low, let high) where low < high:

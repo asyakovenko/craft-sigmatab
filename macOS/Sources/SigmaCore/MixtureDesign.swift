@@ -277,11 +277,15 @@ public enum MixtureDesign {
         }.map { $0.map { Double($0) / Double(degree) } }
     }
 
+    static func vertices(lower: [Double], upper: [Double], constraints: [Constraint],
+                         cancellation: () throws -> Void) throws -> [[Double]] {
+        try extreme(lower: lower, upper: upper, constraints: constraints, total: 1, degree: 1,
+                    cancellation: cancellation).0
+    }
+
     static func centroidOfVertices(lower: [Double], upper: [Double], constraints: [Constraint],
                                    cancellation: () throws -> Void) throws -> [Double] {
-        let (vertices, _) = try extreme(lower: lower, upper: upper, constraints: constraints,
-                                        total: 1, degree: 1, cancellation: cancellation)
-        return mean(vertices)
+        try mean(vertices(lower: lower, upper: upper, constraints: constraints, cancellation: cancellation))
     }
 
     private static func extreme(lower: [Double], upper: [Double], constraints: [Constraint], total: Double,
