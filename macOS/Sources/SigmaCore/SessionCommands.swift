@@ -240,6 +240,7 @@ public enum SessionCommands {
         case splitPlotDesign = "SPDESIGN"
         case taguchiDesign = "OADESIGN"
         case taguchiAnalysis = "ROBUST"
+        case optimalMixtureDesign = "OPTDES"
         case mixtureRegression = "MIXREG"
         case mixtureTrace = "TRACE"
         case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE", mixtureOverlay = "MIXOVER", mixtureOptimization = "MROPT"
@@ -1070,6 +1071,16 @@ public enum SessionCommands {
                     lastColumnID = stored
                 }
                 if brief > 0 { reports.append(plan.report(in: save ? sheet : source, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .optimalMixtureDesign {
+                let (report, stored, newSheet) = try optimalMixtureDesign(command, in: sheet, workbook: &working,
+                                                                         cancellation: cancellation)
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                if let stored { lastColumnID = stored }
+                if newSheet { updatesFormulaModeOrAllSheets = true }
+                if var report { report.worksheetRevision = sheet.dataRevision; reports.append(report) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2173,7 +2184,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10831,6 +10842,239 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func optimalMixtureDesign(_ command: Command, in sheet: Worksheet, workbook: inout Workbook,
+                                             cancellation: () throws -> Void) throws -> (AnalysisRun?, String?, Bool) {
+        let args = Array(command.main.tokens.dropFirst())
+        let invalid = AtLine(number: command.main.number, detail: "Для OPTDES укажите число опытов и столбцы плана или MIXMODEL.")
+        guard let first = args.first, let value = try scalarArgument(first, sheet: sheet),
+              let count = Int(exactly: value), (0...WorkbookReading.maxCells).contains(count) else { throw invalid }
+
+        let layout = sheet.mixturePlan
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        let distance = args.count > 1
+        let columns = try expandColumns(Array(args.dropFirst())).map { try column($0, in: sheet) }
+        var rawTerms: [[String]] = [], preset: MixtureRegression.Order?
+        var processes: [Column] = [], amount: Column?, block: Column?
+        var initialColumn: Column?, copies: [Column] = [], indicator: Token?
+        var task = "SELECT", brief = 2, limit = 30, save = false, pseudo = false
+        var generation: OptimalMixtureDesign.Generation?
+        var improvement: OptimalMixtureDesign.Improvement = .exchange(1)
+        var seen = Set<String>()
+        let keys = ["MIXMODEL", "AUGMENT", "EVALUATE", "BLOCK", "PROCESS", "AMOUNT", "PSEUDO", "GENERATE",
+                    "SEQUENTIAL", "EXCHANGE", "FEDOROV", "INDICATOR", "DESIGN", "COPY", "BRIEF", "DETZERO", "NOEXCHANGE"]
+        for (offset, clause) in clauses.enumerated() {
+            let parts = Array(clause.tokens.dropFirst()), word = clause.verb
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для OPTDES.")
+            let matches = keys.filter { $0.hasPrefix(word) }
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.contains(word) ? word : (word.count >= 4 && matches.count == 1 ? matches.first : nil),
+                  seen.insert(key).inserted else { throw invalid }
+            func integer(_ token: Token, in range: ClosedRange<Int>) throws -> Int {
+                guard let number = try scalarArgument(token, sheet: sheet), let value = Int(exactly: number),
+                      range.contains(value) else { throw invalid }
+                return value
+            }
+            switch key {
+            case "MIXMODEL":
+                guard !distance, offset == 0, !parts.isEmpty else { throw invalid }
+                if parts.count == 1, !parts[0].quoted { preset = MixtureRegression.Order(rawValue: parts[0].value.uppercased()) }
+                if preset == nil { rawTerms = try modelTerms(parts, sheet: sheet, error: invalid).map(\.predictorIDs) }
+            case "AUGMENT", "EVALUATE":
+                guard parts.count <= 1, task == "SELECT", key != "EVALUATE" || !distance else { throw invalid }
+                task = key
+                if let token = parts.first { initialColumn = try column(token, in: sheet) }
+            case "PROCESS", "COPY":
+                let selected = try expandColumns(parts).map { try column($0, in: sheet) }
+                guard !selected.isEmpty else { throw invalid }
+                if key == "PROCESS" { processes = selected }
+                else { copies = selected }
+            case "AMOUNT", "BLOCK", "INDICATOR":
+                guard parts.count == 1, key != "BLOCK" || !distance else { throw invalid }
+                if key == "AMOUNT" { amount = try column(parts[0], in: sheet) }
+                else if key == "BLOCK" { block = try column(parts[0], in: sheet) }
+                else { indicator = parts[0] }
+            case "PSEUDO", "DESIGN", "SEQUENTIAL", "FEDOROV", "NOEXCHANGE":
+                guard parts.isEmpty, !distance || key == "DESIGN" || key == "PSEUDO" else { throw invalid }
+                if key == "DESIGN" { save = true }
+                if key == "PSEUDO" { pseudo = true }
+                if key == "FEDOROV" { improvement = .fedorov }
+                if key == "NOEXCHANGE" { improvement = .none }
+            case "BRIEF":
+                guard parts.count == 1 else { throw invalid }
+                brief = try integer(parts[0], in: 0...3)
+            case "DETZERO":
+                guard !distance, parts.count <= 1 else { throw invalid }
+                if let token = parts.first { limit = try integer(token, in: 30...10_000) }
+            case "EXCHANGE":
+                guard !distance, parts.count == 1 else { throw invalid }
+                improvement = .exchange(try integer(parts[0], in: 1...5))
+            case "GENERATE":
+                guard !distance, (1...3).contains(parts.count) else { throw invalid }
+                let percent = try integer(parts[0], in: 1...100)
+                let trials = try parts.count > 1 ? integer(parts[1], in: 1...25) : 1
+                var seed = UInt64.random(in: 1...UInt64.max)
+                if parts.count > 2 {
+                    guard let specified = try scalarArgument(parts[2], sheet: sheet), specified.isFinite, specified > 0 else { throw invalid }
+                    seed = specified.bitPattern
+                }
+                generation = .init(percent: percent, trials: trials, seed: seed)
+            default: throw invalid
+            }
+        }
+
+        guard distance ? count > 0 : seen.contains("MIXMODEL"),
+              count > 0 || task != "SELECT",
+              !seen.contains("COPY") || save,
+              task != "EVALUATE" || (indicator == nil && !save && seen.isDisjoint(with: ["GENERATE", "SEQUENTIAL", "EXCHANGE", "FEDOROV", "NOEXCHANGE"])),
+              task == "SELECT" || seen.isDisjoint(with: ["GENERATE", "SEQUENTIAL"]),
+              seen.intersection(["EXCHANGE", "FEDOROV", "NOEXCHANGE"]).count <= 1,
+              seen.intersection(["GENERATE", "SEQUENTIAL"]).count <= 1,
+              processes.count <= 7, processes.isEmpty || amount == nil else { throw invalid }
+
+        let secondary = processes + [amount].compactMap { $0 }
+        let secondaryIDs = Set(secondary.map(\.id))
+        let explicitIDs = rawTerms.flatMap { $0 }.reduce(into: [String]()) { ids, id in
+            if !ids.contains(id) && !secondaryIDs.contains(id) { ids.append(id) }
+        }
+        let components: [Column]
+        if distance {
+            components = columns.filter { !secondaryIDs.contains($0.id) }
+            guard secondaryIDs.isSubset(of: Set(columns.map(\.id))) else { throw invalid }
+        } else if let layout {
+            components = layout.components.compactMap { id in sheet.columns.first { $0.id == id } }
+        } else {
+            components = explicitIDs.compactMap { id in sheet.columns.first { $0.id == id } }
+        }
+        let predictors = components + secondary
+        let inputs = predictors + [block].compactMap { $0 }
+        let ids = inputs.map(\.id)
+        let runs = components.first?.dataRowCount ?? 0
+        guard (2...20).contains(components.count), runs > 0, runs <= sheet.rowCount,
+              ids.count == Set(ids).count, inputs.allSatisfy({ $0.dataRowCount == runs && $0.values.count >= runs }),
+              (components + [amount].compactMap { $0 }).allSatisfy({ $0.kind == .numeric }),
+              predictors.allSatisfy({ $0.kind != .dateSerial && (!distance || $0.kind == .numeric) }),
+              layout == nil || Set(layout?.components ?? []) == Set(components.map(\.id)) else { throw invalid }
+
+        func levels(_ column: Column) -> [Cell] {
+            Set(column.values.prefix(runs)).sorted(by: Cell.levelPrecedes)
+        }
+        let processLevels = processes.map(levels)
+        guard zip(processes, processLevels).allSatisfy({ $1.count == 2 && MinitabFactorialDesignFormat.valid($1, isText: $0.kind == .text) }),
+              amount.map({ (2...5).contains(levels($0).count) && !levels($0).contains(.missing) }) ?? true,
+              block.map({ (2...64).contains(levels($0).count) && !levels($0).contains(.missing) }) ?? true else { throw invalid }
+
+        let blockLevels = block.map(levels) ?? []
+        let predictorIDs = predictors.map(\.id)
+        let positions = Dictionary(uniqueKeysWithValues: zip(predictorIDs, predictorIDs.indices))
+        let terms: [MixtureRegression.Term]
+        if distance {
+            terms = predictors.indices.map { .init(indices: [$0]) }
+        } else if let preset {
+            terms = MixtureRegression.basis(componentCount: components.count, processCount: secondary.count, order: preset)
+        } else {
+            terms = try rawTerms.map { factors in
+                let indices = factors.compactMap { positions[$0] }.sorted()
+                guard (1...4).contains(factors.count), indices.count == factors.count,
+                      factors.count == 1 || indices[0] < components.count else { throw invalid }
+                return .init(indices: indices)
+            }
+        }
+        let width = terms.count + max(0, blockLevels.count - 1)
+        guard width > 0, runs <= WorkbookReading.maxCells / width, Set(terms).count == terms.count else { throw invalid }
+        let sourceUnit = layout?.unit ?? .amount
+        let referenceTotal = sourceUnit == .amount ? layout?.total.first ?? 1 : 1
+        let byComponent = layout.map { Dictionary(uniqueKeysWithValues: zip($0.components, $0.lower)) } ?? [:]
+        let lower = components.map { (byComponent[$0.id] ?? 0) / referenceTotal }
+        let targetUnit: MixtureDesign.Unit = pseudo ? .pseudo : .proportion
+        let coding = (processLevels + [amount].compactMap { $0 }.map(levels)).map { MixtureRegression.Coding(levels: $0) }
+        let design = MixtureRegression.Design(sources: predictorIDs, components: components.count,
+                                              input: sourceUnit, output: targetUnit, lower: lower,
+                                              amountIndex: amount == nil ? nil : predictors.count - 1,
+                                              coding: coding, terms: terms, blocks: block?.id)
+        var points: [[Double]] = []
+        for row in 0..<runs {
+            try cancellation()
+            let cells = predictors.map { $0.values[row] }
+            var values = try design.row(cells).compactMap(\.number)
+            guard values.count == terms.count else { throw invalid }
+            if let block {
+                values += blockLevels.dropLast().map { level in
+                    block.values[row] == level ? 1 : (block.values[row] == blockLevels.last ? -1 : 0)
+                }
+            }
+            points.append(values)
+        }
+
+        var starting: [Int] = [], locked: [Int] = []
+        if let initialColumn {
+            guard initialColumn.kind == .numeric, initialColumn.dataRowCount == runs,
+                  initialColumn.values.count >= runs, !ids.contains(initialColumn.id) else { throw invalid }
+            let cap = WorkbookReading.maxCells / width
+            for (row, cell) in initialColumn.values.prefix(runs).enumerated() {
+                try cancellation()
+                guard let value = cell.number.flatMap(Int.init(exactly:)), value != Int.min, abs(value) <= cap - starting.count,
+                      task != "EVALUATE" || value >= 0 else { throw invalid }
+                starting.append(contentsOf: repeatElement(row, count: abs(value)))
+                if value < 0 { locked.append(contentsOf: repeatElement(row, count: -value)) }
+            }
+        } else if task != "SELECT" {
+            starting = Array(0..<runs)
+        }
+        let result: OptimalMixtureDesign.Selection
+        if distance {
+            result = try OptimalMixtureDesign.distance(points, components: components.count, count: count,
+                                                        initial: starting, cancellation: cancellation)
+        } else {
+            result = try OptimalMixtureDesign.dOptimal(points, count: count, starting: starting, locked: locked,
+                                                        evaluate: task == "EVALUATE", improve: improvement,
+                                                        generate: generation, determinantLimit: limit, cancellation: cancellation)
+        }
+
+        var draft = workbook
+        var stored: String?
+        if let indicator {
+            if let existing = try find(indicator, in: sheet),
+               Set(ids + (layout?.columnIDs ?? []) + copies.map(\.id)).contains(existing.id) {
+                throw SigmaError.invalid("Сохраните индикатор опыта в отдельный столбец.")
+            }
+            var values = Array(repeating: 0, count: runs)
+            for row in result.rows { values[row] += 1 }
+            var updated = sheet
+            stored = try store([Column(id: "", name: "OptPoint", kind: .numeric, values: values.map { .number(Double($0)) })],
+                               in: &updated, at: [indicator][...]).first
+            try draft.replaceSheet(updated, preservingRevisionWhenAppending: true, cancellation: cancellation)
+        }
+        if save {
+            var copiedLayout = layout
+            copiedLayout?.parameterColumns = nil
+            let required = Set((copiedLayout?.columnIDs ?? ids) + ids + copies.map(\.id))
+            let selected = sheet.columns.filter { required.contains($0.id) }
+            guard result.rows.count <= WorkbookReading.maxCells / max(1, selected.count) else { throw invalid }
+            let savedColumns = selected.map { source -> Column in
+                var output = Column(id: source.id, name: source.name, kind: source.kind,
+                                    values: result.rows.map { source.values.indices.contains($0) ? source.values[$0] : .missing },
+                                    dateDisplay: source.dateDisplay)
+                output.numericNotation = source.numericNotation
+                output.fixedDecimalPlaces = source.fixedDecimalPlaces
+                output.currencyFormat = source.currencyFormat
+                return output
+            }
+            let base = "Оптимальный план"
+            var name = base, suffix = 1
+            while draft.sheets.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                suffix += 1
+                name = base + " " + String(suffix)
+            }
+            _ = try draft.addSheet(name: name, columns: savedColumns, mixturePlan: copiedLayout)
+        }
+        workbook = draft
+        let names = predictorIDs.map { id in predictors.first { $0.id == id }?.name ?? id }
+        let report = brief > 0 ? OptimalMixtureDesign.report(result, in: sheet, candidateCount: runs, inputs: inputs,
+                                                              labels: distance ? [] : terms.map { $0.name(names) },
+                                                              points: points, brief: brief, command: command.text) : nil
+        return (report, stored, save)
     }
 
     private static func simplexPlot(_ command: Command, sheet: Worksheet, special: Bool,

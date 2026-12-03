@@ -46,9 +46,9 @@ enum SessionSyntax {
         }
         let wordLength = input.prefix { !$0.isWhitespace }.count
         let command = input.prefix(wordLength).uppercased()
-        let takesCommas = ["SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO", "INTERACTIONS", "INTE"].contains(command)
+        let takesCommas = ["OPTDES", "OPTD", "SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO", "INTERACTIONS", "INTE"].contains(command)
         let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP", "ANOVA", "ANOV"].contains(command)
-        let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM"].contains(command) ? "*"
+        let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM", "MIXMODEL", "MIXM"].contains(command) ? "*"
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
             : ["ROBUST", "ROBU", "OAPREDICT", "OAPR", "MIXREG", "MIXR", "LREGRESSION", "LREG", "PLS", "OLOGISTIC", "OLOG", "NLOGISTIC", "NLOG"].contains(command) ? "=*"
