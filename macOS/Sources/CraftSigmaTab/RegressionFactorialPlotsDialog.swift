@@ -33,7 +33,7 @@ struct RegressionFactorialPlotsDialog: View {
             }
             guard let fit = family.model(in: run) else { return nil }
             let predictors = fit.predictors.map { ($0.id, $0.name) }
-            let terms = family == .responseSurface ? FactorialCubePlot.fittedTerms(in: fit).map { term in
+            let terms = family.isResponseDesign ? FactorialCubePlot.fittedTerms(in: fit).map { term in
                 term.map { id in predictors.first { $0.0 == id }?.1 ?? id }.joined(separator: " × ")
             } : []
             return (run, fit.responseIdentity.id, fit.responseIdentity.name, predictors, terms)
@@ -58,6 +58,7 @@ struct RegressionFactorialPlotsDialog: View {
                 Text(mixedEffects ? "Подгоните модель со смешанными эффектами на активном листе." : family == .generalLinear
                      ? "Подгоните общую линейную модель на активном листе."
                      : family == .responseSurface ? "Подгоните модель поверхности отклика на активном листе."
+                     : family == .definitiveScreening ? "Подгоните модель отсеивающего плана на активном листе."
                      : "Подгоните модель регрессии на активном листе.")
             }
             if let model {
@@ -75,14 +76,14 @@ struct RegressionFactorialPlotsDialog: View {
             }
             Toggle("Главные эффекты",isOn:$main)
             Toggle("Взаимодействия",isOn:$interaction).disabled(!interactionAvailable)
-            if family == .generalLinear || family == .responseSurface || mixedEffects {
+            if family == .generalLinear || family.isResponseDesign || mixedEffects {
                 Toggle("Оба направления взаимодействий", isOn: $fullMatrix).disabled(!interaction || !interactionAvailable)
                 Picker("Члены для отображения", selection: $allTerms) {
                     Text("Только члены модели").tag(false)
                     Text("Все члены").tag(true)
                 }
             }
-            if family == .responseSurface {
+            if family.isResponseDesign {
                 TextField("Заголовок графиков", text: $title)
                 if let model, !model.terms.isEmpty {
                     DisclosureGroup("Члены сохранённой модели") {

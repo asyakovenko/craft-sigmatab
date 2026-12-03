@@ -3,6 +3,7 @@ import Foundation
 public enum FactorialEffectsPlot {
     public static let title = "Графики факторного плана"
     public static let surfaceTitle = "Факторные графики поверхности отклика"
+    public static let screeningTitle = "Факторные графики отсеивающего плана"
     public static let mixedFamily = "mixed_effects_model"
     private static let fittedSection = "FACPLOT · Подогнанные средние"
     private static let conditionalSection = "FACPLOT · Условные средние"
@@ -25,11 +26,18 @@ public enum FactorialEffectsPlot {
         case binary = "binary_logistic_regression"
         case poisson = "poisson_regression"
         case responseSurface = "response_surface_model"
+        case definitiveScreening = "definitive_screening_model"
+
+        public var isResponseDesign: Bool { self == .responseSurface || self == .definitiveScreening }
 
         public func model(in run: AnalysisRun) -> PredictionFit? {
+            let binaryScreening = run.binaryFactorialAnalysis?.screening == true
+                && run.binaryFactorialAnalysis?.plackettBurman != true
+            let screening = run.definitiveScreening == true || binaryScreening
             switch (self, run.generalizedFit) {
-            case (.responseSurface, _) where run.storedResponseSurface != nil
-                || (run.responseSurface == true && run.definitiveScreening != true):
+            case (.definitiveScreening, _) where screening:
+                return run.predictionFit
+            case (.responseSurface, _) where !screening && (run.storedResponseSurface != nil || run.responseSurface == true):
                 return run.predictionFit
             case (.linear, _):
                 return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
@@ -140,7 +148,7 @@ public enum FactorialEffectsPlot {
     }
 
     static func tables(response: Column, factors: [Column], sheet: Worksheet, model: PredictionFit,
-                       source: AnalysisRun, regression: Bool = false, surface: Bool = false,
+                       source: AnalysisRun, regression: Bool, responseDesign: Bool,
                        main: Bool, interactions: Bool, full: Bool,
                        allTerms: Bool = false,
                        cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
@@ -149,7 +157,7 @@ public enum FactorialEffectsPlot {
               Set(factors.map(\.id)).count == factors.count else {
             throw SigmaError.invalid("Укажите от одного до \(maximum) разных факторов.")
         }
-        var levels = regression || surface ? [:] : sheet.factorialLayout?.levels ?? [:]
+        var levels = regression || responseDesign ? [:] : sheet.factorialLayout?.levels ?? [:]
         for predictor in model.predictors where levels[predictor.id] == nil && predictor.isCategorical {
             levels[predictor.id] = predictor.levels
         }
@@ -160,7 +168,7 @@ public enum FactorialEffectsPlot {
         let trainingRows: [Int]?
         let weights: Column?
         let coding: [String: LinearRegressionModel.InputCoding]?
-        let trials = surface ? source.binaryFactorialAnalysis.flatMap { result in
+        let trials = responseDesign ? source.binaryFactorialAnalysis.flatMap { result in
             sheet.columns.first { $0.name == result.trialsColumn }
         } : nil
         switch model {
@@ -169,7 +177,7 @@ public enum FactorialEffectsPlot {
             trainingRows = source.regression?.observations.map { $0.row - 1 }
             weights = sheet.columns.first { $0.name == fitted.weightColumn }
             coding = fitted.surfaceCoding
-            for predictor in model.predictors where !surface && levels[predictor.id] == nil {
+            for predictor in model.predictors where !responseDesign && levels[predictor.id] == nil {
                 if let coding = fitted.surfaceCoding?[predictor.id],
                    let column = sheet.columns.first(where: { $0.id == predictor.id }) {
                     let observed = Set(column.values.filter { $0.number?.isFinite == true })
@@ -195,12 +203,12 @@ public enum FactorialEffectsPlot {
             coding = nil
         }
         let marginalLevels = levels
-        let codedWorksheet = surface && sheet.responseSurfacePlan?.columns.coded == true
+        let codedWorksheet = responseDesign && sheet.responseSurfacePlan?.columns.coded == true
         func natural(_ value: Double, for id: String) -> Double {
             guard codedWorksheet, let scale = coding?[id] else { return value }
             return scale.midpoint + scale.halfSpan * value
         }
-        if regression || surface {
+        if regression || responseDesign {
             let inputs = try model.predictors.map { predictor in
                 guard let col = sheet.columns.first(where: { $0.id == predictor.id }) else { throw Statistics.rangeError }
                 return col
@@ -215,7 +223,7 @@ public enum FactorialEffectsPlot {
                 guard let lo = values.min(), let hi = values.max(), hi > lo else { throw Statistics.rangeError }
                 continuous.insert(p.id)
                 levels[p.id] = [.number(lo), .number(hi)]
-                if surface {
+                if responseDesign {
                     means[p.id] = natural(try Statistics.center(values), for: p.id)
                 } else if case .generalized = model {
                     means[p.id] = try Statistics.center(values)
@@ -226,17 +234,17 @@ public enum FactorialEffectsPlot {
         let predict: ([String: Cell]) throws -> Double
         switch model {
         case .linear(let fitted, _):
-            curved = surface && fitted.responsePower.map { $0 != 1 } == true
-            let fit = regression || surface ? source.regression : source.factorialAnalysis?.fit
+            curved = responseDesign && fitted.responsePower.map { $0 != 1 } == true
+            let fit = regression || responseDesign ? source.regression : source.factorialAnalysis?.fit
             let evaluate = try fitted.factorialMeanEvaluator(in: sheet, fitted: fit, levels: marginalLevels,
-                                                              fixedMeans: surface ? means : nil)
+                                                              fixedMeans: responseDesign ? means : nil)
             predict = { try evaluate($0, false) }
         case .generalized(.binary(let fitted)):
             curved = true
             let evaluate = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
                                                scales: fitted.scales, estimates: fitted.estimates, means: means,
-                                               coding: surface ? coding ?? [:] : [:],
-                                               projection: surface ? fitted.factorialProjection : nil) {
+                                               coding: responseDesign ? coding ?? [:] : [:],
+                                               projection: responseDesign ? fitted.factorialProjection : nil) {
                 fitted.link.evaluate($0).probability
             }
             predict = { try evaluate($0, false) }

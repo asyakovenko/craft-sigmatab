@@ -2,6 +2,97 @@ import XCTest
 @testable import SigmaCore
 
 final class RegressionFactorialPlotTests: XCTestCase {
+    func testDefinitiveScreeningFactorialPlotsUseSavedAndNewModels() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"]
+        else { throw XCTSkip("Minitab definitive screening samples are not available") }
+        let root = URL(fileURLWithPath: folder)
+        let original = try WorkbookReading.openProject(root.appending(path: "ultrasonic_cleaner_model.MWX"))
+        let data = try WorkbookReading.openProject(root.appending(path: "ultrasonic_cleaner.MWX"))
+        let sheet = try XCTUnwrap(data.workbook.sheets.first)
+        let screening = try XCTUnwrap(original.runs.first { $0.definitiveScreening == true })
+        XCTAssertNil(FactorialEffectsPlot.RegressionFamily.responseSurface.model(in: screening))
+
+        let command = """
+            FACPLOT "definitive_screening_model|1";
+              FACTORS C5 C7 C9 C11;
+              FULL.
+            """
+        let imported = try SessionCommands.execute(command, workbook: original.workbook, sheetID: sheet.id, availableModels: original.runs)
+        XCTAssertNil(imported.issue, imported.issue ?? "")
+        let panels = try XCTUnwrap(imported.reports.first?.minitabTables)
+        XCTAssertEqual(panels.map(\.title), ["Train", "Burst", "Center", "Sweep", "Burst × Center", "Center × Burst"])
+        let train = panels[0].rows
+        let sweep = panels[3].rows
+        let burst = panels[4].rows
+        XCTAssertEqual(sweep.count, 101)
+        XCTAssertEqual(burst.count, 4)
+        for (row, expected) in zip(train, [564.7148754915, 669.5291612058]) {
+            XCTAssertEqual(try XCTUnwrap(row[2].number), expected, accuracy: 1e-8)
+        }
+        for (index, expected) in [(0, 663.6809960682), (50, 617.1220183486), (100, 669.3667103539)] {
+            XCTAssertEqual(try XCTUnwrap(sweep[index][2].number), expected, accuracy: 1e-8)
+        }
+        for (row, expected) in zip(burst, [635.4907601573, 603.4675622543, 581.5104193971, 648.0193315858]) {
+            XCTAssertEqual(try XCTUnwrap(row[2].number), expected, accuracy: 1e-8)
+        }
+
+        let fitted = try SessionCommands.execute("""
+            SCREEN;
+              RESPONSE C12;
+              TERMS C5 C7 C8 C9 C11 C11*C11 C7*C9.
+            \(command)
+            """, workbook: data.workbook, sheetID: sheet.id)
+        XCTAssertNil(fitted.issue, fitted.issue ?? "")
+        let refitted = try XCTUnwrap(fitted.reports.last?.minitabTables)
+        XCTAssertEqual(refitted.map(\.title), panels.map(\.title))
+        for (panel, reference) in zip(refitted, panels) {
+            XCTAssertEqual(panel.rows.count, reference.rows.count)
+            for (row, expected) in zip(panel.rows, reference.rows) {
+                XCTAssertEqual(Array(row.prefix(2)), Array(expected.prefix(2)))
+                XCTAssertEqual(try XCTUnwrap(row[2].number), try XCTUnwrap(expected[2].number), accuracy: 1e-8)
+            }
+        }
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(.init(workbook: imported.workbook, runs: original.runs + imported.reports)).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        XCTAssertEqual(restored.runs.last?.minitabTables?.filter(FactorialEffectsPlot.isPlotTable), panels)
+        let repeated = try SessionCommands.execute(command.replacingOccurrences(of: "\"definitive_screening_model|1\"", with: "C12"),
+                                                   workbook: restored.workbook, sheetID: sheet.id, availableModels: restored.runs)
+        XCTAssertNil(repeated.issue, repeated.issue ?? "")
+        XCTAssertEqual(repeated.reports.first?.minitabTables, panels)
+    }
+
+    func testBinaryDefinitiveScreeningFactorialPlotsUseEventProbabilities() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_BINARY_DSD_SAMPLES"]
+        else { throw XCTSkip("Minitab binary definitive screening samples are not available") }
+        let root = URL(fileURLWithPath: folder)
+        let source = try WorkbookReading.openProject(root.appending(path: "PretzelColor.MWX"))
+        let script = try String(contentsOf: root.appending(path: "Pretzel-Color.mtb"), encoding: .utf8)
+        let command = """
+            FACPLOT "definitive_screening_model|1";
+              FACTORS C9 C12;
+              GINT.
+            """
+        let outcome = try SessionCommands.execute(script + "\n" + command, workbook: source.workbook, sheetID: 0)
+        XCTAssertNil(outcome.issue, outcome.issue ?? "")
+        let panel = try XCTUnwrap(outcome.reports.last?.minitabTables?.first)
+        XCTAssertEqual(panel.headers[2], "Вероятность события")
+        let model = try XCTUnwrap(outcome.reports.first?.binaryFactorialAnalysis?.predictionModel)
+        let sheet = try XCTUnwrap(outcome.workbook.sheets.first)
+        let legend = try XCTUnwrap(sheet.columns.first { $0.id == "C12" })
+        let low = try XCTUnwrap(legend.values.compactMap(\.number).min())
+        let high = try XCTUnwrap(legend.values.compactMap(\.number).max())
+        XCTAssertEqual(Set(panel.rows.map { $0[1].text }), Set([Cell.number(low).text, Cell.number(high).text]))
+        for row in panel.rows {
+            let x = try XCTUnwrap(row[0].number)
+            let y = try XCTUnwrap(Double(row[1].text))
+            let expected = try model.predict([.number(x), .number(y)]).probability
+            XCTAssertEqual(try XCTUnwrap(row[2].number), expected, accuracy: 1e-9)
+        }
+    }
+
     func testResponseSurfaceFactorialPlotsUseNaturalAxesAndFittedCurves() throws {
         guard let samples = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_SAMPLES"],
               let exports = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"]

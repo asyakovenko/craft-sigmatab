@@ -357,6 +357,18 @@ FACPLOT 'Strength';
 
 Графики и значения точек восстанавливаются в Craft из проектов MPX и SigmaTab. [Параметры команды Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf#page=366) · [Численные контрольные точки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-export/facplot-surface-reference.tsv)
 
+## Факторные графики отсеивающего плана
+
+Выберите «Статистика → Планирование экспериментов → Отсеивающие планы → Факторные графики отсеивающего плана». В списке откликов доступны актуальные модели `SCREEN` и `BSCREEN` с активного листа. В примере `ultrasonic_cleaner_model.MWX` выберите Train, Burst, Center и Sweep, чтобы увидеть кривизну Sweep и разные наклоны Burst при низком и высоком Center. Для обеих ориентаций графика взаимодействия включите «Оба направления взаимодействий».
+
+```text
+FACPLOT C12;
+  FACTORS C5 C7 C9 C11;
+  FULL.
+```
+
+Графики и модель Ultrasonic Cleaner восстановлены в Craft из MPX и SigmaTab. Для бинарного отклика подогнанные значения показаны как вероятности событий. [Исходные данные и модель Minitab](https://support.minitab.com/en-us/datasets/doe-data-sets/ultrasonic-cleaner-data/) · [Численная сверка](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/definitive-screening/facplot-screening-comparison.tsv)
+
 ## Наложенная контурная диаграмма поверхности отклика
 
 Выберите «Статистика → Планирование экспериментов → Поверхности отклика → Наложенная контурная диаграмма». Укажите актуальные модели RSREG или BRSREG одного типа отклика, две непрерывные оси и пару границ для каждого отклика. Белая область показывает сочетания, при которых прогнозы всех откликов укладываются в границы. Для бинарного отклика задавайте границы от 0 до 1. Настройки фиксированных факторов задаются в исходных единицах даже при показе кодированных осей.

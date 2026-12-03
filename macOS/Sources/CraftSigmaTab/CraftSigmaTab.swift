@@ -185,6 +185,9 @@ struct CraftSigmaTabApp: App {
                         Button(ExistingFactorialDesign.screeningTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "CDSD") }
                         }
+                        Button(FactorialEffectsPlot.screeningTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-plots-screening") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -687,6 +690,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.screeningTitle, id: "CDSD") {
             ExistingFactorialDesignDialog(workspace: workspace, designKind: .definitiveScreening)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(FactorialEffectsPlot.screeningTitle, id: "factorial-plots-screening") {
+            RegressionFactorialPlotsDialog(workspace: workspace, family: .definitiveScreening)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.surfaceTitle, id: "CRSD") {
