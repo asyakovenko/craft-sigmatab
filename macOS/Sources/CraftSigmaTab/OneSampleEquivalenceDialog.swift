@@ -5,6 +5,7 @@ import SwiftUI
 struct OneSampleEquivalenceDialog: View {
     @Bindable var workspace: Workspace
     var independent = false
+    var paired = false
     @Environment(\.dismiss) private var dismiss
     @State private var layout = Layout.columns
     @State private var selection = ""
@@ -29,6 +30,7 @@ struct OneSampleEquivalenceDialog: View {
     @State private var interval = true
     @State private var histogram = false
     @State private var individual = false
+    @State private var profile = false
     @State private var boxplot = false
     @State private var method = true
     @State private var descriptive = true
@@ -54,7 +56,8 @@ struct OneSampleEquivalenceDialog: View {
     private var allColumns: [Column] { workspace.activeSheet?.columns ?? [] }
     private var columns: [Column] { allColumns.filter { $0.kind == .numeric } }
     private var summarized: Bool { layout == .summary }
-    private var title: String { independent ? TwoSampleEquivalence.title : OneSampleEquivalence.title }
+    private var twoSamples: Bool { independent || paired }
+    private var title: String { paired ? TwoSampleEquivalence.pairedTitle : independent ? TwoSampleEquivalence.title : OneSampleEquivalence.title }
     private var levels: [Cell] {
         guard layout == .stacked, let column = allColumns.first(where: { $0.id == grouping }) else { return [] }
         var distinct = Set<Cell>()
@@ -69,10 +72,12 @@ struct OneSampleEquivalenceDialog: View {
     }
 
     @ViewBuilder private var dataFields: some View {
-        Picker("Данные", selection: $layout) {
-            Text(independent ? "Выборки в разных столбцах" : "Выборка в столбце").tag(Layout.columns)
-            if independent { Text("Выборки в одном столбце").tag(Layout.stacked) }
-            Text("Сводные данные").tag(Layout.summary)
+        if !paired {
+            Picker("Данные", selection: $layout) {
+                Text(independent ? "Выборки в разных столбцах" : "Выборка в столбце").tag(Layout.columns)
+                if independent { Text("Выборки в одном столбце").tag(Layout.stacked) }
+                Text("Сводные данные").tag(Layout.summary)
+            }
         }
         if summarized {
             if independent { Text("Тестовая выборка").font(.headline) }
@@ -86,11 +91,11 @@ struct OneSampleEquivalenceDialog: View {
                 TextField("Стандартное отклонение эталона", text: $referenceDeviation).accessibilityLabel("Стандартное отклонение эталона")
             }
         } else {
-            Picker(independent && layout == .columns ? "Тестовая выборка" : "Выборка", selection: $selection) {
+            Picker(twoSamples && layout == .columns ? "Тестовая выборка" : "Выборка", selection: $selection) {
                 Text("Выберите столбец").tag("")
                 ForEach(columns) { column in Text("\(column.id) \(column.name)").tag(column.id) }
             }
-            if independent && layout == .columns {
+            if twoSamples && layout == .columns {
                 Picker("Эталонная выборка", selection: $second) {
                     Text("Выберите столбец").tag("")
                     ForEach(columns) { column in Text("\(column.id) \(column.name)").tag(column.id) }
@@ -107,7 +112,7 @@ struct OneSampleEquivalenceDialog: View {
                 }.disabled(levels.count != 2)
             }
         }
-        if independent {
+        if twoSamples {
             Picker("Сравнение", selection: $scale) {
                 Text(Scale.difference.rawValue).tag(Scale.difference)
                 Text(Scale.ratio.rawValue).tag(Scale.ratio)
@@ -120,7 +125,7 @@ struct OneSampleEquivalenceDialog: View {
 
     private func hypothesisLabel(_ value: Hypothesis) -> String {
         if scale != .difference { return value.rawValue.replacingOccurrences(of: "Разность", with: "Отношение") }
-        return independent ? value.rawValue.replacingOccurrences(of: "цели", with: "эталона") : value.rawValue
+        return twoSamples ? value.rawValue.replacingOccurrences(of: "цели", with: "эталона") : value.rawValue
     }
 
     var body: some View {
@@ -136,7 +141,7 @@ struct OneSampleEquivalenceDialog: View {
             if hypothesis.usesLower { TextField("Нижняя граница", text: $lower).accessibilityLabel("Нижняя граница") }
             if hypothesis.usesUpper { TextField("Верхняя граница", text: $upper).accessibilityLabel("Верхняя граница") }
             if scale == .difference && (hypothesis.usesLower || hypothesis.usesUpper) {
-                Toggle(independent ? "Умножить границы на среднее эталона" : "Умножить границы на целевое значение", isOn: $relative)
+                Toggle(twoSamples ? "Умножить границы на среднее эталона" : "Умножить границы на целевое значение", isOn: $relative)
             }
             DisclosureGroup("Параметры") {
                 if independent { Toggle("Предположить равные дисперсии", isOn: $equalVariances) }
@@ -149,14 +154,15 @@ struct OneSampleEquivalenceDialog: View {
                 Toggle("Интервал эквивалентности", isOn: $interval)
                 Group {
                     Toggle(TTestPlots.Kind.histogram.title, isOn: $histogram)
-                    Toggle(TTestPlots.Kind.individual.title, isOn: $individual)
+                    if paired { Toggle("Профили пар", isOn: $profile) }
+                    else { Toggle(TTestPlots.Kind.individual.title, isOn: $individual) }
                     Toggle(TTestPlots.Kind.boxplot.title, isOn: $boxplot)
                 }.disabled(summarized)
             }
             DisclosureGroup("Показать в отчёте") {
                 Toggle("Метод", isOn: $method)
                 Toggle("Описательная статистика", isOn: $descriptive)
-                Toggle(scale != .difference ? "Отношение средних" : independent ? "Разность средних" : "Разность среднего и цели", isOn: $difference)
+                Toggle(scale != .difference ? "Отношение средних" : twoSamples ? "Разность средних" : "Разность среднего и цели", isOn: $difference)
                 Toggle("Проверка гипотез", isOn: $test)
             }
             if let message = issue ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) {
@@ -203,13 +209,14 @@ struct OneSampleEquivalenceDialog: View {
         do {
             let sample = summarized ? try summary(count, mean, deviation) : selection
             let reference: String
-            if !independent { reference = try String(number(target, label: "Целевое значение")) }
+            if !twoSamples { reference = try String(number(target, label: "Целевое значение")) }
             else if summarized { reference = try summary(referenceCount, referenceMean, referenceDeviation) }
             else if layout == .stacked { reference = grouping }
             else { reference = second }
             let outputs = [(method, "TMETHOD"), (descriptive, "TDSTATISTICS"), (difference, "TDMEAN"), (test, "TTEST"),
                            (interval, "GINTERVAL"), (!summarized && histogram, "GHISTOGRAM"),
-                           (!summarized && individual, "GINDPLOT"), (!summarized && boxplot, "GBOXPLOT")]
+                           (!summarized && individual, "GINDPLOT"), (!summarized && boxplot, "GBOXPLOT"),
+                           (paired && profile, "GPROFILE")]
                 .compactMap { $0.0 ? $0.1 : nil }
             guard !outputs.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один график или таблицу отчёта.") }
             guard !reference.isEmpty else { throw SigmaError.invalid("Выберите второй столбец.") }
@@ -222,6 +229,7 @@ struct OneSampleEquivalenceDialog: View {
                 }
             }
             if independent && !equalVariances { lines.append("UEVARIANCE") }
+            if paired { lines.append("PAIRED") }
             if scale == .ratio { lines.append("RATIO") }
             if scale == .logarithmic { lines.append("LOG") }
             if hypothesis.usesLower { lines.append("LLIMIT \(try number(lower, label: "Нижняя граница"))") }

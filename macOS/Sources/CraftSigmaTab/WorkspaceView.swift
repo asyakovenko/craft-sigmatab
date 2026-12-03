@@ -932,11 +932,14 @@ private struct ResultView: View {
         if let pareto = run.pareto { ParetoChartView(result: pareto) }
         if let chart = run.processRunChart { ProcessRunChartView(result: chart, accent: accent) }
         let equivalence = run.minitabTables?.lazy.compactMap(OneSampleEquivalence.Plot.init(table:)).first
+        let profiles = run.minitabTables?.first { $0.section == TwoSampleEquivalence.profileSection }
+            .flatMap(PairedEquivalenceProfileView.init(table:))
         if let equivalence {
             EquivalenceIntervalView(plot: equivalence, againstTarget: run.title.hasPrefix(OneSampleEquivalence.title))
         }
+        if let profiles { profiles }
         if let plots = run.tTestPlots {
-            let equivalence = [OneSampleEquivalence.title, TwoSampleEquivalence.title].contains { run.title.hasPrefix($0) }
+            let equivalence = [OneSampleEquivalence.title, TwoSampleEquivalence.title, TwoSampleEquivalence.pairedTitle].contains { run.title.hasPrefix($0) }
             TTestPlotsView(plots: plots, accent: accent, showsInference: !equivalence)
         }
         if let tables = run.minitabTables?.filter({
@@ -1136,7 +1139,7 @@ private struct ResultView: View {
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
             if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
-               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, verb != "TOST", run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
@@ -1156,6 +1159,7 @@ private struct ResultView: View {
                    [MixtureTrace.curveSection, MixtureTrace.graphSection].contains(tables[index].section ?? "") { return false }
                 if mixtureGridIndices.contains(index) || rawIndices.contains(index) || cubeIndices.contains(index) { return false }
                 if equivalence != nil, OneSampleEquivalence.Plot(table: tables[index]) != nil { return false }
+                if profiles != nil, tables[index].section == TwoSampleEquivalence.profileSection { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }

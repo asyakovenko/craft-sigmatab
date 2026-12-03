@@ -116,7 +116,7 @@ Craft SigmaTab создаёт определяющие отсеивающие п
 
 Для пригодности процессов по данным о дефектах доступны биномиальный и пуассоновский отчёты, контрольные карты с диагностикой, доверительные интервалы и команды `BCAPA` и `PCAPA`.
 
-В «Статистика → Тесты эквивалентности» доступны одновыборочный и двухвыборочный тесты. Команда `TOST` принимает исходные либо сводные данные, абсолютные и относительные границы, односторонние гипотезы и альтернативный доверительный интервал. Для двух выборок доступны раздельные столбцы или общий столбец с группами, разность и отношение средних, в том числе с логарифмическим преобразованием. На SnackBagSeal и CatFoodProtein совпали опубликованные разности, интервалы и p-значения. Craft восстанавливает результаты из SigmaTab и MPX.
+В «Статистика → Тесты эквивалентности» доступны одновыборочный, двухвыборочный и парный тесты. Команда `TOST` принимает абсолютные и относительные границы, односторонние гипотезы и альтернативный доверительный интервал. Для независимых выборок доступны раздельные столбцы, общий столбец с группами и сводные данные. Для зависимых выборок команда `TOST; PAIRED` использует полные пары по строкам и строит профили через `GPROFILE`. Для двух выборок доступны разность и отношение средних, в том числе с логарифмическим преобразованием. На SnackBagSeal, CatFoodProtein и ContactLensCleaner совпали опубликованные разности, интервалы и p-значения. Craft восстанавливает результаты из SigmaTab и MPX.
 
 Запуск собранного приложения на macOS 14 и новее с Apple Silicon.
 
@@ -133,6 +133,7 @@ MINITAB_SAMPLES="$HOME/Documents/REA/Minitab-22" \
 MINITAB_MIXTURE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mixture-design" \
 MINITAB_EQUIVALENCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-equivalence" \
 MINITAB_EQUIVALENCE_TWO_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-sample-equivalence" \
+MINITAB_EQUIVALENCE_PAIRED_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/paired-equivalence" \
 MINITAB_TAGUCHI_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/taguchi-design" \
 MINITAB_LEGACY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-formats" \
 MINITAB_MTW_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mtw-import" \

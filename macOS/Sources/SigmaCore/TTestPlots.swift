@@ -99,7 +99,7 @@ public struct TTestPlots: Codable, Equatable, Sendable {
             guard !sample.label.isEmpty, sample.values.count >= (samples.count == 1 ? 1 : 2),
                   sample.values.allSatisfy(\.isFinite),
                   sample.mean.isFinite, sample.lower?.isFinite != false, sample.upper?.isFinite != false,
-                  (sample.lower != nil || sample.upper != nil || (samples.count == 2 && reference == nil)),
+                  (sample.lower != nil || sample.upper != nil || reference == nil),
                   (sample.lower ?? -.infinity) <= (sample.upper ?? .infinity),
                   (sample.bins != nil) == kinds.contains(.histogram), (sample.box != nil) == kinds.contains(.boxplot),
                   sample.box?.isValid != false else { throw WorkbookReading.archiveError }

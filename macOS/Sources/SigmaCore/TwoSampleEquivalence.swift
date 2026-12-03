@@ -2,6 +2,8 @@ import Foundation
 
 public enum TwoSampleEquivalence {
     public static let title = "Двухвыборочный тест эквивалентности"
+    public static let pairedTitle = "Парный тест эквивалентности"
+    public static let profileSection = "Craft SigmaTab · Профили пар"
 
     enum Scale: String { case difference, ratio = "RATIO", logarithmic = "LOG" }
 
@@ -43,7 +45,8 @@ public enum TwoSampleEquivalence {
     static func report(sheet: Worksheet, test: Sample, reference: Sample, sources: [Column],
                        options: OneSampleEquivalence.Options, scale: Scale, pooled: Bool,
                        tables selected: Set<OneSampleEquivalence.Table>, intervalPlot: Bool,
-                       diagnostics: Set<TTestPlots.Kind>, lines: [String]) throws -> AnalysisRun {
+                       diagnostics: Set<TTestPlots.Kind>, lines: [String], pairedRows: [Int]? = nil,
+                       profile: Bool = false) throws -> AnalysisRun {
         guard test.count >= 2, reference.count >= 2, test.deviation >= 0, reference.deviation >= 0,
               test.deviation > 0 || reference.deviation > 0 else {
             throw SigmaError.invalid("Для TOST нужны две выборки от двух наблюдений и ненулевая общая изменчивость.")
@@ -74,17 +77,24 @@ public enum TwoSampleEquivalence {
         }
         let a = scale == .logarithmic ? try test.logSample() : test
         let b = scale == .logarithmic ? try reference.logSample() : reference
+        let paired = pairedRows != nil
+        let differenceLabel = "\(test.label) − \(reference.label)"
+        let pairedDifference = paired && scale != .ratio
+            ? try Sample(label: differenceLabel, observations: zip(a.values, b.values).map { $0 - $1 }) : nil
         let n1 = Double(a.count), n2 = Double(b.count)
-        let pooledDeviation = pooled
+        let pooledDeviation = pooled && !paired
             ? hypot(a.deviation * sqrt((n1 - 1) / (n1 + n2 - 2)), b.deviation * sqrt((n2 - 1) / (n1 + n2 - 2))) : nil
         let seA = pooledDeviation.map { $0 / sqrt(n1) } ?? a.standardError
         let seB = pooledDeviation.map { $0 / sqrt(n2) } ?? b.standardError
-        let standardError = hypot(seA, seB)
-        guard standardError.isFinite, standardError > 0 else { throw Statistics.rangeError }
+        let standardError = pairedDifference?.standardError ?? hypot(seA, seB)
+        guard standardError.isFinite, standardError > 0 else {
+            throw SigmaError.invalid("Для TOST нужна ненулевая стандартная ошибка.")
+        }
         let weight = pow(seA / standardError, 2)
-        let df = pooled ? n1 + n2 - 2 : max(1, floor(1 / (pow(weight, 2) / (n1 - 1) + pow(1 - weight, 2) / (n2 - 1))))
+        let df = paired ? n1 - 1 : pooled ? n1 + n2 - 2
+            : max(1, floor(1 / (pow(weight, 2) / (n1 - 1) + pow(1 - weight, 2) / (n2 - 1))))
         let critical = try StudentT.inverseSurvival(options.alpha, df: df)
-        let difference = a.mean - b.mean
+        let difference = pairedDifference?.mean ?? (a.mean - b.mean)
         let estimate = scale == .ratio ? a.mean / b.mean : (scale == .logarithmic ? exp(difference) : difference)
         guard estimate.isFinite else { throw Statistics.rangeError }
         let ci: (Double, Double)?
@@ -92,10 +102,22 @@ public enum TwoSampleEquivalence {
             // Normalize by the reference mean before solving the Fieller quadratic.
             let x = estimate, u = seA / abs(b.mean), v = seB / abs(b.mean)
             let quadratic = 1 - pow(critical * v, 2)
-            let scale = hypot(u * sqrt(max(0, quadratic)), x * v)
-            let root = critical * scale
-            ci = b.mean > 0 && quadratic > 0 && root.isFinite && scale > 0
-                ? ((x - root) / quadratic, (x + root) / quadratic) : nil
+            var correlation = 0.0
+            if paired, a.deviation > 0, b.deviation > 0 {
+                let divisor = sqrt(n1 - 1)
+                correlation = zip(a.values, b.values).reduce(0.0) {
+                    let first = (($1.0 - a.mean) / divisor) / a.deviation
+                    let second = (($1.1 - b.mean) / divisor) / b.deviation
+                    return $0 + first * second
+                }
+                correlation = max(-1, min(1, correlation))
+            }
+            let radius = hypot(u * sqrt(max(0, quadratic) * (1 - correlation * correlation)), x * v - u * correlation)
+            let root = critical * radius
+            let center = x - (critical * u) * (critical * v) * correlation
+            let firstMeanSeparated = !paired || a.mean > critical * seA
+            ci = b.mean > 0 && firstMeanSeparated && quadratic > 0 && root.isFinite && (paired || radius > 0)
+                ? ((center - root) / quadratic, (center + root) / quadratic) : nil
         } else {
             let radius = critical * standardError
             ci = scale == .logarithmic ? (exp(difference - radius), exp(difference + radius))
@@ -118,7 +140,13 @@ public enum TwoSampleEquivalence {
             let statistic: Double
             if scale == .ratio {
                 let orientation = b.mean > 0 ? 1.0 : -1.0
-                statistic = orientation * (a.mean - bound * b.mean) / hypot(seA, bound * seB)
+                if paired {
+                    // Evaluating the paired contrast directly retains its variance for highly correlated measurements.
+                    let contrast = try Sample(label: differenceLabel, observations: zip(a.values, b.values).map { $0 - bound * $1 })
+                    statistic = orientation * contrast.mean / contrast.standardError
+                } else {
+                    statistic = orientation * (a.mean - bound * b.mean) / hypot(seA, bound * seB)
+                }
             } else {
                 statistic = (difference - (scale == .logarithmic ? log(bound) : bound)) / standardError
             }
@@ -138,12 +166,12 @@ public enum TwoSampleEquivalence {
             : (passed ? "Односторонняя гипотеза подтверждена" : "Односторонняя гипотеза не подтверждена")
         let level = 1 - options.alpha * (alternate ? 2 : 1)
         let measure = ratio ? "Отношение" : "Разность"
-        let results = selected.isEmpty && !intervalPlot && diagnostics.isEmpty ? Set(OneSampleEquivalence.Table.allCases) : selected
+        let results = selected.isEmpty && !intervalPlot && !profile && diagnostics.isEmpty ? Set(OneSampleEquivalence.Table.allCases) : selected
         var tables: [MinitabProjectTable] = []
         if results.contains(.method) {
             var rows: [[Cell]] = [[.text("Тестовая выборка"), .text(test.label)], [.text("Эталонная выборка"), .text(reference.label)],
-                                  [.text("Дисперсии"), .text(pooled ? "Равные" : "Не предполагаются равными")],
                                   [.text("Уровень значимости α"), .number(options.alpha)]]
+            if !paired { rows.insert([.text("Дисперсии"), .text(pooled ? "Равные" : "Не предполагаются равными")], at: 2) }
             if options.relative { rows.append([.text("Среднее эталона для RMEAN"), .number(reference.mean)]) }
             if scale == .logarithmic { rows.append([.text("Шкала расчёта"), .text("Натуральный логарифм")]) }
             tables.append(.init(section: nil, title: "Метод", headers: ["Параметр", "Значение"], rows: rows))
@@ -165,6 +193,10 @@ public enum TwoSampleEquivalence {
                 headers.append(contentsOf: scale == .logarithmic ? ["Разность логарифмов", "Стандартная ошибка"] : ["Стандартная ошибка"])
                 if scale == .logarithmic { row.append(.number(difference)) }
                 row.append(.number(standardError))
+                if let pairedDifference {
+                    headers.append("Стандартное отклонение парных разностей")
+                    row.append(.number(pairedDifference.deviation))
+                }
             }
             tables.append(.init(section: nil, title: measure + " средних", headers: headers, rows: [row]))
         }
@@ -186,12 +218,23 @@ public enum TwoSampleEquivalence {
                                 headers: headers, rows: [[.number(estimate), cell(ciLower), cell(ciUpper), cell(lower), cell(upper),
                                                           .number(level), .text(decision)]]))
         }
-        var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+        if profile, let pairedRows {
+            let rows: [[Cell]] = zip(pairedRows, zip(reference.values, test.values)).map { index, pair in
+                [.number(Double(index)), .number(pair.0), .number(pair.1)]
+            }
+            tables.append(.init(section: profileSection, title: "Профили пар", headers: ["Строка", reference.label, test.label], rows: rows))
+        }
+        var report = AnalysisRun(title: paired ? pairedTitle : title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
                                  inputs: sources.map(\.name), parameters: [], metrics: [])
         report.minitabCommandLines = lines
         report.minitabSourceColumns = sources.isEmpty ? nil : sources.map(\.id)
         report.minitabTables = tables.isEmpty ? nil : tables
-        report.tTestPlots = try TTestPlots.rawDiagnostics(kinds: diagnostics, samples: [test, reference].map { ($0.label, $0.values, $0.mean) })
+        if !diagnostics.isEmpty {
+            let samples = try paired
+                ? [Sample(label: differenceLabel, observations: zip(test.values, reference.values).map { $0 - $1 })]
+                : [test, reference]
+            report.tTestPlots = try TTestPlots.rawDiagnostics(kinds: diagnostics, samples: samples.map { ($0.label, $0.values, $0.mean) })
+        }
         return report
     }
 }

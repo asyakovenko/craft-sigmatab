@@ -6,7 +6,7 @@ struct MinitabTTestGraphAnnotations {
     private let reference: Double?
 
     init?(_ plots: TTestPlots) {
-        guard plots.samples.count == 1, let sample = plots.samples.first else { return nil }
+        guard plots.samples.count == 1, let sample = plots.samples.first, sample.lower != nil || sample.upper != nil else { return nil }
         self.sample = sample
         confidence = plots.confidence
         reference = plots.reference

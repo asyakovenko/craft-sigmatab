@@ -5500,8 +5500,8 @@ public enum SessionCommands {
     }
 
     private static func equivalence(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
-        let independentKeys = ["STACKED", "REFERENCE", "UEVARIANCE", "RATIO", "LOG"]
-        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"] + independentKeys
+        let twoSampleKeys = ["STACKED", "REFERENCE", "UEVARIANCE", "RATIO", "LOG", "PAIRED", "GPROFILE"]
+        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"] + twoSampleKeys
             + OneSampleEquivalence.Table.allCases.map(\.rawValue) + TTestPlots.Kind.allCases.map(\.rawValue)
         var options = OneSampleEquivalence.Options()
         var seen = Set<String>(), tables = Set<OneSampleEquivalence.Table>(), graphs = Set<TTestPlots.Kind>()
@@ -5541,7 +5541,7 @@ public enum SessionCommands {
             return (try seriesInteger(arguments[start], sheet: sheet), mean, deviation)
         }
         if [2, 4].contains(arguments.count), let last = arguments.last, let target = try scalarArgument(last, sheet: sheet) {
-            guard seen.isDisjoint(with: independentKeys) else {
+            guard seen.isDisjoint(with: twoSampleKeys) else {
                 throw SigmaError.invalid("Параметры двухвыборочного TOST требуют две выборки.")
             }
             return try OneSampleEquivalence.report(sheet: sheet,
@@ -5550,13 +5550,19 @@ public enum SessionCommands {
                 tables: tables, intervalPlot: interval, diagnostics: graphs, lines: lines)
         }
         let stacked = seen.contains("STACKED")
+        let paired = seen.contains("PAIRED"), profile = seen.contains("GPROFILE")
         guard referenceLevel == nil || stacked, !(seen.contains("LOG") && seen.contains("RATIO")) else {
             throw SigmaError.invalid("REFERENCE требует STACKED. Используйте только один из режимов LOG и RATIO.")
+        }
+        guard !paired || (arguments.count == 2 && !stacked && !seen.contains("UEVARIANCE")),
+              !profile || paired else {
+            throw SigmaError.invalid("PAIRED требует два столбца парных наблюдений. GPROFILE применяется с PAIRED.")
         }
         let scale: TwoSampleEquivalence.Scale = seen.contains("LOG") ? .logarithmic : (seen.contains("RATIO") ? .ratio : .difference)
         let sample: TwoSampleEquivalence.Sample
         let reference: TwoSampleEquivalence.Sample
         let sources: [Column]
+        var pairedRows: [Int]?
         if arguments.count == 6, !stacked {
             let a = try summary(0), b = try summary(3)
             sample = .init(label: "Тестовая", count: a.count, mean: a.mean, deviation: a.deviation)
@@ -5568,7 +5574,16 @@ public enum SessionCommands {
                 throw SigmaError.invalid("Укажите разные столбцы числовых выборок либо числовой столбец и столбец групп.")
             }
             sources = [first, second]
-            if stacked {
+            if paired {
+                let complete = zip(first.numbers, second.numbers).enumerated().compactMap { index, pair -> (Int, Double, Double)? in
+                    guard let a = pair.0, let b = pair.1 else { return nil }
+                    return (index + 1, a, b)
+                }
+                guard complete.count >= 2 else { throw SigmaError.invalid("Для PAIRED нужны как минимум две полные пары.") }
+                pairedRows = complete.map { $0.0 }
+                sample = try .init(label: first.name, observations: complete.map { $0.1 })
+                reference = try .init(label: second.name, observations: complete.map { $0.2 })
+            } else if stacked {
                 let groups = Dictionary(grouping: zip(second.values, first.numbers), by: { $0.0 })
                 let levels = tTestGroupLevels(Set(second.values), column: second)
                 guard levels.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать ровно два уровня.") }
@@ -5598,7 +5613,7 @@ public enum SessionCommands {
         }
         return try TwoSampleEquivalence.report(sheet: sheet, test: sample, reference: reference, sources: sources,
             options: options, scale: scale, pooled: !seen.contains("UEVARIANCE"),
-            tables: tables, intervalPlot: interval, diagnostics: graphs, lines: lines)
+            tables: tables, intervalPlot: interval, diagnostics: graphs, lines: lines, pairedRows: pairedRows, profile: profile)
     }
 
     private static func seriesInteger(_ token: Token, sheet: Worksheet) throws -> Int {
