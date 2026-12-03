@@ -282,7 +282,7 @@ struct WorkspaceView: View {
             if let source {
                 let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                 let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
-                let plot3DReport = command.map { ["PLTX", "SURF", "SURFACEPLOT"].contains($0) } ?? false
+                let plot3DReport = command.map { ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE"].contains($0) } ?? false
                 let minimumHeight: CGFloat = plot3DReport ? 390.0 : attributeReport ? 335.0 : 150.0
                 let idealHeight: CGFloat? = plot3DReport ? 430.0 : attributeReport ? 400.0 : nil
                 VSplitView {
