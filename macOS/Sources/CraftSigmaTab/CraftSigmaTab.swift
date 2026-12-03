@@ -121,6 +121,7 @@ struct CraftSigmaTabApp: App {
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-glm") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-glm") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id: "MOVERCONT-glm") } }
+                        Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-glm") } }
                     }
                     Button(GeneralMANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "MANOVA") } }
                     Button(BalancedANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOVA") } }
@@ -479,6 +480,10 @@ struct CraftSigmaTabApp: App {
         }
         Window("Факторные графики",id:"regression-factorial-plots") {
             RegressionFactorialPlotsDialog(workspace:workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Оптимизация отклика общей линейной модели", id: "MMOPT-glm") {
+            RegressionOptimizerWindow(workspace: workspace, family: .generalLinear, windowID: "MMOPT-glm")
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Факторные графики вероятностей", id: "regression-factorial-plots-binary") {

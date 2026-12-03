@@ -9957,36 +9957,41 @@ public enum SessionCommands {
 
     private static func optimizeResponse(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
                                          cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
-        let missingModel = SigmaError.invalid("Для MMOPT укажите актуальные модели откликов одного типа на активном листе.")
+        let missingModel = SigmaError.invalid("Для MMOPT укажите актуальные модели откликов одной процедуры на активном листе.")
         let selectors = try expandColumns(Array(command.main.tokens.dropFirst()))
         guard (1...64).contains(selectors.count) else { throw missingModel }
-        let fits: [(Column, PredictionFit)] = try selectors.map { selector in
+        let fits: [(column: Column, fit: PredictionFit, family: OverlaidContour.Family)] = try selectors.map { selector in
             let parts = selector.quoted ? selector.value.split(separator: "|") : []
             if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
                 let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
                 guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw missingModel }
                 let (source, fit) = candidates[index - 1]
                 guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw missingModel }
-                return (try column(Token(value: fit.responseIdentity.id ?? fit.responseIdentity.name), in: sheet), fit)
+                let response = try column(Token(value: fit.responseIdentity.id ?? fit.responseIdentity.name), in: sheet)
+                return (response, fit, OverlaidContour.family(of: fit, from: source))
             }
             let response = try column(selector, in: sheet)
             for run in models.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
                 if let fit = run.predictionFit,
                    fit.responseIdentity.id.map({ $0 == response.id }) ?? (fit.responseIdentity.name == response.name) {
-                    return (response, fit)
+                    return (response, fit, OverlaidContour.family(of: fit, from: run))
                 }
             }
             throw missingModel
         }
-        let family = OverlaidContour.family(of: fits[0].1)
-        guard Set(fits.map { $0.0.id }).count == fits.count,
-              fits.allSatisfy({ OverlaidContour.family(of: $0.1) == family }) else { throw missingModel }
+        let family = fits[0].family
+        guard Set(fits.map { $0.column.id }).count == fits.count,
+              fits.allSatisfy({ $0.family == family }) else { throw missingModel }
         var seen = Set<String>()
-        let predictors = fits.flatMap { $0.1.predictors }.filter { seen.insert($0.id).inserted }
+        let modelPredictors = fits.flatMap { $0.fit.predictors }
+        if family == .generalLinear, modelPredictors.contains(where: { $0.nested != nil }) {
+            throw SigmaError.invalid("Оптимизация отклика GLM доступна для моделей без вложенных факторов.")
+        }
+        let predictors = modelPredictors.filter { seen.insert($0.id).inserted }
         let predictorColumns = try predictors.map { try column(Token(value: $0.id), in: sheet) }
         let domains = try zip(predictors, predictorColumns).map { predictor, source -> ResponseOptimizer.Factor.Domain in
             if predictor.isCategorical {
-                let peers = fits.flatMap { $0.1.predictors }.filter { $0.id == predictor.id }
+                let peers = modelPredictors.filter { $0.id == predictor.id }
                 return .levels(predictor.levels.filter { level in peers.allSatisfy { $0.levels.contains(level) } })
             }
             let values = source.values.prefix(source.dataRowCount).compactMap(\.number).filter(\.isFinite)
@@ -10086,14 +10091,14 @@ public enum SessionCommands {
         }
         let objectives = try fits.indices.map { i -> ResponseOptimizer.Target in
             guard lows[i] <= targets[i], targets[i] <= highs[i] else { throw Statistics.rangeError }
-            return .init(model: fits[i].1, goal: goals[i], lower: lows[i], target: targets[i], upper: highs[i],
+            return .init(model: fits[i].fit, goal: goals[i], lower: lows[i], target: targets[i], upper: highs[i],
                          weight: values["UTWEIGHT"]?[i] ?? 1, importance: values["IMPORTANCE"]?[i] ?? 1)
         }
         var result = try ResponseOptimizer.optimize(targets: objectives, factors: factors, start: start, confidence: confidence,
                                                      interval: interval, cancellation: cancellation)
         if !seen.contains("NODEFAULT") { output.formUnion([.plot, .parameters, .solution, .prediction]) }
         result.output = output
-        var sources = fits.map { $0.0.id } + predictorColumns.map(\.id)
+        var sources = fits.map { $0.column.id } + predictorColumns.map(\.id)
         var stored: String?
         guard (destination == nil) == (scenarios == nil) else { throw SigmaError.invalid("Используйте DSTORE вместе с DLEVELS.") }
         if let destination, let scenarios {

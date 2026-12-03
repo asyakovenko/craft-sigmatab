@@ -134,6 +134,10 @@ public enum ResponseOptimizer {
              start = "TSTART", prediction = "TPREDICTION"
     }
 
+    public enum ProfileMeasure: Hashable, Sendable {
+        case composite, fitted(Int), individual(Int)
+    }
+
     public struct Result: Codable, Equatable, Sendable {
         public let targets: [Target]
         public let factors: [Factor]
@@ -155,7 +159,7 @@ public enum ResponseOptimizer {
             return plan.solution(evaluated, includeIntervals: includeIntervals, confidence: confidence, interval: intervalKind)
         }
 
-        public func profile(for index: Int, at settings: [Cell]) -> [(Cell, Double?)] {
+        public func profile(for index: Int, at settings: [Cell], measure: ProfileMeasure = .composite) -> [(Cell, Double?)] {
             guard factors.indices.contains(index), settings.count == factors.count,
                   let plan = try? Plan(targets: targets, factors: factors) else { return [] }
             let values: [Cell]
@@ -168,8 +172,14 @@ public enum ResponseOptimizer {
             var varied = settings
             return values.map {
                 varied[index] = $0
-                let evaluation = plan.evaluate(varied)
-                return ($0, evaluation.map { exp($0.logDesirability) })
+                guard let evaluation = plan.evaluate(varied) else { return ($0, nil) }
+                switch measure {
+                case .composite: return ($0, exp(evaluation.logDesirability))
+                case .fitted(let response):
+                    return ($0, evaluation.values.indices.contains(response) ? evaluation.values[response] : nil)
+                case .individual(let response):
+                    return ($0, evaluation.desirabilities.indices.contains(response) ? evaluation.desirabilities[response] : nil)
+                }
             }
         }
 

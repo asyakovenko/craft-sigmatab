@@ -16,7 +16,7 @@ public enum FactorialEffectsPlot {
             case (.linear, _):
                 return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
             case (.generalLinear, _) where run.isGeneralLinearModel:
-                return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
+                return run.predictionFit
             case (.binary, .binary(let model))
                 where run.binaryFactorialAnalysis == nil && model.factorialProjection == nil && model.factorialInputCoding == nil:
                 return .generalized(.binary(model))

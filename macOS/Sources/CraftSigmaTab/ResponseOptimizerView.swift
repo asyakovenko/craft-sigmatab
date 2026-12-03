@@ -203,7 +203,8 @@ struct RegressionOptimizerWindow: View {
                         dismissWindow(id: windowID)
                     }
                 } else {
-                    Text("Подгоните модель выбранного типа на активном листе.")
+                    Text(family == .generalLinear ? "Подгоните общую линейную модель без вложенных факторов на активном листе."
+                         : "Подгоните модель выбранного типа на активном листе.")
                 }
             }
         }
@@ -215,7 +216,8 @@ struct RegressionOptimizerWindow: View {
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
-                  let fit = family.model(in: run), seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted else { return nil }
+                  let fit = family.model(in: run), seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted,
+                  fit.predictors.allSatisfy({ $0.nested == nil }) else { return nil }
             return fit
         }
     }
@@ -225,6 +227,7 @@ struct ResponseOptimizerResultView: View {
     let result: ResponseOptimizer.Result
     @State private var settings: [Cell] = []
     @State private var factorIndex = 0
+    @State private var measure: ResponseOptimizer.ProfileMeasure = .composite
 
     private var current: [Cell] { settings.isEmpty ? result.optimum.settings : settings }
     private var solution: ResponseOptimizer.Solution? {
@@ -250,8 +253,14 @@ struct ResponseOptimizerResultView: View {
                             Text(factor.name)
                         }
                         .accessibilityLabel(factor.name)
-                        Text(rangeSetting(value.number ?? low, low: low, high: high))
-                            .monospacedDigit().frame(minWidth: 80, alignment: .trailing)
+                        TextField(factor.name, value: Binding(
+                            get: { rangeSetting(value.number ?? low, low: low, high: high) },
+                            set: { if $0.isFinite { selection.wrappedValue = .number(min(high, max(low, $0))) } }
+                        ), format: .number.grouping(.never).precision(.significantDigits(1...8)))
+                        .labelsHidden()
+                        .accessibilityLabel("Значение " + factor.name)
+                        .multilineTextAlignment(.trailing)
+                        .monospacedDigit().frame(width: 96)
                     }
                 case .levels(let levels) where levels.count > 1:
                     Picker(factor.name, selection: selection) {
@@ -265,11 +274,8 @@ struct ResponseOptimizerResultView: View {
                 Button("Вернуть найденное решение") { settings = [] }
             }
             if let solution {
-                LabeledContent("Совокупная желательность", value: format(solution.desirability))
+                Text("Совокупная желательность " + format(solution.desirability))
                     .font(.headline).monospacedDigit()
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Совокупная желательность")
-                    .accessibilityValue(format(solution.desirability))
                 if solution.desirability == 0 {
                     Text("В этой точке хотя бы один отклик выходит за заданные пределы.")
                         .foregroundStyle(.secondary)
@@ -311,21 +317,32 @@ struct ResponseOptimizerResultView: View {
         return AnalysisResultsTable(header: header, rows: rows)
     }
 
-    private func rangeSetting(_ value: Double, low: Double, high: Double) -> String {
+    private func rangeSetting(_ value: Double, low: Double, high: Double) -> Double {
         let tolerance = max(1, abs(low), abs(high)) * 4 * Double.ulpOfOne
-        let rounded = [low, high].first { abs(value - $0) <= tolerance } ?? value
-        return format(rounded)
+        return [low, high].first { abs(value - $0) <= tolerance } ?? value
     }
 
     private var profile: some View {
         let factor = result.factors[factorIndex]
-        let points = result.profile(for: factorIndex, at: current)
+        let points = result.profile(for: factorIndex, at: current, measure: measure)
+        let label: String
+        let domain: ClosedRange<Double>
+        if case .fitted = measure {
+            label = "Прогноз"
+            let values = points.compactMap(\.1)
+            let low = values.min() ?? 0, high = values.max() ?? 1
+            let padding = low == high ? max(1, abs(low) * 0.05) : 0
+            domain = (low - padding)...(high + padding)
+        } else {
+            label = "Желательность"
+            domain = 0...1
+        }
         let chart = Chart {
             switch factor.domain {
             case .range:
                 ForEach(points.indices, id: \.self) { index in
                     if let number = points[index].0.number, let value = points[index].1 {
-                        LineMark(x: .value(factor.name, number), y: .value("Желательность", value))
+                        LineMark(x: .value(factor.name, number), y: .value(label, value))
                     }
                 }
                 if let number = current[factorIndex].number {
@@ -334,18 +351,31 @@ struct ResponseOptimizerResultView: View {
             case .levels:
                 ForEach(points.indices, id: \.self) { index in
                     if let value = points[index].1 {
-                        BarMark(x: .value(factor.name, points[index].0.text), y: .value("Желательность", value))
-                            .opacity(points[index].0 == current[factorIndex] ? 1 : 0.55)
+                        if case .fitted = measure {
+                            PointMark(x: .value(factor.name, points[index].0.text), y: .value(label, value))
+                                .opacity(points[index].0 == current[factorIndex] ? 1 : 0.55)
+                        } else {
+                            BarMark(x: .value(factor.name, points[index].0.text), y: .value(label, value))
+                                .opacity(points[index].0 == current[factorIndex] ? 1 : 0.55)
+                        }
                     }
                 }
             }
         }
-        .chartYScale(domain: 0...1)
-        .chartYAxisLabel("Желательность")
+        .chartYScale(domain: domain)
+        .chartYAxisLabel(label)
         .frame(height: 180)
         return VStack(alignment: .leading) {
-            Picker("Профиль желательности", selection: $factorIndex) {
+            Picker("Фактор в профиле", selection: $factorIndex) {
                 ForEach(result.factors.indices, id: \.self) { Text(result.factors[$0].name).tag($0) }
+            }
+            Picker("Показатель профиля", selection: $measure) {
+                Text("Совокупная желательность").tag(ResponseOptimizer.ProfileMeasure.composite)
+                ForEach(result.targets.indices, id: \.self) { index in
+                    let name = result.targets[index].response
+                    Text("Прогноз · " + name).tag(ResponseOptimizer.ProfileMeasure.fitted(index))
+                    Text("Желательность · " + name).tag(ResponseOptimizer.ProfileMeasure.individual(index))
+                }
             }
             if case .range(let low, let high) = factor.domain, low < high {
                 chart.chartXScale(domain: low...high)
