@@ -34,6 +34,13 @@ final class ModifyDesignTests: XCTestCase {
         XCTAssertEqual(native.worksheet.columns[4].name, "Train Time")
         XCTAssertEqual(native.worksheet.columns[4].values.first, .number(150))
         XCTAssertEqual(native.worksheet.responseSurfacePlan?.columns.levels["C5"], [.number(100), .number(200)])
+        let ordered = source.columns[0].values.indices.sorted {
+            source.columns[0].values[$0].number! < source.columns[0].values[$1].number!
+        }
+        for index in 5...10 {
+            XCTAssertEqual(native.worksheet.columns[index].values,
+                           ordered.map { source.columns[index].values[$0] })
+        }
         let sorted = try SessionCommands.execute("MDESIGN;\n SORT C1.", workbook: workbook, sheetID: source.id)
         if let issue = sorted.issue { return XCTFail(issue) }
         XCTAssertEqual(sorted.worksheet.columns[11].values.first, .number(645))

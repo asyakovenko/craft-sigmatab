@@ -232,7 +232,11 @@ public enum ModifyDesign {
                 guard let index = dictionary[cell] else { throw error }
                 column.values[row] = output[index]
             } else if let sourceScale, let resultScale {
-                let value = wasCoded ? cell : try sourceScale.encode(cell)
+                let value: Cell
+                if wasCoded { value = cell }
+                else if cell == old.first { value = .number(-1) }
+                else if cell == old.last { value = .number(1) }
+                else { value = try sourceScale.encode(cell) }
                 guard let code = value.number else { throw error }
                 let natural = code == -1 ? new.first?.number : code == 1 ? new.last?.number : resultScale.midpoint + code * resultScale.halfSpan
                 guard let natural, natural.isFinite else { throw error }
