@@ -165,6 +165,9 @@ struct CraftSigmaTabApp: App {
                         Button(MixtureGrid.Kind.simplex.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "SIMPLEX") }
                         }
+                        Button(MixtureFactorialPlotsDialog.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "mixture-factorial-plots") }
+                        }
                         Button(MixtureTrace.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "TRACE") }
                         }
@@ -592,6 +595,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(MixtureGrid.Kind.simplex.title, id: "SIMPLEX") {
             SimplexDesignPlotDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(MixtureFactorialPlotsDialog.title, id: "mixture-factorial-plots") {
+            MixtureFactorialPlotsDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(MixtureTrace.title, id: "TRACE") {
@@ -1241,8 +1248,7 @@ final class Workspace {
                         try Task.checkCancellation()
                         switch export.plot {
                         case .anovaGraph(let run, let format, let dpi):
-                            try SessionGraphFile.saveANOVA(run, path: export.path, beside: projectURL, format: format, dpi: dpi)
-                            exported += 1
+                            exported += try SessionGraphFile.saveANOVA(run, path: export.path, beside: projectURL, format: format, dpi: dpi)
                         case .correlations:
                             try SeriesCorrelationPlot.save(export, beside: projectURL)
                             exported += 1

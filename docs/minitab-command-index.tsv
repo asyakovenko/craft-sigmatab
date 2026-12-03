@@ -155,7 +155,7 @@ FDATE/TIME	command	137	15	unverified
 FDESIGN	command	279	15	session_command_subset
 FDESIGN	subcommand	989	15	session_command_subset
 FFACTORIAL	command	289	15	session_command_subset
-FFCUBE	command	341	15	unverified
+FFCUBE	command	341	15	session_command_subset
 FFDESIGN	command	280	15	session_command_subset
 FFDESIGN	subcommand	990	15	session_command_subset
 FFINT	command	337	15	unverified

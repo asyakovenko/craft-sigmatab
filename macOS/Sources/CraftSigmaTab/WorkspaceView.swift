@@ -990,6 +990,11 @@ private struct ResultView: View {
             ForEach(rawGroups, id: \.self) { group in
                 FactorialEffectsPlotView(tables: group.dropFirst().map { tables[$0] }, settings: tables[group[0]])
             }
+            let cubes = tables.indices.compactMap { index in
+                FactorialCubePlot(table: tables[index]).map { (index: index, plot: $0) }
+            }
+            let cubeIndices = Set(cubes.map(\.index))
+            ForEach(cubes, id: \.index) { FactorialCubePlotView(plot: $0.plot) }
             let overlay = OverlaidContour(tables:tables)
             if let overlay { OverlaidContourView(plot:overlay).id(run.id) }
             let factorialPlots = tables.filter(FactorialEffectsPlot.isPlotTable)
@@ -1122,7 +1127,7 @@ private struct ResultView: View {
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
             if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
-               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
@@ -1140,7 +1145,7 @@ private struct ResultView: View {
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
                 if mixtureTrace != nil,
                    [MixtureTrace.curveSection, MixtureTrace.graphSection].contains(tables[index].section ?? "") { return false }
-                if mixtureGridIndices.contains(index) || rawIndices.contains(index) { return false }
+                if mixtureGridIndices.contains(index) || rawIndices.contains(index) || cubeIndices.contains(index) { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
