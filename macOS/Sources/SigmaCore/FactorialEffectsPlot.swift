@@ -2,6 +2,7 @@ import Foundation
 
 public enum FactorialEffectsPlot {
     public static let title = "Графики факторного плана"
+    public static let surfaceTitle = "Факторные графики поверхности отклика"
     public static let mixedFamily = "mixed_effects_model"
     private static let fittedSection = "FACPLOT · Подогнанные средние"
     private static let conditionalSection = "FACPLOT · Условные средние"
@@ -23,9 +24,13 @@ public enum FactorialEffectsPlot {
         case generalLinear = "general_linear_model"
         case binary = "binary_logistic_regression"
         case poisson = "poisson_regression"
+        case responseSurface = "response_surface_model"
 
         public func model(in run: AnalysisRun) -> PredictionFit? {
             switch (self, run.generalizedFit) {
+            case (.responseSurface, _) where run.storedResponseSurface != nil
+                || (run.responseSurface == true && run.definitiveScreening != true):
+                return run.predictionFit
             case (.linear, _):
                 return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
             case (.generalLinear, _) where run.isGeneralLinearModel:
@@ -69,15 +74,15 @@ public enum FactorialEffectsPlot {
     }
 
     private static func observedTable(response: Column, panel: [Column], continuousAxis: Bool,
-                                      cancellation: () throws -> Void) throws -> MinitabProjectTable {
+                                      trials: Column? = nil, cancellation: () throws -> Void) throws -> MinitabProjectTable {
         let axis = panel[0], legend = panel.dropFirst().first
         let observed = try RawEffectsPlot.tables(response: response, factors: Array(panel.reversed()),
                                                  interaction: legend != nil, full: false, title: nil,
-                                                 lower: nil, upper: nil, cancellation: cancellation)[1]
+                                                 lower: nil, upper: nil, trials: trials, cancellation: cancellation)[1]
         let rows = observed.rows.map { row in
             [continuousAxis ? row[0] : .text(row[0].text), .text(row[1].text), row[2]]
         }
-        return .init(section: observedSection, title: observed.title, headers: [axis.name, legend?.name ?? "", "Среднее"], rows: rows)
+        return .init(section: observedSection, title: observed.title, headers: [axis.name, legend?.name ?? "", trials == nil ? "Среднее" : "Доля событий"], rows: rows)
     }
 
     static func mixedTables(response: Column, factors: [Column], model: MixedEffectsModel.PredictionModel,
@@ -135,7 +140,8 @@ public enum FactorialEffectsPlot {
     }
 
     static func tables(response: Column, factors: [Column], sheet: Worksheet, model: PredictionFit,
-                       source: AnalysisRun, regression: Bool = false, main: Bool, interactions: Bool, full: Bool,
+                       source: AnalysisRun, regression: Bool = false, surface: Bool = false,
+                       main: Bool, interactions: Bool, full: Bool,
                        allTerms: Bool = false,
                        cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
         let maximum = interactions ? 15 : 50
@@ -143,7 +149,7 @@ public enum FactorialEffectsPlot {
               Set(factors.map(\.id)).count == factors.count else {
             throw SigmaError.invalid("Укажите от одного до \(maximum) разных факторов.")
         }
-        var levels = regression ? [:] : sheet.factorialLayout?.levels ?? [:]
+        var levels = regression || surface ? [:] : sheet.factorialLayout?.levels ?? [:]
         for predictor in model.predictors where levels[predictor.id] == nil && predictor.isCategorical {
             levels[predictor.id] = predictor.levels
         }
@@ -153,12 +159,17 @@ public enum FactorialEffectsPlot {
         var means: [String: Double] = [:]
         let trainingRows: [Int]?
         let weights: Column?
+        let coding: [String: LinearRegressionModel.InputCoding]?
+        let trials = surface ? source.binaryFactorialAnalysis.flatMap { result in
+            sheet.columns.first { $0.name == result.trialsColumn }
+        } : nil
         switch model {
         case .linear(let fitted, _):
             terms = fitted.modelTerms
             trainingRows = source.regression?.observations.map { $0.row - 1 }
             weights = sheet.columns.first { $0.name == fitted.weightColumn }
-            for predictor in model.predictors where levels[predictor.id] == nil {
+            coding = fitted.surfaceCoding
+            for predictor in model.predictors where !surface && levels[predictor.id] == nil {
                 if let coding = fitted.surfaceCoding?[predictor.id],
                    let column = sheet.columns.first(where: { $0.id == predictor.id }) {
                     let observed = Set(column.values.filter { $0.number?.isFinite == true })
@@ -173,16 +184,23 @@ public enum FactorialEffectsPlot {
         case .generalized(.binary(let fitted)):
             terms = fitted.explicitTerms ?? (model.predictors.map { RegressionTerm([$0.id]) } + fitted.terms)
             measure = "Вероятность события"
-            trainingRows = source.binaryLogistic?.observations.map { $0.row - 1 }
+            trainingRows = (source.binaryFactorialAnalysis?.fit ?? source.binaryLogistic)?.observations.map { $0.row - 1 }
             weights = nil
+            coding = fitted.factorialInputCoding
         case .generalized(.poisson(let fitted)):
             terms = fitted.explicitTerms ?? (model.predictors.map { RegressionTerm([$0.id]) } + fitted.terms)
             measure = "Ожидаемое число событий"
             trainingRows = source.poissonRegression?.observations.map { $0.row - 1 }
             weights = nil
+            coding = nil
         }
         let marginalLevels = levels
-        if regression {
+        let codedWorksheet = surface && sheet.responseSurfacePlan?.columns.coded == true
+        func natural(_ value: Double, for id: String) -> Double {
+            guard codedWorksheet, let scale = coding?[id] else { return value }
+            return scale.midpoint + scale.halfSpan * value
+        }
+        if regression || surface {
             let inputs = try model.predictors.map { predictor in
                 guard let col = sheet.columns.first(where: { $0.id == predictor.id }) else { throw Statistics.rangeError }
                 return col
@@ -197,21 +215,28 @@ public enum FactorialEffectsPlot {
                 guard let lo = values.min(), let hi = values.max(), hi > lo else { throw Statistics.rangeError }
                 continuous.insert(p.id)
                 levels[p.id] = [.number(lo), .number(hi)]
-                if case .generalized = model { means[p.id] = try Statistics.center(values) }
+                if surface {
+                    means[p.id] = natural(try Statistics.center(values), for: p.id)
+                } else if case .generalized = model {
+                    means[p.id] = try Statistics.center(values)
+                }
             }
         }
         let curved: Bool
         let predict: ([String: Cell]) throws -> Double
         switch model {
         case .linear(let fitted, _):
-            curved = false
-            let fit = regression ? source.regression : source.factorialAnalysis?.fit
-            let evaluate = try fitted.factorialMeanEvaluator(in: sheet, fitted: fit, levels: marginalLevels)
+            curved = surface && fitted.responsePower.map { $0 != 1 } == true
+            let fit = regression || surface ? source.regression : source.factorialAnalysis?.fit
+            let evaluate = try fitted.factorialMeanEvaluator(in: sheet, fitted: fit, levels: marginalLevels,
+                                                              fixedMeans: surface ? means : nil)
             predict = { try evaluate($0, false) }
         case .generalized(.binary(let fitted)):
             curved = true
             let evaluate = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
-                                               scales: fitted.scales, estimates: fitted.estimates, means: means) {
+                                               scales: fitted.scales, estimates: fitted.estimates, means: means,
+                                               coding: surface ? coding ?? [:] : [:],
+                                               projection: surface ? fitted.factorialProjection : nil) {
                 fitted.link.evaluate($0).probability
             }
             predict = { try evaluate($0, false) }
@@ -241,7 +266,7 @@ public enum FactorialEffectsPlot {
             let axis = panel[0], legend = panel.dropFirst().first
             if !inModel(panel) {
                 let observed = try observedTable(response: response, panel: panel, continuousAxis: continuous.contains(axis.id),
-                                                  cancellation: cancellation)
+                                                  trials: trials, cancellation: cancellation)
                 rowBudget -= observed.rows.count
                 guard rowBudget >= 0 else { throw SigmaError.invalid("Слишком много комбинаций уровней для факторных графиков.") }
                 return observed
@@ -259,9 +284,12 @@ public enum FactorialEffectsPlot {
             rowBudget -= axisLevels.count * legendLevels.count
             guard rowBudget >= 0 else { throw SigmaError.invalid("Слишком много комбинаций уровней для факторных графиков.") }
             let rows = try legendLevels.flatMap { series in
-                try axisLevels.map { x -> [Cell] in
-                    var settings = [axis.id: x]
-                    if let legend { settings[legend.id] = series }
+                try cancellation()
+                return try axisLevels.map { x -> [Cell] in
+                    var settings = [axis.id: x.number.map { .number(natural($0, for: axis.id)) } ?? x]
+                    if let legend {
+                        settings[legend.id] = series.number.map { .number(natural($0, for: legend.id)) } ?? series
+                    }
                     return [continuous.contains(axis.id) ? x : .text(x.text), .text(series.text), .number(try predict(settings))]
                 }
             }

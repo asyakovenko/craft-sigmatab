@@ -208,6 +208,9 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                     Menu("Поверхности отклика") {
+                        Button(FactorialEffectsPlot.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-plots-response-surface") }
+                        }
                         Button(BinaryFactorialAnalysis.surfaceTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "BRSREG") }
                         }
@@ -660,6 +663,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(ResponseOptimizer.title + " · Факторный план", id: "MMOPT-factorial") {
             RegressionOptimizerWindow(workspace: workspace, windowID: "MMOPT-factorial")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(FactorialEffectsPlot.surfaceTitle, id: "factorial-plots-response-surface") {
+            RegressionFactorialPlotsDialog(workspace: workspace, family: .responseSurface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(BinaryFactorialAnalysis.surfaceTitle, id: "BRSREG") {

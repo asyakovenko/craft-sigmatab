@@ -12,6 +12,7 @@ struct RegressionFactorialPlotsDialog: View {
     @State private var interaction = true
     @State private var fullMatrix = false
     @State private var allTerms = false
+    @State private var title = ""
     @State private var submitted = false
 
     private struct Choice: Identifiable {
@@ -19,25 +20,30 @@ struct RegressionFactorialPlotsDialog: View {
         let name: String
         let index: Int
         let predictors: [(id: String, name: String)]
+        let terms: [String]
     }
 
     private var models: [Choice] {
         guard let sheet = workspace.activeSheet else { return [] }
         var seen = Set<String>()
-        let candidates = (workspace.project?.runs ?? []).compactMap { run -> (AnalysisRun, String?, String, [(id: String, name: String)])? in
+        let candidates = (workspace.project?.runs ?? []).compactMap { run -> (AnalysisRun, String?, String, [(id: String, name: String)], [String])? in
             if mixedEffects {
                 guard let fit = run.mixedPredictionModel else { return nil }
-                return (run, fit.responseID, fit.response, fit.variables.map { ($0.id, $0.name) })
+                return (run, fit.responseID, fit.response, fit.variables.map { ($0.id, $0.name) }, [])
             }
             guard let fit = family.model(in: run) else { return nil }
-            return (run, fit.responseIdentity.id, fit.responseIdentity.name, fit.predictors.map { ($0.id, $0.name) })
+            let predictors = fit.predictors.map { ($0.id, $0.name) }
+            let terms = family == .responseSurface ? FactorialCubePlot.fittedTerms(in: fit).map { term in
+                term.map { id in predictors.first { $0.0 == id }?.1 ?? id }.joined(separator: " × ")
+            } : []
+            return (run, fit.responseIdentity.id, fit.responseIdentity.name, predictors, terms)
         }
         return candidates.enumerated().reversed().compactMap { index, candidate in
-            let (run, responseID, name, predictors) = candidate
+            let (run, responseID, name, predictors, terms) = candidate
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
                   let id = responseID ?? sheet.columns.first(where: { $0.name == name })?.id,
                   seen.insert(id).inserted else { return nil }
-            return Choice(id: id, name: name, index: index + 1, predictors: predictors)
+            return Choice(id: id, name: name, index: index + 1, predictors: predictors, terms: terms)
         }
     }
 
@@ -51,6 +57,7 @@ struct RegressionFactorialPlotsDialog: View {
             if models.isEmpty {
                 Text(mixedEffects ? "Подгоните модель со смешанными эффектами на активном листе." : family == .generalLinear
                      ? "Подгоните общую линейную модель на активном листе."
+                     : family == .responseSurface ? "Подгоните модель поверхности отклика на активном листе."
                      : "Подгоните модель регрессии на активном листе.")
             }
             if let model {
@@ -68,11 +75,19 @@ struct RegressionFactorialPlotsDialog: View {
             }
             Toggle("Главные эффекты",isOn:$main)
             Toggle("Взаимодействия",isOn:$interaction).disabled(!interactionAvailable)
-            if family == .generalLinear || mixedEffects {
+            if family == .generalLinear || family == .responseSurface || mixedEffects {
                 Toggle("Оба направления взаимодействий", isOn: $fullMatrix).disabled(!interaction || !interactionAvailable)
                 Picker("Члены для отображения", selection: $allTerms) {
                     Text("Только члены модели").tag(false)
                     Text("Все члены").tag(true)
+                }
+            }
+            if family == .responseSurface {
+                TextField("Заголовок графиков", text: $title)
+                if let model, !model.terms.isEmpty {
+                    DisclosureGroup("Члены сохранённой модели") {
+                        Text(model.terms.joined(separator: ", ")).textSelection(.enabled)
+                    }
                 }
             }
             if submitted, let issue = workspace.sessionIssue ?? workspace.error { Text(issue).foregroundStyle(.red) }
@@ -87,6 +102,10 @@ struct RegressionFactorialPlotsDialog: View {
                     if main { lines.append("GMAIN") }
                     if interaction && interactionAvailable { lines += ["GINT", fullMatrix ? "FULL" : "LOWER"] }
                     lines.append(allTerms ? "GALL" : "GMODEL")
+                    let graphTitle = title.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                    if !graphTitle.isEmpty {
+                        lines.append("TITLE \"" + graphTitle.replacingOccurrences(of: "\"", with: "\"\"") + "\"")
+                    }
                     submitted = true
                     workspace.runSession(lines.joined(separator:";\n") + ".",action:"Факторные графики")
                 }.keyboardShortcut(.defaultAction)

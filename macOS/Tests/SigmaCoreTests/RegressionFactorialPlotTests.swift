@@ -2,6 +2,127 @@ import XCTest
 @testable import SigmaCore
 
 final class RegressionFactorialPlotTests: XCTestCase {
+    func testResponseSurfaceFactorialPlotsUseNaturalAxesAndFittedCurves() throws {
+        guard let samples = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_SAMPLES"],
+              let exports = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"]
+        else { throw XCTSkip("Minitab response surface samples are not available") }
+        let data = try WorkbookReading.openProject(URL(fileURLWithPath: samples).appendingPathComponent("SealStrength.MWX"))
+        let sheet = try XCTUnwrap(data.workbook.sheets.first)
+        let fitted = try SessionCommands.execute("""
+        RSREG;
+          RESPONSE C9;
+          FACTOR C5-C8;
+          INUNIT 1.
+        FACPLOT C9;
+          FACTORS C5 C6.
+        """, workbook: data.workbook, sheetID: sheet.id)
+        XCTAssertNil(fitted.issue, fitted.issue ?? "")
+        let tables = try XCTUnwrap(fitted.reports.last?.minitabTables)
+        let temperature = try XCTUnwrap(tables.first { $0.title == "HotBarT" })
+        XCTAssertEqual(temperature.rows.count, 101)
+        for (index, x, expected) in [(0, 125.0, 14.4258333333), (50, 175.0, 28.4428571429), (100, 225.0, 21.1652333333)] {
+            XCTAssertEqual(temperature.rows[index][0], .number(x))
+            XCTAssertEqual(try XCTUnwrap(temperature.rows[index][2].number), expected, accuracy: 1e-8)
+        }
+        let interaction = try XCTUnwrap(tables.first { $0.title == "HotBarT × DwelTime" })
+        XCTAssertEqual(interaction.rows.count, 202)
+        XCTAssertEqual(try XCTUnwrap(interaction.rows.first?[2].number), -15.2879571429, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(interaction.rows.last?[2].number), -15.4255238095, accuracy: 1e-8)
+
+        let native = try WorkbookReading.openProject(URL(fileURLWithPath: exports).appendingPathComponent("SealStrength_model.MWX"))
+        let importedSheet = try XCTUnwrap(native.workbook.sheets.first)
+        let imported = try SessionCommands.execute("""
+        FACPLOT 'Strength';
+          FACTORS C5 C6;
+          GMAIN.
+        """, workbook: native.workbook, sheetID: importedSheet.id, availableModels: native.runs)
+        XCTAssertNil(imported.issue, imported.issue ?? "")
+        let importedPanel = try XCTUnwrap(imported.reports.first?.minitabTables?.first)
+        let strength = try XCTUnwrap(native.runs.first { $0.inputs.first == "Strength" }?.storedResponseSurface)
+        let expected = try strength.predict([.number(175), .number(0.75), .number(100)]).value
+        XCTAssertEqual(try XCTUnwrap(importedPanel.rows[50][2].number), expected, accuracy: 1e-8)
+    }
+
+    func testBinarySurfaceAllTermsUsesObservedEventsPerTrialForMissingInteraction() throws {
+        guard let exports = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"]
+        else { throw XCTSkip("Minitab response surface samples are not available") }
+        var book = try WorkbookReading.read(URL(fileURLWithPath: exports).appendingPathComponent("TraySeal.MWX"))
+        var sheet = try XCTUnwrap(book.sheets.first)
+        let indexes = try ["C5", "C6", "C8", "C9"].map { id in try XCTUnwrap(sheet.columns.firstIndex { $0.id == id }) }
+        let rows = (0..<sheet.rowCount).filter { row in
+            sheet.columns[indexes[0]].values[row] == .number(2.5) && sheet.columns[indexes[1]].values[row] == .number(245)
+        }
+        XCTAssertGreaterThan(rows.count, 1)
+        let first = try XCTUnwrap(rows.first)
+        sheet.columns[indexes[3]].values[first] = .number(1_600)
+        try book.replaceSheet(sheet)
+        let expected = rows.compactMap { sheet.columns[indexes[2]].values[$0].number }.reduce(0, +)
+                     / rows.compactMap { sheet.columns[indexes[3]].values[$0].number }.reduce(0, +)
+        let output = try SessionCommands.execute("""
+        BRSREG;
+          RESPONSE C8 C9;
+          FACTOR C5-C7;
+          TERMS C5 C6 C7;
+          LEVELS 1.5 3.5, 220 270, 50 65;
+          INUNIT 1.
+        FACPLOT C8;
+          FACTORS C5 C6;
+          GINT;
+          GALL;
+          TITLE "Observed event rate".
+        """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue, output.issue ?? "")
+        let report = try XCTUnwrap(output.reports.last)
+        XCTAssertEqual(report.title, "Observed event rate")
+        let plot = try XCTUnwrap(report.minitabTables?.first)
+        XCTAssertEqual(plot.section, "FACPLOT · Средние по данным")
+        XCTAssertEqual(plot.headers[2], "Доля событий")
+        let center = try XCTUnwrap(plot.rows.first { $0[0] == .number(2.5) && $0[1] == .text(Cell.number(245).text) })
+        XCTAssertEqual(try XCTUnwrap(center[2].number), expected, accuracy: 1e-12)
+    }
+
+    func testBinaryResponseSurfaceFactorialPlotsRestoreEventProbabilities() throws {
+        guard let exports = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"]
+        else { throw XCTSkip("Minitab response surface samples are not available") }
+        let source = try WorkbookReading.openProject(URL(fileURLWithPath: exports).appendingPathComponent("TraySeal.MWX"))
+        let sheet = try XCTUnwrap(source.workbook.sheets.first)
+        let fitted = try SessionCommands.execute("""
+        BRSREG;
+          RESPONSE C8 C9;
+          FACTOR C5-C7;
+          LEVELS 1.5 3.5, 220 270, 50 65;
+          INUNIT 1.
+        FACPLOT "response_surface_model|1";
+          FACTORS C5 C6;
+          FULL.
+        """, workbook: source.workbook, sheetID: sheet.id)
+        XCTAssertNil(fitted.issue, fitted.issue ?? "")
+        let report = try XCTUnwrap(fitted.reports.last)
+        let panels = try XCTUnwrap(report.minitabTables)
+        let main = try XCTUnwrap(panels.first { $0.title == "Time" })
+        XCTAssertEqual(main.headers[2], "Вероятность события")
+        XCTAssertEqual(main.rows.count, 101)
+        XCTAssertEqual(try XCTUnwrap(main.rows[50][2].number), 0.8104166667, accuracy: 1e-9)
+        let interaction = try XCTUnwrap(panels.first { $0.title == "Time × Temperature" })
+        XCTAssertEqual(try XCTUnwrap(interaction.rows.first?[2].number), 0.6856417168, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(interaction.rows.last?[2].number), 0.9281082832, accuracy: 1e-9)
+        XCTAssertTrue(panels.contains { $0.title == "Temperature × Time" })
+
+        let project = SigmaProject(workbook: fitted.workbook, runs: fitted.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        XCTAssertEqual(restored.runs.last?.minitabTables?.filter(FactorialEffectsPlot.isPlotTable), panels)
+        let repeated = try SessionCommands.execute("""
+        FACPLOT C8;
+          FACTORS C5 C6;
+          FULL.
+        """, workbook: restored.workbook, sheetID: sheet.id, availableModels: restored.runs)
+        XCTAssertNil(repeated.issue, repeated.issue ?? "")
+        XCTAssertEqual(repeated.reports.first?.minitabTables, panels)
+    }
+
     func testStoredGLMPlotsUseFittedMeansAndGALLUsesObservedMeansForMissingTerms() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_GLM_SAMPLES"] else {
             throw XCTSkip("MINITAB_GLM_SAMPLES is not set")

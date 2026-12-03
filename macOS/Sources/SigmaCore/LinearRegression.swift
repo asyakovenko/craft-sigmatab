@@ -363,7 +363,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     }
 
     func factorialMeanEvaluator(in sheet: Worksheet, fitted: LinearRegressionResult?,
-                                levels: [String: [Cell]]) throws -> ([String: Cell], Bool) throws -> Double {
+                                levels: [String: [Cell]], fixedMeans: [String: Double]? = nil) throws -> ([String: Cell], Bool) throws -> Double {
         let error = SigmaError.invalid("Для факторных графиков нужна сохранённая модель без вложенных факторов.")
         let width = coefficients.count
         let limit = factorialProjection?.width ?? width
@@ -377,7 +377,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                 ?? (design.names.count == width) else { throw error }
         let covariates = predictors.filter { !$0.isCategorical && levels[$0.id] == nil }
         let averages: [String: Double] = covariates.isEmpty ? [:]
-            : try comparisonMeans(in: sheet, fitted: fitted, errorDF: fitted?.errorDF ?? comparisonErrorDF ?? 0)
+            : try fixedMeans ?? comparisonMeans(in: sheet, fitted: fitted, errorDF: fitted?.errorDF ?? comparisonErrorDF ?? 0)
         func encode(_ value: Cell, for predictor: RegressionPredictor) throws -> [Double] {
             try predictor.encode(surfaceCoding?[predictor.id]?.encode(value) ?? value)
         }

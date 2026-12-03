@@ -343,6 +343,20 @@ DIAGONAL C1 M3.
 
 Экспорт в MWX и MPX включает действующие модели поверхности отклика с непрерывными факторами и двусторонними интервалами. При обмене исходными моделями Minitab сохраняются записи коэффициентов, преобразования и зависимостей. Для моделей, оценённых в Craft SigmaTab по полному набору строк без весов, файл содержит коэффициенты в кодированных и исходных единицах, ковариацию и остаточную дисперсию. После изменения данных устаревший результат сохраняется в истории проекта. [Пример экспорта моделей](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-model-export/SealStrength-models-Craft.MPX) · [Сверка файлов](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-model-export/research.md)
 
+## Факторные графики поверхности отклика
+
+Подгоните модель командой `RSREG` или `BRSREG` либо откройте проект с сохранённой моделью. Выберите «Статистика → Планирование экспериментов → Поверхности отклика → Факторные графики поверхности отклика». Укажите отклик, факторы, главные эффекты или взаимодействия. Режим «Все члены» добавляет наблюдаемые средние, а для бинарного отклика — доли событий по числу испытаний. В графиках по модели непрерывные факторы варьируются в наблюдаемом диапазоне. Невыбранные для панели непрерывные предикторы фиксируются на средних исходных значениях.
+
+```text
+FACPLOT 'Strength';
+  FACTORS C5 C6;
+  GMAIN;
+  GINT;
+  GMODEL.
+```
+
+Графики и значения точек восстанавливаются в Craft из проектов MPX и SigmaTab. [Параметры команды Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf#page=366) · [Численные контрольные точки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-export/facplot-surface-reference.tsv)
+
 ## Графики поверхности отклика
 
 В результате анализа или в импортированной модели откройте «Графики поверхности отклика». Выберите два непрерывных фактора, задайте пределы осей и значения остальных факторов. Кнопка «Построить графики» создаёт результат с контурным графиком и поворачиваемой 3D-поверхностью. Оба вида показывают ожидаемый отклик в исходных единицах. Результат сохраняется в `.sigmatab`. [Контурный график в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/contour-plot/interpret-the-results/key-results/) · [Настройки графика в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/surface-plot/perform-the-analysis/specify-settings/)

@@ -10594,7 +10594,8 @@ public enum SessionCommands {
         guard (1...64).contains(selectors.count) else { throw missingModel }
         let fits: [(column: Column, fit: PredictionFit, family: OverlaidContour.Family)] = try selectors.map { selector in
             let parts = selector.quoted ? selector.value.split(separator: "|") : []
-            if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
+            if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])),
+               family != .responseSurface {
                 let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
                 guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw missingModel }
                 let (source, fit) = candidates[index - 1]
@@ -10791,7 +10792,8 @@ public enum SessionCommands {
         let response: Column
         let fit: PredictionFit
         let factorial: Bool
-        if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
+        if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])),
+               family != .responseSurface {
             let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
             guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw invalidModel }
             let (source, model) = candidates[index - 1]
@@ -11026,7 +11028,8 @@ public enum SessionCommands {
         func fittedModel(_ run: AnalysisRun) -> FactorialEffectsPlot.Model? {
             if let fit = run.mixedPredictionModel { return .mixed(fit) }
             if let fit = run.factorialPredictionModel { return .regression(.linear(fit, errorDF: nil)) }
-            let fit = FactorialEffectsPlot.RegressionFamily.linear.model(in: run)
+            let fit = FactorialEffectsPlot.RegressionFamily.responseSurface.model(in: run)
+                ?? FactorialEffectsPlot.RegressionFamily.linear.model(in: run)
                 ?? FactorialEffectsPlot.RegressionFamily.binary.model(in: run)
                 ?? FactorialEffectsPlot.RegressionFamily.poisson.model(in: run)
             return fit.map(FactorialEffectsPlot.Model.regression)
@@ -11053,7 +11056,8 @@ public enum SessionCommands {
             }).first else { throw unavailable }
             (source, model) = selected
         }
-        let regression = source.factorialPredictionModel == nil
+        let surface = FactorialEffectsPlot.RegressionFamily.responseSurface.model(in: source) != nil
+        let regression = !surface && source.factorialPredictionModel == nil
         let keys = ["FACTORS", "GMAIN", "GINT", "LOWER", "FULL", "GMODEL", "GALL", "TITLE"]
         var seen = Set<String>(), factors: [Column] = []
         var title: String?
@@ -11080,9 +11084,9 @@ public enum SessionCommands {
             case .mixed(let fit):
                 ids = fit.variables.map(\.id)
             case .regression(let fit):
-                let surface = source.factorialPredictionModel?.surfaceCoding
-                ids = regression ? fit.predictors.map(\.id) : sheet.factorialLayout?.factors ?? fit.predictors
-                    .filter { $0.isCategorical || surface?[$0.id] != nil }.map(\.id)
+                let coding = source.factorialPredictionModel?.surfaceCoding
+                ids = regression || surface ? fit.predictors.map(\.id) : sheet.factorialLayout?.factors ?? fit.predictors
+                    .filter { $0.isCategorical || coding?[$0.id] != nil }.map(\.id)
             }
             factors = ids.compactMap { id in sheet.columns.first { $0.id == id } }
         }
@@ -11102,13 +11106,18 @@ public enum SessionCommands {
                                                           main: main, interactions: interactions, full: full,
                                                           allTerms: allTerms, cancellation: cancellation)
         case .regression(let fit):
-            if allTerms, case .generalized = fit { throw SigmaError.invalid("GALL доступна для линейных моделей.") }
+            if surface, !Set(factors.map(\.id)).isSubset(of: Set(fit.predictors.map(\.id))) {
+                throw SigmaError.invalid("Выберите переменные сохранённой модели поверхности отклика.")
+            }
+            if allTerms, !surface, case .generalized = fit { throw SigmaError.invalid("GALL доступна для линейных моделей.") }
             tables = try FactorialEffectsPlot.tables(response: response, factors: factors, sheet: sheet, model: fit,
-                                                     source: source, regression: regression, main: main,
+                                                     source: source, regression: regression, surface: surface, main: main,
                                                      interactions: interactions, full: full, allTerms: allTerms,
                                                      cancellation: cancellation)
         }
-        var report = AnalysisRun(title: title ?? (regression ? "Факторные графики для " + response.name : FactorialEffectsPlot.title), worksheet: sheet.name, worksheetID: sheet.id,
+        let defaultTitle = surface ? FactorialEffectsPlot.surfaceTitle + " · " + response.name
+            : regression ? "Факторные графики для " + response.name : FactorialEffectsPlot.title
+        var report = AnalysisRun(title: title ?? defaultTitle, worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])
         report.minitabTables = tables
         report.minitabSourceColumns = ([response] + factors).map(\.id)
