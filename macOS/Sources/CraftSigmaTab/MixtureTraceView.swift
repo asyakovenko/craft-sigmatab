@@ -41,7 +41,7 @@ struct MixtureTraceView: View {
             .chartXAxisLabel(plot.xLabel)
             .chartYAxisLabel(plot.yLabel)
             .chartLegend(position: .bottom)
-            .frame(height: 325)
+            .frame(height: 295)
             .accessibilityLabel(MixtureTrace.title + " · " + plot.title)
         }
         .padding(.vertical, 4)

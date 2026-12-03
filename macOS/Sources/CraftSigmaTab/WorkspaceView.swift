@@ -284,8 +284,8 @@ struct WorkspaceView: View {
                 let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
                 let largePlot = command.map { ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT"].contains($0) } ?? false
                 let tracePlot = run.minitabTables?.contains { $0.section == MixtureTrace.curveSection } == true
-                let minimumHeight: CGFloat = tracePlot ? 480 : largePlot ? 390 : attributeReport ? 335 : 150
-                let idealHeight: CGFloat? = tracePlot ? 520 : largePlot ? 430 : attributeReport ? 400 : nil
+                let minimumHeight: CGFloat = tracePlot ? 550 : largePlot ? 390 : attributeReport ? 335 : 150
+                let idealHeight: CGFloat? = tracePlot ? 580 : largePlot ? 430 : attributeReport ? 400 : nil
                 VSplitView {
                     report.frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
                     WorksheetEditor(workspace: workspace, sheet: source, unhandled: project.workbook.unhandled)
