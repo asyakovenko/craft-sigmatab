@@ -254,7 +254,7 @@ struct WorkspaceView: View {
             let projectID = workspace.projectID
             let report = ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
                        optimizerModels: optimizerModels, addResult: workspace.addResult,
-                       addSheet: saveResultSheet, storePrediction: storePrediction,
+                       addSheet: saveResultSheet, storePrediction: workspace.storePrediction,
                        storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
                        storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
                        chooseARIMA: { choice in chooseARIMA(choice, from: run) },
@@ -312,18 +312,6 @@ struct WorkspaceView: View {
                 suffix += 1
             }
             return try workbook.addSheet(name: candidate, columns: columns)
-        }
-    }
-
-    private func storePrediction(_ report: GeneralizedPredictionBatch, _ statistics: Set<GeneralizedPredictionBatch.Statistic>) {
-        let columnCount = workspace.project?.workbook.sheets.first(where: { $0.id == report.worksheetID })?.columns.count
-        workspace.changeWorkbook("Записать прогноз на лист") { workbook in
-            try workbook.storeGeneralizedPredictions(report, statistics: statistics)
-            return report.worksheetID
-        }
-        if let sheet = workspace.activeSheet, sheet.id == report.worksheetID,
-           let columnCount, sheet.columns.count > columnCount, let output = sheet.columns.last?.id {
-            workspace.columnToReveal = (sheet.id, output)
         }
     }
 
@@ -1117,6 +1105,7 @@ private struct ResultView: View {
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
                 if tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
+                if run.generalizedPrediction != nil && tables[index].title?.hasPrefix("Прогноз · ") == true { return false }
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
                 if rawOptions != nil, !rawPanels.isEmpty, [RawEffectsPlot.optionsSection, RawEffectsPlot.panelSection].contains(tables[index].section ?? "") { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }

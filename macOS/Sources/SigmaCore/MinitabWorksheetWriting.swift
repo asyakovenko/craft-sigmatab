@@ -36,7 +36,7 @@ public enum MinitabWorksheetWriting {
 
     static func document(_ source: Worksheet, identifier: String = UUID().uuidString.lowercased(),
                          uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:], manualFormulas: Bool = false,
-                         onVariability: ((UUID, [String: Any]) -> Void)? = nil) throws -> [String: Any] {
+                         onStoredModel: ((UUID, [String: Any]) -> Void)? = nil) throws -> [String: Any] {
         var sheet = source
         // Archived formula references point to concrete entries in the worksheet variable list.
         for id in 998...1000 where sheet.constants?[id] == nil &&
@@ -78,7 +78,7 @@ public enum MinitabWorksheetWriting {
             return try variable(column, number: number, type: 4, identifier: sheet.matrixIdentities?[number]?.uuid,
                                 matrixWidth: columns.count)
         }
-        let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: uri, onVariability: onVariability)
+        let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: uri, onStoredModel: onStoredModel)
         let design = try MinitabFactorialDesignFormat.encode(sheet, screeningResponses: models.screeningResponses)
         var payload: [String: Any] = [
             "ClassId": 1, "Type_DEP": 1263685463, "IOtype_DEP": 1, "Name": "", "PrivateTitle": sheet.name,
@@ -96,7 +96,7 @@ public enum MinitabWorksheetWriting {
             "CellPropertiesManager": ["ClassId": 0, "CellStyles": [], "UserDefinedCellStyle": [],
                                       "CellComments": [], "Class_Version": [1, 1]],
             "RegressionModel": models.regressions, "ResponseSurfaceModel": models.surfaces, "FactorialModel": models.factorials, "BinaryLogisticModel": models.binary,
-            "PoissonRegressionModel": models.poisson, "GeneralLinearModel": models.generalLinear, "StabilityStudyModel": [],
+            "PoissonRegressionModel": models.poisson, "GeneralLinearModel": models.generalLinear, "StabilityStudyModel": models.stability,
             "DefinitiveScreeningModel": models.screenings, "REMLModel": [],
             "WorksheetId_DEP": identifier, "Class_Version": [1, 7]
         ]

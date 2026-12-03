@@ -66,6 +66,7 @@ public enum MinitabProjectWriting {
         var documents: [(String, [String: Any])] = []
         var modelMembers = project.workbook.minitabDOEModelRegistry?.members ?? [:]
         var listing = savedMetadata.registry?.listing ?? ["Items": modelPlaceholders]
+        var worksheetStabilityRuns = Set<UUID>()
         var variability: [UUID: [String: Any]] = [:]
         var members: [(String, Data)] = []
         var links: [[String: Any]] = []
@@ -107,7 +108,8 @@ public enum MinitabProjectWriting {
             documents.append((uri + ".json", try MinitabWorksheetWriting.document(sheet, identifier: identifier, uri: uri,
                                                                                    runs: project.runs,
                                                                                    columnIDs: columns, manualFormulas: project.workbook.usesManualFormulas) { id, record in
-                variability[id] = record
+                if record["ModelType"] as? Int == 10 { worksheetStabilityRuns.insert(id) }
+                else { variability[id] = record }
             }))
         }
         var commands: [[String: Any]] = []
@@ -120,7 +122,7 @@ public enum MinitabProjectWriting {
         })
         for run in project.runs {
             // Registered models reappear as results when their worksheet models are read.
-            if savedMetadata.registry?.nativeRuns.contains(run.id) == true { continue }
+            if savedMetadata.registry?.nativeRuns.contains(run.id) == true || worksheetStabilityRuns.contains(run.id) { continue }
             if let saved = run.minitabGraphCommand, let info = metadata[saved.prefix] {
                 commands.append(info)
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }

@@ -94,8 +94,26 @@ public struct GeneralizedPredictionBatch: Codable, Equatable, Sendable {
         if intervalKind == .lower { parameters.append("Нижняя доверительная граница") }
         if intervalKind == .upper { parameters.append("Верхняя доверительная граница") }
         if model.worksheetID == worksheetID && model.worksheetRevision != worksheetRevision { parameters.append("Модель из прежней редакции данных") }
-        return AnalysisRun(title: title, worksheet: sheet.name, worksheetID: worksheetID, worksheetRevision: worksheetRevision,
+        var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: worksheetID, worksheetRevision: worksheetRevision,
             inputs: inputs, parameters: parameters, metrics: [], generalizedPrediction: self)
+        if model.fixedBatchStabilityModel == true, let predictors = model.storedLinearRegression?.predictors {
+            let settings = constantInputs == nil ? ["Строка листа"] : predictors.map(\.name)
+            let headers = settings + ["Прогноз", "SE", "Нижняя ДГ", "Верхняя ДГ", "Нижняя ПГ", "Верхняя ПГ", "Примечание"]
+            let values = rows.enumerated().map { index, row -> [Cell] in
+                let inputs = constantInputs?[index] ?? [.number(Double(index + 1))]
+                switch row {
+                case .fitted(let estimate):
+                    let bounds = [estimate.lower, estimate.upper, estimate.predictionLower, estimate.predictionUpper]
+                    return inputs + [.number(estimate.fit), .number(estimate.standardError)]
+                        + bounds.map { $0.map(Cell.number) ?? .missing } + [.missing]
+                case .skipped(let issue):
+                    return inputs + Array(repeating: .missing, count: 6) + [.text(issue.rawValue)]
+                }
+            }
+            run.minitabTables = [.init(section: nil, title: "Прогноз · " + confidence.formatted(.percent),
+                                       headers: headers, rows: values)]
+        }
+        return run
     }
 
     func columns(for statistics: Set<Statistic>, usedNames: Set<String>, includeMissingSide: Bool = false) -> [Column] {
@@ -303,7 +321,7 @@ public enum PredictionFit: Sendable {
                            settings: { row in selected.indices.map { selected[$0]?.values[row] ?? fixed[$0] ?? .missing } })
     }
 
-    func predict(in sheet: Worksheet, scenarios: [[Cell]], weights: [Double] = [], confidence: Double?,
+    public func predict(in sheet: Worksheet, scenarios: [[Cell]], weights: [Double] = [], confidence: Double?,
                  interval: PredictionIntervalKind? = nil, cancellation: () throws -> Void = {}) throws -> GeneralizedPredictionBatch {
         let types = predictors.map(\.predictionColumnKind)
         guard !scenarios.isEmpty, scenarios.count <= WorkbookReading.maxCells, scenarios.allSatisfy({ values in

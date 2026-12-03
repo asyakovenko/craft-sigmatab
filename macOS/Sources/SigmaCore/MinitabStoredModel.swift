@@ -90,7 +90,7 @@ struct MinitabStoredModel: Decodable {
                   Set(levels).count == levels.count,
                   levels.allSatisfy({ $0.number.map { $0.isFinite && $0 != WorkbookReading.minitabMissingNumber } ?? true }) else { return nil }
             if !binaryCoding {
-                guard generalLinear, CodingLevelIndex == -1 else { return nil }
+                guard CodingLevelIndex == -1 else { return nil }
                 return RegressionPredictor(id: column.id, name: column.name, levels: levels, coding: .effects, nested: nil)
             }
             guard levels.indices.contains(CodingLevelIndex) else { return nil }
@@ -227,7 +227,7 @@ struct MinitabStoredModel: Decodable {
                bytes.count <= WorkbookReading.maxFile {
                 switch family {
                 case 2, 11: run.minitabResponseSurfaceRecord = bytes
-                case 1, 5, 8: run.minitabLinearRegressionRecord = bytes
+                case 1, 5, 8, 10: run.minitabLinearRegressionRecord = bytes
                 case 7, 9: run.minitabGeneralizedRecord = bytes
                 default: break
                 }
@@ -257,7 +257,7 @@ struct MinitabStoredModel: Decodable {
         switch decoded.ModelType {
         case 7, 9:
             guard let saved = run.storedGeneralizedModel, restored.storedGeneralizedModel == saved else { return nil }
-        case 1, 2, 5, 8, 11:
+        case 1, 2, 5, 8, 10, 11:
             guard case .linear(var model, _)? = restored.predictionFit,
                   case .linear(let saved, _)? = run.predictionFit else { return nil }
             if saved.responseColumnID == nil { model.responseColumnID = nil }
@@ -275,7 +275,7 @@ struct MinitabStoredModel: Decodable {
     }
 
     private func report(family: Int, worksheet: Worksheet) -> AnalysisRun? {
-        if [1, 2, 5, 8, 11].contains(family) { return leastSquaresReport(family: family, worksheet: worksheet) }
+        if [1, 2, 5, 8, 10, 11].contains(family) { return leastSquaresReport(family: family, worksheet: worksheet) }
         guard family == 7 || family == 9 else { return nil }
         let binary = family == 7
         let limit = LikelihoodRegression.maxParameters
@@ -380,10 +380,11 @@ struct MinitabStoredModel: Decodable {
     }
 
     private func leastSquaresReport(family: Int, worksheet: Worksheet) -> AnalysisRun? {
+        let stability = family == 10
         let screening = family == 11
         let factorial = family == 1, surface = family == 2 || screening, glm = family == 8
         let variability = factorial && ModelAnalysisType == 2
-        let expectedAnalysis = screening ? 11 : factorial ? (variability ? 2 : 1) : surface ? 4 : glm ? 6 : 5
+        let expectedAnalysis = stability ? 10 : screening ? 11 : factorial ? (variability ? 2 : 1) : surface ? 4 : glm ? 6 : 5
         let coded = factorial || surface
         let limit = LikelihoodRegression.maxParameters
         let columns = Dictionary(uniqueKeysWithValues: worksheet.columns.map { ($0.id, $0) })
@@ -391,8 +392,8 @@ struct MinitabStoredModel: Decodable {
         let rawPredictors = ModelTermList.ModelPredictors
         // The stored covariance is (X'X)^-1 before MSE scaling.
         guard ClassId == 1314, ModelType == family, ModelAnalysisType == expectedAnalysis, ModelTermList.ClassId == 1315,
-              AnalysisUnit == (coded ? 0 : 1), LinkFunctionType == 0, IntervalType == 0,
-              glm || BinaryCoding != coded, !IsEventTrial, !IsCategoricalResponse, HasWeights == variability,
+              AnalysisUnit == (coded || stability ? 0 : 1), LinkFunctionType == 0, IntervalType == 0,
+              stability ? !BinaryCoding : (glm || BinaryCoding != coded), !IsEventTrial, !IsCategoricalResponse, HasWeights == variability,
               let errorVariance = MeanSquareError, errorVariance.isFinite, errorVariance > 0,
               let power = Lambda, power.isFinite, surface || (power == (variability ? 0 : 1) && UncodedCovarianceMatrix.isEmpty),
               let response = columns["C\(ResponseVarId)"], response.kind == .numeric,
@@ -486,7 +487,7 @@ struct MinitabStoredModel: Decodable {
         var parameters = ["Доверие \(Confidence.formatted(.percent))"]
         if coded { parameters.insert("Коэффициенты в кодированных единицах", at: 0) }
         if power != 1 { parameters.append(power == 0 ? "Отклик преобразован натуральным логарифмом" : "Преобразование Бокса — Кокса, λ = \(power.formatted())") }
-        let title = variability ? "Сохранённая модель вариации" : screening ? "Сохранённая модель отсеивающего плана"
+        let title = stability ? "Сохранённая модель исследования стабильности" : variability ? "Сохранённая модель вариации" : screening ? "Сохранённая модель отсеивающего плана"
             : factorial ? "Сохранённая модель факторного плана"
             : surface ? "Модель поверхности отклика" : glm ? "Сохранённая общая линейная модель" : "Модель линейной регрессии"
         var run = AnalysisRun(title: "\(title) · \(response.name)", worksheet: worksheet.name,
@@ -501,6 +502,7 @@ struct MinitabStoredModel: Decodable {
         if factorial { run.storedFactorialRegression = model }
         else if surface { run.storedResponseSurface = model }
         else { run.storedLinearRegression = model }
+        if stability { run.fixedBatchStabilityModel = true }
         if screening { run.definitiveScreening = true }
         run.minitabTables = [.init(section: "Коэффициенты", title: nil, headers: ["Член модели", "Оценка", "SE"],
                                    rows: estimates.indices.map { [.text(layout.names[$0]), .number(estimates[$0]), .number(errors[$0])] })]

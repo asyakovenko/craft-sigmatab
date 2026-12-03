@@ -483,8 +483,8 @@ enum MinitabModelWriting {
     }
 
     static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String,
-                      onVariability: ((UUID, [String: Any]) -> Void)? = nil) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
-                                                                           screenings: [String], screeningResponses: [Int]) {
+                      onStoredModel: ((UUID, [String: Any]) -> Void)? = nil) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
+                                                                           screenings: [String], stability: [String], screeningResponses: [Int]) {
         let columnOffsets = Dictionary(uniqueKeysWithValues: sheet.columns.enumerated().compactMap { index, column in
             Int(column.id.dropFirst()).map { ($0, index) }
         })
@@ -509,8 +509,8 @@ enum MinitabModelWriting {
             responses.append(response)
             records[response] = record
             parents[response] = dependencies
-            if run.factorialAnalysis?.isVariabilityAnalysis == true {
-                onVariability?(run.id, record)
+            if run.factorialAnalysis?.isVariabilityAnalysis == true || run.fixedBatchStabilityModel == true {
+                onStoredModel?(run.id, record)
             }
         }
         responses.reverse()
@@ -583,7 +583,7 @@ enum MinitabModelWriting {
             responses.filter { records[$0]?["ModelType"] as? Int == family }
                 .compactMap { written[modelKey($0)].map { $0 + "/ModelObject" } }
         }
-        return (nodes, references(family: 5), references(family: 2), references(family: 8), references(family: 7), references(family: 9), references(family: 1), references(family: 11),
+        return (nodes, references(family: 5), references(family: 2), references(family: 8), references(family: 7), references(family: 9), references(family: 1), references(family: 11), references(family: 10),
                 responses.filter { records[$0]?["ModelType"] as? Int == 11 })
     }
 }

@@ -617,7 +617,7 @@ public enum WorkbookReading {
             let generalLinear = sheet.Data.GeneralLinearModel?.entries ?? []
             let factorials = sheet.Data.FactorialModel?.entries ?? []
             let screenings = sheet.Data.DefinitiveScreeningModel?.entries ?? []
-            let families = [(binary, 7), (poisson, 9), (surfaces, 2), (regressions, 5), (generalLinear, 8), (factorials, 1), (screenings, 11)]
+            let families = [(binary, 7), (poisson, 9), (surfaces, 2), (regressions, 5), (generalLinear, 8), (factorials, 1), (screenings, 11), (sheet.Data.StabilityStudyModel?.entries ?? [], 10)]
             let savedModelCount = families.reduce(0) { $0 + $1.0.count }
             var importedModelCount = 0
             if restoreModels, ids == nativeIDs, Set(nativeIDs).count == nativeIDs.count, modelBudget > 0 {
@@ -633,7 +633,7 @@ public enum WorkbookReading {
                 importedModelCount = imported.count
             }
             let missingModels = savedModelCount - importedModelCount
-                + (sheet.Data.StabilityStudyModel?.count ?? 0) + (sheet.Data.REMLModel?.count ?? 0)
+                + (sheet.Data.REMLModel?.count ?? 0)
             if missingModels > 0 {
                 // read(_:) requests worksheet data only. openProject(_:) attempts to restore saved models.
                 worksheet.unimportedModelCount = restoreModels ? missingModels : 0
@@ -1062,7 +1062,7 @@ private struct Sheet: Decodable {
         let BinaryLogisticModel: MinitabStoredModel.Collection?
         let PoissonRegressionModel: MinitabStoredModel.Collection?
         let GeneralLinearModel: MinitabStoredModel.Collection?
-        let StabilityStudyModel: [IgnoredObject]?
+        let StabilityStudyModel: MinitabStoredModel.Collection?
         let DefinitiveScreeningModel: MinitabStoredModel.Collection?
         let REMLModel: [IgnoredObject]?
 

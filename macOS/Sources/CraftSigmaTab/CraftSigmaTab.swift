@@ -87,6 +87,8 @@ struct CraftSigmaTabApp: App {
                     Menu("Исследование стабильности") {
                         Button(StabilityWorksheetDialog.title + "…") { if workspace.commitEditing() { openWindow(id: "SSWORKSHEET") } }
                         Button("Исследование стабильности…") { if workspace.commitEditing() { openWindow(id: "SHELFLIFE") } }
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "stability-predict") } }
+                            .disabled(workspace.fixedStabilityRuns.isEmpty)
                     }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -387,6 +389,10 @@ struct CraftSigmaTabApp: App {
         distributionWindow(.cauchy)
         distributionWindow(.largestExtreme)
         distributionWindow(.smallestExtreme)
+        Window("Прогноз для исследования стабильности", id: "stability-predict") {
+            StabilityPredictionDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window("Исследование стабильности", id: "SHELFLIFE") {
             StabilityStudyDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -616,6 +622,14 @@ final class Workspace {
         return manager
     }()
 
+    var fixedStabilityRuns: [AnalysisRun] {
+        guard let sheet = activeSheet else { return [] }
+        return project?.runs.filter {
+            $0.fixedBatchStabilityModel == true && $0.storedLinearRegression != nil &&
+                $0.worksheetID == sheet.id && $0.worksheetRevision == sheet.dataRevision
+        } ?? []
+    }
+
     var activeSheet: Worksheet? {
         project?.workbook.sheets.first { $0.id == activeSheetID }
     }
@@ -817,6 +831,18 @@ final class Workspace {
             } catch {
                 self.error = "Не удалось создать файл \(suffix.uppercased()). \(error.localizedDescription)"
             }
+        }
+    }
+
+    func storePrediction(_ report: GeneralizedPredictionBatch, _ statistics: Set<GeneralizedPredictionBatch.Statistic>) {
+        let columnCount = project?.workbook.sheets.first(where: { $0.id == report.worksheetID })?.columns.count
+        changeWorkbook("Записать прогноз на лист") { workbook in
+            try workbook.storeGeneralizedPredictions(report, statistics: statistics)
+            return report.worksheetID
+        }
+        if let sheet = activeSheet, sheet.id == report.worksheetID,
+           let columnCount, sheet.columns.count > columnCount, let output = sheet.columns.last?.id {
+            columnToReveal = (sheet.id, output)
         }
     }
 

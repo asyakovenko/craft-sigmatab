@@ -2,6 +2,39 @@ import XCTest
 @testable import SigmaCore
 
 final class StabilityStudyTests: XCTestCase {
+    func testOriginalFixedBatchPredictionSurvivesMinitabRoundTrip() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_STABILITY_SAMPLES"] else {
+            throw XCTSkip("MINITAB_STABILITY_SAMPLES is not set")
+        }
+        let directory = URL(fileURLWithPath: folder)
+        let original = try WorkbookReading.openProject(directory.appendingPathComponent("ShelfLife_model.MWX"))
+        let sheet = try XCTUnwrap(original.workbook.sheets.first)
+        let mwx = try MinitabWorksheetWriting.encode(sheet, runs: original.runs)
+        let mpx = try MinitabProjectWriting.encode(original)
+        var projects = [original]
+        for (ext, bytes) in [("mwx", mwx), ("mpx", mpx)] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try bytes.write(to: url)
+            projects.append(try WorkbookReading.openProject(url))
+        }
+        for project in projects {
+            XCTAssertEqual(project.runs.count, 1)
+            let saved = try XCTUnwrap(project.runs.first { $0.fixedBatchStabilityModel == true })
+            let model = try XCTUnwrap(saved.storedLinearRegression)
+            for (batch, expected) in [("1", [94.87161439, 0.8018668444, 93.23398382, 96.50924496, 92.83241269, 96.91081609]),
+                                      ("2", [91.36093387, 0.8018668444, 89.72330330, 92.99856444, 89.32173217, 93.40013557])] {
+                let result = try model.predict([.number(54.79), .text(batch)])
+                let values = [result.value, result.standardError, result.meanLower, result.meanUpper,
+                              result.predictionLower, result.predictionUpper]
+                for (value, reference) in zip(values, expected) { XCTAssertEqual(value, reference, accuracy: 1e-7) }
+            }
+        }
+        let random = try WorkbookReading.openProject(directory.appendingPathComponent("ShelfLifeRandomBatches_model.MWX"))
+        XCTAssertFalse(random.runs.contains { $0.fixedBatchStabilityModel == true })
+        XCTAssertEqual(random.workbook.sheets.first?.unimportedModelCount, 1)
+    }
+
     func testRandomBatchLimitsAndResidualsUseOnlyCompleteRows() throws {
         var book = Workbook(name: "Random", sheets: [])
         var times = [Cell](), response = [Cell](), batch = [Cell]()

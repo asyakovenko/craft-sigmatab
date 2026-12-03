@@ -138,3 +138,98 @@ struct StabilityShelfLifePlot: View {
         }
     }
 }
+
+struct StabilityPredictionDialog: View {
+    let workspace: Workspace
+    @State private var selection: UUID?
+    @State private var byColumn = false
+
+    var body: some View {
+        let runs = workspace.fixedStabilityRuns
+        VStack(alignment: .leading) {
+            if let run = runs.first(where: { $0.id == selection }) ?? runs.first,
+               let fit = run.predictionFit, let sheet = workspace.activeSheet {
+                Picker("Отклик", selection: Binding(get: { run.id }, set: { selection = $0 })) {
+                    ForEach(runs) { item in Text(item.storedLinearRegression?.response ?? item.title).tag(item.id) }
+                }
+                Picker("Значения предикторов", selection: $byColumn) {
+                    Text("Ввести отдельные значения").tag(false)
+                    Text("Использовать столбцы листа").tag(true)
+                }
+                if byColumn {
+                    GeneralizedBatchView(fit: fit, model: run, sheet: sheet, addResult: workspace.addResult,
+                                         store: workspace.storePrediction).id(run.id)
+                } else {
+                    StabilityPredictionRows(fit: fit, run: run, sheet: sheet, addResult: workspace.addResult).id(run.id)
+                }
+            } else {
+                Text("На активном листе нет сохранённой модели с фиксированными партиями.")
+            }
+        }.padding().frame(minWidth: 400)
+    }
+}
+
+private struct StabilityPredictionRows: View {
+    let fit: PredictionFit
+    let run: AnalysisRun
+    let sheet: Worksheet
+    let addResult: (AnalysisRun) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var rows: [[String: String]] = [[:]]
+    @State private var confidence = ""
+    @State private var interval = PredictionIntervalKind.twoSided
+    @State private var issue: String?
+
+    var body: some View {
+        ScrollView {
+            Grid(alignment: .leading) {
+                GridRow {
+                    ForEach(fit.predictors) { predictor in Text(predictor.name) }
+                }
+                ForEach(rows.indices, id: \.self) { index in
+                    GridRow {
+                        ForEach(fit.predictors) { predictor in
+                            let field = Binding(get: { rows[index][predictor.id] ?? predictor.levels.first?.text ?? "" },
+                                                set: { rows[index][predictor.id] = $0 })
+                            if predictor.isCategorical {
+                                Picker(predictor.name, selection: field) {
+                                    ForEach(predictor.levels, id: \.self) { level in Text(level.text).tag(level.text) }
+                                }.labelsHidden()
+                            } else {
+                                TextField(predictor.name, text: field).accessibilityLabel(predictor.name)
+                            }
+                        }
+                        Button("Удалить строку", systemImage: "minus.circle") { rows.remove(at: index) }
+                            .labelStyle(.iconOnly).disabled(rows.count == 1)
+                    }
+                }
+            }
+        }.frame(height: min(240, CGFloat(rows.count + 1) * 32))
+        Button("Добавить строку") { rows.append([:]) }
+        PredictionIntervalControls(defaultConfidence: fit.confidence, confidence: $confidence, kind: $interval,
+                                   accessibilityContext: " исследования стабильности")
+        if let issue { Text(issue).foregroundStyle(.red) }
+        HStack {
+            Spacer()
+            Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Рассчитать прогноз") {
+                do {
+                    let settings = try rows.map { row in
+                        try fit.predictors.map { predictor -> Cell in
+                            if let first = predictor.levels.first {
+                                return predictor.levels.first { $0.text == row[predictor.id] } ?? first
+                            }
+                            guard let text = row[predictor.id], let value = Double(text.replacingOccurrences(of: ",", with: ".")),
+                                  value.isFinite else { throw SigmaError.invalid("Введите число для «\(predictor.name)».") }
+                            return .number(value)
+                        }
+                    }
+                    let level = try predictionConfidence(confidence, default: fit.confidence)
+                    let result = try fit.predict(in: sheet, scenarios: settings, confidence: level, interval: interval)
+                    addResult(result.report(in: sheet, model: run))
+                    dismiss()
+                } catch { issue = error.localizedDescription }
+            }.keyboardShortcut(.defaultAction)
+        }
+    }
+}

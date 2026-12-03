@@ -15404,7 +15404,7 @@ public enum SessionCommands {
         if parts.count == 2, parts[0] == "multiple_regression" || parts[0] == "binary_logistic_regression" {
             let candidates = models.filter { run in
                 if parts[0] == "multiple_regression" {
-                    return run.storedLinearRegression != nil || (run.regression != nil && run.responseSurface != true)
+                    return (run.storedLinearRegression != nil && run.fixedBatchStabilityModel != true) || (run.regression != nil && run.responseSurface != true)
                 }
                 if case .binary? = run.generalizedFit { return true }
                 return false
