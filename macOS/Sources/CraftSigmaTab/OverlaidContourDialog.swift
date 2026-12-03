@@ -36,7 +36,7 @@ struct OverlaidContourDialog: View {
         case .generalLinear: .generalLinear
         case .binary: .binary
         case .poisson: .poisson
-        case .factorial: nil
+        case .factorial, .responseSurface: nil
         }
     }
 
@@ -45,14 +45,16 @@ struct OverlaidContourDialog: View {
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
             let candidate = if family == .factorial { run.factorialGraphModel }
+                else if family == .responseSurface { OverlaidContour.responseSurfaceModel(in: run, sheet: sheet) }
                 else if modelPlot { regressionFamily?.model(in: run) }
                 else { OverlaidContour.model(in: run) }
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
                   let model = candidate,
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
-                  family == .factorial || OverlaidContour.family(of: model, from: run) == family else { return nil }
+                  family.hasDesignUnits || OverlaidContour.family(of: model, from: run) == family else { return nil }
             if family == .factorial, OverlaidContour.factorialAxes(for: model, in: sheet).count < 2 { return nil }
-            if modelPlot, family == .generalLinear, model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
+            if family == .responseSurface || (modelPlot && family == .generalLinear),
+               model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
             guard seen.insert(id).inserted else { return nil }
             return (id, model, run.id)
         }
@@ -84,6 +86,8 @@ struct OverlaidContourDialog: View {
     }
     var body: some View {
         let noSharedLevel = !modelPlot && fields.contains { $0.isCategorical && commonLevels(for: $0).isEmpty }
+        let mixedResponses = family == .responseSurface
+            && Set(selectedFits.map { OverlaidContour.family(of: $0) }).count > 1
         Form {
             if modelPlot {
                 Picker("Отклик", selection: $response) {
@@ -128,7 +132,7 @@ struct OverlaidContourDialog: View {
                     }.frame(maxHeight: 220)
                 }
             }
-            if family == .factorial {
+            if family.hasDesignUnits {
                 Picker("Единицы осей", selection: $codedUnits) {
                     Text("Естественные").tag(false)
                     Text("Кодированные").tag(true)
@@ -148,6 +152,7 @@ struct OverlaidContourDialog: View {
             }
             if models.isEmpty {
                 Text(family == .factorial ? "Подгоните модель факторного плана с двумя непрерывными факторами."
+                     : family == .responseSurface ? "Подгоните модель поверхности отклика с двумя непрерывными переменными."
                      : family == .generalLinear ? "Подгоните общую линейную модель на активном листе."
                      : "Подгоните модель выбранного типа на активном листе.")
             }
@@ -163,6 +168,7 @@ struct OverlaidContourDialog: View {
                 } else { TextField("Значение " + field.name,text:binding($held,field.id)) }
             }
             TextField("Заголовок",text:$title)
+            if mixedResponses { Text("Выберите модели с одним типом отклика.").foregroundStyle(.red) }
             if noSharedLevel { Text("У выбранных моделей нет общего уровня одного из факторов.").foregroundStyle(.red) }
             if let message = issue ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) { Text(message).foregroundStyle(.red) }
             HStack {
@@ -170,17 +176,25 @@ struct OverlaidContourDialog: View {
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Построить") { submit() }.keyboardShortcut(.defaultAction)
                     .disabled((modelPlot ? response.isEmpty : selected.isEmpty) || (!allPairs && x == y)
-                              || continuous.count < 2 || noSharedLevel || workspace.sessionTask != nil)
+                              || continuous.count < 2 || noSharedLevel || mixedResponses || workspace.sessionTask != nil)
             }
         }.padding(18).frame(width:560)
         .onAppear {
             if family == .factorial { codedUnits = workspace.activeSheet?.factorialLayout?.coded == true }
             if modelPlot { response = models.first?.id ?? "" }
-            else { selected = Set(models.prefix(2).map(\.id)) }
+            else {
+                let available = models
+                if family == .responseSurface, let fit = available.first?.fit {
+                    let kind = OverlaidContour.family(of: fit)
+                    selected = Set(available.filter { OverlaidContour.family(of: $0.fit) == kind }.prefix(2).map(\.id))
+                } else {
+                    selected = Set(available.prefix(2).map(\.id))
+                }
+            }
             updateFields()
         }
         .onChange(of: response) { _, _ in
-            if family == .generalLinear || family == .factorial { held.removeAll() }
+            if family == .generalLinear || family.hasDesignUnits { held.removeAll() }
             updateFields()
         }
         .onChange(of:selected) { _,_ in updateFields() }
@@ -196,10 +210,9 @@ struct OverlaidContourDialog: View {
         if !ids.contains(x) { x = ids.first ?? "" }
         if !ids.contains(y) || x == y { y = ids.first { $0 != x } ?? "" }
         var defaults: [String: Cell] = [:]
-        if family == .generalLinear || family == .factorial {
+        if family == .generalLinear || family.hasDesignUnits {
             for model in selectedFits {
-                defaults.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet,
-                                                                  factorial: family == .factorial)) { first, _ in first }
+                defaults.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet, family: family)) { first, _ in first }
             }
         }
         for field in fields {
@@ -276,7 +289,7 @@ struct OverlaidContourDialog: View {
                 }
             } else {
                 lines = ["MOVERCONT " + ids.joined(separator: " "), "SINGLE \(xi + 1) \(yi + 1)"]
-                if family == .factorial { lines.append(codedUnits ? "INUNIT 0" : "INUNIT 1") }
+                if family.hasDesignUnits { lines.append(codedUnits ? "INUNIT 0" : "INUNIT 1") }
                 let limits = try ids.flatMap { [try number(low[$0]), try number(high[$0])] }
                 lines.append("LEVELS " + limits.joined(separator: " "))
             }

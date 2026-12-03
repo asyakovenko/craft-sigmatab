@@ -7,7 +7,9 @@ public struct OverlaidContour: Sendable {
     public static let holdSection = "MOVERCONT · Фиксированные значения"
     public static let maximumResponses = 25
     public enum Family: String {
-        case linear, generalLinear, binary, poisson, factorial
+        case linear, generalLinear, binary, poisson, factorial, responseSurface
+
+        public var hasDesignUnits: Bool { self == .factorial || self == .responseSurface }
     }
 
     public static func model(in run: AnalysisRun) -> PredictionFit? {
@@ -15,6 +17,22 @@ public struct OverlaidContour: Sendable {
         guard run.binaryFactorialAnalysis == nil else { return nil }
         return run.generalizedFit.map(PredictionFit.generalized)
     }
+    public static func responseSurfaceModel(in run: AnalysisRun, sheet: Worksheet) -> PredictionFit? {
+        guard let model = FactorialEffectsPlot.RegressionFamily.responseSurface.model(in: run) else { return nil }
+        guard let layout = sheet.responseSurfacePlan?.columns, layout.coded,
+              case .linear(var fit, let errorDF) = model else { return model }
+        // RSREG on a coded worksheet can store coefficients without the natural-unit transform.
+        var coding = fit.surfaceCoding ?? [:]
+        for factor in layout.factors where coding[factor] == nil {
+            guard fit.predictors.contains(where: { $0.id == factor && !$0.isCategorical }),
+                  let levels = layout.levels[factor], levels.count == 2,
+                  let low = levels[0].number, let high = levels[1].number else { continue }
+            coding[factor] = .init(low: low, high: high)
+        }
+        fit.surfaceCoding = coding
+        return .linear(fit, errorDF: errorDF)
+    }
+
     public static func family(of model: PredictionFit, from run: AnalysisRun? = nil) -> Family {
         switch model {
         case .linear: run?.isGeneralLinearModel == true ? .generalLinear : .linear
@@ -47,14 +65,16 @@ public struct OverlaidContour: Sendable {
     }
 
     public static func defaultHoldingValues(for model: PredictionFit, in sheet: Worksheet,
-                                            factorial: Bool = false) -> [String: Cell] {
+                                            family: Family = .linear) -> [String: Cell] {
         let fittedMeans: [String: Double]?
         switch model {
         case .linear(let fit, _): fittedMeans = fit.comparisonCovariateMeans
-        case .generalized(.binary(let fit)) where factorial: fittedMeans = fit.factorialCovariateMeans
+        case .generalized(.binary(let fit)) where family.hasDesignUnits: fittedMeans = fit.factorialCovariateMeans
         default: fittedMeans = nil
         }
-        let coding = factorial && sheet.factorialLayout?.coded == true ? factorialCoding(for: model) : [:]
+        let coded = family == .factorial && sheet.factorialLayout?.coded == true
+            || family == .responseSurface && sheet.responseSurfacePlan?.columns.coded == true
+        let coding = coded ? factorialCoding(for: model) : [:]
         var defaults: [String: Cell] = [:]
         for predictor in model.predictors {
             if predictor.isCategorical {

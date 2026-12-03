@@ -357,6 +357,20 @@ FACPLOT 'Strength';
 
 Графики и значения точек восстанавливаются в Craft из проектов MPX и SigmaTab. [Параметры команды Minitab](https://support.minitab.com/en-us/minitab/media/pdfs/notranslate/session_commands.pdf#page=366) · [Численные контрольные точки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-export/facplot-surface-reference.tsv)
 
+## Наложенная контурная диаграмма поверхности отклика
+
+Выберите «Статистика → Планирование экспериментов → Поверхности отклика → Наложенная контурная диаграмма». Укажите актуальные модели RSREG или BRSREG одного типа отклика, две непрерывные оси и пару границ для каждого отклика. Белая область показывает сочетания, при которых прогнозы всех откликов укладываются в границы. Для бинарного отклика задавайте границы от 0 до 1. Настройки фиксированных факторов задаются в исходных единицах даже при показе кодированных осей.
+
+```text
+MOVERCONT 'Strength' 'VarStrength';
+  SINGLE 1 2;
+  HOLD 0 0 125 95;
+  LEVELS 15 30 0 3;
+  INUNIT 1.
+```
+
+В примере с `SealStrength_model.MWX` по осям отложены HotBarT и DwelTime, а HotBarP и MatTemp зафиксированы на 125 и 95. При HotBarT = 175 и DwelTime = 0,75 оба прогноза попадают в заданные интервалы. Для HotBarT = 200 и DwelTime = 0,5 прогноз Strength равен 33,94 и выходит за верхнюю границу. При той же температуре и DwelTime = 1 ограничение нарушает VarStrength, равная 4,53. [Границы в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/overlaid-contour-plot/perform-the-analysis/define-the-contour-values/) · [Контрольные точки](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/response-surface-export/movercont-surface-reference.tsv)
+
 ## Графики поверхности отклика
 
 В результате анализа или в импортированной модели откройте «Графики поверхности отклика». Выберите два непрерывных фактора, задайте пределы осей и значения остальных факторов. Кнопка «Построить графики» создаёт результат с контурным графиком и поворачиваемой 3D-поверхностью. Оба вида показывают ожидаемый отклик в исходных единицах. Результат сохраняется в `.sigmatab`. [Контурный график в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/contour-plot/interpret-the-results/key-results/) · [Настройки графика в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/surface-plot/perform-the-analysis/specify-settings/)

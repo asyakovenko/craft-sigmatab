@@ -2,6 +2,135 @@ import XCTest
 @testable import SigmaCore
 
 final class OverlaidContourTests: XCTestCase {
+    func testStoredResponseSurfaceOverlayUsesBothModelsAndRestoresProject() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"] else {
+            throw XCTSkip("MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES")
+        }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("SealStrength_model.MWX")
+        let project = try WorkbookReading.openProject(file)
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let setup = """
+        MOVERCONT 'Strength' 'VarStrength';
+          SINGLE 1 2;
+          HOLD 0 0 125 95;
+          LEVELS 15 30 0 3
+        """
+        func plot(_ units: Int) throws -> (AnalysisRun, OverlaidContour) {
+            let output = try SessionCommands.execute(setup + ";\nINUNIT \(units).", workbook: project.workbook,
+                                                     sheetID: sheet.id, availableModels: project.runs)
+            XCTAssertNil(output.issue, output.issue ?? "")
+            XCTAssertEqual(output.workbook, project.workbook)
+            let report = try XCTUnwrap(output.reports.first)
+            return (report, try XCTUnwrap(OverlaidContour(tables: report.minitabTables ?? [])))
+        }
+        let (report, graph) = try plot(1)
+        XCTAssertEqual([graph.x, graph.y], ["HotBarT", "DwelTime"])
+        XCTAssertEqual(graph.fixed, ["HotBarP = 125", "MatTemp = 95"])
+        XCTAssertEqual(graph.layers.map(\.response), ["Strength", "VarStrength"])
+        let mesh = graph.layers[0].mesh
+        XCTAssertEqual([mesh.xs.first, mesh.xs.last, mesh.ys.first, mesh.ys.last], [150, 200, 0.5, 1])
+        XCTAssertEqual(mesh.xs.count, 41)
+        XCTAssertEqual(mesh.ys.count, 41)
+        let expected: [(Double, Double, Double, Double, Bool)] = [
+            (150, 0.5, 15.36015758876, 2.93553353890, true),
+            (175, 0.75, 26.19116084131, 1.30645328180, true),
+            (200, 0.5, 33.93948944007, 0.49013353890, false),
+            (200, 1, 15.13729081018, 4.53286520556, false)
+        ]
+        for (x, y, strength, variation, feasible) in expected {
+            let actual = try graph.layers.map { layer in try XCTUnwrap(layer.mesh.value(x: x, y: y)) }
+            XCTAssertEqual(actual[0], strength, accuracy: 1e-8)
+            XCTAssertEqual(actual[1], variation, accuracy: 1e-8)
+            XCTAssertEqual(zip(actual, graph.layers).allSatisfy { $1.limits.contains($0) }, feasible)
+        }
+        let (_, coded) = try plot(0)
+        let codedMesh = coded.layers[0].mesh
+        XCTAssertEqual([codedMesh.xs.first, codedMesh.xs.last, codedMesh.ys.first, codedMesh.ys.last], [-1, 1, -1, 1])
+        XCTAssertEqual(coded.fixed, graph.fixed)
+        for (actual, reference) in zip(coded.layers, graph.layers) {
+            for (actualRow, referenceRow) in zip(actual.mesh.values, reference.mesh.values) {
+                for (a, b) in zip(actualRow, referenceRow) {
+                    XCTAssertEqual(a, b, accuracy: 1e-10)
+                }
+            }
+        }
+
+        let saved = SigmaProject(workbook: project.workbook, runs: project.runs + [report])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(saved).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let restored = try XCTUnwrap(OverlaidContour(tables: reopened.runs.last?.minitabTables ?? []))
+        XCTAssertEqual(restored.fixed, graph.fixed)
+        XCTAssertTrue(restored.layers.map { $0.mesh.values } == graph.layers.map { $0.mesh.values })
+    }
+
+    func testCodedResponseSurfaceWorksheetPlotsNaturalFactorsAndHolds() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_RESPONSE_SURFACE_SAMPLES")
+        }
+        var book = try WorkbookReading.read(URL(fileURLWithPath: folder).appendingPathComponent("SealStrength.MWX"))
+        var sheet = try XCTUnwrap(book.sheets.first)
+        var plan = try XCTUnwrap(sheet.responseSurfacePlan)
+        let layout = plan.columns
+        for factor in layout.factors {
+            let index = try XCTUnwrap(sheet.columns.firstIndex { $0.id == factor })
+            let levels = try XCTUnwrap(layout.levels[factor])
+            let low = try XCTUnwrap(levels.first?.number), high = try XCTUnwrap(levels.last?.number)
+            let scale = try XCTUnwrap(LinearRegressionModel.InputCoding(low: low, high: high))
+            sheet.columns[index].values = try sheet.columns[index].values.map { try scale.encode($0) }
+        }
+        plan.columns = .init(factors: layout.factors, block: layout.block, center: layout.center,
+                             runOrder: layout.runOrder, coded: true, levels: layout.levels,
+                             standardOrder: layout.standardOrder)
+        sheet.responseSurfacePlan = plan
+        try book.replaceSheet(sheet)
+        let output = try SessionCommands.execute("""
+        RSREG;
+          RESPONSE C9;
+          FACTOR C5-C8;
+          INUNIT 0.
+        MOVERCONT C9;
+          SINGLE 1 2;
+          LEVELS 15 30.
+        """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue, output.issue ?? "")
+        let graph = try XCTUnwrap(OverlaidContour(tables: output.reports.last?.minitabTables ?? []))
+        XCTAssertEqual(graph.fixed, ["HotBarP = 100", "MatTemp = 90"])
+        XCTAssertEqual(graph.layers[0].mesh.xs.first, 150)
+        XCTAssertEqual(try XCTUnwrap(graph.layers[0].mesh.value(x: 175, y: 0.75)), 28.4428571429, accuracy: 1e-8)
+    }
+
+    func testBinaryResponseSurfaceOverlayUsesProbabilitiesAndDefaultHold() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"] else {
+            throw XCTSkip("MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent("TraySeal.MWX"))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let setup = """
+        BRSREG;
+          RESPONSE C8 C9;
+          FACTOR C5-C7;
+          LEVELS 1.5 3.5, 220 270, 50 65;
+          INUNIT 1.
+        MOVERCONT C8;
+          SINGLE 1 2;
+        """
+        func plot(_ limits: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute(setup + "\nLEVELS " + limits, workbook: project.workbook, sheetID: sheet.id)
+        }
+        let output = try plot("0.75 0.9.")
+        XCTAssertNil(output.issue, output.issue ?? "")
+        let graph = try XCTUnwrap(OverlaidContour(tables: output.reports.last?.minitabTables ?? []))
+        XCTAssertEqual([graph.x, graph.y], ["Time", "Temperature"])
+        XCTAssertEqual(graph.fixed, ["Pressure = 30"])
+        let layer = graph.layers[0]
+        XCTAssertEqual(layer.limits, 0.75...0.9)
+        XCTAssertEqual(try XCTUnwrap(layer.mesh.value(x: 1.5, y: 220)), 0.6856417168, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(layer.mesh.value(x: 2.5, y: 245)), 0.8104166667, accuracy: 1e-9)
+        XCTAssertTrue(try XCTUnwrap(plot("-0.1 0.9.").issue).contains("границы"))
+    }
+
     func testPublishedFactorialOverlayUsesCommonRangeAndRestoresProject() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_STORED_FACTORIAL_SAMPLES"] else {
             throw XCTSkip("MINITAB_STORED_FACTORIAL_SAMPLES")

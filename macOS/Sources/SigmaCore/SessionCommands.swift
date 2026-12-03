@@ -10298,7 +10298,8 @@ public enum SessionCommands {
             var fallback: (PredictionFit, OverlaidContour.Family)?
             for run in models.reversed() where run.worksheetID == sheet.id {
                 let factorial = run.factorialGraphModel
-                guard let model = factorial ?? OverlaidContour.model(in: run),
+                let surface = OverlaidContour.responseSurfaceModel(in: run, sheet: sheet)
+                guard let model = factorial ?? surface ?? OverlaidContour.model(in: run),
                       model.responseIdentity.id.map({ $0 == response.id })
                         ?? (model.responseIdentity.name.caseInsensitiveCompare(response.name) == .orderedSame) else { continue }
                 if factorial != nil {
@@ -10306,14 +10307,16 @@ public enum SessionCommands {
                     return (model, .factorial)
                 }
                 if fallback == nil, run.worksheetRevision == sheet.dataRevision {
-                    fallback = (model, OverlaidContour.family(of: model, from: run))
+                    let family = surface == nil ? OverlaidContour.family(of: model, from: run) : .responseSurface
+                    fallback = (model, family)
                 }
             }
             guard let fallback else { throw missing }
             return fallback
         }
         let family = chosen[0].family
-        guard chosen.allSatisfy({ $0.family == family }) else {
+        let kind = OverlaidContour.family(of: chosen[0].fit)
+        guard chosen.allSatisfy({ $0.family == family && (family != .responseSurface || OverlaidContour.family(of: $0.fit) == kind) }) else {
             throw SigmaError.invalid("Выберите модели одной процедуры.")
         }
         let fits = chosen.map(\.fit)
@@ -10330,13 +10333,16 @@ public enum SessionCommands {
         let holdFields = axisFields + continuous.filter { !axisIDs.contains($0.id) }
         var coding: [String: LinearRegressionModel.InputCoding] = [:]
         var fixed: [String: Cell] = [:]
-        if factorial {
+        if family.hasDesignUnits {
             guard Set(responses.map(\.id)).isDisjoint(with: predictors.map(\.id)),
-                  fits.allSatisfy({ OverlaidContour.factorialAxes(for: $0, in: sheet).count >= 2 }) else {
+                  fits.allSatisfy({ fit in
+                      factorial ? OverlaidContour.factorialAxes(for: fit, in: sheet).count >= 2
+                          : fit.predictors.filter { !$0.isCategorical }.count >= 2
+                  }) else {
                 throw SigmaError.invalid("Для MOVERCONT нужны модели с двумя непрерывными факторами. Отклик одной модели не может быть предиктором другой.")
             }
             for model in fits {
-                fixed.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet, factorial: true)) { first, _ in first }
+                fixed.merge(OverlaidContour.defaultHoldingValues(for: model, in: sheet, family: family)) { first, _ in first }
                 for (id, transform) in OverlaidContour.factorialCoding(for: model) {
                     guard coding[id] == nil || coding[id] == transform else {
                         let name = predictors.first(where: { $0.id == id })?.name ?? id
@@ -10375,11 +10381,11 @@ public enum SessionCommands {
                 guard args.count == 1, args[0].quoted else { throw error }; title = args[0].value
             case "INUNIT":
                 guard args.count == 1, let unit = Int(exactly: try number(args[0])), (0...1).contains(unit) else { throw error }
-                coded = factorial && unit == 0
+                coded = family.hasDesignUnits && unit == 0
             default: throw error
             }
         }
-        if factorial {
+        if family.hasDesignUnits {
             for predictor in categorical {
                 let common = OverlaidContour.commonLevels(for: predictor, in: fits)
                 if !seen.contains("CHOLD") { fixed[predictor.id] = common.min(by: Cell.levelPrecedes) }
@@ -10826,7 +10832,7 @@ public enum SessionCommands {
         let coding = factorial ? OverlaidContour.factorialCoding(for: fit) : [:]
         var coded = factorial && sheet.factorialLayout?.coded == true
         var axes = (0, 1)
-        var fixed = factorial ? OverlaidContour.defaultHoldingValues(for: fit, in: sheet, factorial: true) : [:]
+        var fixed = factorial ? OverlaidContour.defaultHoldingValues(for: fit, in: sheet, family: .factorial) : [:]
         var seen = Set<String>()
         var settings = ContourPlot.Settings()
         settings.showsLines = factorial

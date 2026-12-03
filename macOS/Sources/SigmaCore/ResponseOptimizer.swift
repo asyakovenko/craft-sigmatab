@@ -503,7 +503,7 @@ public enum ResponseOptimizer {
                     }
                 } else {
                     guard let model = peers.first,
-                          let mean = OverlaidContour.defaultHoldingValues(for: model, in: sheet, factorial: true)[predictor.id]?.number else {
+                          let mean = OverlaidContour.defaultHoldingValues(for: model, in: sheet, family: .factorial)[predictor.id]?.number else {
                         throw conflict
                     }
                     covariates.insert(predictor.id)
