@@ -80,6 +80,45 @@ final class MixtureGridTests: XCTestCase {
         XCTAssertEqual(plots[3].settings.minima, cropped.settings.minima)
     }
 
+    func testFondueOverlayUsesThreeResponseLimitsAndPreservesLayersInMPX() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_MIXTURE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MIXTURE_SAMPLES is not set")
+        }
+        let book = try WorkbookReading.read(URL(fileURLWithPath: directory).appendingPathComponent("FondueRecipe.MWX"))
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let fits = (9...11).map { id in
+            "MIXREG C\(id) = C5 C6 C7 C5*C6 C6*C7 C5*C8 C6*C8 C7*C8;\n  PROC C8;\n  INUNIT 1;\n  DESIGN."
+        }.joined(separator: "\n")
+        let result = try SessionCommands.execute(fits + "\n" + """
+            MIXOVER;
+              RESPONSE C9-C11;
+              SINGLE C5 C6 C7;
+              LEVELS 80 100 1.5 3 0 1.5;
+              NMESH 1 41;
+              NMESH 2 41.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let last = try XCTUnwrap(result.reports.last)
+        let layers = MixtureGrid.Plot.plots(in: last.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(layers.map { $0.settings.response }, ["Flavor", "Quantity", "Burned"])
+        XCTAssertEqual(layers.map { $0.settings.levels }, [[80, 100], [1.5, 3], [0, 1.5]])
+        let predictions = try layers.map { layer -> Double in
+            let anchor = try XCTUnwrap(layer.points.first { abs($0.x - 0.25) < 1e-10 && abs($0.y - 0.75) < 1e-10 })
+            XCTAssertTrue(anchor.inside)
+            return anchor.z
+        }
+        for (value, expected) in zip(predictions, [84.8915757168, 2.250310958, 0.9]) {
+            XCTAssertEqual(value, expected, accuracy: 1e-7)
+        }
+        XCTAssertEqual(result.workbook, book)
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: destination) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports)).write(to: destination)
+        let reopened = try WorkbookReading.openProject(destination)
+        let restored = MixtureGrid.Plot.plots(in: reopened.runs.last?.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(restored.map { $0.settings.levels }, layers.map { $0.settings.levels })
+    }
+
     func testRectangularProcessPairUsesFixedMixture() throws {
         var a: [Cell] = [], b: [Cell] = [], c: [Cell] = [], x: [Cell] = [], y: [Cell] = [], z: [Cell] = []
         for composition in [[1.0, 0, 0], [0, 1, 0], [0, 0, 1]] {

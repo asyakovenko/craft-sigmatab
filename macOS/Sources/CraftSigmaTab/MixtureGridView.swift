@@ -3,21 +3,26 @@ import SwiftUI
 
 struct MixtureGridView: View {
     let plot: MixtureGrid.Plot
-    @State private var selected: MixtureGrid.Point?
+    var overlayLayers: [MixtureGrid.Plot] = []
+    @State private var selected: Int?
     @State private var rotation = SIMD3<Double>.zero
     @State private var dragStart: SIMD3<Double>?
 
     private var settings: MixtureGrid.Settings { plot.settings }
     private var levels: [Double] { settings.levels }
     private var isSurface: Bool { settings.kind == .surface }
+    private var isOverlay: Bool { !overlayLayers.isEmpty }
+    private let overlayColors: [Color] = [.blue, .orange, .purple, .teal, .pink, .indigo, .brown, .mint, .red, .green]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(settings.title ?? settings.response).font(.headline)
-                Spacer()
-                if isSurface, rotation != .zero {
-                    Button("Восстановить ракурс") { rotation = .zero }
+            if !isOverlay || settings.title != nil {
+                HStack {
+                    Text(settings.title ?? settings.response).font(.headline)
+                    Spacer()
+                    if isSurface, rotation != .zero {
+                        Button("Восстановить ракурс") { rotation = .zero }
+                    }
                 }
             }
             if !settings.fixed.isEmpty {
@@ -25,8 +30,10 @@ struct MixtureGridView: View {
             }
             if isSurface { surfaceCanvas } else { contourCanvas }
             if !isSurface {
-                legend
-                if let selected { Text(details(selected)).font(.caption.monospacedDigit()) }
+                if isOverlay { overlayLegend } else { legend }
+                if let selected, plot.points.indices.contains(selected) {
+                    Text(details(selected)).font(.caption.monospacedDigit())
+                }
             }
         }
         .frame(maxWidth: 800, alignment: .leading)
@@ -35,7 +42,7 @@ struct MixtureGridView: View {
     private var contourCanvas: some View {
         GeometryReader { geometry in
             Canvas { ctx, size in drawContour(ctx, size: size) }
-                .accessibilityLabel("Изолинии · " + settings.response)
+                .accessibilityLabel(isOverlay ? settings.kind.title : "Изолинии · " + settings.response)
                 .accessibilityValue(settings.names.joined(separator: ", "))
                 .gesture(SpatialTapGesture().onEnded { event in
                     let frame = plotFrame(geometry.size)
@@ -44,7 +51,9 @@ struct MixtureGridView: View {
                     let x = (point.x - frame.minX) / frame.width
                     let y = (frame.maxY - point.y) / frame.height
                     if settings.ternary, x < y / 2 || x > 1 - y / 2 { selected = nil; return }
-                    selected = plot.points.min { squaredDistance($0, x, y) < squaredDistance($1, x, y) }
+                    selected = plot.points.indices.min {
+                        squaredDistance(plot.points[$0], x, y) < squaredDistance(plot.points[$1], x, y)
+                    }
                 })
         }.frame(height: 255)
     }
@@ -73,6 +82,21 @@ struct MixtureGridView: View {
         }
     }
 
+    private var overlayLegend: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Светлая область соответствует всем пределам").font(.caption)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), alignment: .leading)], alignment: .leading) {
+                ForEach(overlayLayers.indices, id: \.self) { i in
+                    let layer = overlayLayers[i].settings
+                    HStack(spacing: 5) {
+                        Circle().fill(overlayColors[i]).frame(width: 8, height: 8)
+                        Text(layer.response + " " + format(layer.levels[0]) + " – " + format(layer.levels[1]))
+                    }.font(.caption.monospacedDigit())
+                }
+            }
+        }
+    }
+
     private func color(_ band: Int) -> Color {
         GraphColorGradient.ascending.color(at: Double(band) / Double(levels.count))
     }
@@ -87,14 +111,18 @@ struct MixtureGridView: View {
         return format(levels[band - 1]) + " – " + format(levels[band])
     }
 
-    private func details(_ point: MixtureGrid.Point) -> String {
+    private func details(_ index: Int) -> String {
+        let point = plot.points[index]
         let fractions = settings.ternary ? [point.x, point.y, max(0, 1 - point.x - point.y)] : [point.x, point.y]
         let values = settings.names.indices.map { i in
             let value = settings.minima[i] + fractions[i] * (settings.maxima[i] - settings.minima[i])
             return settings.names[i] + " = " + format(value)
         }
         let region = point.inside ? "" : " · Вне области эксперимента"
-        return (values + [settings.response + " = " + format(point.z)]).joined(separator: " · ") + region
+        let responses = (isOverlay ? overlayLayers : [plot]).map { layer in
+            layer.settings.response + " = " + format(layer.points[index].z)
+        }
+        return (values + responses).joined(separator: " · ") + region
     }
 
     private func squaredDistance(_ point: MixtureGrid.Point, _ x: Double, _ y: Double) -> Double {
@@ -104,7 +132,7 @@ struct MixtureGridView: View {
 
     private func plotFrame(_ size: CGSize) -> CGRect {
         if settings.ternary {
-            let width = max(1, min(size.width - 85, (size.height - 52) * 2 / sqrt(3)))
+            let width = max(1, min(size.width - 85, (size.height - 65) * 2 / sqrt(3)))
             let height = width * sqrt(3) / 2
             return CGRect(x: (size.width - width) / 2, y: 25, width: width, height: height)
         }
@@ -117,23 +145,28 @@ struct MixtureGridView: View {
             let coordinate = plot.project(x: x, y: y)
             return CGPoint(x: rect.minX + coordinate.x * rect.width, y: rect.maxY - coordinate.y * rect.height)
         }
-        let vertices = plot.points.map { ContourMeshVertex(x: $0.x, y: $0.y, z: $0.z) }
-        var bands = Array(repeating: Path(), count: levels.count + 1)
-        for face in plot.triangles {
-            let polygon = [vertices[face.x], vertices[face.y], vertices[face.z]]
-            let range = [polygon[0].z, polygon[1].z, polygon[2].z]
-            let lower = levels.count { $0 <= (range.min() ?? 0) }
-            let upper = levels.count { $0 <= (range.max() ?? 0) }
-            for band in lower...upper {
-                var section = polygon
-                if band > 0 { section = ContourMeshVertex.clip(section, at: levels[band-1], keepingAbove: true) }
-                if band < levels.count { section = ContourMeshVertex.clip(section, at: levels[band], keepingAbove: false) }
-                guard section.count >= 3 else { continue }
-                bands[band].addPath(polygonPath(section.map { screen($0.x, $0.y) }))
-            }
-        }
-        for i in bands.indices { ctx.fill(bands[i], with: .color(color(i)), style: FillStyle(antialiased: false)) }
         let outline = settings.ternary ? [SIMD2(1.0, 0.0), SIMD2(0, 1), .zero] : [.zero, SIMD2(1, 0), SIMD2(1, 1), SIMD2(0, 1)]
+        if isOverlay {
+            let shell = outline.map { screen($0.x, $0.y) }
+            drawOverlay(ctx, shell: polygonPath(shell), screen: screen)
+        } else {
+            let vertices = plot.points.map { ContourMeshVertex(x: $0.x, y: $0.y, z: $0.z) }
+            var bands = Array(repeating: Path(), count: levels.count + 1)
+            for face in plot.triangles {
+                let polygon = [vertices[face.x], vertices[face.y], vertices[face.z]]
+                let range = [polygon[0].z, polygon[1].z, polygon[2].z]
+                let lower = levels.count { $0 <= (range.min() ?? 0) }
+                let upper = levels.count { $0 <= (range.max() ?? 0) }
+                for band in lower...upper {
+                    var section = polygon
+                    if band > 0 { section = ContourMeshVertex.clip(section, at: levels[band-1], keepingAbove: true) }
+                    if band < levels.count { section = ContourMeshVertex.clip(section, at: levels[band], keepingAbove: false) }
+                    guard section.count >= 3 else { continue }
+                    bands[band].addPath(polygonPath(section.map { screen($0.x, $0.y) }))
+                }
+            }
+            for i in bands.indices { ctx.fill(bands[i], with: .color(color(i)), style: FillStyle(antialiased: false)) }
+        }
         ctx.stroke(polygonPath(outline.map { screen($0.x, $0.y) }), with: .color(.secondary), lineWidth: 1)
         if settings.ternary {
             drawTernaryAxes(ctx, screen: screen)
@@ -145,11 +178,46 @@ struct MixtureGridView: View {
             ctx.stroke(border, with: .color(.white.opacity(0.87)), lineWidth: 3)
             ctx.stroke(border, with: .color(.primary.opacity(0.82)), lineWidth: 1.25)
         }
-        if let selected {
-            let point = screen(selected.x, selected.y)
+        if let selected, plot.points.indices.contains(selected) {
+            let sample = plot.points[selected]
+            let point = screen(sample.x, sample.y)
             let dot = Path(ellipseIn: CGRect(x: point.x-3.5, y: point.y-3.5, width: 7, height: 7))
             ctx.fill(dot, with: .color(.white))
             ctx.stroke(dot, with: .color(.black), lineWidth: 1.4)
+        }
+    }
+
+    private func drawOverlay(_ ctx: GraphicsContext, shell: Path, screen: (Double, Double) -> CGPoint) {
+        ctx.fill(shell, with: .color(.white))
+        let faces = plot.triangles
+        var excluded = Path()
+        var contours: [(Path, Color, Bool)] = []
+        for (i, layer) in overlayLayers.enumerated() {
+            let bounds = layer.settings.levels
+            let vertices = layer.points.map { ContourMeshVertex(x: $0.x, y: $0.y, z: $0.z) }
+            var lines = [Path(), Path()]
+            for face in faces {
+                let triangle = [vertices[face.x], vertices[face.y], vertices[face.z]]
+                for (j, bound) in bounds.enumerated() {
+                    let upper = j == 1
+                    if triangle.contains(where: { upper ? $0.z > bound : $0.z < bound }) {
+                        let clipped = ContourMeshVertex.clip(triangle, at: bound, keepingAbove: upper)
+                        if clipped.count >= 3 { excluded.addPath(polygonPath(clipped.map { screen($0.x, $0.y) })) }
+                    }
+                    let hits = triangle.indices.compactMap { index -> CGPoint? in
+                        let a = triangle[index], b = triangle[(index + 1) % 3]
+                        guard (a.z < bound) != (b.z < bound) else { return nil }
+                        let vertex = a.crossing(b, at: bound)
+                        return screen(vertex.x, vertex.y)
+                    }
+                    if hits.count == 2 { lines[j].addLines(hits) }
+                }
+            }
+            for j in lines.indices { contours.append((lines[j], overlayColors[i], j == 1)) }
+        }
+        ctx.fill(excluded, with: .color(Color(white: 0.82)), style: FillStyle(antialiased: false))
+        for (path, color, upper) in contours {
+            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: upper ? [5, 3] : []))
         }
     }
 
@@ -169,7 +237,7 @@ struct MixtureGridView: View {
         let labels = [screen(1, 0), screen(0, 1), screen(0, 0)]
         for (i, point) in labels.enumerated() {
             let text = settings.names[i] + " " + format(settings.maxima[i])
-            ctx.draw(Text(text).font(.caption.bold()), at: CGPoint(x: point.x, y: point.y + (i == 2 ? -13 : 15)))
+            ctx.draw(Text(text).font(.caption.bold()), at: CGPoint(x: point.x, y: point.y + (i == 2 ? -13 : 28)))
         }
         let spacing = max(settings.gridLines ?? 0.2, 0.05)
         let ticks = Int(1 / spacing)
@@ -182,7 +250,7 @@ struct MixtureGridView: View {
                          [screen(0, 1 - s), screen(1 - s, 0)]]
             if settings.gridLines != nil {
                 for points in paths {
-                    ctx.stroke(Path { $0.addLines(points) }, with: .color(.white.opacity(0.48)),
+                    ctx.stroke(Path { $0.addLines(points) }, with: .color(isOverlay ? .gray.opacity(0.35) : .white.opacity(0.48)),
                                style: StrokeStyle(lineWidth: 0.7, dash: [3, 2]))
                 }
             }

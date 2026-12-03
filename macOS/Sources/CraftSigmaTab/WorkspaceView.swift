@@ -946,7 +946,10 @@ private struct ResultView: View {
             if let mixtureTrace { MixtureTraceView(plot: mixtureTrace).id(run.id) }
             let mixtureGrids = MixtureGrid.Plot.plots(in: tables)
             let mixtureGridIndices = Set(mixtureGrids.flatMap { $0.index..<($0.index + 3) })
-            if mixtureGrids.count > 1 {
+            if let first = mixtureGrids.first?.plot, mixtureGrids.count <= 10,
+               mixtureGrids.allSatisfy({ first.matchesOverlayGeometry(of: $0.plot) }) {
+                MixtureGridView(plot: first, overlayLayers: mixtureGrids.map(\.plot)).id(run.id)
+            } else if mixtureGrids.count > 1 {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), alignment: .topLeading)], alignment: .leading) {
                     ForEach(mixtureGrids, id: \.index) { MixtureGridView(plot: $0.plot) }
                 }

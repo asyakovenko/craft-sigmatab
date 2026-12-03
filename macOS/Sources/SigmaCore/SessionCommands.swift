@@ -242,7 +242,7 @@ public enum SessionCommands {
         case taguchiAnalysis = "ROBUST"
         case mixtureRegression = "MIXREG"
         case mixtureTrace = "TRACE"
-        case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE"
+        case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE", mixtureOverlay = "MIXOVER"
         case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
@@ -1448,7 +1448,7 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .mixtureContour || verb == .mixtureSurface || verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
+            let usesModel = verb == .mixtureContour || verb == .mixtureSurface || verb == .mixtureOverlay || verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
@@ -2099,8 +2099,8 @@ public enum SessionCommands {
             return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
                                   generalLinear: verb == .generalLinearModel, cancellation: cancellation)
         }
-        if verb == .mixtureContour || verb == .mixtureSurface {
-            return (try mixtureGrid(command, sheet: sheet, models: models, kind: verb == .mixtureSurface ? .surface : .contour,
+        if let kind = MixtureGrid.Kind(rawValue: verb.rawValue) {
+            return (try mixtureGrid(command, sheet: sheet, models: models, kind: kind,
                                     cancellation: cancellation), nil)
         }
         if verb == .mixtureTrace { return (try mixtureTrace(command, sheet: sheet, models: models, cancellation: cancellation), nil) }
@@ -2162,7 +2162,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10661,22 +10661,43 @@ public enum SessionCommands {
 
     private static func mixtureGrid(_ command: Command, sheet: Worksheet, models: [AnalysisRun], kind: MixtureGrid.Kind,
                                     cancellation: () throws -> Void) throws -> [AnalysisRun] {
-        let invalid = AtLine(number: command.main.number,
-                             detail: "Укажите отклик для \(kind.rawValue). Сначала сохраните модель через MIXREG и DESIGN.")
+        let isOverlay = kind == .overlay
+        let detail = isOverlay ? "Укажите RESPONSE и парами нижнюю и верхнюю границы LEVELS для каждого отклика."
+                               : "Укажите отклик для \(kind.rawValue). Сначала сохраните модель через MIXREG и DESIGN."
+        let invalid = AtLine(number: command.main.number, detail: detail)
         let operands = Array(command.main.tokens.dropFirst())
-        guard operands.count == 1 else { throw invalid }
-        let response = try column(operands[0], in: sheet)
-        guard let model = MixtureTrace.available(in: models, sheet: sheet).first(where: {
-            $0.model.responseColumnID == response.id
-        }) else { throw invalid }
-        var options = MixtureGrid.Options()
-        let keys = ["SINGLE", "ALLTRIPLETS", "ALLPAIRS", "PANEL", "SEPARATE", "ALLLEVELS",
-                    "LEVELS", "NLEVELS", "NMESH", "TOTAL", "LOWER", "UPPER", "CLINEAR", "LINEAR",
-                    "PROPORTION", "PROPORTIONS", "PSEUDO", "CLOW", "CMIDDLE", "CHIGH", "CHOLD", "CMIN",
-                    "FLOW", "FMIDDLE", "FHIGH", "FHOLD", "FMIN", "FMAX", "AHOLD", "SGRID", "WIREFRAME", "TITLE"]
+        let responseClauses = command.subcommands.filter { clause in
+            !clause.tokens.isEmpty && !clause.tokens[0].quoted && clause.verb.count >= 4 && "RESPONSE".hasPrefix(clause.verb)
+        }
+        let selectors: [Token]
+        if isOverlay {
+            guard operands.isEmpty, responseClauses.count == 1 else { throw invalid }
+            selectors = try expandColumns(Array(responseClauses[0].tokens.dropFirst()))
+            guard (1...10).contains(selectors.count) else { throw invalid }
+        } else {
+            guard operands.count == 1 else { throw invalid }
+            selectors = operands
+        }
+        let available = MixtureTrace.available(in: models, sheet: sheet)
+        let responseIDs = try selectors.map { try column($0, in: sheet).id }
+        guard Set(responseIDs).count == responseIDs.count else { throw invalid }
+        let selected = try responseIDs.map { id in
+            guard let model = available.first(where: { $0.model.responseColumnID == id }) else {
+                throw AtLine(number: command.main.number, detail: "Сохраните модель отклика \(id) через MIXREG и DESIGN.")
+            }
+            return model
+        }
+        guard let model = selected.first else { throw invalid }
+        var options = MixtureGrid.Options(), overlayLimits: [Double] = []
+        let common = ["SINGLE", "LEVELS", "NMESH", "TOTAL", "LOWER", "UPPER", "CLINEAR", "LINEAR",
+                      "PROPORTION", "PROPORTIONS", "PSEUDO", "CLOW", "CMIDDLE", "CHIGH", "CHOLD", "CMIN",
+                      "FLOW", "FMIDDLE", "FHIGH", "FHOLD", "FMIN", "FMAX", "AHOLD", "SGRID", "TITLE"]
+        let keys = common + (isOverlay ? [] : ["ALLTRIPLETS", "ALLPAIRS", "PANEL", "SEPARATE", "ALLLEVELS", "NLEVELS", "WIREFRAME"])
         var seen = Set<String>(), meshDirections = Set<Int>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst()), word = clause.verb
+            if isOverlay, clause.number == responseClauses[0].number,
+               !clause.tokens[0].quoted, word.count >= 4, "RESPONSE".hasPrefix(word) { continue }
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для \(kind.rawValue).")
             let matches = keys.filter { $0.hasPrefix(word) }
             guard !clause.tokens[0].quoted,
@@ -10735,8 +10756,10 @@ public enum SessionCommands {
                       (2...15).contains(count) else { throw error }
                 options.contourCount = count
             case "LEVELS":
-                guard kind == .contour else { throw error }
-                options.contourLevels = try numbers()
+                guard kind != .surface else { throw error }
+                let levels = try numbers()
+                if isOverlay { overlayLimits = levels }
+                else { options.contourLevels = levels }
             case "NMESH":
                 guard args.count == 2, let direction = Int(exactly: try scalar(args[0])), (1...2).contains(direction),
                       meshDirections.insert(direction).inserted, let count = Int(exactly: try scalar(args[1])),
@@ -10771,6 +10794,11 @@ public enum SessionCommands {
                 options.title = args[0].value
             default: throw error
             }
+        }
+        if isOverlay {
+            guard overlayLimits.count == responseIDs.count * 2 else { throw invalid }
+            return try MixtureGrid.overlay(models: selected, in: sheet, options: options, limits: overlayLimits,
+                                           command: command.text, cancellation: cancellation)
         }
         return try MixtureGrid.reports(model: model, in: sheet, kind: kind, options: options, command: command.text,
                                        cancellation: cancellation)

@@ -8,11 +8,13 @@ public enum MixtureGrid {
     public enum Kind: String, CaseIterable, Codable, Sendable {
         case contour = "MIXCONTOUR"
         case surface = "MIXSURFACE"
+        case overlay = "MIXOVER"
 
         public var title: String {
             switch self {
             case .contour: "Контурный график смеси"
             case .surface: "Поверхность отклика смеси"
+            case .overlay: "Наложенный контур смеси"
             }
         }
     }
@@ -130,6 +132,15 @@ public enum MixtureGrid {
             self.boundary = boundary
         }
 
+        public func matchesOverlayGeometry(of other: Self) -> Bool {
+            settings.kind == .overlay && other.settings.kind == .overlay
+                && settings.ternary == other.settings.ternary && settings.names == other.settings.names
+                && settings.minima == other.settings.minima && settings.maxima == other.settings.maxima
+                && settings.fixed == other.settings.fixed && settings.grid == other.settings.grid
+                && boundary == other.boundary && points.count == other.points.count
+                && zip(points, other.points).allSatisfy { $0.x == $1.x && $0.y == $1.y && $0.inside == $1.inside }
+        }
+
         public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: Plot)] {
             guard tables.count >= 3 else { return [] }
             return tables.indices.dropLast(2).compactMap { i in
@@ -142,7 +153,7 @@ public enum MixtureGrid {
                       settings.names.count == (settings.ternary ? 3 : 2),
                       settings.minima.count == settings.names.count, settings.maxima.count == settings.names.count,
                       zip(settings.minima, settings.maxima).allSatisfy({ $0.isFinite && $1.isFinite && $0 < $1 && ($1 - $0).isFinite }),
-                      validLevels(settings.levels), settings.fixed.count <= 29,
+                      validLevels(settings.levels), (settings.kind != .overlay || settings.levels.count == 2), settings.fixed.count <= 29,
                       settings.scale.map({ $0.count == 2 && $0.allSatisfy(\.isFinite)
                           && $0[0] < $0[1] && ($0[1] - $0[0]).isFinite }) ?? true,
                       settings.gridLines.map({ $0.isFinite && $0 > 0 && $0 < 1 }) ?? true,
@@ -182,6 +193,76 @@ public enum MixtureGrid {
 
     static func reports(model: MixtureRegression.SavedModel, in sheet: Worksheet, kind: Kind, options: Options,
                         command: String, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let plots = try meshes(model: model, in: sheet, kind: kind, options: options, cancellation: cancellation)
+        let extremes = plots.map(\.zRange)
+        guard let low = extremes.map(\.lowerBound).min(), let high = extremes.map(\.upperBound).max()
+        else { throw invalid }
+        let range = high > low ? high - low : max(abs(low) / 10, 1)
+        guard range.isFinite else { throw invalid }
+        let levels = options.contourLevels ?? (1...options.contourCount).map { index in
+            low + range * Double(index) / Double(options.contourCount + 1)
+        }
+        guard validLevels(levels) else { throw invalid }
+        let resolved = plots.map { plot -> Plot in
+            var settings = plot.settings
+            settings.levels = levels
+            settings.scale = high > low ? [low, high] : [low - range / 2, low + range / 2]
+            return Plot(settings: settings, points: plot.points, boundary: plot.boundary)
+        }
+        let groups = options.panel ? [resolved] : resolved.map { [$0] }
+        return try groups.map { group in
+            try report(plots: group, models: [model], in: sheet, title: kind.title, command: command)
+        }
+    }
+
+    static func overlay(models: [MixtureRegression.SavedModel], in sheet: Worksheet, options: Options,
+                        limits: [Double], command: String, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        guard let first = models.first, models.count <= 10, limits.count == 2 * models.count else { throw invalid }
+        guard models.allSatisfy({ $0.design.sources == first.design.sources && $0.design.coding == first.design.coding
+            && $0.design.lower == first.design.lower && $0.design.blocks == first.design.blocks }) else {
+            throw SigmaError.invalid("Выберите отклики, рассчитанные для одного плана смеси.")
+        }
+        var selections = options
+        if selections.selection == nil {
+            if first.componentIDs.count >= 3 {
+                selections.selection = .single(Array(first.componentIDs.prefix(3)))
+            } else {
+                let columns = sheet.columns.filter { $0.kind == .numeric && first.processIDs.contains($0.id) }
+                selections.selection = .single(Array(columns.prefix(2).map(\.id)))
+            }
+        }
+        var grouped: [[Plot]] = []
+        for (i, model) in models.enumerated() {
+            let levels = Array(limits[(2 * i)...(2 * i + 1)])
+            guard validLevels(levels) else { throw invalid }
+            let plots = try meshes(model: model, in: sheet, kind: .overlay, options: selections, cancellation: cancellation)
+            if grouped.isEmpty { grouped = Array(repeating: [], count: plots.count) }
+            guard grouped.count == plots.count else { throw invalid }
+            for (index, plot) in plots.enumerated() {
+                var settings = plot.settings
+                settings.levels = levels
+                grouped[index].append(Plot(settings: settings, points: plot.points, boundary: plot.boundary))
+            }
+        }
+        return try grouped.map { group in
+            try report(plots: group, models: models, in: sheet, title: Kind.overlay.title, command: command)
+        }
+    }
+
+    private static func report(plots: [Plot], models: [MixtureRegression.SavedModel], in sheet: Worksheet,
+                               title: String, command: String) throws -> AnalysisRun {
+        var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: models.map(\.model.response), metrics: [])
+        run.minitabCommandLines = command.components(separatedBy: .newlines)
+        if let design = models.first?.design {
+            run.minitabSourceColumns = design.sources + [design.blocks].compactMap { $0 } + models.compactMap(\.model.responseColumnID)
+        }
+        run.minitabTables = try plots.flatMap { try $0.tables() }
+        return run
+    }
+
+    private static func meshes(model: MixtureRegression.SavedModel, in sheet: Worksheet, kind: Kind, options: Options,
+                               cancellation: () throws -> Void) throws -> [Plot] {
         let componentIDs = model.componentIDs, processIDs = model.processIDs
         let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
         let numericProcesses = processIDs.filter { byID[$0]?.kind == .numeric }
@@ -233,30 +314,7 @@ public enum MixtureGrid {
                 }
             }
         }
-        let extremes = plots.map(\.zRange)
-        guard let low = extremes.map(\.lowerBound).min(), let high = extremes.map(\.upperBound).max()
-        else { throw invalid }
-        let range = high > low ? high - low : max(abs(low) / 10, 1)
-        guard range.isFinite else { throw invalid }
-        let levels = options.contourLevels ?? (1...options.contourCount).map { index in
-            low + range * Double(index) / Double(options.contourCount + 1)
-        }
-        guard validLevels(levels) else { throw invalid }
-        let resolved = plots.map { plot -> Plot in
-            var settings = plot.settings
-            settings.levels = levels
-            settings.scale = high > low ? [low, high] : [low - range / 2, low + range / 2]
-            return Plot(settings: settings, points: plot.points, boundary: plot.boundary)
-        }
-        let groups = options.panel ? [resolved] : resolved.map { [$0] }
-        return try groups.map { group in
-            var run = AnalysisRun(title: kind.title, worksheet: sheet.name, worksheetID: sheet.id,
-                                  worksheetRevision: sheet.dataRevision, inputs: [model.model.response], metrics: [])
-            run.minitabCommandLines = command.components(separatedBy: .newlines)
-            run.minitabSourceColumns = model.design.sources + [model.design.blocks, model.model.responseColumnID].compactMap { $0 }
-            run.minitabTables = try group.flatMap { try $0.tables() }
-            return run
-        }
+        return plots
     }
 
     private static func choose(_ ids: [String], count: Int) -> [[String]] {

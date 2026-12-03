@@ -162,6 +162,9 @@ struct CraftSigmaTabApp: App {
                         Button("Контуры и поверхности смесей…") {
                             if workspace.commitEditing() { openWindow(id: "mixture-grid") }
                         }
+                        Button(MixtureGrid.Kind.overlay.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "MIXOVER") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -573,6 +576,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window("Контуры и поверхности смесей", id: "mixture-grid") {
             MixtureGridDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(MixtureGrid.Kind.overlay.title, id: "MIXOVER") {
+            MixtureGridDialog(workspace: workspace, isOverlay: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(SplitPlotDesign.title, id: "SPDESIGN") {
