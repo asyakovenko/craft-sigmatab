@@ -225,6 +225,9 @@ struct CraftSigmaTabApp: App {
                     Button(TwoSampleEquivalence.pairedTitle + "…") {
                         if workspace.commitEditing() { openWindow(id: "TOST-paired") }
                     }
+                    Button(CrossoverEquivalence.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "TOST-crossover-analysis") }
+                    }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Таблицы") {
                     Button(CategoricalGoodness.title + "…") {
@@ -674,6 +677,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(TwoSampleEquivalence.pairedTitle, id: "TOST-paired") {
             OneSampleEquivalenceDialog(workspace: workspace, paired: true)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(CrossoverEquivalence.title, id: "TOST-crossover-analysis") {
+            OneSampleEquivalenceDialog(workspace: workspace, crossover: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         rawEffectsWindow(interaction: false)

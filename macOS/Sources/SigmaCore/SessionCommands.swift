@@ -5501,11 +5501,13 @@ public enum SessionCommands {
 
     private static func equivalence(_ command: Command, arguments: [Token], sheet: Worksheet) throws -> AnalysisRun {
         let twoSampleKeys = ["STACKED", "REFERENCE", "UEVARIANCE", "RATIO", "LOG", "PAIRED", "GPROFILE"]
-        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"] + twoSampleKeys
+        let crossoverKeys = ["TLABEL", "TEFFECTS", "GPERIOD", "GMEAN"]
+        let keys = ["LLIMIT", "ULIMIT", "RMEAN", "ALPHA", "CIALT", "GINTERVAL"] + twoSampleKeys + crossoverKeys
             + OneSampleEquivalence.Table.allCases.map(\.rawValue) + TTestPlots.Kind.allCases.map(\.rawValue)
         var options = OneSampleEquivalence.Options()
         var seen = Set<String>(), tables = Set<OneSampleEquivalence.Table>(), graphs = Set<TTestPlots.Kind>()
         var referenceLevel: Token?
+        var treatmentLabels = (reference: "Reference", test: "Test")
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для TOST.")
             let matches = keys.filter { $0.hasPrefix(clause.verb) }
@@ -5517,6 +5519,10 @@ public enum SessionCommands {
             case "REFERENCE":
                 guard args.count == 1 else { throw error }
                 referenceLevel = args.first
+            case "TLABEL":
+                guard args.count == 2, let first = args.first, let last = args.last,
+                      !first.value.isEmpty, !last.value.isEmpty else { throw error }
+                treatmentLabels = (first.value, last.value)
             case "LLIMIT", "ULIMIT", "ALPHA":
                 guard args.count == 1, let token = args.first,
                       let value = try scalarArgument(token, sheet: sheet) else { throw error }
@@ -5533,6 +5539,52 @@ public enum SessionCommands {
         options.alternateInterval = seen.contains("CIALT")
         let lines = command.text.components(separatedBy: .newlines)
         let interval = seen.contains("GINTERVAL")
+        guard !(seen.contains("LOG") && seen.contains("RATIO")) else {
+            throw SigmaError.invalid("Используйте только один из режимов LOG и RATIO.")
+        }
+        let scale: TwoSampleEquivalence.Scale = seen.contains("LOG") ? .logarithmic : (seen.contains("RATIO") ? .ratio : .difference)
+        let stackedCrossover = arguments.count == 4 ? try scalarArgument(arguments[0], sheet: sheet) == nil : false
+        let crossover = arguments.count == 5 || stackedCrossover
+        if crossover {
+            guard let token = arguments.last, let order = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)),
+                  [1, 2].contains(order) else {
+                throw SigmaError.invalid("Укажите порядок первой последовательности 1 (эталон, тест) или 2 (тест, эталон).")
+            }
+            guard seen.isDisjoint(with: ["PAIRED", "STACKED", "UEVARIANCE", "REFERENCE"]), graphs.isEmpty else {
+                throw SigmaError.invalid("Для плана 2×2 задайте порядок, две последовательности и графики перекрёстного теста.")
+            }
+            let sources = try arguments.dropLast().map { try column($0, in: sheet) }
+            guard Set(sources.map(\.id)).count == sources.count, sources.suffix(2).allSatisfy({ $0.kind == .numeric }),
+                  sources.count != 4 || sources.allSatisfy({ $0.kind == .numeric }) else {
+                throw SigmaError.invalid("Для плана 2×2 укажите отдельные числовые столбцы откликов.")
+            }
+            let sequences: [CrossoverEquivalence.Sequence]
+            func rows(_ a: Column, _ b: Column) -> [(index: Int, first: Double, second: Double)] {
+                zip(a.numbers, b.numbers).enumerated().compactMap { index, values in
+                    guard let first = values.0, let second = values.1 else { return nil }
+                    return (index + 1, first, second)
+                }
+            }
+            if sources.count == 3 {
+                let grouping = sources[0]
+                let levels = tTestGroupLevels(Set(grouping.values), column: grouping)
+                guard levels.count == 2 else { throw SigmaError.invalid("Укажите столбец ровно с двумя последовательностями.") }
+                let grouped = Dictionary(grouping: rows(sources[1], sources[2]).filter { $0.index <= grouping.values.count }) {
+                    grouping.values[$0.index - 1]
+                }
+                sequences = levels.map { .init(label: $0.text, rows: grouped[$0, default: []]) }
+            } else {
+                sequences = [.init(label: "1", rows: rows(sources[0], sources[1])),
+                             .init(label: "2", rows: rows(sources[2], sources[3]))]
+            }
+            let plots = Set(CrossoverEquivalence.Graph.allCases.filter { seen.contains($0.rawValue) })
+            return try CrossoverEquivalence.report(sheet: sheet, sequences: sequences, sources: sources, order: order,
+                labels: treatmentLabels, options: options, scale: scale, selected: tables, effects: seen.contains("TEFFECTS"),
+                intervalPlot: interval, graphs: plots, lines: lines)
+        }
+        guard seen.isDisjoint(with: crossoverKeys) else {
+            throw SigmaError.invalid("TLABEL, TEFFECTS, GPERIOD и GMEAN применяются к перекрёстному плану 2×2.")
+        }
         func summary(_ start: Int) throws -> (count: Int, mean: Double, deviation: Double) {
             guard let mean = try scalarArgument(arguments[start + 1], sheet: sheet),
                   let deviation = try scalarArgument(arguments[start + 2], sheet: sheet) else {
@@ -5551,14 +5603,13 @@ public enum SessionCommands {
         }
         let stacked = seen.contains("STACKED")
         let paired = seen.contains("PAIRED"), profile = seen.contains("GPROFILE")
-        guard referenceLevel == nil || stacked, !(seen.contains("LOG") && seen.contains("RATIO")) else {
-            throw SigmaError.invalid("REFERENCE требует STACKED. Используйте только один из режимов LOG и RATIO.")
+        guard referenceLevel == nil || stacked else {
+            throw SigmaError.invalid("REFERENCE требует STACKED.")
         }
         guard !paired || (arguments.count == 2 && !stacked && !seen.contains("UEVARIANCE")),
               !profile || paired else {
             throw SigmaError.invalid("PAIRED требует два столбца парных наблюдений. GPROFILE применяется с PAIRED.")
         }
-        let scale: TwoSampleEquivalence.Scale = seen.contains("LOG") ? .logarithmic : (seen.contains("RATIO") ? .ratio : .difference)
         let sample: TwoSampleEquivalence.Sample
         let reference: TwoSampleEquivalence.Sample
         let sources: [Column]

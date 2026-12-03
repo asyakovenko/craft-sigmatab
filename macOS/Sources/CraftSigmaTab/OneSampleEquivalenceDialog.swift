@@ -6,11 +6,17 @@ struct OneSampleEquivalenceDialog: View {
     @Bindable var workspace: Workspace
     var independent = false
     var paired = false
+    var crossover = false
     @Environment(\.dismiss) private var dismiss
     @State private var layout = Layout.columns
     @State private var selection = ""
     @State private var second = ""
+    @State private var third = ""
+    @State private var fourth = ""
     @State private var grouping = ""
+    @State private var treatmentOrder = 1
+    @State private var crossoverReferenceName = ""
+    @State private var crossoverTestName = ""
     @State private var referenceLevel: Cell?
     @State private var target = ""
     @State private var count = ""
@@ -31,9 +37,12 @@ struct OneSampleEquivalenceDialog: View {
     @State private var histogram = false
     @State private var individual = false
     @State private var profile = false
+    @State private var period = false
+    @State private var means = false
     @State private var boxplot = false
     @State private var method = true
     @State private var descriptive = true
+    @State private var effects = true
     @State private var difference = true
     @State private var test = true
     @State private var issue: String?
@@ -56,8 +65,12 @@ struct OneSampleEquivalenceDialog: View {
     private var allColumns: [Column] { workspace.activeSheet?.columns ?? [] }
     private var columns: [Column] { allColumns.filter { $0.kind == .numeric } }
     private var summarized: Bool { layout == .summary }
-    private var twoSamples: Bool { independent || paired }
-    private var title: String { paired ? TwoSampleEquivalence.pairedTitle : independent ? TwoSampleEquivalence.title : OneSampleEquivalence.title }
+    private var twoSamples: Bool { independent || paired || crossover }
+    private var title: String {
+        if crossover { return CrossoverEquivalence.title }
+        if paired { return TwoSampleEquivalence.pairedTitle }
+        return independent ? TwoSampleEquivalence.title : OneSampleEquivalence.title
+    }
     private var levels: [Cell] {
         guard layout == .stacked, let column = allColumns.first(where: { $0.id == grouping }) else { return [] }
         var distinct = Set<Cell>()
@@ -72,6 +85,50 @@ struct OneSampleEquivalenceDialog: View {
     }
 
     @ViewBuilder private var dataFields: some View {
+        if crossover {
+            Picker("Данные", selection: $layout) {
+                Text("Последовательности в разных столбцах").tag(Layout.columns)
+                Text("Общий столбец последовательности").tag(Layout.stacked)
+            }
+            Picker("Порядок первой последовательности", selection: $treatmentOrder) {
+                Text("Эталон → Тест").tag(1)
+                Text("Тест → Эталон").tag(2)
+            }
+            if layout == .stacked {
+                Picker("Последовательность", selection: $grouping) {
+                    Text("Выберите столбец").tag("")
+                    ForEach(allColumns) { column in Text("\(column.id) \(column.name)").tag(column.id) }
+                }
+                periodPicker("Период 1", selection: $selection)
+                periodPicker("Период 2", selection: $second)
+            } else {
+                periodPicker("Последовательность 1 · Период 1", selection: $selection)
+                periodPicker("Последовательность 1 · Период 2", selection: $second)
+                periodPicker("Последовательность 2 · Период 1", selection: $third)
+                periodPicker("Последовательность 2 · Период 2", selection: $fourth)
+            }
+        } else {
+            sampleFields
+        }
+        if twoSamples {
+            Picker("Сравнение", selection: $scale) {
+                Text(Scale.difference.rawValue).tag(Scale.difference)
+                Text(Scale.ratio.rawValue).tag(Scale.ratio)
+                if !summarized { Text(Scale.logarithmic.rawValue).tag(Scale.logarithmic) }
+            }
+        } else {
+            TextField("Целевое значение", text: $target).accessibilityLabel("Целевое значение")
+        }
+    }
+
+    private func periodPicker(_ label: String, selection: Binding<String>) -> some View {
+        Picker(label, selection: selection) {
+            Text("Выберите столбец").tag("")
+            ForEach(columns) { column in Text("\(column.id) \(column.name)").tag(column.id) }
+        }.accessibilityLabel(label)
+    }
+
+    @ViewBuilder private var sampleFields: some View {
         if !paired {
             Picker("Данные", selection: $layout) {
                 Text(independent ? "Выборки в разных столбцах" : "Выборка в столбце").tag(Layout.columns)
@@ -112,15 +169,6 @@ struct OneSampleEquivalenceDialog: View {
                 }.disabled(levels.count != 2)
             }
         }
-        if twoSamples {
-            Picker("Сравнение", selection: $scale) {
-                Text(Scale.difference.rawValue).tag(Scale.difference)
-                Text(Scale.ratio.rawValue).tag(Scale.ratio)
-                if !summarized { Text(Scale.logarithmic.rawValue).tag(Scale.logarithmic) }
-            }
-        } else {
-            TextField("Целевое значение", text: $target).accessibilityLabel("Целевое значение")
-        }
     }
 
     private func hypothesisLabel(_ value: Hypothesis) -> String {
@@ -145,6 +193,10 @@ struct OneSampleEquivalenceDialog: View {
             }
             DisclosureGroup("Параметры") {
                 if independent { Toggle("Предположить равные дисперсии", isOn: $equalVariances) }
+                if crossover {
+                    TextField("Название эталона", text: $crossoverReferenceName).accessibilityLabel("Название эталона")
+                    TextField("Название тестового воздействия", text: $crossoverTestName).accessibilityLabel("Название тестового воздействия")
+                }
                 TextField("Уровень значимости α", text: $alpha).accessibilityLabel("Уровень значимости α")
                 if hypothesis == .between {
                     Toggle("Доверительный интервал (1 − 2α) × 100%", isOn: $alternate)
@@ -152,16 +204,23 @@ struct OneSampleEquivalenceDialog: View {
             }
             DisclosureGroup("Графики") {
                 Toggle("Интервал эквивалентности", isOn: $interval)
-                Group {
-                    Toggle(TTestPlots.Kind.histogram.title, isOn: $histogram)
-                    if paired { Toggle("Профили пар", isOn: $profile) }
-                    else { Toggle(TTestPlots.Kind.individual.title, isOn: $individual) }
-                    Toggle(TTestPlots.Kind.boxplot.title, isOn: $boxplot)
-                }.disabled(summarized)
+                if crossover {
+                    Toggle("Профили пар", isOn: $profile)
+                    Toggle("График периодов", isOn: $period)
+                    Toggle("Средние по периодам", isOn: $means)
+                } else {
+                    Group {
+                        Toggle(TTestPlots.Kind.histogram.title, isOn: $histogram)
+                        if paired { Toggle("Профили пар", isOn: $profile) }
+                        else { Toggle(TTestPlots.Kind.individual.title, isOn: $individual) }
+                        Toggle(TTestPlots.Kind.boxplot.title, isOn: $boxplot)
+                    }.disabled(summarized)
+                }
             }
             DisclosureGroup("Показать в отчёте") {
                 Toggle("Метод", isOn: $method)
                 Toggle("Описательная статистика", isOn: $descriptive)
+                if crossover { Toggle("Эффекты", isOn: $effects) }
                 Toggle(scale != .difference ? "Отношение средних" : twoSamples ? "Разность средних" : "Разность среднего и цели", isOn: $difference)
                 Toggle("Проверка гипотез", isOn: $test)
             }
@@ -179,6 +238,10 @@ struct OneSampleEquivalenceDialog: View {
         .onAppear {
             selection = columns.first?.id ?? ""
             second = columns.dropFirst().first?.id ?? ""
+            if crossover {
+                third = columns.dropFirst(2).first?.id ?? ""
+                fourth = columns.dropFirst(3).first?.id ?? ""
+            }
         }
         .onChange(of: layout) { _, layout in
             if layout == .summary && scale == .logarithmic { scale = .difference }
@@ -207,21 +270,38 @@ struct OneSampleEquivalenceDialog: View {
             return try "\(size) \(number(mean, label: "Среднее")) \(number(deviation, label: "Стандартное отклонение"))"
         }
         do {
-            let sample = summarized ? try summary(count, mean, deviation) : selection
-            let reference: String
-            if !twoSamples { reference = try String(number(target, label: "Целевое значение")) }
-            else if summarized { reference = try summary(referenceCount, referenceMean, referenceDeviation) }
-            else if layout == .stacked { reference = grouping }
-            else { reference = second }
+            let input: String
+            if crossover {
+                let columns = layout == .stacked ? [grouping, selection, second] : [selection, second, third, fourth]
+                guard columns.allSatisfy({ !$0.isEmpty }), Set(columns).count == columns.count else {
+                    throw SigmaError.invalid("Выберите отдельные столбцы для всех периодов и последовательностей.")
+                }
+                input = (columns + [String(treatmentOrder)]).joined(separator: " ")
+            } else {
+                let sample = summarized ? try summary(count, mean, deviation) : selection
+                let reference: String
+                if !twoSamples { reference = try String(number(target, label: "Целевое значение")) }
+                else if summarized { reference = try summary(referenceCount, referenceMean, referenceDeviation) }
+                else if layout == .stacked { reference = grouping }
+                else { reference = second }
+                guard !reference.isEmpty else { throw SigmaError.invalid("Выберите второй столбец.") }
+                input = "\(sample) \(reference)"
+            }
             let outputs = [(method, "TMETHOD"), (descriptive, "TDSTATISTICS"), (difference, "TDMEAN"), (test, "TTEST"),
-                           (interval, "GINTERVAL"), (!summarized && histogram, "GHISTOGRAM"),
-                           (!summarized && individual, "GINDPLOT"), (!summarized && boxplot, "GBOXPLOT"),
-                           (paired && profile, "GPROFILE")]
+                           (interval, "GINTERVAL"), (!crossover && !summarized && histogram, "GHISTOGRAM"),
+                           (!crossover && !summarized && individual, "GINDPLOT"), (!crossover && !summarized && boxplot, "GBOXPLOT"),
+                           ((paired || crossover) && profile, "GPROFILE"), (crossover && period, "GPERIOD"),
+                           (crossover && means, "GMEAN"), (crossover && effects, "TEFFECTS")]
                 .compactMap { $0.0 ? $0.1 : nil }
             guard !outputs.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один график или таблицу отчёта.") }
-            guard !reference.isEmpty else { throw SigmaError.invalid("Выберите второй столбец.") }
-            var lines = ["TOST \(sample) \(reference)"]
-            if layout == .stacked {
+            var lines = ["TOST \(input)"]
+            if crossover {
+                func label(_ value: String, fallback: String) -> String {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return "\"" + (trimmed.isEmpty ? fallback : trimmed).replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                }
+                lines.append("TLABEL \(label(crossoverReferenceName, fallback: "Эталон")) \(label(crossoverTestName, fallback: "Тест"))")
+            } else if layout == .stacked {
                 lines.append("STACKED")
                 if let value = referenceLevel {
                     let token = value.number.map { String($0) } ?? "\"" + value.text.replacingOccurrences(of: "\"", with: "\"\"") + "\""

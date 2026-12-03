@@ -934,10 +934,12 @@ private struct ResultView: View {
         let equivalence = run.minitabTables?.lazy.compactMap(OneSampleEquivalence.Plot.init(table:)).first
         let profiles = run.minitabTables?.first { $0.section == TwoSampleEquivalence.profileSection }
             .flatMap(PairedEquivalenceProfileView.init(table:))
+        let crossoverGraphs = run.minitabTables?.compactMap(CrossoverEquivalenceGraphView.init(table:)) ?? []
         if let equivalence {
             EquivalenceIntervalView(plot: equivalence, againstTarget: run.title.hasPrefix(OneSampleEquivalence.title))
         }
         if let profiles { profiles }
+        ForEach(crossoverGraphs.indices, id: \.self) { crossoverGraphs[$0] }
         if let plots = run.tTestPlots {
             let equivalence = [OneSampleEquivalence.title, TwoSampleEquivalence.title, TwoSampleEquivalence.pairedTitle].contains { run.title.hasPrefix($0) }
             TTestPlotsView(plots: plots, accent: accent, showsInference: !equivalence)
@@ -1160,6 +1162,7 @@ private struct ResultView: View {
                 if mixtureGridIndices.contains(index) || rawIndices.contains(index) || cubeIndices.contains(index) { return false }
                 if equivalence != nil, OneSampleEquivalence.Plot(table: tables[index]) != nil { return false }
                 if profiles != nil, tables[index].section == TwoSampleEquivalence.profileSection { return false }
+                if crossoverGraphs.contains(where: { $0.section == tables[index].section }) { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
