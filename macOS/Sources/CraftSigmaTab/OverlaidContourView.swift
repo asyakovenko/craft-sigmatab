@@ -79,7 +79,7 @@ struct OverlaidContourView: View {
             for row in 0..<ys.count-1 {
                 for col in 0..<xs.count-1 {
                     func vertex(_ r:Int,_ c:Int) -> ContourMeshVertex {
-                        .init(x:xs[c],y:ys[r],z:layer.mesh.values[r][c])
+                        .init(x:xs[c],y:ys[r],z:layer.valueForContour(layer.mesh.values[r][c]))
                     }
                     let a = vertex(row,col), b = vertex(row,col+1), c = vertex(row+1,col), d = vertex(row+1,col+1)
                     triangle([a,b,d]); triangle([a,d,c])

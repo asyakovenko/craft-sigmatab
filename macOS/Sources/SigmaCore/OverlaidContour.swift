@@ -9,7 +9,8 @@ public struct OverlaidContour: Sendable {
     public enum Family: String {
         case linear, generalLinear, binary, poisson, factorial, responseSurface, definitiveScreening
 
-        public var hasDesignUnits: Bool { self == .factorial || self == .responseSurface || self == .definitiveScreening }
+        public var isResponseDesign: Bool { self == .responseSurface || self == .definitiveScreening }
+        public var hasDesignUnits: Bool { self == .factorial || isResponseDesign }
 
         public func isCodedWorksheet(_ sheet: Worksheet) -> Bool {
             switch self {
@@ -75,6 +76,11 @@ public struct OverlaidContour: Sendable {
         return model.predictors.filter { !$0.isCategorical && ids.contains($0.id) }
     }
 
+    public static func screeningAxes(for models: [PredictionFit], in sheet: Worksheet) -> [RegressionPredictor] {
+        var seen = Set<String>()
+        return models.flatMap { screeningAxes(for: $0, in: sheet) }.filter { seen.insert($0.id).inserted }
+    }
+
     public static func commonLevels(for predictor: RegressionPredictor, in models: [PredictionFit]) -> [Cell] {
         let others = models.flatMap(\.predictors).filter { $0.id == predictor.id }
         return predictor.levels.filter { level in others.allSatisfy { $0.levels.contains(level) } }
@@ -108,6 +114,14 @@ public struct OverlaidContour: Sendable {
         public let response: String
         public let limits: ClosedRange<Double>
         public let mesh: FittedGraphMesh
+
+        public func valueForContour(_ value: Double) -> Double {
+            let low = limits.lowerBound, high = limits.upperBound
+            // A fitted value on the contour can round a few ULPs beyond the limit.
+            if value < low, low - value <= 4 * low.ulp { return low }
+            if value > high, value - high <= 4 * high.ulp { return high }
+            return value
+        }
     }
     public let title: String
     public let x: String

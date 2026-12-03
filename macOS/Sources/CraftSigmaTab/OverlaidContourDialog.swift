@@ -74,13 +74,14 @@ struct OverlaidContourDialog: View {
         if family == .factorial, let sheet = workspace.activeSheet {
             return OverlaidContour.factorialAxes(for: selectedFits, in: sheet)
         }
-        if family == .definitiveScreening, let sheet = workspace.activeSheet, let fit = selectedFits.first {
-            return OverlaidContour.screeningAxes(for: fit, in: sheet)
+        if family == .definitiveScreening, let sheet = workspace.activeSheet {
+            return OverlaidContour.screeningAxes(for: selectedFits, in: sheet)
         }
         return fields.filter { !$0.isCategorical }
     }
     private var continuousHolds: [RegressionPredictor] {
-        guard family == .factorial else { return fields.filter { !$0.isCategorical } }
+        guard family == .factorial || (family == .definitiveScreening && !modelPlot)
+        else { return fields.filter { !$0.isCategorical } }
         let axes = continuous
         let ids = Set(axes.map(\.id))
         return axes + fields.filter { !$0.isCategorical && !ids.contains($0.id) }
@@ -93,7 +94,7 @@ struct OverlaidContourDialog: View {
     }
     var body: some View {
         let noSharedLevel = !modelPlot && fields.contains { $0.isCategorical && commonLevels(for: $0).isEmpty }
-        let mixedResponses = family == .responseSurface
+        let mixedResponses = family.isResponseDesign
             && Set(selectedFits.map { OverlaidContour.family(of: $0) }).count > 1
         Form {
             if modelPlot {
@@ -188,13 +189,13 @@ struct OverlaidContourDialog: View {
             }
         }.padding(18).frame(width:560)
         .onAppear {
-            if (family == .factorial || family == .definitiveScreening), let sheet = workspace.activeSheet {
+            if (family == .factorial || (family == .definitiveScreening && modelPlot)), let sheet = workspace.activeSheet {
                 codedUnits = family.isCodedWorksheet(sheet)
             }
             if modelPlot { response = models.first?.id ?? "" }
             else {
                 let available = models
-                if family == .responseSurface, let fit = available.first?.fit {
+                if family.isResponseDesign, let fit = available.first?.fit {
                     let kind = OverlaidContour.family(of: fit)
                     selected = Set(available.filter { OverlaidContour.family(of: $0.fit) == kind }.prefix(2).map(\.id))
                 } else {

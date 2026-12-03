@@ -10299,14 +10299,15 @@ public enum SessionCommands {
             let missing = SigmaError.invalid("Для «" + response.name + "» отсутствует актуальная модель.")
             var fallback: (PredictionFit, OverlaidContour.Family)?
             for run in models.reversed() where run.worksheetID == sheet.id {
+                let screening = OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .definitiveScreening)
                 let factorial = run.factorialGraphModel
                 let surface = OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .responseSurface)
-                guard let model = factorial ?? surface ?? OverlaidContour.model(in: run),
+                guard let model = screening ?? factorial ?? surface ?? OverlaidContour.model(in: run),
                       model.responseIdentity.id.map({ $0 == response.id })
                         ?? (model.responseIdentity.name.caseInsensitiveCompare(response.name) == .orderedSame) else { continue }
-                if factorial != nil {
+                if screening != nil || factorial != nil {
                     guard run.worksheetRevision == sheet.dataRevision else { throw missing }
-                    return (model, .factorial)
+                    return (model, screening != nil ? .definitiveScreening : .factorial)
                 }
                 if fallback == nil, run.worksheetRevision == sheet.dataRevision {
                     let family = surface == nil ? OverlaidContour.family(of: model, from: run) : .responseSurface
@@ -10318,7 +10319,7 @@ public enum SessionCommands {
         }
         let family = chosen[0].family
         let kind = OverlaidContour.family(of: chosen[0].fit)
-        guard chosen.allSatisfy({ $0.family == family && (family != .responseSurface || OverlaidContour.family(of: $0.fit) == kind) }) else {
+        guard chosen.allSatisfy({ $0.family == family && (!family.isResponseDesign || OverlaidContour.family(of: $0.fit) == kind) }) else {
             throw SigmaError.invalid("Выберите модели одной процедуры.")
         }
         let fits = chosen.map(\.fit)
@@ -10330,7 +10331,8 @@ public enum SessionCommands {
             } else { predictors.append(p) }
         }
         let continuous = predictors.filter { !$0.isCategorical }, categorical = predictors.filter(\.isCategorical)
-        let axisFields = factorial ? OverlaidContour.factorialAxes(for: fits, in: sheet) : continuous
+        let axisFields = factorial ? OverlaidContour.factorialAxes(for: fits, in: sheet)
+            : family == .definitiveScreening ? OverlaidContour.screeningAxes(for: fits, in: sheet) : continuous
         let axisIDs = Set(axisFields.map(\.id))
         let holdFields = axisFields + continuous.filter { !axisIDs.contains($0.id) }
         var coding: [String: LinearRegressionModel.InputCoding] = [:]
@@ -10339,6 +10341,7 @@ public enum SessionCommands {
             guard Set(responses.map(\.id)).isDisjoint(with: predictors.map(\.id)),
                   fits.allSatisfy({ fit in
                       factorial ? OverlaidContour.factorialAxes(for: fit, in: sheet).count >= 2
+                          : family == .definitiveScreening ? OverlaidContour.screeningAxes(for: fit, in: sheet).count >= 2
                           : fit.predictors.filter { !$0.isCategorical }.count >= 2
                   }) else {
                 throw SigmaError.invalid("Для MOVERCONT нужны модели с двумя непрерывными факторами. Отклик одной модели не может быть предиктором другой.")

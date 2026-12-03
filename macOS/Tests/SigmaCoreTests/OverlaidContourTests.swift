@@ -2,6 +2,102 @@ import XCTest
 @testable import SigmaCore
 
 final class OverlaidContourTests: XCTestCase {
+    func testScreeningOverlayCombinesResponsesAndRestoresFeasibleRegion() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"] else {
+            throw XCTSkip("MINITAB_DSD_SAMPLES")
+        }
+        let directory = URL(fileURLWithPath: folder)
+        let original = try WorkbookReading.openProject(directory.appending(path: "ultrasonic_cleaner_model.MWX"))
+        var workbook = original.workbook
+        var sheet = try XCTUnwrap(workbook.sheets.first)
+        let burst = try XCTUnwrap(sheet.columns.first { $0.id == "C7" })
+        let center = try XCTUnwrap(sheet.columns.first { $0.id == "C9" })
+        let values: [Cell] = try zip(burst.values, center.values).map { x, y in
+            .number(0.4 * (try XCTUnwrap(x.number)) - 0.6 * (try XCTUnwrap(y.number)))
+        }
+        try sheet.storeNumericColumns([Column(id: "C13", name: "Guard", kind: .numeric, values: values)])
+        try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true)
+        let setup = """
+        SCREEN;
+          RESPONSE C13;
+          TERMS C7 C9.
+        """
+        let command = """
+        MOVERCONT C12 C13;
+          SINGLE 2 4;
+          LEVELS 600 630 -1.08 1.12;
+        """
+        let result = try SessionCommands.execute(setup + "\n" + command + "\nINUNIT 1.",
+                                                 workbook: workbook, sheetID: sheet.id, availableModels: original.runs)
+        XCTAssertNil(result.issue, result.issue ?? "")
+        let report = try XCTUnwrap(result.reports.last)
+        let graph = try XCTUnwrap(OverlaidContour(tables: report.minitabTables ?? []))
+        XCTAssertEqual([graph.x, graph.y], ["Burst", "Center"])
+        XCTAssertEqual(graph.layers.map(\.response), ["Power", "Guard"])
+        XCTAssertEqual(graph.fixed, ["Train = \(Cell.number(0.55).text)", "Quiet = \(Cell.number(5.5).text)", "Sweep = 5"])
+        let power = graph.layers[0], guardLayer = graph.layers[1]
+        let relative = directory.appending(path: "movercont-screening-reference.tsv")
+        let reference = try String(contentsOf: relative, encoding: .utf8).split(whereSeparator: \.isNewline).dropFirst()
+        XCTAssertEqual(reference.count, 1681)
+        var feasible = 0
+        var maxError = 0.0
+        for (i, line) in reference.enumerated() {
+            let row = line.split(separator: "\t")
+            let (yi, xi) = (i / 41, i % 41)
+            let a = power.mesh.values[yi][xi], b = guardLayer.mesh.values[yi][xi]
+            maxError = max(maxError, abs(a - (try XCTUnwrap(Double(row[2])))), abs(b - (try XCTUnwrap(Double(row[3])))))
+            let accepted = power.limits.contains(power.valueForContour(a))
+                && guardLayer.limits.contains(guardLayer.valueForContour(b))
+            XCTAssertEqual(accepted, row[6] == "1")
+            if accepted { feasible += 1 }
+        }
+        XCTAssertEqual(feasible, 524)
+        XCTAssertLessThan(maxError, 1e-9)
+        XCTAssertEqual(guardLayer.valueForContour(1.12.nextUp), 1.12)
+        XCTAssertEqual(guardLayer.valueForContour((-1.08).nextDown), -1.08)
+        XCTAssertEqual(guardLayer.valueForContour(1.120001), 1.120001)
+
+        let project = SigmaProject(workbook: result.workbook, runs: original.runs + result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertTrue(reopened.runs.last?.minitabTables == report.minitabTables)
+        let coded = try SessionCommands.execute(command + "\nINUNIT 0.", workbook: reopened.workbook,
+                                                sheetID: sheet.id, availableModels: reopened.runs)
+        XCTAssertNil(coded.issue, coded.issue ?? "")
+        let restored = try XCTUnwrap(OverlaidContour(tables: coded.reports.last?.minitabTables ?? []))
+        let mesh = restored.layers[0].mesh
+        XCTAssertEqual([mesh.xs.first, mesh.xs.last, mesh.ys.first, mesh.ys.last], [-1, 1, -1, 1])
+        for (a, b) in zip(restored.layers, graph.layers) {
+            XCTAssertTrue(zip(a.mesh.values.joined(), b.mesh.values.joined()).allSatisfy { abs($0 - $1) < 1e-9 })
+        }
+    }
+
+    func testBinaryScreeningOverlayUsesProbabilityLimits() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_BINARY_DSD_SAMPLES"] else {
+            throw XCTSkip("MINITAB_BINARY_DSD_SAMPLES")
+        }
+        let directory = URL(fileURLWithPath: folder)
+        let source = try WorkbookReading.openProject(directory.appending(path: "PretzelColor.MWX"))
+        let sheet = try XCTUnwrap(source.workbook.sheets.first)
+        let script = try String(contentsOf: directory.appending(path: "Pretzel-Color.mtb"), encoding: .utf8)
+        let fit = try SessionCommands.execute(script, workbook: source.workbook, sheetID: sheet.id)
+        XCTAssertNil(fit.issue, fit.issue ?? "")
+        let command = "MOVERCONT C16;\nSINGLE 1 2;\nLEVELS "
+        let result = try SessionCommands.execute(command + "0.8 0.95.", workbook: fit.workbook,
+                                                 sheetID: sheet.id, availableModels: fit.reports)
+        XCTAssertNil(result.issue, result.issue ?? "")
+        let graph = try XCTUnwrap(OverlaidContour(tables: result.reports.last?.minitabTables ?? []))
+        XCTAssertEqual([graph.x, graph.y], ["Bake Time", "Bake Temperature 2"])
+        XCTAssertEqual(graph.layers.first?.limits, 0.8...0.95)
+        let center = try XCTUnwrap(graph.layers.first?.mesh.value(x: 3, y: 142))
+        XCTAssertEqual(center, 0.9163332418086206, accuracy: 1e-9)
+        let invalid = try SessionCommands.execute(command + "-0.1 0.95.", workbook: fit.workbook,
+                                                  sheetID: sheet.id, availableModels: fit.reports)
+        XCTAssertNotNil(invalid.issue)
+    }
+
     func testStoredResponseSurfaceOverlayUsesBothModelsAndRestoresProject() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"] else {
             throw XCTSkip("MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES")
