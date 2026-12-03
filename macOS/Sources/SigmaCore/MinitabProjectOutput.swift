@@ -391,6 +391,7 @@ struct MinitabProjectOutput: Decodable {
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
         case factorialAnalysis = "CraftSigmaTab.FactorialAnalysis.v1"
         case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
+        case responseOptimization = "CraftSigmaTab.ResponseOptimization.v1"
     }
 
     struct Snapshot<Value: Codable>: Codable {
@@ -872,9 +873,10 @@ struct MinitabProjectOutput: Decodable {
     let moodMedian: Snapshot<MoodMedianTest.Result>?
     let factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
     let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
+    let responseOptimization: Snapshot<ResponseOptimizer.Result>?
     var hasSnapshot: Bool {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
-            || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
+            || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil || responseOptimization != nil
     }
     private let damagedSnapshot: Bool
     private let listSeparator: String
@@ -902,6 +904,7 @@ struct MinitabProjectOutput: Decodable {
         moodMedian = decode(.moodMedian) { try $0.validate() }
         factorialAnalysis = decode(.factorialAnalysis) { try $0.validate() }
         oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
+        responseOptimization = decode(.responseOptimization) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
@@ -910,6 +913,7 @@ struct MinitabProjectOutput: Decodable {
             || extra?.contains(.moodMedian) == true && moodMedian == nil
             || extra?.contains(.factorialAnalysis) == true && factorialAnalysis == nil
             || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
+            || extra?.contains(.responseOptimization) == true && responseOptimization == nil
     }
 
     var assistantActions: Set<AssistantAction> {

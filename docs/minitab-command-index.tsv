@@ -290,7 +290,7 @@ MLABEL	command	1201	19	unverified
 MLAG	command	951	19	session_command_subset
 MMATRIX	command	1192	18	unverified
 MMATRIX	command	1192	19	unverified
-MMOPT	command	1169	19	unverified
+MMOPT	command	1169	19	session_command_subset
 MMPREDICT	command	1188	19	unverified
 MNCAPA	command	693	19	session_command_subset
 MOOD	command	981	19	session_command_subset

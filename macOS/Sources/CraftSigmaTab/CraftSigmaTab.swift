@@ -91,12 +91,14 @@ struct CraftSigmaTabApp: App {
                     Menu("Бинарная логистическая регрессия") {
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-binary") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-binary") } }
+                        Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-binary") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-binary") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-binary") } }
                     }
                     Menu("Регрессия Пуассона") {
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-poisson") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-poisson") } }
+                        Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-poisson") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-poisson") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-poisson") } }
                     }
@@ -449,6 +451,14 @@ struct CraftSigmaTabApp: App {
             OverlaidContourDialog(workspace: workspace, family: .poisson, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
+        Window("Оптимизация вероятностей", id: "MMOPT-binary") {
+            RegressionOptimizerWindow(workspace: workspace, family: .binary, windowID: "MMOPT-binary")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
+        Window("Оптимизация отклика Пуассона", id: "MMOPT-poisson") {
+            RegressionOptimizerWindow(workspace: workspace, family: .poisson, windowID: "MMOPT-poisson")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
         Window("Факторные графики",id:"regression-factorial-plots") {
             RegressionFactorialPlotsDialog(workspace:workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")

@@ -10,7 +10,7 @@ public enum ResponseOptimizer {
     }
 
     public struct Target: Codable, Equatable, Sendable {
-        public let model: LinearRegressionModel
+        public let model: PredictionFit
         public let goal: Goal
         public let lower: Double?
         public let target: Double
@@ -20,6 +20,12 @@ public enum ResponseOptimizer {
 
         public init(model: LinearRegressionModel, goal: Goal, lower: Double? = nil, target: Double,
                     upper: Double? = nil, weight: Double = 1, importance: Double = 1) {
+            self.init(model: .linear(model, errorDF: nil), goal: goal, lower: lower, target: target,
+                      upper: upper, weight: weight, importance: importance)
+        }
+
+        public init(model: PredictionFit, goal: Goal, lower: Double? = nil, target: Double,
+                    upper: Double? = nil, weight: Double = 1, importance: Double = 1) {
             self.model = model
             self.goal = goal
             self.lower = lower
@@ -28,6 +34,26 @@ public enum ResponseOptimizer {
             self.weight = weight
             self.importance = importance
         }
+
+        private enum CodingKeys: String, CodingKey { case model, goal, lower, target, upper, weight, importance }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let model: PredictionFit
+            if let current = try? container.decode(PredictionFit.self, forKey: .model) {
+                model = current
+            } else {
+                model = .linear(try container.decode(LinearRegressionModel.self, forKey: .model), errorDF: nil)
+            }
+            try self.init(model: model, goal: container.decode(Goal.self, forKey: .goal),
+                          lower: container.decodeIfPresent(Double.self, forKey: .lower),
+                          target: container.decode(Double.self, forKey: .target),
+                          upper: container.decodeIfPresent(Double.self, forKey: .upper),
+                          weight: container.decode(Double.self, forKey: .weight),
+                          importance: container.decode(Double.self, forKey: .importance))
+        }
+
+        public var response: String { model.responseIdentity.name }
 
         fileprivate var valid: Bool {
             guard target.isFinite, (0.1...10).contains(weight), (0.1...10).contains(importance) else { return false }
@@ -80,7 +106,7 @@ public enum ResponseOptimizer {
             }
         }
 
-        fileprivate func contains(_ value: Cell) -> Bool {
+        func contains(_ value: Cell) -> Bool {
             switch domain {
             case .range(let lower, let upper):
                 return value.number.map { $0 >= lower && $0 <= upper } ?? false
@@ -94,6 +120,7 @@ public enum ResponseOptimizer {
         public let value: Double
         public let desirability: Double
         public let interval: RegressionPrediction?
+        public var estimate: GeneralizedPredictionBatch.Estimate? = nil
     }
 
     public struct Solution: Codable, Equatable, Sendable {
@@ -102,10 +129,21 @@ public enum ResponseOptimizer {
         public let desirability: Double
     }
 
+    enum Output: String, Codable, Sendable {
+        case plot = "OPTIPLOT", parameters = "TPARAMETER", solution = "TSOLUTION", hold = "THOLD",
+             start = "TSTART", prediction = "TPREDICTION"
+    }
+
     public struct Result: Codable, Equatable, Sendable {
         public let targets: [Target]
         public let factors: [Factor]
         public let optimum: Solution
+        var confidence: Double?
+        var intervalKind: PredictionIntervalKind?
+        var start: [Cell]?
+        var output: Set<Output>?
+
+        public var showsPlot: Bool { output?.contains(.plot) ?? true }
 
         public func evaluate(_ settings: [Cell], includeIntervals: Bool = true) throws -> Solution {
             let plan = try Plan(targets: targets, factors: factors)
@@ -114,7 +152,7 @@ public enum ResponseOptimizer {
                   let evaluated = plan.evaluate(settings) else {
                 throw SigmaError.invalid("Для этих настроек невозможно вычислить все отклики.")
             }
-            return plan.solution(evaluated, includeIntervals: includeIntervals)
+            return plan.solution(evaluated, includeIntervals: includeIntervals, confidence: confidence, interval: intervalKind)
         }
 
         public func profile(for index: Int, at settings: [Cell]) -> [(Cell, Double?)] {
@@ -137,15 +175,67 @@ public enum ResponseOptimizer {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             var run = AnalysisRun(title: ResponseOptimizer.title, worksheet: sheet.name, worksheetID: sheet.id,
-                                  worksheetRevision: sheet.dataRevision, inputs: targets.map { $0.model.response }, metrics: [])
+                                  worksheetRevision: sheet.dataRevision, inputs: targets.map(\.response), metrics: [])
             run.responseOptimization = self
+            run.minitabTables = exportTables
+            run.minitabSourceColumns = targets.compactMap { $0.model.responseIdentity.id } + factors.map(\.id)
             return run
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            let selected = output ?? [.parameters, .solution, .prediction]
+            var tables: [MinitabProjectTable] = []
+            func numeric(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            if selected.contains(.parameters) {
+                tables.append(.init(section: "Оптимизация отклика", title: "Параметры", headers: ["Отклик", "Задача", "Нижняя", "Цель", "Верхняя", "Вес", "Важность"],
+                                    rows: targets.map { [.text($0.response), .text($0.goal.rawValue), numeric($0.lower),
+                                                          .number($0.target), numeric($0.upper), .number($0.weight), .number($0.importance)] }))
+            }
+            if selected.contains(.solution) {
+                tables.append(.init(section: "Оптимизация отклика", title: "Решение", headers: factors.map(\.name) + optimum.responses.map(\.name) + ["Совокупная желательность"],
+                                    rows: [optimum.settings + optimum.responses.map { .number($0.value) } + [.number(optimum.desirability)]]))
+            }
+            if selected.contains(.prediction) {
+                tables.append(.init(section: "Оптимизация отклика", title: "Прогноз", headers: ["Отклик", "Прогноз", "Желательность", "SE", "ДИ нижняя", "ДИ верхняя"],
+                                    rows: optimum.responses.map { response in
+                                        [.text(response.name), .number(response.value), .number(response.desirability),
+                                         numeric(response.estimate?.standardError ?? response.interval?.standardError),
+                                         numeric(response.estimate?.lower ?? response.interval?.meanLower),
+                                         numeric(response.estimate?.upper ?? response.interval?.meanUpper)]
+                                    }))
+            }
+            if selected.contains(.hold) {
+                let rows: [[Cell]] = factors.map { factor in
+                    switch factor.domain {
+                    case .range(let low, let high): return [.text(factor.name), .number(low), .number(high), .missing]
+                    case .levels(let values): return [.text(factor.name), .missing, .missing, .text(values.map(\.text).joined(separator: ", "))]
+                    }
+                }
+                tables.append(.init(section: "Оптимизация отклика", title: "Ограничения факторов",
+                                    headers: ["Фактор", "От", "До", "Уровни"], rows: rows))
+            }
+            if selected.contains(.start), let start {
+                tables.append(.init(section: "Оптимизация отклика", title: "Начальная точка", headers: factors.map(\.name), rows: [start]))
+            }
+            return tables
+        }
+
+        func desirabilities(_ scenarios: [[Cell]], cancellation: () throws -> Void) throws -> [Cell] {
+            let plan = try Plan(targets: targets, factors: factors)
+            return try scenarios.map { values in
+                try cancellation()
+                guard values.count == factors.count, !values.contains(.missing),
+                      let evaluated = plan.evaluate(values) else { return .missing }
+                return .number(exp(evaluated.logDesirability))
+            }
         }
 
         func validate() throws {
             guard optimum.settings.count == factors.count,
                   zip(factors, optimum.settings).allSatisfy({ $0.contains($1) }),
-                  optimum.responses.map(\.name) == targets.map({ $0.model.response }),
+                  optimum.responses.map(\.name) == targets.map(\.response),
+                  confidence.map({ $0 > 0 && $0 < 1 }) ?? true,
+                  start.map({ values in values.count == factors.count && zip(factors, values).allSatisfy { $0.contains($1) } }) ?? true,
                   optimum.responses.allSatisfy({ $0.value.isFinite && (0...1).contains($0.desirability) }),
                   (0...1).contains(optimum.desirability) else {
                 throw SigmaError.invalid("Повреждён результат оптимизации отклика.")
@@ -198,7 +288,14 @@ public enum ResponseOptimizer {
                 }
             }
             guard Set(indices.flatMap { $0 }).count == factors.count else { throw error }
-            evaluators = try targets.map { try $0.model.responseEvaluator() }
+            evaluators = try targets.map { target in
+                switch target.model {
+                case .linear(let model, _): return try model.responseEvaluator()
+                case .generalized(let model):
+                    let evaluator = try model.estimateEvaluator(confidence: nil, interval: .twoSided)
+                    return { try evaluator($0).fit }
+                }
+            }
             let total = targets.reduce(0) { $0 + $1.importance }
             weights = targets.map { $0.importance / total }
             self.targets = targets
@@ -224,21 +321,44 @@ public enum ResponseOptimizer {
                               logDesirability: logDesirability, violation: violation)
         }
 
-        func solution(_ value: Evaluation, includeIntervals: Bool) -> Solution {
+        func solution(_ value: Evaluation, includeIntervals: Bool, confidence: Double?, interval: PredictionIntervalKind?) -> Solution {
             let responses = targets.indices.map { index in
                 let model = targets[index].model
-                let interval = includeIntervals ? try? model.predict(indices[index].map { value.settings[$0] }) : nil
-                return Response(name: model.response, value: value.values[index], desirability: value.desirabilities[index],
-                                interval: interval)
+                let inputs = indices[index].map { value.settings[$0] }
+                var row = Response(name: targets[index].response, value: value.values[index],
+                                   desirability: value.desirabilities[index], interval: nil)
+                if includeIntervals {
+                    switch model {
+                    case .linear(let fit, let errorDF):
+                        if confidence == nil && interval == nil, let legacy = try? fit.predict(inputs) {
+                            row = Response(name: row.name, value: row.value, desirability: row.desirability, interval: legacy)
+                        } else if let evaluate = try? fit.batchPredictionEvaluator(confidence: confidence ?? 0.95, interval: interval ?? .twoSided, errorDF: errorDF) {
+                            row.estimate = try? evaluate(inputs, 1)
+                        }
+                    case .generalized(let fit):
+                        row.estimate = try? fit.estimate(inputs, confidence: confidence ?? 0.95, interval: interval ?? .twoSided)
+                    }
+                }
+                return row
             }
             return Solution(settings: value.settings, responses: responses, desirability: exp(value.logDesirability))
         }
     }
 
-    public static func optimize(targets: [Target], factors: [Factor]) throws -> Result {
+    public static func optimize(targets: [Target], factors: [Factor], start: [Cell]? = nil,
+                                confidence: Double? = nil, interval: PredictionIntervalKind? = nil,
+                                cancellation: () throws -> Void = {}) throws -> Result {
         let plan = try Plan(targets: targets, factors: factors)
         let free = factors.indices.filter { factors[$0].varies }
         let error = SigmaError.invalid("Не удалось вычислить отклики в заданных диапазонах.")
+        guard confidence.map({ $0 > 0 && $0 < 1 }) ?? true,
+              start.map({ values in values.count == factors.count && zip(factors, values).allSatisfy { $0.contains($1) } }) ?? true else {
+            throw SigmaError.invalid("Проверьте уровень доверия и начальные значения факторов.")
+        }
+        func result(_ best: Evaluation) -> Result {
+            Result(targets: targets, factors: factors, optimum: plan.solution(best, includeIntervals: true, confidence: confidence, interval: interval),
+                   confidence: confidence, intervalKind: interval, start: start)
+        }
         func evaluate(_ position: [Double]) -> Evaluation? {
             var settings = factors.map { $0.value(at: 0) }
             for (index, factor) in free.enumerated() { settings[factor] = factors[factor].value(at: position[index]) }
@@ -246,7 +366,7 @@ public enum ResponseOptimizer {
         }
         if free.isEmpty {
             guard let fixed = evaluate([]) else { throw error }
-            return Result(targets: targets, factors: factors, optimum: plan.solution(fixed, includeIntervals: true))
+            return result(fixed)
         }
 
         // Differential evolution in normalized coordinates keeps differently scaled factors comparable.
@@ -264,11 +384,20 @@ public enum ResponseOptimizer {
                 return draw()
             }
         }
+        if let start {
+            points[0] = free.map { index in
+                switch factors[index].domain {
+                case .range(let low, let high): return (start[index].number! - low) / (high - low)
+                case .levels(let values): return (Double(values.firstIndex(of: start[index])!) + 0.5) / Double(values.count)
+                }
+            }
+        }
         var scores = points.map(evaluate)
         func bestIndex() -> Int {
             scores.indices.reduce(0) { scores[$1]?.beats(scores[$0]) == true ? $1 : $0 }
         }
         for generation in 0..<240 {
+            try cancellation()
             if let best = scores[bestIndex()], best.logDesirability >= -1e-10 { break }
             if generation > 0, generation.isMultiple(of: 48) {
                 // Keep the best candidates and replenish diversity after a population converges.
@@ -322,6 +451,6 @@ public enum ResponseOptimizer {
             }
             step /= 2
         }
-        return Result(targets: targets, factors: factors, optimum: plan.solution(best, includeIntervals: true))
+        return result(best)
     }
 }

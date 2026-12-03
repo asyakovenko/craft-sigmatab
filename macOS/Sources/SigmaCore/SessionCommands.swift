@@ -257,6 +257,7 @@ public enum SessionCommands {
         case overlaidContour = "MOVERCONT"
         case modelContour = "RMCONTOUR"
         case modelSurface = "MSURFACE"
+        case modelOptimization = "MMOPT"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
@@ -1392,13 +1393,13 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour
+            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -2052,6 +2053,7 @@ public enum SessionCommands {
         if verb == .partialLeastSquares { return try partialLeastSquares(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
+        if verb == .modelOptimization { return try optimizeResponse(command, sheet: &sheet, models: models, cancellation: cancellation) }
         if verb == .overlaidContour { return ([try overlaidContour(command,sheet:sheet,models:models,cancellation:cancellation)],nil) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
@@ -2101,7 +2103,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .modelOptimization, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -9945,6 +9947,176 @@ public enum SessionCommands {
         run.minitabSourceColumns = sources.map(\.id)
         run.minitabCommandLines = command.text.components(separatedBy:.newlines)
         return run
+    }
+
+    private static func optimizeResponse(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                         cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let missingModel = SigmaError.invalid("Для MMOPT укажите актуальные модели откликов одного типа на активном листе.")
+        let selectors = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard (1...64).contains(selectors.count) else { throw missingModel }
+        let fits: [(Column, PredictionFit)] = try selectors.map { selector in
+            let parts = selector.quoted ? selector.value.split(separator: "|") : []
+            if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
+                let candidates = models.compactMap { run in family.model(in: run).map { (run, $0) } }
+                guard let index = Int(parts[1]), index > 0, index <= candidates.count else { throw missingModel }
+                let (source, fit) = candidates[index - 1]
+                guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw missingModel }
+                return (try column(Token(value: fit.responseIdentity.id ?? fit.responseIdentity.name), in: sheet), fit)
+            }
+            let response = try column(selector, in: sheet)
+            for run in models.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
+                if let fit = run.predictionFit,
+                   fit.responseIdentity.id.map({ $0 == response.id }) ?? (fit.responseIdentity.name == response.name) {
+                    return (response, fit)
+                }
+            }
+            throw missingModel
+        }
+        let family = OverlaidContour.family(of: fits[0].1)
+        guard Set(fits.map { $0.0.id }).count == fits.count,
+              fits.allSatisfy({ OverlaidContour.family(of: $0.1) == family }) else { throw missingModel }
+        var seen = Set<String>()
+        let predictors = fits.flatMap { $0.1.predictors }.filter { seen.insert($0.id).inserted }
+        let predictorColumns = try predictors.map { try column(Token(value: $0.id), in: sheet) }
+        let domains = try zip(predictors, predictorColumns).map { predictor, source -> ResponseOptimizer.Factor.Domain in
+            if predictor.isCategorical {
+                let peers = fits.flatMap { $0.1.predictors }.filter { $0.id == predictor.id }
+                return .levels(predictor.levels.filter { level in peers.allSatisfy { $0.levels.contains(level) } })
+            }
+            let values = source.values.prefix(source.dataRowCount).compactMap(\.number).filter(\.isFinite)
+            guard let low = values.min(), let high = values.max() else { throw Statistics.rangeError }
+            return .range(low, high)
+        }
+        var factors = zip(predictors, domains).map { ResponseOptimizer.Factor(id: $0.id, name: $0.name, domain: $1) }
+        var goals = Array(repeating: ResponseOptimizer.Goal.maximize, count: fits.count)
+        var values: [String: [Double]] = [:]
+        var output = Set<ResponseOptimizer.Output>()
+        var hold = Set<Int>()
+        var start: [Cell]?
+        var confidence = 0.95
+        var interval = PredictionIntervalKind.twoSided
+        var destination: Token?
+        var scenarios: [Token]?
+        seen.removeAll()
+        let keys = ["GOAL", "MINACCEPT", "MAXACCEPT", "TARGET", "UTWEIGHT", "IMPORTANCE", "HOLD", "START", "CONFIDENCE",
+                    "ITYPE", "NODEFAULT", "DSTORE", "DLEVELS", "OPTIPLOT", "TPARAMETER", "TSOLUTION", "THOLD", "TSTART", "TPREDICTION"]
+        func numeric(_ token: Token) throws -> Double {
+            guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw Statistics.rangeError }
+            return value
+        }
+        func cell(_ token: Token, index: Int) throws -> Cell {
+            if case .text? = predictors[index].levels.first { return .text(token.value) }
+            return .number(try numeric(token))
+        }
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для MMOPT.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  key == "HOLD" || seen.insert(key).inserted else { throw error }
+            if let flag = ResponseOptimizer.Output(rawValue: key) {
+                guard args.isEmpty else { throw error }
+                output.insert(flag)
+                continue
+            }
+            switch key {
+            case "GOAL":
+                guard args.count == fits.count else { throw error }
+                goals = try args.map { token in
+                    switch try numeric(token) {
+                    case 1: .minimize
+                    case 2: .target
+                    case 3: .maximize
+                    default: throw error
+                    }
+                }
+            case "HOLD":
+                guard (2...3).contains(args.count), let index = Int(exactly: try numeric(args[0])),
+                      index > 0, index <= factors.count, hold.insert(index).inserted else { throw error }
+                let factor = factors[index - 1]
+                let min = try cell(args[1], index: index - 1)
+                let domain: ResponseOptimizer.Factor.Domain
+                switch factor.domain {
+                case .range:
+                    guard let low = min.number else { throw error }
+                    let high = try args.count == 3 ? numeric(args[2]) : low
+                    guard low <= high else { throw error }
+                    domain = .range(low, high)
+                case .levels(let legal):
+                    guard args.count == 2, legal.contains(min) else { throw error }
+                    domain = .levels([min])
+                }
+                factors[index - 1] = .init(id: factor.id, name: factor.name, domain: domain)
+            case "START":
+                guard args.count == factors.count else { throw error }
+                start = try args.enumerated().map { try cell($0.element, index: $0.offset) }
+            case "CONFIDENCE":
+                guard args.count == 1 else { throw error }
+                confidence = try numeric(args[0]) / 100
+                guard confidence > 0, confidence < 1 else { throw error }
+            case "ITYPE":
+                guard args.count == 1 else { throw error }
+                switch try numeric(args[0]) {
+                case -1: interval = .lower
+                case 0: interval = .twoSided
+                case 1: interval = .upper
+                default: throw error
+                }
+            case "NODEFAULT":
+                guard args.isEmpty else { throw error }
+            case "DSTORE":
+                guard args.count == 1 else { throw error }
+                destination = args[0]
+            case "DLEVELS":
+                guard args.count == factors.count else { throw error }
+                scenarios = args
+            default:
+                guard args.count == fits.count else { throw error }
+                values[key] = try args.map(numeric)
+            }
+        }
+        guard let lows = values["MINACCEPT"], let highs = values["MAXACCEPT"], let targets = values["TARGET"] else {
+            throw SigmaError.invalid("Укажите MINACCEPT, MAXACCEPT и TARGET для каждого отклика.")
+        }
+        let objectives = try fits.indices.map { i -> ResponseOptimizer.Target in
+            guard lows[i] <= targets[i], targets[i] <= highs[i] else { throw Statistics.rangeError }
+            return .init(model: fits[i].1, goal: goals[i], lower: lows[i], target: targets[i], upper: highs[i],
+                         weight: values["UTWEIGHT"]?[i] ?? 1, importance: values["IMPORTANCE"]?[i] ?? 1)
+        }
+        var result = try ResponseOptimizer.optimize(targets: objectives, factors: factors, start: start, confidence: confidence,
+                                                     interval: interval, cancellation: cancellation)
+        if !seen.contains("NODEFAULT") { output.formUnion([.plot, .parameters, .solution, .prediction]) }
+        result.output = output
+        var sources = fits.map { $0.0.id } + predictorColumns.map(\.id)
+        var stored: String?
+        guard (destination == nil) == (scenarios == nil) else { throw SigmaError.invalid("Используйте DSTORE вместе с DLEVELS.") }
+        if let destination, let scenarios {
+            if let replaced = try? column(destination, in: sheet), sources.contains(replaced.id) {
+                throw SigmaError.invalid("Столбец DSTORE не может заменять входные данные модели.")
+            }
+            let inputs: [(Column?, Cell)] = try scenarios.enumerated().map { index, token in
+                if let value = try? cell(token, index: index),
+                   !predictors[index].isCategorical || predictors[index].levels.contains(value) {
+                    return (nil, value)
+                }
+                return (try column(token, in: sheet), .missing)
+            }
+            for id in inputs.compactMap({ $0.0?.id }) where !sources.contains(id) { sources.append(id) }
+            let rows = inputs.compactMap { $0.0?.dataRowCount }.max() ?? 1
+            guard rows > 0, rows <= WorkbookReading.maxCells / factors.count else { throw Statistics.rangeError }
+            let settings = (0..<rows).map { row in inputs.map { source, fixed in
+                guard let source else { return fixed }
+                return source.values.indices.contains(row) ? source.values[row] : .missing
+            } }
+            let desirabilities = try result.desirabilities(settings, cancellation: cancellation)
+            let output = Column(id: "", name: "Совокупная желательность", kind: .numeric, values: desirabilities)
+            stored = try store([output], in: &sheet, at: [destination][...]).first
+        }
+        if output.isEmpty { return ([], stored) }
+        var run = result.report(in: sheet)
+        run.minitabSourceColumns = sources
+        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return ([run], stored)
     }
 
     private static func modelPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

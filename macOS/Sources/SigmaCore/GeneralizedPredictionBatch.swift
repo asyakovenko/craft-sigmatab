@@ -236,7 +236,7 @@ extension StoredGeneralizedModel.Fit {
     }
 }
 
-public enum PredictionFit: Sendable {
+public enum PredictionFit: Codable, Equatable, Sendable {
     case generalized(StoredGeneralizedModel.Fit)
     case linear(LinearRegressionModel, errorDF: Int?)
 

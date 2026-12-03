@@ -2104,6 +2104,22 @@ CHOLD "large".
 
 В CreditSurvey.MWX вертикальная ось показывает вероятность American Express. Параметр `LEVELS` задаёт нижнюю и верхнюю границы шкалы Z. Команда `SFIT` принимает `COLOR`, `ESIZE` и `ECOLOR`, а `GSAVE` сохраняет PNG. [Исходный пример CreditSurvey](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/surface-plot/before-you-start/example-with-a-binary-logistic-regression-model/) · [Исходный пример ResinDefects](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/surface-plot/before-you-start/example-with-a-poisson-regression-model/)
 
+## Оптимизация отклика сохранённой регрессии
+
+В подменю бинарной логистической регрессии или регрессии Пуассона откройте «Оптимизация отклика». Отметьте сохранённые отклики, задайте цели, границы, веса и важность. Для непрерывного предиктора ограничьте диапазон или задайте одинаковые границы. Для категориального выберите один уровень или оставьте все уровни совместимых моделей. В результате можно менять настройки факторов и видеть прогнозы, доверительные интервалы и профиль совокупной желательности.
+
+Для CreditSurvey.MWX можно одновременно минимизировать вероятность MasterCard и максимизировать вероятность American Express.
+
+```text
+MMOPT MasterCard 'American Express';
+GOAL 1 3;
+MINACCEPT 0 0;
+TARGET 0 1;
+MAXACCEPT 1 1.
+```
+
+Команда принимает ограничения `HOLD`, начальную точку `START`, веса `UTWEIGHT` и `IMPORTANCE`, уровень доверия `CONFIDENCE` и тип интервала `ITYPE`. Чтобы записать совокупную желательность заданных настроек в столбец, укажите `DSTORE` и `DLEVELS`. Настройки и интерактивный результат восстанавливаются из MPX и SigmaTab в Craft. [Исходный пример CreditSurvey](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/response-optimizer/before-you-start/example-with-binary-logistic-regression-models/)
+
 ## Факторные графики для сохранённой регрессии
 
 Выберите «Статистика → Регрессия → Регрессия → Факторные графики». Выберите отклик, переменные и тип графика. Форма предлагает модели активного листа. Для ThermalEnergyTest.MWX выберите Insolation. Программа выводит три графика главных эффектов и взаимодействие East × South. На главных графиках остальные непрерывные предикторы зафиксированы на средних значениях. На графике взаимодействия две линии соответствуют минимальному и максимальному значениям South.

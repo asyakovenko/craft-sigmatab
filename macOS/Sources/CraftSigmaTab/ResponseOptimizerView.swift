@@ -19,7 +19,8 @@ struct ResponseOptimizerForm: View {
         var level: Cell = .missing
     }
 
-    let models: [LinearRegressionModel]
+    let models: [PredictionFit]
+    var includeAll = false
     let selected: String
     let worksheet: Worksheet
     let addResult: (AnalysisRun) -> Void
@@ -28,8 +29,8 @@ struct ResponseOptimizerForm: View {
     @State private var limits: [String: Limits] = [:]
     @State private var error: String?
 
-    private var active: [LinearRegressionModel] {
-        models.filter { objectives[$0.response]?.included ?? ($0.response == selected) }
+    private var active: [PredictionFit] {
+        models.filter { objectives[$0.responseIdentity.name]?.included ?? (includeAll || $0.responseIdentity.name == selected) }
     }
 
     private var predictors: [RegressionPredictor] {
@@ -45,7 +46,7 @@ struct ResponseOptimizerForm: View {
                         Text($0).font(.caption)
                     }
                 }
-                ForEach(models, id: \.response) { model in
+                ForEach(Array(models.enumerated()), id: \.offset) { _, model in
                     objectiveRow(model)
                 }
             }
@@ -74,18 +75,21 @@ struct ResponseOptimizerForm: View {
         return (min, max)
     }
 
-    private func defaultObjective(_ model: LinearRegressionModel) -> Objective {
-        var (low, high) = observed(worksheet.columns.first { $0.name == model.response }) ?? (0, 1)
+    private func defaultObjective(_ model: PredictionFit) -> Objective {
+        let name = model.responseIdentity.name
+        let included = includeAll || name == selected
+        if case .generalized(.binary) = model { return Objective(included: included, low: "0", target: "1", high: "1") }
+        var (low, high) = observed(worksheet.columns.first { $0.name == name }) ?? (0, 1)
         if low == high {
             let margin = max(1, abs(low) * 0.05)
             low -= margin
             high += margin
         }
-        return Objective(included: model.response == selected, low: String(low), target: String(high), high: String(high))
+        return Objective(included: included, low: String(low), target: String(high), high: String(high))
     }
 
-    private func objectiveRow(_ model: LinearRegressionModel) -> some View {
-        let id = model.response
+    private func objectiveRow(_ model: PredictionFit) -> some View {
+        let id = model.responseIdentity.name
         let settings = Binding(get: { objectives[id] ?? defaultObjective(model) }, set: { objectives[id] = $0 })
         return GridRow {
             Toggle(id, isOn: settings.included).fixedSize()
@@ -155,8 +159,8 @@ struct ResponseOptimizerForm: View {
                 return result
             }
             let targets = try active.map { model in
-                let row = objectives[model.response] ?? defaultObjective(model)
-                let name = model.response
+                let name = model.responseIdentity.name
+                let row = objectives[name] ?? defaultObjective(model)
                 return try ResponseOptimizer.Target(model: model, goal: row.goal,
                     lower: row.goal == .minimize ? nil : number(row.low, "Нижняя · \(name)"),
                     target: number(row.target, "Цель · \(name)"),
@@ -178,6 +182,41 @@ struct ResponseOptimizerForm: View {
             addResult(result.report(in: worksheet))
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+struct RegressionOptimizerWindow: View {
+    @Bindable var workspace: Workspace
+    let family: FactorialEffectsPlot.RegressionFamily
+    let windowID: String
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        ScrollView {
+            if let sheet = workspace.activeSheet {
+                let models = candidates(sheet)
+                if let first = models.first {
+                    ResponseOptimizerForm(models: models, includeAll: true, selected: first.responseIdentity.name, worksheet: sheet) { report in
+                        guard workspace.commitEditing(), workspace.activeSheet?.dataRevision == sheet.dataRevision else { return }
+                        workspace.addResult(report)
+                        dismissWindow(id: windowID)
+                    }
+                } else {
+                    Text("Подгоните модель выбранного типа на активном листе.")
+                }
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 690, minHeight: 330)
+    }
+
+    private func candidates(_ sheet: Worksheet) -> [PredictionFit] {
+        var seen = Set<String>()
+        return (workspace.project?.runs ?? []).reversed().compactMap { run in
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                  let fit = family.model(in: run), seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted else { return nil }
+            return fit
         }
     }
 }
@@ -211,7 +250,8 @@ struct ResponseOptimizerResultView: View {
                             Text(factor.name)
                         }
                         .accessibilityLabel(factor.name)
-                        Text(value.text).monospacedDigit().frame(minWidth: 80, alignment: .trailing)
+                        Text(rangeSetting(value.number ?? low, low: low, high: high))
+                            .monospacedDigit().frame(minWidth: 80, alignment: .trailing)
                     }
                 case .levels(let levels) where levels.count > 1:
                     Picker(factor.name, selection: selection) {
@@ -234,19 +274,14 @@ struct ResponseOptimizerResultView: View {
                     Text("В этой точке хотя бы один отклик выходит за заданные пределы.")
                         .foregroundStyle(.secondary)
                 }
-                AnalysisResultsTable(header: ["Отклик", "Прогноз", "Желательность", "ДИ среднего", "ПИ наблюдения"],
-                                     rows: solution.responses.map { row in
-                    [row.name, format(row.value), format(row.desirability),
-                     row.interval.map { interval($0.meanLower, $0.meanUpper) } ?? "—",
-                     row.interval.map { interval($0.predictionLower, $0.predictionUpper) } ?? "—"]
-                })
+                predictions(solution)
             } else {
                 Text("Для этих настроек невозможно вычислить все отклики.").foregroundStyle(.secondary)
             }
             DisclosureGroup("Параметры откликов") {
                 AnalysisResultsTable(header: ["Отклик", "Задача", "Нижняя", "Цель", "Верхняя", "Вес", "Важность"],
                                      rows: result.targets.map { row in
-                    [row.model.response, row.goal.rawValue, row.lower.map(format) ?? "—", format(row.target),
+                    [row.response, row.goal.rawValue, row.lower.map(format) ?? "—", format(row.target),
                      row.upper.map(format) ?? "—", format(row.weight), format(row.importance)]
                 })
             }
@@ -254,6 +289,32 @@ struct ResponseOptimizerResultView: View {
                 profile
             }
         }
+    }
+
+    private func predictions(_ solution: ResponseOptimizer.Solution) -> some View {
+        let hasPredictionIntervals = solution.responses.contains {
+            $0.interval != nil || $0.estimate?.predictionLower != nil || $0.estimate?.predictionUpper != nil
+        }
+        var header = ["Отклик", "Прогноз", "Желательность", "SE прогноза", "ДИ среднего"]
+        if hasPredictionIntervals { header.append("ПИ наблюдения") }
+        let rows = solution.responses.map { response in
+            var row = [response.name, format(response.value), format(response.desirability),
+                       (response.estimate?.standardError ?? response.interval?.standardError).map(format) ?? "—",
+                       interval(response.estimate?.lower ?? response.interval?.meanLower,
+                                response.estimate?.upper ?? response.interval?.meanUpper)]
+            if hasPredictionIntervals {
+                row.append(interval(response.estimate?.predictionLower ?? response.interval?.predictionLower,
+                                    response.estimate?.predictionUpper ?? response.interval?.predictionUpper))
+            }
+            return row
+        }
+        return AnalysisResultsTable(header: header, rows: rows)
+    }
+
+    private func rangeSetting(_ value: Double, low: Double, high: Double) -> String {
+        let tolerance = max(1, abs(low), abs(high)) * 4 * Double.ulpOfOne
+        let rounded = [low, high].first { abs(value - $0) <= tolerance } ?? value
+        return format(rounded)
     }
 
     private var profile: some View {
@@ -298,7 +359,10 @@ struct ResponseOptimizerResultView: View {
         value.formatted(.number.precision(.significantDigits(1...8)))
     }
 
-    private func interval(_ low: Double, _ high: Double) -> String {
-        "\(format(low)) … \(format(high))"
+    private func interval(_ low: Double?, _ high: Double?) -> String {
+        if let low, let high { return "\(format(low)) … \(format(high))" }
+        if let low { return "≥ " + format(low) }
+        if let high { return "≤ " + format(high) }
+        return "—"
     }
 }

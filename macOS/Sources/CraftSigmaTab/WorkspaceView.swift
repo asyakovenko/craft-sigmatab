@@ -757,12 +757,12 @@ private struct ResultView: View {
         if let comparisons = run.mixedComparisons, comparisons.showIntervals {
             MixedComparisonIntervals(result: comparisons).id(run.id)
         }
-        if let optimized = run.responseOptimization {
+        if let optimized = run.responseOptimization, optimized.showsPlot {
             ResponseOptimizerResultView(result: optimized).id(run.id)
         }
         if !outdated, let source, let model = optimizationModel(run), !optimizerModels.isEmpty {
             DisclosureGroup(ResponseOptimizer.title) {
-                ResponseOptimizerForm(models: optimizationCandidates(first: model), selected: model.response,
+                ResponseOptimizerForm(models: optimizationCandidates(first: model).map { .linear($0, errorDF: nil) }, selected: model.response,
                                       worksheet: source, addResult: addResult)
             }
             .id(run.id)
@@ -1123,6 +1123,9 @@ private struct ResultView: View {
                 if variability != nil, VariabilityChart.isInternalTable(tables[index]) || isGraphPreview { return false }
                 if wafer != nil, WaferPlot.isPlotTable(tables[index]) { return false }
                 if contourIndices.contains(index) || scatter3DIndices.contains(index) { return false }
+                if run.responseOptimization?.showsPlot == true,
+                   tables[index].section == ResponseOptimizer.title,
+                   ["Параметры", "Решение", "Прогноз"].contains(tables[index].title ?? "") { return false }
                 if outlierIndices.contains(index) { return false }
                 if fishboneTableIndex == index || (fishbone != nil && Fishbone.Ellipse.isTable(tables[index])) { return false }
                 if pie != nil, PieChart.isPieTable(tables[index]) { return false }

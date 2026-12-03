@@ -711,6 +711,7 @@ public enum WorkbookReading {
                         let mood = content.moodMedian?.result
                         let factorial = content.factorialAnalysis?.result
                         let anova = content.oneWayANOVA?.result
+                        let optimization = content.responseOptimization?.result
                         let plotResult = TTestPlots.restore(tables: selection.tables)
                         let tTest = group.Title.flatMap {
                             TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
@@ -720,7 +721,7 @@ public enum WorkbookReading {
                             || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
-                            || tTest?.historical == true
+                            || content.responseOptimization?.historical == true || tTest?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
@@ -751,7 +752,8 @@ public enum WorkbookReading {
                         } else {
                             laneyMetrics = []
                         }
-                        var inputs = snapshotInputs ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        let optimizerInputs = optimization?.targets.map(\.response)
+                        var inputs = (snapshotInputs ?? optimizerInputs) ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         if inputs.isEmpty, let charts = controlCharts, !charts.isEmpty,
                            charts.allSatisfy({ $0.kind == .individuals || $0.kind == .movingRange }),
                            sourceColumns.count == dependencies.count, let response = sourceColumns.first,
@@ -767,6 +769,7 @@ public enum WorkbookReading {
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
                                               gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial)
                         run.fittedLine = line
+                        run.responseOptimization = optimization
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
                         runIDs.insert(run.id)

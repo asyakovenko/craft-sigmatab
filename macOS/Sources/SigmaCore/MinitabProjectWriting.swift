@@ -31,7 +31,7 @@ public enum MinitabProjectWriting {
             // A detached or stale table remains a historical result with its original output formatting.
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
                 || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
-                || run.factorialAnalysis != nil || run.oneWayANOVA != nil { continue }
+                || run.factorialAnalysis != nil || run.oneWayANOVA != nil || run.responseOptimization != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
             }
@@ -134,10 +134,11 @@ public enum MinitabProjectWriting {
             try run.moodMedian?.validate()
             try run.factorialAnalysis?.validate()
             try run.oneWayANOVA?.validate()
+            try run.responseOptimization?.validate()
             let analysisTables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
             try run.toleranceSampleSize?.validate()
-            let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables ?? run.toleranceSampleSize?.exportTables
+            let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables ?? run.toleranceSampleSize?.exportTables ?? run.responseOptimization?.exportTables
             var tables = reportTables ?? []
             let tSettings = TTestReport.exportSettings(run)
             let metricHeaders = ["Показатель", "Значение"]
@@ -361,6 +362,10 @@ public enum MinitabProjectWriting {
                 snapshots[MinitabProjectOutput.ExtraKey.oneWayANOVA.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: anova, historical: outdated).encodedText()
             }
+            if let optimization = run.responseOptimization {
+                snapshots[MinitabProjectOutput.ExtraKey.responseOptimization.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: optimization, historical: outdated).encodedText()
+            }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,
                let path = saved.tableGroupPath, let bytes = saved.members[path] {
@@ -427,7 +432,8 @@ public enum MinitabProjectWriting {
             let ordinal = ["OLOGISTIC","OLOG","NLOGISTIC","NLOG"].contains(mainVerb)
             let ordinalStores = ["COEFFICIENTS","SECOEFFICIENTS","EPROBABILITY","CUMPROBABILITY","NTRIALS","NOCCUR"]
             let ordinalOutput = ordinal && ordinalStores.contains { $0 == verb || $0.prefix(4) == verb }
-            let hasVariables = ["MOVERCONT","MOVE","RMCONTOUR","RMCO","MSURFACE","MSUR"].contains(verb) || ordinalOutput || (ordinal && ["OLOGISTIC","NLOGISTIC","FACTORS","FREQUENCY","START","ORDER","REFERENCE"].contains { $0 == verb || $0.prefix(4) == verb }) || (["NLINEAR","NLIN"].contains(mainVerb) && nonlinearVariables.contains { $0 == verb || $0.prefix(4) == verb }) || mainVerb == "PLS" || (mainVerb == "OREG" && (["OREG", "PREDICT", "PRED", "GVARIABLE", "GVAR"].contains(verb) || OrthogonalRegression.storageOptions.contains { $0 == verb || $0.prefix(4) == verb })) || (["MANOVA", "MANO"].contains(mainVerb) && ([mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb) || GeneralMANOVA.storedSeries.contains { $0 == verb || $0.prefix(4) == verb })) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
+            let optimizationVariable = mainVerb == "MMOPT" && ["DSTORE", "DSTO", "DLEVELS", "DLEV"].contains(verb)
+            let hasVariables = optimizationVariable || ["MOVERCONT","MOVE","RMCONTOUR","RMCO","MSURFACE","MSUR","MMOPT"].contains(verb) || ordinalOutput || (ordinal && ["OLOGISTIC","NLOGISTIC","FACTORS","FREQUENCY","START","ORDER","REFERENCE"].contains { $0 == verb || $0.prefix(4) == verb }) || (["NLINEAR","NLIN"].contains(mainVerb) && nonlinearVariables.contains { $0 == verb || $0.prefix(4) == verb }) || mainVerb == "PLS" || (mainVerb == "OREG" && (["OREG", "PREDICT", "PRED", "GVARIABLE", "GVAR"].contains(verb) || OrthogonalRegression.storageOptions.contains { $0 == verb || $0.prefix(4) == verb })) || (["MANOVA", "MANO"].contains(mainVerb) && ([mainVerb, "MANOVA", "MANO", "COVARIATES", "COVA", "WEIG", "WEIGHTS"].contains(verb) || GeneralMANOVA.storedSeries.contains { $0 == verb || $0.prefix(4) == verb })) || (["ANOVA", "ANOV"].contains(mainVerb) && [mainVerb, "MANOVA", "MANO", "RANDOM", "RAND", "MEANS", "MEAN", "FITS", "RESI", "RESIDUALS"].contains(verb)) || (mainVerb == "ANOM" && ["NORMAL", "NORM"].contains(verb)) || chartLine || storesTTest || tTests.contains(verb)
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "ANOM", "MAIN", "INTERACT", "INTE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
@@ -436,7 +442,7 @@ public enum MinitabProjectWriting {
                 let token = match.output
                 let column: String?
                 if token.first == "'" {
-                    let namedInput = ["MOVERCONT","MOVE","RMCONTOUR","RMCO","MSURFACE","MSUR"].contains(verb) || ordinal || chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA", "MANO", "MANOVA", "OREG", "PLS", "NLINEAR", "NLIN"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
+                    let namedInput = optimizationVariable || ["MOVERCONT","MOVE","RMCONTOUR","RMCO","MSURFACE","MSUR","MMOPT"].contains(verb) || ordinal || chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA", "MANO", "MANOVA", "OREG", "PLS", "NLINEAR", "NLIN"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
                     guard namedInput else { return nil }
                     let name = token.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
                     column = columnNames[name.uppercased()]
@@ -446,7 +452,7 @@ public enum MinitabProjectWriting {
                 guard let column, let identifier = columnIDs[column] else { return nil }
                 let range = NSRange(match.range, in: original)
                 return ["Begin": range.location, "Length": range.length, "Variables": [identifier],
-                        "Output": storesTTest || ordinalOutput, "Class_Version": [2]]
+                        "Output": storesTTest || ordinalOutput || (optimizationVariable && verb.hasPrefix("DSTO")), "Class_Version": [2]]
             }
             return ["Original": original, "Expression": "", "Slots": slots, "TemplateExpression": "", "Class_Version": [2]]
         }
