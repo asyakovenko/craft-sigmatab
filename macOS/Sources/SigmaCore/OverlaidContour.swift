@@ -1,0 +1,78 @@
+import Foundation
+
+public struct OverlaidContour: Sendable {
+    public static let title = "Наложенная контурная диаграмма"
+    public static let limitsSection = "MOVERCONT · Границы"
+    public static let gridSection = "MOVERCONT · Поверхность"
+    public static let holdSection = "MOVERCONT · Фиксированные значения"
+    public enum Family: String {
+        case linear, binary, poisson
+    }
+
+    public static func model(in run: AnalysisRun) -> PredictionFit? {
+        if let model = run.linearRegressionForFactorialPlot { return .linear(model,errorDF:nil) }
+        guard run.binaryFactorialAnalysis == nil else { return nil }
+        return run.generalizedFit.map(PredictionFit.generalized)
+    }
+    public static func family(of model: PredictionFit) -> Family {
+        switch model {
+        case .linear: .linear
+        case .generalized(.binary): .binary
+        case .generalized(.poisson): .poisson
+        }
+    }
+
+    public struct Layer: Sendable {
+        public let response: String
+        public let limits: ClosedRange<Double>
+        public let mesh: FittedGraphMesh
+    }
+    public let title: String
+    public let x: String
+    public let y: String
+    public let layers: [Layer]
+    public let fixed: [String]
+
+    public init?(tables: [MinitabProjectTable]) {
+        guard let meta = tables.first(where:{ $0.section == Self.limitsSection }), meta.headers.count == 3,
+              let title = meta.title, !meta.rows.isEmpty else { return nil }
+        let grids = tables.filter { $0.section == Self.gridSection }
+        guard meta.rows.count == grids.count else { return nil }
+        var layers = [Layer]()
+        for (row,table) in zip(meta.rows,grids) {
+            guard row.count == 3, table.title == row[0].text, let low = row[1].number, let high = row[2].number,
+                  low.isFinite, high.isFinite, low < high, let mesh = FittedGraphMesh(table:table,isRegular:false),
+                  layers.first.map({ $0.mesh.xs == mesh.xs && $0.mesh.ys == mesh.ys }) ?? true else { return nil }
+            layers.append(.init(response:row[0].text,limits:low...high,mesh:mesh))
+        }
+        self.title = title
+        x = meta.headers[1]
+        y = meta.headers[2]
+        self.layers = layers
+        fixed = tables.first(where:{ $0.section == Self.holdSection })?.rows.compactMap { row in
+            row.count == 2 ? row[0].text + " = " + row[1].text : nil
+        } ?? []
+    }
+
+    static func grid(model: PredictionFit, x: Column, y: Column, fixed: [String:Cell],
+                     xs: [Double], ys: [Double], cancellation: () throws -> Void) throws -> FittedGraphMesh {
+        let evaluate: ([Cell]) throws -> Double
+        switch model {
+        case .linear(let fitted,_): evaluate = try fitted.responseEvaluator()
+        case .generalized(let fitted):
+            let prediction = try fitted.estimateEvaluator(confidence:nil,interval:fitted.intervalKind)
+            evaluate = { try prediction($0).fit }
+        }
+        var values = model.predictors.map { fixed[$0.id] ?? .missing }
+        let xi = model.predictors.firstIndex { $0.id == x.id }, yi = model.predictors.firstIndex { $0.id == y.id }
+        let rows = try ys.map { vertical in
+            try cancellation()
+            if let yi { values[yi] = .number(vertical) }
+            return try xs.map { horizontal in
+                if let xi { values[xi] = .number(horizontal) }
+                return try evaluate(values)
+            }
+        }
+        return FittedGraphMesh(xs:xs,ys:ys,values:rows,isRegular:false)
+    }
+}

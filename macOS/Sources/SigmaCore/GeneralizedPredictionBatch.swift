@@ -194,7 +194,7 @@ extension StoredGeneralizedModel.Fit {
         return try estimateEvaluator(confidence: confidence, interval: interval ?? intervalKind)(values)
     }
 
-    fileprivate func estimateEvaluator(confidence: Double?, interval: PredictionIntervalKind) throws
+    func estimateEvaluator(confidence: Double?, interval: PredictionIntervalKind) throws
         -> ([Cell]) throws -> GeneralizedPredictionBatch.Estimate {
         switch self {
         case .binary(let model):
@@ -271,7 +271,7 @@ public enum PredictionFit: Sendable {
         return false
     }
 
-    var responseIdentity: (id: String?, name: String) {
+    public var responseIdentity: (id: String?, name: String) {
         switch self {
         case .linear(let model, _): (model.responseColumnID, model.response)
         case .generalized(let model): model.responseIdentity

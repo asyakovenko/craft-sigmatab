@@ -254,6 +254,7 @@ public enum SessionCommands {
         case generalMANOVA = "MANOVA"
         case analysisOfMeans = "ANOM"
         case mainEffects = "MAIN", interactionEffects = "INTERACT"
+        case overlaidContour = "MOVERCONT"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
@@ -1381,7 +1382,7 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots
+            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
@@ -2041,6 +2042,7 @@ public enum SessionCommands {
         if verb == .partialLeastSquares { return try partialLeastSquares(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
+        if verb == .overlaidContour { return ([try overlaidContour(command,sheet:sheet,models:models,cancellation:cancellation)],nil) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
@@ -2089,7 +2091,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -9855,6 +9857,90 @@ public enum SessionCommands {
         report.minitabSourceColumns = inputs.map(\.id)
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return report
+    }
+
+    private static func overlaidContour(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
+                                       cancellation: () throws -> Void) throws -> AnalysisRun {
+        let invalid = SigmaError.invalid("Для MOVERCONT укажите отклики сохранённых регрессий, две непрерывные оси и границы каждого отклика.")
+        let responses = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0,in:sheet) }
+        guard !responses.isEmpty, Set(responses.map(\.id)).count == responses.count else { throw invalid }
+        let fits = try responses.map { response -> PredictionFit in
+            for run in models.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
+                if let model = OverlaidContour.model(in:run),
+                   model.responseIdentity.id.map({ $0 == response.id }) ?? (model.responseIdentity.name == response.name) { return model }
+            }
+            throw SigmaError.invalid("Для «" + response.name + "» отсутствует актуальная модель регрессии.")
+        }
+        let family = OverlaidContour.family(of:fits[0])
+        guard fits.allSatisfy({ OverlaidContour.family(of:$0) == family }) else { throw SigmaError.invalid("Выберите модели одного типа.") }
+        var predictors = [RegressionPredictor]()
+        for p in fits.flatMap(\.predictors) {
+            if let other = predictors.first(where:{ $0.id == p.id }) {
+                guard other.isCategorical == p.isCategorical else { throw invalid }
+            } else { predictors.append(p) }
+        }
+        let continuous = predictors.filter { !$0.isCategorical }, categorical = predictors.filter(\.isCategorical)
+        var axes = [1,2], limits = [Double](), fixed = [String:Cell](), seen = Set<String>()
+        var title = OverlaidContour.title + " · " + responses.map(\.name).joined(separator:", ")
+        for clause in command.subcommands {
+            let error = AtLine(number:clause.number,detail:"Проверьте " + clause.verb + " для MOVERCONT.")
+            guard let key = ["SINGLE","HOLD","CHOLD","LEVELS","TITLE","INUNIT"].first(where:{ $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func number(_ t: Token) throws -> Double {
+                guard let n = try scalarArgument(t,sheet:sheet), n.isFinite else { throw error }
+                return n
+            }
+            switch key {
+            case "SINGLE":
+                guard args.count == 2 else { throw error }
+                axes = try args.map { guard let i = Int(exactly:try number($0)) else { throw error }; return i }
+            case "HOLD","CHOLD":
+                let fields = key == "HOLD" ? continuous : categorical
+                guard fields.count == args.count else { throw error }
+                for (p,arg) in zip(fields,args) {
+                    let input: Cell = p.levels.first.map { if case .text = $0 { return true }; return false } == true ? .text(arg.value) : .number(try number(arg))
+                    _ = try p.encode(input)
+                    fixed[p.id] = input
+                }
+            case "LEVELS": limits = try args.map(number)
+            case "TITLE":
+                guard args.count == 1, args[0].quoted else { throw error }; title = args[0].value
+            default: guard args.count == 1, [0,1].contains(try number(args[0])) else { throw error }
+            }
+        }
+        guard axes[0] != axes[1], axes.allSatisfy({ $0 > 0 && $0 <= continuous.count }),
+              limits.count == responses.count*2 else { throw invalid }
+        let axisIDs = axes.map { continuous[$0-1].id }
+        let columns = try axisIDs.map { try column(Token(value:$0),in:sheet) }
+        let coordinates = try columns.map { col -> [Double] in
+            let values = col.values.prefix(col.dataRowCount).compactMap(\.number)
+            guard let low = values.min(), let high = values.max(), high > low else { throw invalid }
+            let grid = FittedGraphMesh.axis(from:low,to:high,count:41)
+            guard FittedGraphMesh.validAxis(grid) else { throw invalid }
+            return grid
+        }
+        let held = predictors.filter { !axisIDs.contains($0.id) }
+        guard held.allSatisfy({ fixed[$0.id] != nil }) else { throw invalid }
+        var rows = [[Cell]](), tables = [MinitabProjectTable]()
+        for (i,model) in fits.enumerated() {
+            guard limits[2*i] < limits[2*i+1], family != .binary || (limits[2*i] >= 0 && limits[2*i+1] <= 1) else { throw invalid }
+            let name = responses[i].name
+            rows.append([.text(name),.number(limits[2*i]),.number(limits[2*i+1])])
+            let mesh = try OverlaidContour.grid(model:model,x:columns[0],y:columns[1],fixed:fixed,xs:coordinates[0],ys:coordinates[1],cancellation:cancellation)
+            tables.append(mesh.table(section:OverlaidContour.gridSection,title:name))
+        }
+        tables.insert(.init(section:OverlaidContour.limitsSection,title:title,headers:["Отклик",columns[0].name,columns[1].name],rows:rows),at:0)
+        if !held.isEmpty {
+            tables.append(.init(section:OverlaidContour.holdSection,title:"Фиксированные значения",headers:["Предиктор","Значение"],
+                                rows:held.map { [.text($0.name),fixed[$0.id]!] }))
+        }
+        let sources = responses + (try predictors.map { try column(Token(value:$0.id),in:sheet) })
+        var run = AnalysisRun(title:title,worksheet:sheet.name,worksheetID:sheet.id,worksheetRevision:sheet.dataRevision,inputs:sources.map(\.name),metrics:[])
+        run.minitabTables = tables
+        run.minitabSourceColumns = sources.map(\.id)
+        run.minitabCommandLines = command.text.components(separatedBy:.newlines)
+        return run
     }
 
     private static func factorialPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

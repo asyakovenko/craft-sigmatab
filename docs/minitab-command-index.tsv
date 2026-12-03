@@ -294,7 +294,7 @@ MMOPT	command	1169	19	unverified
 MMPREDICT	command	1188	19	unverified
 MNCAPA	command	693	19	session_command_subset
 MOOD	command	981	19	session_command_subset
-MOVERCONT	command	1180	19	unverified
+MOVERCONT	command	1180	19	session_command_subset
 MRCHART	command	502	19	session_command_subset
 MROPT	command	411	19	unverified
 MRPREDICT	command	894	19	unverified

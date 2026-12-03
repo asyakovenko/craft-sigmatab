@@ -1,0 +1,124 @@
+import SigmaCore
+import SwiftUI
+
+struct OverlaidContourDialog: View {
+    @Bindable var workspace: Workspace
+    var family: OverlaidContour.Family = .linear
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected = Set<String>()
+    @State private var low = [String:String]()
+    @State private var high = [String:String]()
+    @State private var held = [String:String]()
+    @State private var x = ""
+    @State private var y = ""
+    @State private var title = ""
+    @State private var submitted = false
+    @State private var issue: String?
+
+    private var models: [(String,PredictionFit)] {
+        guard let sheet = workspace.activeSheet else { return [] }
+        var seen = Set<String>()
+        return (workspace.project?.runs ?? []).reversed().compactMap { run in
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision, let model = OverlaidContour.model(in:run),
+                  let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
+                  seen.insert(id).inserted, OverlaidContour.family(of:model) == family else { return nil }
+            return (id,model)
+        }
+    }
+    private var fields: [RegressionPredictor] {
+        var seen = Set<String>()
+        return models.filter { selected.contains($0.0) }.flatMap { $0.1.predictors }.filter { seen.insert($0.id).inserted }
+    }
+    private var continuous: [RegressionPredictor] { fields.filter { !$0.isCategorical } }
+    private func binding(_ store: Binding<[String:String]>,_ id: String) -> Binding<String> {
+        Binding(get:{ store.wrappedValue[id] ?? "" },set:{ store.wrappedValue[id] = $0 })
+    }
+    var body: some View {
+        Form {
+            Section("Отклики и допустимые границы") {
+                ForEach(models,id:\.0) { id,model in
+                    HStack {
+                        Toggle(model.responseIdentity.name,isOn:Binding(get:{ selected.contains(id) },set:{ used in
+                            if used { selected.insert(id) } else { selected.remove(id) }
+                        }))
+                        TextField("Нижняя",text:binding($low,id)).frame(width:100)
+                        TextField("Верхняя",text:binding($high,id)).frame(width:100)
+                    }
+                }
+                if models.isEmpty { Text("Подгоните модель выбранного типа на активном листе.") }
+            }
+            Picker("Ось X",selection:$x) { ForEach(continuous,id:\.id) { Text($0.name).tag($0.id) } }
+            Picker("Ось Y",selection:$y) { ForEach(continuous,id:\.id) { Text($0.name).tag($0.id) } }
+            ForEach(fields.filter { $0.id != x && $0.id != y },id:\.id) { field in
+                if field.isCategorical {
+                    Picker("Значение " + field.name,selection:binding($held,field.id)) {
+                        ForEach(field.levels,id:\.self) { Text($0.text).tag($0.text) }
+                    }
+                } else { TextField("Значение " + field.name,text:binding($held,field.id)) }
+            }
+            TextField("Заголовок",text:$title)
+            if let message = issue ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) { Text(message).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Построить") { submit() }.keyboardShortcut(.defaultAction)
+                    .disabled(selected.isEmpty || x == y || continuous.count < 2 || workspace.sessionTask != nil)
+            }
+        }.padding(18).frame(width:560)
+        .onAppear { selected = Set(models.prefix(2).map(\.0)); updateFields() }
+        .onChange(of:selected) { _,_ in updateFields() }
+        .onChange(of:workspace.sessionTask == nil) { _,done in
+            if done && submitted && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
+        }
+    }
+
+    private func updateFields() {
+        guard let sheet = workspace.activeSheet else { return }
+        let ids = continuous.map(\.id)
+        if !ids.contains(x) { x = ids.first ?? "" }
+        if !ids.contains(y) || x == y { y = ids.first { $0 != x } ?? "" }
+        for field in fields where held[field.id] == nil {
+            if let level = field.levels.first { held[field.id] = level.text }
+            else if let column = sheet.columns.first(where:{ $0.id == field.id }) {
+                let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
+                if !values.isEmpty { held[field.id] = String(values.reduce(0,+)/Double(values.count)) }
+            }
+        }
+    }
+
+    private func submit() {
+        let ids = models.map(\.0).filter(selected.contains)
+        func number(_ s:String?) throws -> String {
+            guard let s, let n = Double(s.trimmingCharacters(in:.whitespaces).replacingOccurrences(of:",",with:".")), n.isFinite else {
+                throw SigmaError.invalid("Введите числовые границы и фиксированные значения.")
+            }
+            return String(n)
+        }
+        func quoted(_ s:String) throws -> String {
+            guard !s.contains(where:{ $0.isNewline }) else { throw SigmaError.invalid("Введите значение в одну строку.") }
+            return "\"" + s.replacingOccurrences(of:"\"",with:"\"\"") + "\""
+        }
+        do {
+            guard let xi = continuous.firstIndex(where:{ $0.id == x }), let yi = continuous.firstIndex(where:{ $0.id == y }) else { return }
+            var lines = ["MOVERCONT " + ids.joined(separator:" "), "SINGLE \(xi+1) \(yi+1)"]
+            let limits = try ids.flatMap { [try number(low[$0]),try number(high[$0])] }
+            lines.append("LEVELS " + limits.joined(separator:" "))
+            if continuous.count > 2 {
+                lines.append("HOLD " + (try continuous.map { field in
+                    field.id == x || field.id == y ? "0" : try number(held[field.id])
+                }).joined(separator:" "))
+            }
+            let factors = fields.filter(\.isCategorical)
+            if !factors.isEmpty {
+                let values = try factors.map { field in
+                    if case .text? = field.levels.first { return try quoted(held[field.id] ?? "") }
+                    return try number(held[field.id])
+                }
+                lines.append("CHOLD " + values.joined(separator:" "))
+            }
+            if !title.isEmpty { lines.append("TITLE " + (try quoted(title))) }
+            submitted = true; issue = nil
+            workspace.runSession(lines.joined(separator:";\n") + ".",action:OverlaidContour.title)
+        } catch { issue = error.localizedDescription }
+    }
+}
