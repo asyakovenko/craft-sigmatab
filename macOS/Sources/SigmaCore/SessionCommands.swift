@@ -245,6 +245,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case nominalLogistic = "NLOGISTIC"
         case ordinalLogistic = "OLOGISTIC"
         case nonlinearRegression = "NLINEAR"
         case partialLeastSquares = "PLS"
@@ -1386,7 +1387,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -1394,7 +1395,7 @@ public enum SessionCommands {
                 let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power,
                                          preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
-                                         preservingRevisionWhenAddingConstants: verb == .regression || verb == .ordinalLogistic, cancellation: cancellation)
+                                         preservingRevisionWhenAddingConstants: verb == .regression || verb == .ordinalLogistic || verb == .nominalLogistic, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
             }
@@ -2035,7 +2036,7 @@ public enum SessionCommands {
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
         if verb == .shelfLife { return ([try shelfLife(command, sheet: sheet, cancellation: cancellation)], nil) }
-        if verb == .ordinalLogistic { return try ordinalLogistic(command,sheet:&sheet,cancellation:cancellation) }
+        if verb == .ordinalLogistic || verb == .nominalLogistic { return try categoricalLogistic(command,nominal:verb == .nominalLogistic,sheet:&sheet,cancellation:cancellation) }
         if verb == .nonlinearRegression { return try nonlinearRegression(command,sheet:&sheet,cancellation:cancellation) }
         if verb == .partialLeastSquares { return try partialLeastSquares(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
@@ -2088,7 +2089,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8906,10 +8907,11 @@ public enum SessionCommands {
         return (reports, destinations.last)
     }
 
-    private static func ordinalLogistic(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+    private static func categoricalLogistic(_ command: Command, nominal: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], String?) {
         let source = sheet, args = Array(command.main.tokens.dropFirst())
-        let error = AtLine(number:command.main.number,detail:"Укажите порядковый отклик и модель OLOGISTIC: отклик = предикторы.")
+        let verb = nominal ? "NLOGISTIC" : "OLOGISTIC"
+        let error = AtLine(number:command.main.number,detail:"Укажите отклик и модель для " + verb + ".")
         guard args.count >= 3, args[1].value == "=", !args[1].quoted else { throw error }
         let response = try column(args[0],in:source)
         let terms = try modelTerms(Array(args.dropFirst(2)),sheet:source,error:error)
@@ -8921,10 +8923,10 @@ public enum SessionCommands {
         var rankTolerance = 8.88e-12
         var outputs = [(String,[Token])](), constant: Int?, matrix: Int?, seen = Set<String>()
         let stores = ["COEFFICIENTS","SECOEFFICIENTS","EPROBABILITY","CUMPROBABILITY","NTRIALS","NOCCUR"]
-        let keys = stores + ["FACTORS","REFERENCE","ORDER","FREQUENCY","LOGIT","NORMIT","GOMPIT","ITERATION","START","CTOLERANCE","TOLERANCE","BRIEF","STEP","XPWXINVERSE","LOGLIKELIHOOD"]
+        let keys = stores.filter { !nominal || $0 != "CUMPROBABILITY" } + (nominal ? [] : ["ORDER","LOGIT","NORMIT","GOMPIT"]) + ["FACTORS","REFERENCE","FREQUENCY","ITERATION","START","CTOLERANCE","TOLERANCE","BRIEF","STEP","XPWXINVERSE","LOGLIKELIHOOD"]
         for clause in command.subcommands {
             let tokens = Array(clause.tokens.dropFirst())
-            let issue = AtLine(number:clause.number,detail:"Проверьте подкоманду " + clause.verb + " для OLOGISTIC.")
+            let issue = AtLine(number:clause.number,detail:"Проверьте подкоманду " + clause.verb + " для " + verb + ".")
             guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }), seen.insert(key).inserted else { throw issue }
             func number(_ t: Token) throws -> Double {
                 guard let v = try scalarArgument(t,sheet:source), v.isFinite else { throw issue }; return v
@@ -8977,6 +8979,7 @@ public enum SessionCommands {
                 guard !tokens.isEmpty else { throw issue }; outputs.append((key,try expandColumns(tokens)))
             }
         }
+        let referenceEvent = nominal ? references.removeValue(forKey:response.id) : nil
         guard factors.count <= 9, predictors.count-factors.count <= 50, Set(references.keys).isSubset(of:factors),
               predictors.allSatisfy({ $0.kind != .text || factors.contains($0.id) }) else { throw error }
         let inputs = [response]+predictors+(frequency.map { [$0] } ?? [])
@@ -8988,8 +8991,15 @@ public enum SessionCommands {
             if count > 0 { rows.append(i); observed.insert(response.values[i]) }
         }
         if order.isEmpty { order = HeatmapAnalysis.orderedLevels(observed,in:response) }
+        if nominal {
+            order.reverse()
+            if let referenceEvent {
+                guard let index = order.firstIndex(of:referenceEvent) else { throw error }
+                order.insert(order.remove(at:index),at:0)
+            }
+        }
         guard order.count >= 2, Set(order) == observed, order.count == observed.count else {
-            throw SigmaError.invalid("Для OLOGISTIC нужны минимум две категории. Укажите каждый наблюдаемый уровень ровно один раз.")
+            throw SigmaError.invalid("Для модели нужны минимум две категории. Укажите каждый наблюдаемый уровень ровно один раз.")
         }
         let model = try LinearRegression.modelPredictors(predictors,rows:rows,factors:predictors.map { factors.contains($0.id) },nesting:[],
             factorCoding:.reference,referenceLevels:references,cancellation:cancellation)
@@ -9011,26 +9021,39 @@ public enum SessionCommands {
         let trials = counts.map { $0.reduce(0,+) }
         let retained = try OrdinalLogistic.independentColumns(x,weights:trials,tolerance:rankTolerance,cancellation:cancellation)
         let selected = retained.count == design.names.count ? x : x.map { row in retained.map { row[$0] } }
-        let fit = try OrdinalLogistic.fit(x:selected,counts:counts,link:link,start:start,iterations:iterations,tolerance:tolerance,cancellation:cancellation)
+        let fit = try nominal ? NominalLogistic.fit(x:selected,counts:counts,start:start,iterations:iterations,tolerance:tolerance,cancellation:cancellation)
+            : OrdinalLogistic.fit(x:selected,counts:counts,link:link,start:start,iterations:iterations,tolerance:tolerance,cancellation:cancellation)
         let ll = fit.likelihood.last!, size = fit.beta.count
-        let names = (1..<order.count).map { "Конст(" + String($0) + ")" } + retained.map { design.names[$0] }
+        let width = retained.count + 1
+        let slopeNames = retained.map { design.names[$0] }
+        var names = [String]()
+        if nominal {
+            let terms = ["Конст"] + slopeNames
+            for event in order.dropFirst() {
+                let prefix = event.text + "/" + order[0].text + " · "
+                names.append(contentsOf:terms.map { prefix + $0 })
+            }
+        } else {
+            names = (1..<order.count).map { "Конст(" + String($0) + ")" } + slopeNames
+        }
         let se = fit.beta.indices.map { sqrt(fit.covariance[$0,$0]) }
         var tables = [MinitabProjectTable]()
         func table(_ title: String,_ headers: [String],_ rows: [[Cell]]) { tables.append(.init(section:nil,title:title,headers:headers,rows:rows)) }
         func value(_ v: Double) -> Cell { v.isFinite ? .number(v) : .missing }
         if brief > 0 {
-            table("Функция связи",["Связь"],[[.text(link.rawValue)]])
+            if !nominal { table("Функция связи",["Связь"],[[.text(link.rawValue)]]) }
             table("Сведения об отклике",[response.name,"Частота"],order.indices.map { j in [order[j],.number(counts.reduce(0) { $0+$1[j] })] } + [[.text("Итого"),.number(trials.reduce(0,+))]])
             let odds = link == .logit
             table("Коэффициенты",["Предиктор","Коэффициент","SE","Z","p"] + (odds ? ["Отношение шансов","Нижняя ДГ","Верхняя ДГ"] : []),fit.beta.indices.map { j in
                 let b = fit.beta[j], z = b/se[j], margin = Statistics.normalQuantile(0.975)*se[j]
                 var row: [Cell] = [.text(names[j]),.number(b),.number(se[j]),value(z),.number(erfc(abs(z)/sqrt(2)))]
-                if odds { row += j < order.count-1 ? [.missing,.missing,.missing] : [value(exp(b)),value(exp(b-margin)),value(exp(b+margin))] }
+                if odds { row += (nominal ? j.isMultiple(of:width) : j < order.count-1) ? [.missing,.missing,.missing] : [value(exp(b)),value(exp(b-margin)),value(exp(b+margin))] }
                 return row
             })
             table("Логарифм правдоподобия",["Log-Likelihood"],[[.number(ll)]])
             let g = max(0,2*(ll-fit.nullLikelihood))
-            table("Проверка равенства всех наклонов нулю",["DF","G","p"],[[.number(Double(retained.count)),.number(g),.number(try ChiSquare.survival(g,df:retained.count))]])
+            let slopeDF = retained.count * (nominal ? order.count-1 : 1)
+            table("Проверка равенства всех наклонов нулю",["DF","G","p"],[[.number(Double(slopeDF)),.number(g),.number(try ChiSquare.survival(g,df:slopeDF))]])
         }
         if brief > 0, retained.count != design.names.count {
             table("Исключённые члены",["Постоянный или зависимый член"],design.names.indices.filter { !retained.contains($0) }.map { [.text(design.names[$0])] })
@@ -9040,7 +9063,9 @@ public enum SessionCommands {
             if !categorical.isEmpty { table("Уровни факторов",["Фактор","Уровни"],categorical.map { [.text($0.name),.text($0.levels.map(\.text).joined(separator:", "))] }) }
             var tests = [[Cell]]()
             for group in design.groups {
-                let indices = retained.indices.filter { group.range.contains(retained[$0]) }.map { order.count-1+$0 }
+                let slopes = retained.indices.filter { group.range.contains(retained[$0]) }
+                guard slopes.count > 1 else { continue }
+                let indices = nominal ? (0..<order.count-1).flatMap { k in slopes.map { k*width+1+$0 } } : slopes.map { order.count-1+$0 }
                 guard indices.count > 1 else { continue }
                 var cov = MixedMatrix(rows:indices.count,columns:indices.count)
                 for k in indices.indices { for j in indices.indices { cov[k,j] = fit.covariance[indices[k],indices[j]] } }
@@ -9055,6 +9080,8 @@ public enum SessionCommands {
             table("Критерии согласия",["Критерий","χ²","DF","p"],try [("Пирсон",fit.pearson),("Девианс",fit.deviance)].map { title,stat in
                 [.text(title),value(stat),.number(Double(df)),df > 0 ? .number(try ChiSquare.survival(stat,df:df)) : .missing]
             })
+        }
+        if brief >= 2 && !nominal {
             let pairs = try OrdinalLogistic.association(counts:counts,probabilities:fit.probabilities,cancellation:cancellation)
             let total = pairs.concordant + pairs.discordant + pairs.tied
             let difference = pairs.concordant - pairs.discordant
@@ -9086,7 +9113,7 @@ public enum SessionCommands {
         let last = try storeRectangularResults(stored,in:&sheet,at:destinations)
         if let matrix { try sheet.storeMatrix((0..<size).map { j in Column(id:"",name:"Cov",kind:.numeric,values:(0..<size).map { .number(fit.covariance[$0,j]) }) },id:matrix) }
         if let constant { try sheet.storeValue(.scalar(ll),at:"K" + String(constant)) }
-        var run = AnalysisRun(title:OrdinalLogistic.title,worksheet:source.name,worksheetID:source.id,worksheetRevision:source.dataRevision,inputs:inputs.map(\.name),metrics:[])
+        var run = AnalysisRun(title:nominal ? NominalLogistic.title : OrdinalLogistic.title,worksheet:source.name,worksheetID:source.id,worksheetRevision:source.dataRevision,inputs:inputs.map(\.name),metrics:[])
         run.minitabTables = tables
         run.minitabCommandLines = command.text.components(separatedBy:.newlines)
         run.minitabSourceColumns = inputs.map(\.id)

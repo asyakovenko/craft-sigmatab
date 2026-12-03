@@ -127,6 +127,7 @@ MINITAB_CONTROL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-compon
 MINITAB_ATTRIBUTE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-charts" \
 MINITAB_RARE_EVENT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/rare-event-charts" \
 MINITAB_ORDINAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/ordinal-logistic-regression" \
+MINITAB_NOMINAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nominal-logistic-regression" \
 MINITAB_NONLINEAR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nonlinear-regression" \
 MINITAB_PLS_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/partial-least-squares" \
 MINITAB_STABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stability-study" \

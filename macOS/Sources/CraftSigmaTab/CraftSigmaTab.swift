@@ -91,6 +91,7 @@ struct CraftSigmaTabApp: App {
                             .disabled(workspace.stabilityRuns.isEmpty)
                     }
                     Button(OrdinalLogistic.title + "…") { if workspace.commitEditing() { openWindow(id: "OLOGISTIC") } }
+                    Button(NominalLogistic.title + "…") { if workspace.commitEditing() { openWindow(id: "NLOGISTIC") } }
                     Button(NonlinearRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "NLINEAR") } }
                     Button(PartialLeastSquares.title + "…") { if workspace.commitEditing() { openWindow(id: "PLS") } }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
@@ -406,6 +407,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {
             OrdinalLogisticDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(NominalLogistic.title, id: "NLOGISTIC") {
+            OrdinalLogisticDialog(workspace: workspace, nominal: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(NonlinearRegression.title, id: "NLINEAR") {

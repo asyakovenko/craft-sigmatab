@@ -3,6 +3,7 @@ import SwiftUI
 
 struct OrdinalLogisticDialog: View {
     @Bindable var workspace: Workspace
+    var nominal = false
     @Environment(\.dismiss) private var dismiss
     @State private var response = ""
     @State private var model = ""
@@ -24,10 +25,10 @@ struct OrdinalLogisticDialog: View {
             TextField("Факторы",text:$factors)
             TextField("Частоты",text:$frequency)
             DisclosureGroup("Параметры") {
-                Picker("Функция связи",selection:$link) {
+                if !nominal { Picker("Функция связи",selection:$link) {
                     ForEach(BinaryLogistic.Link.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                }
-                TextField("Порядок категорий",text:$order,prompt:Text("Уровни в кавычках или столбец"))
+                } }
+                TextField(nominal ? "Опорная категория отклика" : "Порядок категорий",text:$order,prompt:Text(nominal ? "Например, \"Science\"" : "Уровни в кавычках или столбец"))
                 TextField("Сохранить вероятности в столбцы",text:$storeProbabilities,prompt:Text("C5-C7"))
             }
             if let message = issue ?? (submitted ? workspace.sessionIssue ?? workspace.error : nil) { Text(message).foregroundStyle(.red) }
@@ -43,14 +44,15 @@ struct OrdinalLogisticDialog: View {
     }
 
     private func submit() {
-        let fields = [("FACTORS",factors),("FREQUENCY",frequency),("ORDER",order),("EPROBABILITY",storeProbabilities)]
+        let fields = [("FACTORS",factors),("FREQUENCY",frequency),(nominal ? "REFERENCE" : "ORDER", nominal && !order.isEmpty ? response + " " + order : order),("EPROBABILITY",storeProbabilities)]
         guard ([model] + fields.map(\.1)).allSatisfy({ !$0.contains(where: { $0.isNewline || ";#".contains($0) }) }) else {
             issue = "Введите каждое значение в одну строку."; return
         }
-        var lines = ["OLOGISTIC " + response + " = " + model,link.rawValue.uppercased()]
+        var lines = [(nominal ? "NLOGISTIC " : "OLOGISTIC ") + response + " = " + model]
+        if !nominal { lines.append(link.rawValue.uppercased()) }
         for (key,input) in fields where !input.isEmpty { lines.append(key + " " + input) }
         submitted = true
         issue = nil
-        workspace.runSession(lines.joined(separator:";\n") + ".",action:OrdinalLogistic.title)
+        workspace.runSession(lines.joined(separator:";\n") + ".",action:nominal ? NominalLogistic.title : OrdinalLogistic.title)
     }
 }
