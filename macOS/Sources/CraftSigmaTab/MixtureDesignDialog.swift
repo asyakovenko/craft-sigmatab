@@ -5,7 +5,7 @@ struct MixtureDesignDialog: View {
     var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var kind = MixtureDesign.Kind.centroid
-    @State private var degree = 2
+    @State private var degree = 1
     @State private var names = "A\nB\nC"
     @State private var totals = "1"
     @State private var lower = ""
@@ -14,8 +14,8 @@ struct MixtureDesignDialog: View {
     @State private var process = ""
     @State private var processLevels = ""
     @State private var unit = MixtureDesign.Unit.amount
-    @State private var center = false
-    @State private var axial = false
+    @State private var center = true
+    @State private var axial = true
     @State private var random = true
     @State private var replicates = 1
 
@@ -61,6 +61,11 @@ struct MixtureDesignDialog: View {
         }
         .padding(18)
         .frame(width: 610, height: 635)
+        .onChange(of: kind) { _, selected in
+            degree = 1
+            center = selected == .lattice
+            axial = selected != .extremeVertices
+        }
     }
 
     private func entries(_ text: String) -> [String] {
