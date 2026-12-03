@@ -316,8 +316,11 @@ public enum MixtureGrid {
         let fixedSum = fixedIndices.reduce(0) { $0 + fixed[$1] }
         let minima: [Double], maxima: [Double], corner: [Double], free: Double
         if ternary {
-            let raw = options.componentMinima ?? Array(repeating: 0.0, count: componentIDs.count)
-            corner = moving.map { index in options.pseudo ? region.lower[index] + span * raw[index] : raw[index] }
+            if let minima = options.componentMinima {
+                corner = moving.map { index in options.pseudo ? region.lower[index] + span * minima[index] : minima[index] }
+            } else {
+                corner = moving.map { region.lower[$0] }
+            }
             free = 1 - fixedSum - corner.reduce(0, +)
             guard free > tolerance, corner.allSatisfy({ (0...1).contains($0) }) else { throw invalid }
             minima = moving.enumerated().map { i, index in options.pseudo ? (corner[i] - region.lower[index]) / span : corner[i] }

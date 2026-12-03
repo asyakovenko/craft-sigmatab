@@ -18,6 +18,7 @@ final class MixtureGridTests: XCTestCase {
               SINGLE C5 C6 C7;
               NMESH 1 51;
               NMESH 2 51;
+              CMIN 0 0 0;
               ALLLEVELS;
               PANEL;
               LEVELS 35 55 75.
@@ -25,10 +26,15 @@ final class MixtureGridTests: XCTestCase {
               SINGLE C5 C6 C7;
               NMESH 1 51;
               NMESH 2 51;
+              CMIN 0 0 0;
               FLOW.
+            MIXCONTOUR C9;
+              SINGLE C5 C6 C7;
+              NMESH 1 41;
+              NMESH 2 41.
             """, workbook: book, sheetID: sheet.id)
         XCTAssertNil(result.issue)
-        XCTAssertEqual(result.reports.count, 3)
+        XCTAssertEqual(result.reports.count, 4)
         let contour = try XCTUnwrap(result.reports.dropFirst().first?.minitabTables)
         let cool = try XCTUnwrap(contour.filter { $0.section == "MIXGRID · Точки" }.first)
         let hot = try XCTUnwrap(contour.filter { $0.section == "MIXGRID · Точки" }.last)
@@ -45,7 +51,7 @@ final class MixtureGridTests: XCTestCase {
         XCTAssertEqual(try value(cool), 84.89157571679797, accuracy: 1e-8)
         XCTAssertEqual(try value(hot), 93.89157571679795, accuracy: 1e-8)
         XCTAssertEqual(contour.filter { $0.section == "MIXGRID · Граница" }.first?.rows.count, 4)
-        let surface = try XCTUnwrap(result.reports.last?.minitabTables?.first { $0.section == "MIXGRID · Точки" })
+        let surface = try XCTUnwrap(result.reports[2].minitabTables?.first { $0.section == "MIXGRID · Точки" })
         XCTAssertEqual(surface.rows, cool.rows)
         XCTAssertEqual(result.workbook, book)
         let contourPlots = MixtureGrid.Plot.plots(in: contour)
@@ -53,15 +59,25 @@ final class MixtureGridTests: XCTestCase {
         XCTAssertEqual(contourPlots.first?.plot.triangles.count, 2500)
         XCTAssertEqual(contourPlots.first?.plot.settings.levels, [35, 55, 75])
 
+        let cropped = try XCTUnwrap(MixtureGrid.Plot.plots(in: result.reports[3].minitabTables ?? []).first?.plot)
+        XCTAssertEqual(cropped.settings.minima, [0.2, 0, 0.4])
+        for (observed, expected) in zip(cropped.settings.maxima, [0.6, 0.4, 0.8]) {
+            XCTAssertEqual(observed, expected, accuracy: 1e-12)
+        }
+        let anchor = try XCTUnwrap(cropped.points.first { abs($0.x - 0.25) < 1e-10 && abs($0.y - 0.75) < 1e-10 })
+        XCTAssertTrue(anchor.inside)
+        XCTAssertEqual(anchor.z, 84.89157571679797, accuracy: 1e-8)
+
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: destination) }
         let project = SigmaProject(workbook: book, runs: result.reports)
         try MinitabProjectWriting.encode(project).write(to: destination)
         let reopened = try WorkbookReading.openProject(destination)
         let plots = reopened.runs.flatMap { MixtureGrid.Plot.plots(in: $0.minitabTables ?? []).map(\.plot) }
-        XCTAssertEqual(plots.count, 3)
-        XCTAssertEqual(plots.map { $0.settings.kind }, [.contour, .contour, .surface])
-        XCTAssertEqual(plots.last?.triangles.count, 2500)
+        XCTAssertEqual(plots.count, 4)
+        XCTAssertEqual(plots.map { $0.settings.kind }, [.contour, .contour, .surface, .contour])
+        XCTAssertEqual(plots[2].triangles.count, 2500)
+        XCTAssertEqual(plots[3].settings.minima, cropped.settings.minima)
     }
 
     func testRectangularProcessPairUsesFixedMixture() throws {
