@@ -242,6 +242,7 @@ public enum SessionCommands {
         case taguchiAnalysis = "ROBUST"
         case mixtureRegression = "MIXREG"
         case mixtureTrace = "TRACE"
+        case mixtureContour = "MIXCONTOUR", mixtureSurface = "MIXSURFACE"
         case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
@@ -1447,7 +1448,7 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
+            let usesModel = verb == .mixtureContour || verb == .mixtureSurface || verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
@@ -2098,6 +2099,10 @@ public enum SessionCommands {
             return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
                                   generalLinear: verb == .generalLinearModel, cancellation: cancellation)
         }
+        if verb == .mixtureContour || verb == .mixtureSurface {
+            return (try mixtureGrid(command, sheet: sheet, models: models, kind: verb == .mixtureSurface ? .surface : .contour,
+                                    cancellation: cancellation), nil)
+        }
         if verb == .mixtureTrace { return (try mixtureTrace(command, sheet: sheet, models: models, cancellation: cancellation), nil) }
         if verb == .mixtureRegression { return try mixtureRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .taguchiAnalysis { return try taguchiAnalysis(command, sheet: &sheet, cancellation: cancellation) }
@@ -2157,7 +2162,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10652,6 +10657,123 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func mixtureGrid(_ command: Command, sheet: Worksheet, models: [AnalysisRun], kind: MixtureGrid.Kind,
+                                    cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let invalid = AtLine(number: command.main.number,
+                             detail: "Укажите отклик для \(kind.rawValue). Сначала сохраните модель через MIXREG и DESIGN.")
+        let operands = Array(command.main.tokens.dropFirst())
+        guard operands.count == 1 else { throw invalid }
+        let response = try column(operands[0], in: sheet)
+        guard let model = MixtureTrace.available(in: models, sheet: sheet).first(where: {
+            $0.model.responseColumnID == response.id
+        }) else { throw invalid }
+        var options = MixtureGrid.Options()
+        let keys = ["SINGLE", "ALLTRIPLETS", "ALLPAIRS", "PANEL", "SEPARATE", "ALLLEVELS",
+                    "LEVELS", "NLEVELS", "NMESH", "TOTAL", "LOWER", "UPPER", "CLINEAR", "LINEAR",
+                    "PROPORTION", "PROPORTIONS", "PSEUDO", "CLOW", "CMIDDLE", "CHIGH", "CHOLD", "CMIN",
+                    "FLOW", "FMIDDLE", "FHIGH", "FHOLD", "FMIN", "FMAX", "AHOLD", "SGRID", "WIREFRAME", "TITLE"]
+        var seen = Set<String>(), meshDirections = Set<Int>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst()), word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для \(kind.rawValue).")
+            let matches = keys.filter { $0.hasPrefix(word) }
+            guard !clause.tokens[0].quoted,
+                  let key = keys.contains(word) ? word : (word.count >= 4 && matches.count == 1 ? matches[0] : nil) else { throw error }
+            let slot = switch key {
+            case "SINGLE", "ALLTRIPLETS", "ALLPAIRS": "AXES"
+            case "PANEL", "SEPARATE": "LAYOUT"
+            case "LEVELS", "NLEVELS": "LEVELS"
+            case "PROPORTIONS", "PROPORTION", "PSEUDO": "UNITS"
+            case "CLOW", "CMIDDLE", "CHIGH", "CHOLD": "COMPONENTS"
+            case "FLOW", "FMIDDLE", "FHIGH", "FHOLD": "PROCESS"
+            default: key
+            }
+            if !["CLINEAR", "LINEAR", "NMESH"].contains(key), !seen.insert(slot).inserted { throw error }
+            func scalar(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            func cells() throws -> [Cell] {
+                if args.count == 1, let input = try? column(args[0], in: sheet), input.kind == .numeric {
+                    return Array(input.values.prefix(input.dataRowCount))
+                }
+                return try args.map { token in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    return .number(try scalar(token))
+                }
+            }
+            func numbers() throws -> [Double] {
+                let values = try cells(), numbers = values.compactMap(\.number)
+                guard !numbers.isEmpty, numbers.count == values.count, numbers.allSatisfy(\.isFinite) else { throw error }
+                return numbers
+            }
+            switch key {
+            case "SINGLE":
+                let ids = try expandColumns(args).map { try column($0, in: sheet).id }
+                guard (2...3).contains(ids.count) else { throw error }
+                options.selection = .single(ids)
+            case "ALLTRIPLETS", "ALLPAIRS", "PANEL", "SEPARATE", "ALLLEVELS", "PROPORTION", "PROPORTIONS",
+                 "PSEUDO", "CLOW", "CMIDDLE", "CHIGH", "FLOW", "FMIDDLE", "FHIGH", "WIREFRAME":
+                guard args.isEmpty else { throw error }
+                switch key {
+                case "ALLTRIPLETS": options.selection = .triplets
+                case "ALLPAIRS": options.selection = .processPairs
+                case "PANEL": options.panel = true
+                case "ALLLEVELS": options.allLevels = true
+                case "PSEUDO": options.pseudo = true
+                case "CMIDDLE", "CHIGH": options.componentLevel = key == "CHIGH" ? 1 : 0
+                case "FMIDDLE", "FHIGH": options.processLevel = key == "FHIGH" ? 1 : 0
+                case "WIREFRAME":
+                    guard kind == .surface else { throw error }
+                    options.wireframe = true
+                default: break
+                }
+            case "NLEVELS":
+                guard kind == .contour, args.count == 1, let count = Int(exactly: try scalar(args[0])),
+                      (2...15).contains(count) else { throw error }
+                options.contourCount = count
+            case "LEVELS":
+                guard kind == .contour else { throw error }
+                options.contourLevels = try numbers()
+            case "NMESH":
+                guard args.count == 2, let direction = Int(exactly: try scalar(args[0])), (1...2).contains(direction),
+                      meshDirections.insert(direction).inserted, let count = Int(exactly: try scalar(args[1])),
+                      (2...101).contains(count) else { throw error }
+                options.grid[direction - 1] = count
+            case "TOTAL": options.totals = try numbers()
+            case "LOWER": options.lower = try numbers()
+            case "UPPER": options.upper = try numbers()
+            case "CLINEAR", "LINEAR":
+                let items = try cells()
+                let count = model.componentIDs.count
+                guard items.count == count + 2 else { throw error }
+                let coefficients = items.dropFirst().dropLast().compactMap(\.number)
+                guard coefficients.count == count else { throw error }
+                var constraints = options.constraints ?? []
+                guard constraints.count < 10 else { throw error }
+                constraints.append(.init(lower: items[0].number, coefficients: coefficients, upper: items[count + 1].number))
+                options.constraints = constraints
+            case "CHOLD": options.componentHolds = try numbers()
+            case "CMIN": options.componentMinima = try numbers()
+            case "FHOLD": options.processHolds = try numbers()
+            case "FMIN": options.processMinima = try numbers()
+            case "FMAX": options.processMaxima = try numbers()
+            case "AHOLD":
+                guard args.count == 1 else { throw error }
+                options.amount = try scalar(args[0])
+            case "SGRID":
+                guard args.count <= 1 else { throw error }
+                options.gridLines = try args.first.map(scalar) ?? 0.1
+            case "TITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                options.title = args[0].value
+            default: throw error
+            }
+        }
+        return try MixtureGrid.reports(model: model, in: sheet, kind: kind, options: options, command: command.text,
+                                       cancellation: cancellation)
     }
 
     private static func mixtureTrace(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

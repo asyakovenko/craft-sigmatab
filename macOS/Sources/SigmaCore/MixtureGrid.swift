@@ -1,0 +1,411 @@
+import Foundation
+
+public enum MixtureGrid {
+    public static let dataSection = "MIXGRID · Точки"
+    public static let boundarySection = "MIXGRID · Граница"
+    public static let settingsSection = "MIXGRID · Настройки"
+
+    public enum Kind: String, CaseIterable, Codable, Sendable {
+        case contour = "MIXCONTOUR"
+        case surface = "MIXSURFACE"
+
+        public var title: String {
+            switch self {
+            case .contour: "Контурный график смеси"
+            case .surface: "Поверхность отклика смеси"
+            }
+        }
+    }
+
+    enum Selection {
+        case single([String])
+        case triplets
+        case processPairs
+    }
+
+    struct Options {
+        var selection: Selection?
+        var panel = false
+        var allLevels = false
+        var grid = [31, 31]
+        var contourCount = 7
+        var contourLevels: [Double]?
+        var totals: [Double]?
+        var lower: [Double]?
+        var upper: [Double]?
+        var constraints: [MixtureDesign.Constraint]?
+        var pseudo = false
+        var componentLevel = -1.0
+        var componentHolds: [Double]?
+        var componentMinima: [Double]?
+        var processLevel = -1.0
+        var processHolds: [Double]?
+        var processMinima: [Double]?
+        var processMaxima: [Double]?
+        var amount: Double?
+        var gridLines: Double?
+        var wireframe = false
+        var title: String?
+    }
+
+    public struct Point: Sendable {
+        public let x: Double
+        public let y: Double
+        public let z: Double
+        public let inside: Bool
+    }
+
+    public struct Settings: Codable, Sendable {
+        public let kind: Kind
+        public let ternary: Bool
+        public let names: [String]
+        public let minima: [Double]
+        public let maxima: [Double]
+        public let response: String
+        public let fixed: [String]
+        public var levels: [Double]
+        public var scale: [Double]? = nil
+        public let gridLines: Double?
+        public let wireframe: Bool
+        public let pseudo: Bool
+        public let title: String?
+        let grid: [Int]
+
+        fileprivate var rowLengths: [Int] {
+            let rows = grid[1], columns = grid[0]
+            guard ternary else { return Array(repeating: columns, count: rows) }
+            if columns == rows { return (0..<rows).map { columns - $0 } }
+            return Array(repeating: columns, count: rows - 1) + [1]
+        }
+    }
+
+    public struct Plot: Sendable {
+        public let settings: Settings
+        public let points: [Point]
+        public let boundary: [SIMD2<Double>]
+        public var zRange: ClosedRange<Double> {
+            let values = points.map(\.z)
+            return (values.min() ?? 0)...(values.max() ?? 0)
+        }
+
+        public var surfaceRange: ClosedRange<Double> {
+            if let scale = settings.scale, scale.count == 2, scale[0] < scale[1] { return scale[0]...scale[1] }
+            return zRange
+        }
+
+        public var triangles: [SIMD3<Int>] {
+            let lengths = settings.rowLengths
+            var faces: [SIMD3<Int>] = [], start = 0
+            for row in 0..<(lengths.count - 1) {
+                let current = lengths[row], next = lengths[row + 1]
+                let after = start + current
+                if next == 1 {
+                    faces += (0..<(current - 1)).map { SIMD3(start + $0, start + $0 + 1, after) }
+                } else {
+                    for col in 0..<min(current - 1, next) {
+                        faces.append(SIMD3(start + col, start + col + 1, after + col))
+                        if col + 1 < next {
+                            faces.append(SIMD3(start + col + 1, after + col + 1, after + col))
+                        }
+                    }
+                }
+                start = after
+            }
+            return faces
+        }
+
+        public func camera(rotatedBy rotation: SIMD3<Double>) -> ScatterPlot3D.Camera {
+            ScatterPlot3D.Camera(settings: .init(), rotation: rotation)
+        }
+
+        public func project(x: Double, y: Double) -> SIMD2<Double> {
+            if !settings.ternary { return SIMD2(x, y) }
+            let z = max(0, 1 - x - y)
+            return SIMD2(y + z / 2, z)
+        }
+
+        fileprivate init(settings: Settings, points: [Point], boundary: [SIMD2<Double>]) {
+            self.settings = settings
+            self.points = points
+            self.boundary = boundary
+        }
+
+        public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: Plot)] {
+            guard tables.count >= 3 else { return [] }
+            return tables.indices.dropLast(2).compactMap { i in
+                guard tables[i].section == MixtureGrid.settingsSection,
+                      tables[i+1].section == MixtureGrid.dataSection, tables[i+2].section == MixtureGrid.boundarySection,
+                      tables[i].rows.count == 1, tables[i].rows[0].count == 1,
+                      case .text(let json) = tables[i].rows[0][0], json.utf8.count <= 32_768,
+                      let settings = try? JSONDecoder().decode(Settings.self, from: Data(json.utf8)),
+                      settings.grid.count == 2, settings.grid.allSatisfy({ (2...101).contains($0) }),
+                      settings.names.count == (settings.ternary ? 3 : 2),
+                      settings.minima.count == settings.names.count, settings.maxima.count == settings.names.count,
+                      zip(settings.minima, settings.maxima).allSatisfy({ $0.isFinite && $1.isFinite && $0 < $1 && ($1 - $0).isFinite }),
+                      validLevels(settings.levels), settings.fixed.count <= 29,
+                      settings.scale.map({ $0.count == 2 && $0.allSatisfy(\.isFinite)
+                          && $0[0] < $0[1] && ($0[1] - $0[0]).isFinite }) ?? true,
+                      settings.gridLines.map({ $0.isFinite && $0 > 0 && $0 < 1 }) ?? true,
+                      tables[i+1].rows.count == settings.rowLengths.reduce(0, +),
+                      tables[i+2].rows.count <= 64 else { return nil }
+                let points = tables[i+1].rows.compactMap { row -> Point? in
+                    guard row.count == 4, let x = row[0].number, let y = row[1].number, let z = row[2].number,
+                          (0...1).contains(x), (0...1).contains(y), z.isFinite,
+                          !settings.ternary || x + y <= 1 + MixturePlotRegion.tolerance,
+                          let flag = row[3].number, flag == 0 || flag == 1 else { return nil }
+                    return Point(x: x, y: y, z: z, inside: flag == 1)
+                }
+                let border = tables[i+2].rows.compactMap { row -> SIMD2<Double>? in
+                    guard row.count == 2, let x = row[0].number, let y = row[1].number,
+                          (-1e-8...1.00000001).contains(x), (-1e-8...1.00000001).contains(y) else { return nil }
+                    return SIMD2(x, y)
+                }
+                guard points.count == tables[i+1].rows.count, border.count == tables[i+2].rows.count else { return nil }
+                return (i, Plot(settings: settings, points: points, boundary: border))
+            }
+        }
+
+        func tables() throws -> [MinitabProjectTable] {
+            let json = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
+            return [
+                .init(section: MixtureGrid.settingsSection, title: settings.title, headers: ["Параметры"], rows: [[.text(json)]]),
+                .init(section: MixtureGrid.dataSection, title: settings.response, headers: ["X", "Y", "Отклик", "В области"],
+                      rows: points.map { [.number($0.x), .number($0.y), .number($0.z), .number($0.inside ? 1 : 0)] }),
+                .init(section: MixtureGrid.boundarySection, title: settings.response, headers: ["X", "Y"],
+                      rows: boundary.map { [.number($0.x), .number($0.y)] })
+            ]
+        }
+    }
+
+    private static let invalid = SigmaError.invalid("Проверьте оси, пределы и фиксированные значения графика смеси.")
+    private static let tolerance = MixturePlotRegion.tolerance
+
+    static func reports(model: MixtureRegression.SavedModel, in sheet: Worksheet, kind: Kind, options: Options,
+                        command: String, cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let componentIDs = model.componentIDs, processIDs = model.processIDs
+        let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        let numericProcesses = processIDs.filter { byID[$0]?.kind == .numeric }
+        let q = componentIDs.count
+        guard (2...20).contains(q), model.design.coding.count == processIDs.count + (model.amountID == nil ? 0 : 1),
+              options.grid.count == 2, options.grid.allSatisfy({ (2...101).contains($0) }),
+              (2...15).contains(options.contourCount), options.contourLevels.map(validLevels) ?? true,
+              options.gridLines.map({ $0.isFinite && $0 > 0 && $0 < 1 }) ?? true,
+              options.componentMinima.map({ $0.count == q }) ?? true,
+              options.processMinima.map({ $0.count == processIDs.count }) ?? true,
+              options.processMaxima.map({ $0.count == processIDs.count }) ?? true,
+              (componentIDs + processIDs).allSatisfy({ byID[$0]?.values.count == sheet.rowCount }) else { throw invalid }
+        let selection = options.selection ?? (q >= 3 ? .single(Array(componentIDs.prefix(3))) : .processPairs)
+        let axes: [[String]]
+        switch selection {
+        case .single(let ids): axes = [ids]
+        case .triplets:
+            guard (3...5).contains(q) else { throw invalid }
+            axes = choose(componentIDs, count: 3)
+        case .processPairs: axes = choose(numericProcesses, count: 2)
+        }
+        guard !axes.isEmpty, axes.allSatisfy({ ids in
+            Set(ids).count == ids.count && ((ids.count == 3 && ids.allSatisfy(componentIDs.contains)) ||
+                                          (ids.count == 2 && ids.allSatisfy(numericProcesses.contains)))
+        }) else { throw invalid }
+        let layout = sheet.mixturePlan.flatMap { Set($0.components) == Set(componentIDs) ? $0 : nil }
+        let amountLevels = model.amountID == nil ? [] : model.design.coding.last?.levels.compactMap(\.number) ?? []
+        let totals = options.totals ?? [options.amount ?? amountLevels.first ?? layout?.total.first ?? 1]
+        guard (1...5).contains(totals.count), Set(totals).count == totals.count,
+              totals.allSatisfy({ $0.isFinite && $0 > 0 }), options.amount == nil || model.amountID != nil,
+              model.amountID != nil || totals.count == 1 else { throw invalid }
+        let process = options.processHolds ?? Array(repeating: options.processLevel, count: processIDs.count)
+        guard process.count == processIDs.count, process.allSatisfy({ (-1...1).contains($0) }) else { throw invalid }
+        var plots: [Plot] = []
+        for total in totals {
+            try cancellation()
+            let amount = options.amount ?? total
+            guard model.amountID == nil || abs(total - amount) <= tolerance * max(1, total) else { throw invalid }
+            let initial = try model.plotHolds(levels: process, amount: amount, error: invalid)
+            let region = try MixturePlotRegion(model: model, layout: layout, total: total, lower: options.lower,
+                                              upper: options.upper, constraints: options.constraints, error: invalid)
+            for ids in axes {
+                let contexts = try holds(model: model, initial: initial, axes: ids, allLevels: options.allLevels)
+                guard plots.count + contexts.count <= 160 else { throw Statistics.rangeError }
+                for held in contexts {
+                    try cancellation()
+                    plots.append(try make(kind: kind, model: model, axes: ids, held: held, total: total,
+                                          region: region, byID: byID, options: options, cancellation: cancellation))
+                }
+            }
+        }
+        let extremes = plots.map(\.zRange)
+        guard let low = extremes.map(\.lowerBound).min(), let high = extremes.map(\.upperBound).max()
+        else { throw invalid }
+        let range = high > low ? high - low : max(abs(low) / 10, 1)
+        guard range.isFinite else { throw invalid }
+        let levels = options.contourLevels ?? (1...options.contourCount).map { index in
+            low + range * Double(index) / Double(options.contourCount + 1)
+        }
+        guard validLevels(levels) else { throw invalid }
+        let resolved = plots.map { plot -> Plot in
+            var settings = plot.settings
+            settings.levels = levels
+            settings.scale = high > low ? [low, high] : [low - range / 2, low + range / 2]
+            return Plot(settings: settings, points: plot.points, boundary: plot.boundary)
+        }
+        let groups = options.panel ? [resolved] : resolved.map { [$0] }
+        return try groups.map { group in
+            var run = AnalysisRun(title: kind.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: [model.model.response], metrics: [])
+            run.minitabCommandLines = command.components(separatedBy: .newlines)
+            run.minitabSourceColumns = model.design.sources + [model.design.blocks, model.model.responseColumnID].compactMap { $0 }
+            run.minitabTables = try group.flatMap { try $0.tables() }
+            return run
+        }
+    }
+
+    private static func choose(_ ids: [String], count: Int) -> [[String]] {
+        if count == 0 { return [[]] }
+        guard ids.count >= count else { return [] }
+        return (0...(ids.count - count)).flatMap { i in
+            choose(Array(ids.dropFirst(i + 1)), count: count - 1).map { [ids[i]] + $0 }
+        }
+    }
+
+    private static func holds(model: MixtureRegression.SavedModel, initial: [String: Cell], axes: [String],
+                              allLevels: Bool) throws -> [[String: Cell]] {
+        guard allLevels else { return [initial] }
+        var holds = [initial]
+        for (index, id) in model.processIDs.enumerated() where !axes.contains(id) {
+            let levels = model.design.coding[index].levels
+            guard !levels.isEmpty, levels.count <= 160 / holds.count else { throw Statistics.rangeError }
+            holds = holds.flatMap { base in
+                levels.map { value in
+                    var copy = base
+                    copy[id] = value
+                    return copy
+                }
+            }
+        }
+        return holds
+    }
+
+    private static func make(kind: Kind, model: MixtureRegression.SavedModel, axes: [String], held: [String: Cell],
+                             total: Double, region: MixturePlotRegion, byID: [String: Column], options: Options,
+                             cancellation: () throws -> Void) throws -> Plot {
+        let ternary = axes.count == 3
+        let componentIDs = model.componentIDs
+        let moving = axes.compactMap { componentIDs.firstIndex(of: $0) }
+        let fixedIndices = componentIDs.indices.filter { !moving.contains($0) }
+        let span = 1 - region.lower.reduce(0, +)
+        let names = axes.map { byID[$0]?.name ?? $0 }
+        let evaluate = try model.plotEvaluator(total: total, held: held, extrapolating: true)
+        var fixed: [Double]
+        if let holds = options.componentHolds {
+            guard holds.count == fixedIndices.count || holds.count == componentIDs.count else { throw invalid }
+            fixed = [Double](repeating: 0, count: componentIDs.count)
+            for (position, index) in fixedIndices.enumerated() {
+                let value = holds[holds.count == componentIDs.count ? index : position]
+                fixed[index] = options.pseudo ? region.lower[index] + span * value : value
+            }
+        } else if ternary {
+            let fraction = (options.componentLevel + 1) / 2
+            fixed = zip(region.lower, region.upper).map { $0 + ($1 - $0) * fraction }
+        } else {
+            fixed = try MixtureDesign.centroidOfVertices(lower: region.lower, upper: region.upper,
+                                                         constraints: region.constraints, cancellation: cancellation)
+        }
+        guard (-1...1).contains(options.componentLevel),
+              fixedIndices.allSatisfy({ (region.lower[$0] - tolerance...region.upper[$0] + tolerance).contains(fixed[$0]) })
+        else { throw invalid }
+        let fixedSum = fixedIndices.reduce(0) { $0 + fixed[$1] }
+        let minima: [Double], maxima: [Double], corner: [Double], free: Double
+        if ternary {
+            let raw = options.componentMinima ?? Array(repeating: 0.0, count: componentIDs.count)
+            corner = moving.map { index in options.pseudo ? region.lower[index] + span * raw[index] : raw[index] }
+            free = 1 - fixedSum - corner.reduce(0, +)
+            guard free > tolerance, corner.allSatisfy({ (0...1).contains($0) }) else { throw invalid }
+            minima = moving.enumerated().map { i, index in options.pseudo ? (corner[i] - region.lower[index]) / span : corner[i] }
+            maxima = minima.map { $0 + (options.pseudo ? free / span : free) }
+        } else {
+            guard abs(fixedSum - 1) <= tolerance else { throw invalid }
+            let indices = axes.compactMap { model.processIDs.firstIndex(of: $0) }
+            minima = try indices.map { i in
+                guard let value = options.processMinima?[i] ?? model.design.coding[i].levels.first?.number else { throw invalid }
+                return value
+            }
+            maxima = try indices.map { i in
+                guard let value = options.processMaxima?[i] ?? model.design.coding[i].levels.last?.number else { throw invalid }
+                return value
+            }
+            corner = []
+            free = 0
+        }
+        guard zip(minima, maxima).allSatisfy({ $0.isFinite && $1.isFinite && $0 < $1 && ($1 - $0).isFinite }) else { throw invalid }
+        func mix(_ x: Double, _ y: Double) -> [Double] {
+            guard ternary else { return fixed }
+            var values = fixed
+            values[moving[0]] = corner[0] + free * x
+            values[moving[1]] = corner[1] + free * y
+            values[moving[2]] = corner[2] + free * max(0, 1 - x - y)
+            return values
+        }
+        let halfSpaces = region.halfSpaces
+        var fixedLabels = fixedIndices.map { index in
+            "\(byID[componentIDs[index]]?.name ?? componentIDs[index]) = \(Cell.number(fixed[index]).text)"
+        }
+        fixedLabels += (model.processIDs + [model.amountID, model.design.blocks].compactMap { $0 }).compactMap { id in
+            guard !axes.contains(id), let value = held[id] else { return nil }
+            return "\(byID[id]?.name ?? id) = \(value.text)"
+        }
+        let settings = Settings(kind: kind, ternary: ternary, names: names, minima: minima, maxima: maxima,
+                                response: model.model.response, fixed: fixedLabels, levels: [],
+                                gridLines: options.gridLines, wireframe: options.wireframe, pseudo: options.pseudo,
+                                title: options.title, grid: options.grid)
+        var points: [Point] = []
+        let lengths = settings.rowLengths
+        for (row, count) in lengths.enumerated() {
+            try cancellation()
+            let v = Double(row) / Double(lengths.count - 1)
+            for col in 0..<count {
+                let u = count == 1 ? 0 : Double(col) / Double(count - 1)
+                let x = ternary ? v : u, y = ternary ? (1 - v) * u : v
+                let proportions = mix(x, y)
+                let moving: [String: Cell]
+                if ternary { moving = [:] }
+                else {
+                    let xValue = minima[0] + (maxima[0] - minima[0]) * x
+                    let yValue = minima[1] + (maxima[1] - minima[1]) * y
+                    moving = [axes[0]: .number(xValue), axes[1]: .number(yValue)]
+                }
+                let value = try evaluate(proportions, moving)
+                let inside = halfSpaces.allSatisfy { LinearRegression.dot($0.coefficients, proportions) <= $0.upper + tolerance }
+                points.append(Point(x: x, y: y, z: value, inside: inside))
+            }
+        }
+        var boundary: [SIMD2<Double>] = ternary ? [.zero, SIMD2(1, 0), SIMD2(0, 1)]
+            : [.zero, SIMD2(1, 0), SIMD2(1, 1), SIMD2(0, 1)]
+        for plane in halfSpaces {
+            boundary = clip(boundary) { pt in LinearRegression.dot(plane.coefficients, mix(pt.x, pt.y)) - plane.upper }
+        }
+        return Plot(settings: settings, points: points, boundary: boundary)
+    }
+
+    private static func clip(_ polygon: [SIMD2<Double>], distance: (SIMD2<Double>) -> Double) -> [SIMD2<Double>] {
+        guard var previous = polygon.last else { return [] }
+        var result: [SIMD2<Double>] = []
+        var a = distance(previous)
+        for point in polygon {
+            let b = distance(point)
+            if (a <= tolerance) != (b <= tolerance) {
+                let t = min(1, max(0, a / (a - b)))
+                let crossing = previous + (point - previous) * t
+                if result.last != crossing { result.append(crossing) }
+            }
+            if b <= tolerance, result.last != point { result.append(point) }
+            previous = point
+            a = b
+        }
+        if result.count > 1, result.first == result.last { result.removeLast() }
+        return result
+    }
+
+    private static func validLevels(_ levels: [Double]) -> Bool {
+        (2...15).contains(levels.count) && levels.allSatisfy(\.isFinite) && zip(levels, levels.dropFirst()).allSatisfy(<)
+    }
+}

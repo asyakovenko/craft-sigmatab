@@ -281,10 +281,10 @@ MGRID	subcommand	1102	20	unverified
 MIDPOINT	subcommand	1087	14	unverified
 MIDPOINT	subcommand	1087	19	unverified
 MIDPOINT	subcommand	1087	20	unverified
-MIXCONTOUR	command	393	19	unverified
+MIXCONTOUR	command	393	19	session_command_subset
 MIXOVER	command	401	19	unverified
 MIXREG	command	377	19	session_command_subset
-MIXSURFACE	command	398	19	unverified
+MIXSURFACE	command	398	19	session_command_subset
 MLABEL	command	1201	16	unverified
 MLABEL	command	1201	19	unverified
 MLAG	command	951	19	session_command_subset

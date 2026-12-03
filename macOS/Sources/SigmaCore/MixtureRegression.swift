@@ -60,7 +60,7 @@ public enum MixtureRegression {
         let terms: [Term]
         let blocks: String?
 
-        func row(_ cells: [Cell]) throws -> [Cell] {
+        func row(_ cells: [Cell], extrapolatingPseudo: Bool = false) throws -> [Cell] {
             guard cells.count == sources.count,
                   (2...20).contains(components), components <= cells.count,
                   lower.count == components, coding.count == cells.count - components,
@@ -72,7 +72,7 @@ public enum MixtureRegression {
                   }) else { throw Statistics.rangeError }
             if cells.contains(.missing) { return Array(repeating: .missing, count: terms.count) }
             let values = cells.prefix(components).compactMap(\.number)
-            guard values.count == components, values.allSatisfy({ $0.isFinite && $0 >= -1e-9 }) else {
+            guard values.count == components, values.allSatisfy({ $0.isFinite && ($0 >= -1e-9 || (input == .pseudo && extrapolatingPseudo)) }) else {
                 throw SigmaError.invalid("Доли компонентов смеси должны быть неотрицательными числами.")
             }
             let total = values.reduce(0, +)

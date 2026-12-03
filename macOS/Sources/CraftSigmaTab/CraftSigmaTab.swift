@@ -159,6 +159,9 @@ struct CraftSigmaTabApp: App {
                         Button(MixtureTrace.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "TRACE") }
                         }
+                        Button("Контуры и поверхности смесей…") {
+                            if workspace.commitEditing() { openWindow(id: "mixture-grid") }
+                        }
                     }
                     Menu("Факторные планы") {
                         Button(SplitPlotDesign.title + "…") {
@@ -566,6 +569,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(MixtureTrace.title, id: "TRACE") {
             MixtureTraceDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Контуры и поверхности смесей", id: "mixture-grid") {
+            MixtureGridDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(SplitPlotDesign.title, id: "SPDESIGN") {

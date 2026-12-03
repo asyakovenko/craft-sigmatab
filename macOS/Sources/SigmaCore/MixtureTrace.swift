@@ -105,7 +105,6 @@ public enum MixtureTrace {
         let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
         let components = ids.compactMap { byID[$0] }
         let layout = sheet.mixturePlan.flatMap { Set($0.components) == Set(ids) ? $0 : nil }
-        let layoutOrder = Dictionary(uniqueKeysWithValues: (layout?.components ?? []).enumerated().map { ($1, $0) })
         guard (2...20).contains(q), components.count == q, sheet.rowCount > 0, design.lower.count == q,
               design.coding.count == design.sources.count - q,
               options.lineTypes.isEmpty || [1, q].contains(options.lineTypes.count),
@@ -121,61 +120,14 @@ public enum MixtureTrace {
                                                 cancellation: cancellation)
         let factors = saved.processIDs
         let process = options.process ?? Array(repeating: options.processLevel, count: factors.count)
-        guard process.count == factors.count, process.allSatisfy({ (-1...1).contains($0) }) else { throw invalid }
-        var hold = [String: Cell]()
-        for (i, id) in factors.enumerated() {
-            let levels = design.coding[i].levels
-            if let low = levels.first?.number, let high = levels.last?.number {
-                hold[id] = .number((low / 2 + high / 2) + process[i] * (high / 2 - low / 2))
-            } else {
-                guard levels.count == 2, abs(process[i]) == 1 else { throw invalid }
-                hold[id] = process[i] < 0 ? levels.first : levels.last
-            }
-        }
-        if let block = design.blocks {
-            guard let predictor = model.model.predictors.first(where: { $0.id == block }),
-                  let level = predictor.levels.first else { throw invalid }
-            hold[block] = level
-        }
         return try totals.map { total in
             try cancellation()
             let amount = options.holdAmount ?? total
-            var held = hold
-            if let amountID = model.amountID {
-                guard let low = amountLevels.min(), let high = amountLevels.max(), (low...high).contains(amount),
-                      abs(amount - total) <= epsilon * max(1, total) else { throw invalid }
-                held[amountID] = .number(amount)
-            }
-            let lower = (options.lower ?? ids.enumerated().map { i, id in
-                guard let index = layoutOrder[id], let bound = layout?.lower[safe: index] else { return design.lower[i] * total }
-                return bound
-            }).map { $0 / total }
-            let upper = (options.upper ?? ids.map { id in
-                guard let index = layoutOrder[id], let bound = layout?.upper[safe: index] else { return total }
-                return min(bound, total)
-            }).map { $0 / total }
-            let limits: [MixtureDesign.Constraint]
-            if let constraints = options.constraints { limits = constraints }
-            else {
-                limits = try (layout?.constraints ?? []).map { bound in
-                    let coefficients = ids.compactMap { layoutOrder[$0].flatMap { bound.coefficients[safe: $0] } }
-                    guard coefficients.count == q else { throw invalid }
-                    return MixtureDesign.Constraint(lower: bound.lower, coefficients: coefficients, upper: bound.upper)
-                }
-            }
-            let constraints = limits.map {
-                MixtureDesign.Constraint(lower: $0.lower.map { $0 / total }, coefficients: $0.coefficients,
-                                         upper: $0.upper.map { $0 / total })
-            }
-            guard lower.count == q, upper.count == q, lower.allSatisfy({ (0...1).contains($0) }),
-                  upper.allSatisfy({ (0...1).contains($0) }), zip(lower, upper).allSatisfy(<=),
-                  lower.reduce(0, +) < 1, upper.reduce(0, +) >= 1 - epsilon,
-                  constraints.count <= 10, constraints.allSatisfy({ bound in
-                      bound.coefficients.count == q && bound.coefficients.allSatisfy(\.isFinite)
-                          && (bound.lower != nil || bound.upper != nil)
-                          && (bound.lower?.isFinite ?? true) && (bound.upper?.isFinite ?? true)
-                          && (bound.lower ?? -.infinity) <= (bound.upper ?? .infinity)
-                  }) else { throw invalid }
+            guard model.amountID == nil || abs(amount - total) <= epsilon * max(1, total) else { throw invalid }
+            let held = try model.plotHolds(levels: process, amount: amount, error: invalid)
+            let region = try MixturePlotRegion(model: model, layout: layout, total: total, lower: options.lower,
+                                              upper: options.upper, constraints: options.constraints, error: invalid)
+            let lower = region.lower, upper = region.upper, constraints = region.constraints
             let reference: [Double]
             switch options.reference {
             case .centroid:
@@ -201,20 +153,8 @@ public enum MixtureTrace {
             guard reference.count == q, reference.allSatisfy(\.isFinite),
                   abs(reference.reduce(0, +) - 1) <= epsilon else { throw invalid }
             let names = components.map(\.name)
-            func fit(_ point: [Double]) throws -> Double {
-                let scaled: [Double]
-                switch design.input {
-                case .amount: scaled = point.map { max(0, $0) * amount }
-                case .proportion: scaled = point.map { max(0, $0) }
-                case .pseudo:
-                    let span = 1 - design.lower.reduce(0, +)
-                    scaled = zip(point, design.lower).map { ($0 - $1) / span }
-                }
-                var scenario = held
-                for (id, value) in zip(ids, scaled) { scenario[id] = .number(value) }
-                return try model.predict(scenario).value
-            }
-            let start = try fit(reference)
+            let evaluate = try model.plotEvaluator(total: amount, held: held)
+            let start = try evaluate(reference, [:])
             let span = 1 - lower.reduce(0, +)
             var rows: [[Cell]] = [], styles: [[Cell]] = []
             for index in 0..<q {
@@ -233,7 +173,7 @@ public enum MixtureTrace {
                 for step in steps {
                     try cancellation()
                     let point = zip(reference, direction).map { $0 + step * $1 }
-                    let predicted = step == 0 ? start : try fit(point)
+                    let predicted = step == 0 ? start : try evaluate(point, [:])
                     rows.append([.text(names[index]), .number(step * direction[index]), .number(predicted)])
                 }
                 let line = options.lineTypes.isEmpty ? 1 : options.lineTypes[options.lineTypes.count == 1 ? 0 : index]

@@ -283,9 +283,11 @@ struct WorkspaceView: View {
                 let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                 let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
                 let largePlot = command.map { ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT"].contains($0) } ?? false
-                let tracePlot = run.minitabTables?.contains { $0.section == MixtureTrace.curveSection } == true
-                let minimumHeight: CGFloat = tracePlot ? 550 : largePlot ? 390 : attributeReport ? 335 : 150
-                let idealHeight: CGFloat? = tracePlot ? 580 : largePlot ? 430 : attributeReport ? 400 : nil
+                let mixturePlot = run.minitabTables?.contains {
+                    $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection
+                } == true
+                let minimumHeight: CGFloat = mixturePlot ? 550 : largePlot ? 390 : attributeReport ? 335 : 150
+                let idealHeight: CGFloat? = mixturePlot ? 580 : largePlot ? 430 : attributeReport ? 400 : nil
                 VSplitView {
                     report.frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
                     WorksheetEditor(workspace: workspace, sheet: source, unhandled: project.workbook.unhandled)
@@ -942,6 +944,15 @@ private struct ResultView: View {
             }
             let mixtureTrace = MixtureTrace.Plot(tables: tables)
             if let mixtureTrace { MixtureTraceView(plot: mixtureTrace).id(run.id) }
+            let mixtureGrids = MixtureGrid.Plot.plots(in: tables)
+            let mixtureGridIndices = Set(mixtureGrids.flatMap { $0.index..<($0.index + 3) })
+            if mixtureGrids.count > 1 {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), alignment: .topLeading)], alignment: .leading) {
+                    ForEach(mixtureGrids, id: \.index) { MixtureGridView(plot: $0.plot) }
+                }
+            } else if let mixtureGrid = mixtureGrids.first {
+                MixtureGridView(plot: mixtureGrid.plot).id(run.id)
+            }
             let ecdf = EmpiricalCDF(tables: tables)
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
@@ -1107,7 +1118,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if mixtureTrace == nil, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -1126,7 +1137,7 @@ private struct ResultView: View {
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
                 if mixtureTrace != nil,
                    [MixtureTrace.curveSection, MixtureTrace.graphSection].contains(tables[index].section ?? "") { return false }
-                if rawIndices.contains(index) { return false }
+                if mixtureGridIndices.contains(index) || rawIndices.contains(index) { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
