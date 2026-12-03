@@ -283,8 +283,9 @@ struct WorkspaceView: View {
                 let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                 let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
                 let largePlot = command.map { ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT"].contains($0) } ?? false
-                let minimumHeight: CGFloat = largePlot ? 390.0 : attributeReport ? 335.0 : 150.0
-                let idealHeight: CGFloat? = largePlot ? 430.0 : attributeReport ? 400.0 : nil
+                let tracePlot = run.minitabTables?.contains { $0.section == MixtureTrace.curveSection } == true
+                let minimumHeight: CGFloat = tracePlot ? 480 : largePlot ? 390 : attributeReport ? 335 : 150
+                let idealHeight: CGFloat? = tracePlot ? 520 : largePlot ? 430 : attributeReport ? 400 : nil
                 VSplitView {
                     report.frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
                     WorksheetEditor(workspace: workspace, sheet: source, unhandled: project.workbook.unhandled)
@@ -939,6 +940,8 @@ private struct ResultView: View {
             if let table = tables.first(where: { $0.title == PoissonGoodness.countsTitle && $0.headers.count == 5 }) {
                 PoissonGoodnessView(table: table, command: run.minitabCommandLines ?? [])
             }
+            let mixtureTrace = MixtureTrace.Plot(tables: tables)
+            if let mixtureTrace { MixtureTraceView(plot: mixtureTrace).id(run.id) }
             let ecdf = EmpiricalCDF(tables: tables)
             if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
@@ -1104,7 +1107,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if mixtureTrace == nil, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -1121,6 +1124,8 @@ private struct ResultView: View {
                 if tables[index].section == NonlinearRegression.curveSection || tables[index].section == PartialLeastSquares.selectionPlot || tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
                 if run.generalizedPrediction != nil && tables[index].title?.hasPrefix("Прогноз · ") == true { return false }
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
+                if mixtureTrace != nil,
+                   [MixtureTrace.curveSection, MixtureTrace.graphSection].contains(tables[index].section ?? "") { return false }
                 if rawIndices.contains(index) { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }

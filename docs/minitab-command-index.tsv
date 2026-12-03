@@ -523,7 +523,7 @@ TONE	command	1003	26	session_command_subset
 TOST	subcommand	1004	26	session_command_subset
 TOST	command	984	26	unverified
 TPAIRED	subcommand	1005	26	session_command_subset
-TRACE	command	391	26	unverified
+TRACE	command	391	26	session_command_subset
 TRANSPOSE	command	106	26	session_command_subset
 TRANSPOSE	subcommand	1164	21	unverified
 TRANSPOSE	subcommand	1164	26	unverified

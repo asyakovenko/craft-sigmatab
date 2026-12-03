@@ -241,6 +241,7 @@ public enum SessionCommands {
         case taguchiDesign = "OADESIGN"
         case taguchiAnalysis = "ROBUST"
         case mixtureRegression = "MIXREG"
+        case mixtureTrace = "TRACE"
         case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
@@ -1446,7 +1447,7 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
+            let usesModel = verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
@@ -2097,6 +2098,7 @@ public enum SessionCommands {
             return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
                                   generalLinear: verb == .generalLinearModel, cancellation: cancellation)
         }
+        if verb == .mixtureTrace { return (try mixtureTrace(command, sheet: sheet, models: models, cancellation: cancellation), nil) }
         if verb == .mixtureRegression { return try mixtureRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .taguchiAnalysis { return try taguchiAnalysis(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .taguchiPrediction { return try taguchiPrediction(command, sheet: &sheet, cancellation: cancellation) }
@@ -2155,7 +2157,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .mixtureRegression, .mixtureTrace, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10650,6 +10652,121 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func mixtureTrace(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
+                                     cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let invalid = AtLine(number: command.main.number,
+                             detail: "Укажите отклик для TRACE. Сначала сохраните его модель смеси через MIXREG и DESIGN.")
+        let args = Array(command.main.tokens.dropFirst())
+        guard args.count == 1 else { throw invalid }
+        let response = try column(args[0], in: sheet)
+        guard let model = MixtureTrace.available(in: models, sheet: sheet).first(where: { $0.model.responseColumnID == response.id })
+        else { throw invalid }
+        var options = MixtureTrace.Options()
+        var seen = Set<String>(), holdChosen = false, unitChosen = false, curveGroup = false
+        let keys = ["TOTAL", "LOWER", "UPPER", "CLINEAR", "LINEAR", "COX", "PIEPEL", "REFERENCE", "XREFERENCE",
+                    "FLOW", "FMIDDLE", "FHIGH", "FHOLD", "AHOLD", "MINIMUM", "MIN", "MAXIMUM", "MAX",
+                    "CURVE", "TYPE", "COLOR", "TITLE", "PROPORTIONS", "PSEUDO"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst()), word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для TRACE.")
+            let matches = keys.filter { $0.hasPrefix(word) }
+            guard !clause.tokens[0].quoted,
+                  let key = keys.contains(word) ? word : (word.count >= 4 && matches.count == 1 ? matches[0] : nil) else { throw error }
+            let slot = switch key {
+            case "COX", "PIEPEL": "DIRECTION"
+            case "XREFERENCE", "REFERENCE": "REFERENCE"
+            default: key
+            }
+            if !["CLINEAR", "LINEAR", "MIN", "MINIMUM", "MAX", "MAXIMUM"].contains(key), !seen.insert(slot).inserted {
+                throw error
+            }
+            let isCurveOption = key == "TYPE" || key == "COLOR"
+            if !isCurveOption { curveGroup = false }
+            func scalar(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            func cells() throws -> [Cell] {
+                if args.count == 1, let input = try? column(args[0], in: sheet), input.kind == .numeric {
+                    return Array(input.values.prefix(input.dataRowCount))
+                }
+                return try args.map { token in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    return .number(try scalar(token))
+                }
+            }
+            func numbers() throws -> [Double] {
+                let values = try cells()
+                let parsed = values.compactMap(\.number)
+                guard parsed.count == values.count, !parsed.isEmpty else { throw error }
+                return parsed
+            }
+            switch key {
+            case "TOTAL": options.totals = try numbers()
+            case "LOWER": options.lower = try numbers()
+            case "UPPER": options.upper = try numbers()
+            case "CLINEAR", "LINEAR":
+                let values = try cells()
+                let q = model.componentIDs.count
+                guard values.count == q + 2 else { throw error }
+                let coefficients = values.dropFirst().dropLast().compactMap(\.number)
+                guard coefficients.count == q else { throw error }
+                var constraints = options.constraints ?? []
+                guard constraints.count < 10 else { throw error }
+                constraints.append(.init(lower: values[0].number, coefficients: coefficients, upper: values[q + 1].number))
+                options.constraints = constraints
+            case "REFERENCE", "XREFERENCE":
+                let values = try numbers()
+                if values.count == 1, let row = Int(exactly: values[0]), row > 0 { options.reference = .row(row) }
+                else if values.count == model.componentIDs.count { options.reference = .coordinates(values) }
+                else { throw error }
+            case "COX", "PIEPEL":
+                guard args.isEmpty else { throw error }
+                options.piepel = key == "PIEPEL"
+            case "FLOW", "FMIDDLE", "FHIGH", "FHOLD":
+                guard !holdChosen else { throw error }
+                holdChosen = true
+                if key == "FHOLD" { options.process = try numbers() }
+                else {
+                    guard args.isEmpty else { throw error }
+                    options.processLevel = key == "FLOW" ? -1 : (key == "FHIGH" ? 1 : 0)
+                }
+            case "AHOLD":
+                guard args.count == 1 else { throw error }
+                options.holdAmount = try scalar(args[0])
+            case "PROPORTIONS", "PSEUDO":
+                guard args.isEmpty, !unitChosen else { throw error }
+                unitChosen = true
+                options.pseudoModel = key == "PSEUDO"
+            case "MINIMUM", "MIN", "MAXIMUM", "MAX":
+                guard args.count == 2, let axis = Int(exactly: try scalar(args[0])), (1...2).contains(axis) else { throw error }
+                let value = try scalar(args[1])
+                if key == "MIN" || key == "MINIMUM" {
+                    guard options.axisMinimum[axis - 1] == nil else { throw error }
+                    options.axisMinimum[axis - 1] = value
+                } else {
+                    guard options.axisMaximum[axis - 1] == nil else { throw error }
+                    options.axisMaximum[axis - 1] = value
+                }
+            case "CURVE":
+                guard args.isEmpty else { throw error }
+                curveGroup = true
+            case "TYPE", "COLOR":
+                guard curveGroup else { throw error }
+                let values = try numbers().map { value -> Int in
+                    guard let integer = Int(exactly: value) else { throw error }
+                    return integer
+                }
+                if key == "TYPE" { options.lineTypes = values } else { options.colors = values }
+            case "TITLE":
+                guard args.count == 1, args[0].quoted else { throw error }
+                options.chartTitle = args[0].value
+            default: throw error
+            }
+        }
+        return try MixtureTrace.reports(model: model, in: sheet, options: options, command: command.text, cancellation: cancellation)
     }
 
     private static func mixtureRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

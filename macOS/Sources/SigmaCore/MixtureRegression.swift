@@ -106,6 +106,13 @@ public enum MixtureRegression {
         let design: Design
         public let model: LinearRegressionModel
 
+        public var componentIDs: [String] { Array(design.sources.prefix(max(0, design.components))) }
+        public var processIDs: [String] {
+            Array(design.sources.dropFirst(max(0, design.components)).prefix(max(0, design.coding.count - (design.amountIndex == nil ? 0 : 1))))
+        }
+        public var amountID: String? { design.amountIndex.flatMap { design.sources.indices.contains($0) ? design.sources[$0] : nil } }
+        public var usesPseudo: Bool { design.output == .pseudo }
+
         public func predict(_ values: [String: Cell]) throws -> RegressionPrediction {
             var coded = try design.row(design.sources.map { values[$0] ?? .missing })
             if let blocks = design.blocks { coded.append(values[blocks] ?? .missing) }
@@ -210,15 +217,8 @@ public enum MixtureRegression {
                             lower: low, amountIndex: amount == nil ? nil : sources.count - 1, coding: coding,
                             terms: terms, blocks: blocks?.id)
         let names = sources.map(\.name)
-        var columns = terms.enumerated().map { i, term in
-            Column(id: "MIX\(i + 1)", name: term.name(names), kind: .numeric, values: [])
-        }
-        for row in 0..<sheet.rowCount {
-            if row.isMultiple(of: 256) { try cancellation() }
-            let values = try design.row(sources.map { $0.values[row] })
-            for i in values.indices { columns[i].values.append(values[i]) }
-        }
-        if let blocks { columns.append(blocks) }
+        let columns = try projectedColumns(design, sources: sources, blocks: blocks, rowCount: sheet.rowCount,
+                                           cancellation: cancellation)
         return try responses.map { response in
             try cancellation()
             let fit = try LinearRegression.fit(response: response, predictors: columns,
@@ -229,6 +229,47 @@ public enum MixtureRegression {
                           tables: try tables(response: response, fit: fit, design: design, columns: columns,
                                              sourceNames: names, cancellation: cancellation))
         }
+    }
+
+    static func refit(_ saved: SavedModel, in sheet: Worksheet, pseudo: Bool,
+                      cancellation: () throws -> Void) throws -> SavedModel {
+        guard saved.usesPseudo != pseudo else { return saved }
+        let design = saved.design
+        let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        let sources = design.sources.compactMap { byID[$0] }
+        let blocks = design.blocks.flatMap { byID[$0] }
+        guard sources.count == design.sources.count, design.blocks == nil || blocks != nil,
+              let response = saved.model.responseColumnID.flatMap({ byID[$0] })
+        else { throw SigmaError.invalid("На листе отсутствуют исходные столбцы модели смеси.") }
+        let new = Design(sources: design.sources, components: design.components, input: design.input,
+                         output: pseudo ? .pseudo : .proportion, lower: design.lower,
+                         amountIndex: design.amountIndex, coding: design.coding, terms: design.terms, blocks: design.blocks)
+        let columns = try projectedColumns(new, sources: sources, blocks: blocks, rowCount: sheet.rowCount,
+                                           cancellation: cancellation)
+        let fit = try LinearRegression.fit(response: response, predictors: columns,
+                                           categorical: Set([design.blocks].compactMap { $0 }), factorCoding: .effects,
+                                           confidence: saved.model.confidence, allowSaturated: true,
+                                           includeConstant: false, cancellation: cancellation)
+        return SavedModel(design: new, model: fit.model)
+    }
+
+    private static func projectedColumns(_ design: Design, sources: [Column], blocks: Column?, rowCount: Int,
+                                         cancellation: () throws -> Void) throws -> [Column] {
+        // Validate term indices before using them to construct the report labels.
+        _ = try design.row(Array(repeating: .missing, count: sources.count))
+        guard design.terms.count <= WorkbookReading.maxCells / max(1, rowCount),
+              sources.allSatisfy({ $0.values.count == rowCount }) else { throw Statistics.rangeError }
+        let names = sources.map(\.name)
+        var columns = design.terms.enumerated().map { i, term in
+            Column(id: "MIX\(i + 1)", name: term.name(names), kind: .numeric, values: [])
+        }
+        for row in 0..<rowCount {
+            if row.isMultiple(of: 256) { try cancellation() }
+            let values = try design.row(sources.map { $0.values[row] })
+            for i in values.indices { columns[i].values.append(values[i]) }
+        }
+        if let blocks { columns.append(blocks) }
+        return columns
     }
 
     private static func tables(response: Column, fit: LinearRegressionResult, design: Design, columns: [Column],
@@ -261,7 +302,7 @@ public enum MixtureRegression {
                     cell(test ? coefficient.t : nil), cell(test ? coefficient.p : nil), cell(vif)]
         }
 
-        let linearColumns = columns.prefix(design.components).map { column in used.compactMap { column.values[$0].number } }
+        let linearColumns = columns.prefix(max(0, design.components)).map { column in used.compactMap { column.values[$0].number } }
         let sseLinear = try LinearRegression.qr(linearColumns, rhs: observed, cancellation: cancellation).sse
         let reducedColumns = [Array(repeating: 1.0, count: n)]
         let remaining = Array(fit.model.predictors.dropFirst(design.components))
