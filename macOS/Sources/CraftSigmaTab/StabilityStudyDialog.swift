@@ -12,6 +12,10 @@ struct StabilityStudyDialog: View {
     @State private var upper = ""
     @State private var confidence = "95"
     @State private var alpha = "0.25"
+    @State private var random = false
+    @State private var percent = "95"
+    @State private var residuals = false
+    @State private var marginal = false
     @State private var oneSpec = false
     @State private var graph = true
     @State private var submitted = false
@@ -21,7 +25,15 @@ struct StabilityStudyDialog: View {
         Form {
             column("Отклик", selection: $response)
             column("Срок", selection: $time)
-            column("Фиксированная партия", selection: $batch, optional: true)
+            column("Партия", selection: $batch, optional: true)
+            if !batch.isEmpty {
+                Toggle("Партия — случайный фактор", isOn: $random)
+                if random {
+                    TextField("Доля продукции в пределах спецификации, %", text: $percent)
+                    Toggle("Четыре графика остатков", isOn: $residuals)
+                    if residuals { Toggle("Маргинальные остатки", isOn: $marginal) }
+                }
+            }
             TextField("Нижняя граница спецификации", text: $lower)
             TextField("Верхняя граница спецификации", text: $upper)
             Toggle("График срока годности", isOn: $graph)
@@ -55,6 +67,17 @@ struct StabilityStudyDialog: View {
     private func run() {
         var lines = ["SHELFLIFE", "RESPONSE " + response, "TIME " + time]
         if !batch.isEmpty { lines.append("BATCH " + batch) }
+        if !batch.isEmpty && random {
+            guard let p = Double(percent.replacingOccurrences(of: ",", with: ".")), p > 0, p < 100 else {
+                issue = "Введите долю продукции между 0 и 100%."
+                return
+            }
+            lines += ["RANDOM","BPERCENT " + String(p)]
+            if residuals {
+                lines.append("GFOURPACK")
+                if marginal { lines += ["RTYPE 1","MARGINAL"] }
+            }
+        }
         for (key, raw) in [("LSPEC",lower),("USPEC",upper),("CONFIDENCE",confidence),("PVALUE",alpha)] {
             if raw.isEmpty && (key == "LSPEC" || key == "USPEC") { continue }
             guard let n = Double(raw.replacingOccurrences(of: ",", with: ".")), n.isFinite else {

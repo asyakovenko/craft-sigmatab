@@ -9517,22 +9517,58 @@ public enum SessionCommands {
     }
 
     private static func shelfLife(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
-        let keys = ["TIME", "RESPONSE", "BATCH", "LSPEC", "USPEC", "CONFIDENCE", "PVALUE", "ONESPEC", "BPERCENT", "GSHELFLIFE"]
+        let keys = ["TIME", "RESPONSE", "BATCH", "LSPEC", "USPEC", "CONFIDENCE", "PVALUE", "ONESPEC", "BPERCENT", "GSHELFLIFE", "RANDOM", "RTYPE", "MARGINAL", "GFOURPACK", "GVARIABLE","TCONDITIONAL","TDIAGNOSTICS"] + StabilityStudy.randomResultOptions.sorted() + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
         guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Задайте отклик и срок подкомандами RESPONSE и TIME.") }
         var cols = [String:Column](), values = [String:Double](), seen = Set<String>()
+        var diagnostics = [String:Int]()
+        var plots = Set<MovingAverage.ResidualPlot>(), variables = [Column]()
         for clause in command.subcommands {
             let args = Array(clause.tokens.dropFirst())
-            let error = AtLine(number: clause.number, detail: "Проверьте параметр " + clause.verb + " для модели фиксированных партий SHELFLIFE.")
+            let error = AtLine(number: clause.number, detail: "Проверьте параметр " + clause.verb + " SHELFLIFE.")
             guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }), seen.insert(key).inserted else { throw error }
-            if key == "ONESPEC" || key == "GSHELFLIFE" { guard args.isEmpty else { throw error }; continue }
+            if StabilityStudy.randomResultOptions.contains(key) {
+                guard args.isEmpty else { throw error }
+                continue
+            }
+            if key == "TDIAGNOSTICS" || key == "TCONDITIONAL" {
+                guard args.count <= 1 else { throw error }
+                let mode = try args.first.map { try seriesInteger($0, sheet: sheet) } ?? 0
+                guard (0...1).contains(mode) else { throw error }
+                diagnostics[key] = mode
+                continue
+            }
+            if key == "GFOURPACK" || MovingAverage.ResidualPlot(rawValue: key) != nil {
+                guard args.isEmpty else { throw error }
+                if let plot = MovingAverage.ResidualPlot(rawValue: key) { plots.insert(plot) }
+                else { plots.formUnion(MovingAverage.ResidualPlot.allCases) }
+                continue
+            }
+            if key == "GVARIABLE" {
+                guard !args.isEmpty else { throw error }
+                variables = try expandColumns(args).map { try column($0,in: sheet) }
+                guard variables.allSatisfy({ $0.kind == .numeric }) else { throw error }
+                continue
+            }
+            if key == "MARGINAL" || key == "ONESPEC" || key == "GSHELFLIFE" || key == "RANDOM" { guard args.isEmpty else { throw error }; continue }
             guard args.count == 1 else { throw error }
             if ["TIME", "RESPONSE", "BATCH"].contains(key) { cols[key] = try column(args[0], in: sheet) }
             else {
-                guard let n = try scalarArgument(args[0], sheet: sheet), n.isFinite, key != "BPERCENT" || n == 50 else { throw error }
+                guard let n = try scalarArgument(args[0], sheet: sheet), n.isFinite else { throw error }
                 values[key] = n
             }
         }
         guard let x = cols["TIME"], let y = cols["RESPONSE"] else { throw SigmaError.invalid("Нужны RESPONSE и TIME.") }
+        if seen.contains("RANDOM"), let batch = cols["BATCH"] {
+            guard !(seen.contains("TSIMPLE") && seen.contains("TEXPAND")) else { throw SigmaError.invalid("Выберите один формат таблиц.") }
+            guard [1.0,2.0].contains(values["RTYPE"] ?? 1) else { throw SigmaError.invalid("Выберите обычные (1) или стандартизованные (2) остатки.") }
+            return try StabilityStudy.randomBatches(time: x, response: y, batch: batch, lower: values["LSPEC"], upper: values["USPEC"],
+                                                    confidence: values["CONFIDENCE"] ?? 95, percent: values["BPERCENT"] ?? 50,
+                                                    alpha: values["PVALUE"] ?? 0.25, oneSpec: seen.contains("ONESPEC"), graph: seen.contains("GSHELFLIFE"),
+                                                    sheet: sheet, results: seen.intersection(StabilityStudy.randomResultOptions), diagnostics: diagnostics, plots: plots, variables: variables, marginal: seen.contains("MARGINAL"), standardized: values["RTYPE"] == 2, cancellation: cancellation)
+        }
+        guard seen.isDisjoint(with: StabilityStudy.randomResultOptions), diagnostics.isEmpty else { throw SigmaError.invalid("Этот выбор таблиц доступен для случайных партий.") }
+        guard plots.isEmpty, variables.isEmpty, values["RTYPE"] == nil, !seen.contains("MARGINAL") else { throw SigmaError.invalid("Графики остатков SHELFLIFE доступны для случайных партий.") }
+        guard values["BPERCENT"] ?? 50 == 50 else { throw SigmaError.invalid("Расчёт для фиксированных партий поддерживает охват 50%.") }
         return try StabilityStudy.analyze(time: x, response: y, batch: cols["BATCH"], lower: values["LSPEC"], upper: values["USPEC"],
                                           confidence: values["CONFIDENCE"] ?? 95, alpha: values["PVALUE"] ?? 0.25,
                                           oneSpec: seen.contains("ONESPEC"), graph: seen.contains("GSHELFLIFE"), sheet: sheet, cancellation: cancellation)

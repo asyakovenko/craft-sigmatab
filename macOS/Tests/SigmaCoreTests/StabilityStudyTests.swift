@@ -2,6 +2,43 @@ import XCTest
 @testable import SigmaCore
 
 final class StabilityStudyTests: XCTestCase {
+    func testRandomBatchLimitsAndResidualsUseOnlyCompleteRows() throws {
+        var book = Workbook(name: "Random", sheets: [])
+        var times = [Cell](), response = [Cell](), batch = [Cell]()
+        let noise = [0.14,-0.11,-0.18,0.15]
+        for group in 0..<6 {
+            for t in 0..<8 {
+                times.append(.number(Double(t)))
+                response.append(.number(100 + Double(group) + (1 + Double(group)/8)*Double(t) + noise[(group+t)%4]))
+                batch.append(.text(String(group)))
+            }
+        }
+        times.append(.number(100))
+        response.append(.missing)
+        batch.append(.text("0"))
+        let id = try book.addSheet(name: "Samples", columns: [
+            Column(id: "C1", name: "Months", kind: .numeric, values: times),
+            Column(id: "C2", name: "Response", kind: .numeric, values: response),
+            Column(id: "C3", name: "Batch", kind: .text, values: batch)])
+        let source = "SHELFLIFE;\nRESPONSE C2;\nTIME C1;\nBATCH C3;\nRANDOM;\nUSPEC 130;\n"
+        let result = try SessionCommands.execute(source+"GSHELFLIFE;\nGFOURPACK.", workbook: book, sheetID: id)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let life = try XCTUnwrap(run.metrics.first { $0.name == "Срок годности" }?.value)
+        XCTAssertTrue((5..<25).contains(life))
+        let tables = try XCTUnwrap(run.minitabTables)
+        XCTAssertEqual(tables.first { $0.title == "Срок годности" }?.rows.first?.first, .number(50))
+        let graph = try XCTUnwrap(tables.first { $0.section == StabilityStudy.plotSection })
+        let crossing = try XCTUnwrap(graph.rows.first { $0[1].number == life && $0[5].number != nil })
+        XCTAssertEqual(try XCTUnwrap(crossing[5].number),130,accuracy: 1e-7)
+        let residuals = try XCTUnwrap(tables.first { $0.section == BalancedANOVA.residualSection })
+        XCTAssertEqual(residuals.rows.count,49)
+        XCTAssertEqual(residuals.rows.last,[.missing,.missing])
+        let invalid = try SessionCommands.execute(source+"BPERCENT 100.", workbook: book, sheetID: id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertTrue(invalid.reports.isEmpty)
+    }
+
     func testPoolingAndConfidenceBounds() throws {
         let x = [0.0,1,2,3,4]
         let noise = [0.1,-0.2,0.2,-0.2,0.1]
