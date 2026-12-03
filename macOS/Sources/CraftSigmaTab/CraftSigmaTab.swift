@@ -135,6 +135,11 @@ struct CraftSigmaTabApp: App {
                     Button(QuickDesignsDialog.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "quick-designs") }
                     }
+                    Menu("Факторные планы") {
+                        Button(SplitPlotDesign.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "SPDESIGN") }
+                        }
+                    }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Мощность и объём выборки") {
                     Button("Объём выборки для оценивания…") {
@@ -512,6 +517,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(QuickDesignsDialog.title, id: "quick-designs") {
             QuickDesignsDialog(workspace: workspace)
+                .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(SplitPlotDesign.title, id: "SPDESIGN") {
+            QuickDesignsDialog(workspace: workspace, splitOnly: true)
                 .id(workspace.projectID)
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {

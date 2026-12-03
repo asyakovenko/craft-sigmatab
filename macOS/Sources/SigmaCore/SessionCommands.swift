@@ -237,6 +237,7 @@ public enum SessionCommands {
         case stabilityWorksheet = "SSWORKSHEET"
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
+        case splitPlotDesign = "SPDESIGN"
         case plackettBurman = "PBDESIGN"
         case generalFactorialDesign = "FDESIGN"
         case boxBehnkenDesign = "BBDESIGN"
@@ -1031,6 +1032,18 @@ public enum SessionCommands {
             if verb == .twoLevelFactorial || verb == .plackettBurman {
                 let (plan, save, brief) = try twoLevelFactorial(command, sheet: sheet, plackettBurman: verb == .plackettBurman,
                                                                 cancellation: cancellation)
+                if save {
+                    sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
+                    if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
+                    updatesFormulaModeOrAllSheets = true
+                    lastColumnID = nil
+                }
+                if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .splitPlotDesign {
+                let (plan, save, brief) = try splitPlotDesign(command, sheet: sheet, cancellation: cancellation)
                 if save {
                     sheetID = try plan.store(in: &working, worksheetID: sheetID, cancellation: cancellation)
                     if let created = working.sheets.first(where: { $0.id == sheetID }) { sheet = created }
@@ -2099,7 +2112,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+        case .twoLevelFactorial, .splitPlotDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -8581,6 +8594,9 @@ public enum SessionCommands {
     private static func factorialAnalysis(_ command: Command, binary: Bool, general: Bool, screening: Bool,
                                           variability: Bool, sheet: inout Worksheet, cancellation: () throws -> Void)
         throws -> ([AnalysisRun], String?) {
+        guard sheet.factorialLayout?.splitPlot == nil else {
+            throw SigmaError.invalid("План с целыми участками требует модели с отдельной ошибкой целых участков.")
+        }
         let name = variability ? "VFACTORIAL" : screening ? "BSCREEN" : binary
             ? (general ? "BGFACTORIAL" : "BFFACTORIAL") : (general ? "GFACTORIAL" : "FFACTORIAL")
         let syntax = AtLine(number: command.main.number, detail: "Укажите \(name) с подкомандами RESPONSE и FACTOR.")
@@ -10431,6 +10447,87 @@ public enum SessionCommands {
         report.minitabSourceColumns = ([response] + factors).map(\.id)
         report.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return report
+    }
+
+    private static func splitPlotDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (SplitPlotDesign.Plan, Bool, Int) {
+        func integer(_ token: Token) throws -> Int? {
+            try scalarArgument(token, sheet: sheet).flatMap { Int(exactly: $0) }
+        }
+        let arguments = Array(command.main.tokens.dropFirst())
+        guard arguments.count == 2, let count = try integer(arguments[0]), let hard = try integer(arguments[1]),
+              !SplitPlotDesign.profiles(factors: count, hardToChange: hard).isEmpty else {
+            throw SigmaError.invalid("Укажите для SPDESIGN число факторов и число трудноизменяемых факторов.")
+        }
+        var names = Array(TwoLevelFactorial.letters.prefix(count))
+        var levels = Array(repeating: [Cell.number(-1), .number(1)], count: count).flatMap { $0 }
+        var plots: Int?, subplots: Int?, fraction: Int?, seed: UInt64?
+        var wholeReps = 1, subplotReps = 1, brief = 2, aliasOrder = 2
+        var save = false, block = false, randomize = false
+        var seen = Set<String>()
+        let keys = ["PLOTS", "WREPLICATES", "SREPLICATES", "RBLOCK", "LEVELS", "FRACTION",
+                    "RANDOMIZE", "DESIGN", "NAMES", "BRIEF", "ALIAS"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let tokens = Array(clause.tokens.dropFirst())
+            let word = clause.verb
+            let synonym = ["WPREPLICATES": "WREPLICATES", "WPRE": "WREPLICATES",
+                           "SPREPLICATES": "SREPLICATES", "SPRE": "SREPLICATES"][word] ?? word
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для SPDESIGN.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { synonym == $0 || (synonym.count == 4 && $0.hasPrefix(synonym)) }),
+                  seen.insert(key).inserted else { throw error }
+            func whole() throws -> Int {
+                guard tokens.count == 1, let value = try integer(tokens[0]) else { throw error }
+                return value
+            }
+            switch key {
+            case "PLOTS":
+                guard tokens.count == 2, let first = try integer(tokens[0]), let second = try integer(tokens[1]) else { throw error }
+                (plots, subplots) = (first, second)
+            case "WREPLICATES": wholeReps = try whole()
+            case "SREPLICATES": subplotReps = try whole()
+            case "FRACTION": fraction = try whole()
+            case "ALIAS":
+                aliasOrder = try whole()
+                guard (1...count).contains(aliasOrder) else { throw error }
+            case "BRIEF":
+                brief = try whole()
+                guard (0...4).contains(brief) else { throw error }
+            case "DESIGN", "RBLOCK":
+                guard tokens.isEmpty else { throw error }
+                if key == "DESIGN" { save = true } else { block = true }
+            case "NAMES":
+                guard save, tokens.count == count, tokens.allSatisfy(\.quoted) else { throw error }
+                names = tokens.map(\.value)
+            case "RANDOMIZE":
+                randomize = true
+                if !tokens.isEmpty { seed = UInt64(try whole().magnitude) }
+            case "LEVELS":
+                if tokens.count == 1, let column = try find(tokens[0], in: sheet), column.kind != .dateSerial {
+                    levels = Array(column.values.prefix(column.dataRowCount))
+                } else {
+                    levels = try tokens.map { token in
+                        if token.quoted { return .text(token.value) }
+                        guard let number = try scalarArgument(token, sheet: sheet) else { throw error }
+                        return .number(number)
+                    }
+                }
+                guard levels.count == 2 * count else { throw error }
+            default: throw error
+            }
+        }
+        let factors = names.enumerated().map { TwoLevelFactorial.Factor($1, low: levels[2 * $0], high: levels[2 * $0 + 1]) }
+        var options = SplitPlotDesign.Options(factors: factors, hardToChange: hard)
+        options.wholePlots = plots
+        options.subplots = subplots
+        options.wholeReplicates = wholeReps
+        options.subplotReplicates = subplotReps
+        options.blockOnReplicates = block
+        options.fraction = fraction
+        options.aliasOrder = aliasOrder
+        options.randomize = randomize
+        options.seed = seed
+        return (try SplitPlotDesign.make(options, cancellation: cancellation), save, brief)
     }
 
     private static func generalFactorialDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

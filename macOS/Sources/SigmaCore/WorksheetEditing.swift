@@ -56,7 +56,8 @@ extension Worksheet {
         dataRevision = UUID()
         guard let ids, let design = minitabIdentity?.stockDesign, design.compatibleRevision == previous else { return }
         let layout = design.layout
-        let roles = layout.factors + [layout.block, layout.center, layout.standardOrder, layout.runOrder].compactMap { $0 }
+        let roles = layout.factors + [layout.block, layout.center, layout.standardOrder, layout.runOrder,
+                                      layout.splitPlot?.wholePlots].compactMap { $0 }
         if Set(roles).isDisjoint(with: ids) {
             minitabIdentity?.stockDesign?.compatibleRevision = dataRevision
         }
@@ -152,7 +153,10 @@ extension Worksheet {
                                            replicated: binding.replicated) : binding
         }
         if variabilityInputs?.isEmpty == true { variabilityInputs = nil }
-        if factorialLayout?.factors.contains(id) == true { factorialLayout = nil; variabilityInputs = nil }
+        if factorialLayout?.factors.contains(id) == true || factorialLayout?.splitPlot?.wholePlots == id {
+            factorialLayout = nil
+            variabilityInputs = nil
+        }
         if factorialLayout?.block == id { factorialLayout?.block = nil }
         if factorialLayout?.center == id { factorialLayout?.center = nil }
         if factorialLayout?.runOrder == id { factorialLayout?.runOrder = nil }

@@ -1093,6 +1093,8 @@ private struct RawFactorialLayout: Decodable {
         let RunOrdrCol: Int?
         let UncodedDesign: Bool?
         let CFactors: [Int]?
+        let WPCol: Int?
+        let HTCFactors: [Int]?
     }
 
     private struct Created: Decodable {
@@ -1132,6 +1134,12 @@ private struct RawFactorialLayout: Decodable {
         let Runs: Int?
         let FactorCt: Int?
         let Alpha: Double?
+        let HTCFactorCt: Int?
+        let WPCt: Int?
+        let WPSize: Int?
+        let Replicates: Int?
+        let SPRepCt: Int?
+        let Fraction: Int?
         let Factors: [Level]?
         let CFactors: [Level]?
     }
@@ -1189,17 +1197,18 @@ private struct RawFactorialLayout: Decodable {
     func layout(for columns: [Column], surface: Bool = false) -> FactorialAnalysis.Layout? {
         guard let created, created.TypeOfDesign == 0 else { return nil }
         let type = created.DOEDesign ?? 0
+        let split = type == MinitabFactorialDesignFormat.splitPlotType
         guard let base else {
             guard !surface, let designType = created.DOEDesign else { return nil }
             let plackettBurman = designType == MinitabFactorialDesignFormat.plackettBurmanType
-            guard plackettBurman || (designType == 0 && hasCustomDesign == false) else { return nil }
-            return stockTwoLevelLayout(created, columns: columns, plackettBurman: plackettBurman)
+            guard plackettBurman || ((designType == 0 || split) && hasCustomDesign == false) else { return nil }
+            return stockTwoLevelLayout(created, columns: columns, plackettBurman: plackettBurman, split: split)
         }
         let screening = type == ResponseSurfaceAnalysis.Kind.definitiveScreening.rawValue
         guard base.DesignType == (surface ? (screening ? 4 : 1) : 0) else { return nil }
         let general = type == MinitabFactorialDesignFormat.generalType
         let plackettBurman = type == MinitabFactorialDesignFormat.plackettBurmanType
-        guard surface || type == 0 || general || plackettBurman else { return nil }
+        guard surface || type == 0 || general || plackettBurman || split else { return nil }
         let columnByID = Dictionary(uniqueKeysWithValues: columns.map { ($0.id, $0) })
         func id(_ number: Int?) -> String? {
             guard let number, number > 0 else { return nil }
@@ -1224,11 +1233,22 @@ private struct RawFactorialLayout: Decodable {
         if plackettBurman {
             guard let pbRuns, PlackettBurman.runChoices(factors: factors.count).contains(pbRuns) else { return nil }
         }
-        return FactorialAnalysis.Layout(factors: factors, block: block, center: center, runOrder: runOrder,
+        var layout = FactorialAnalysis.Layout(factors: factors, block: block, center: center, runOrder: runOrder,
                                         coded: base.UncodedDesign == false, levels: levels,
                                         isGeneralFull: general ? true : nil, standardOrder: standardOrder, plackettBurmanRuns: pbRuns)
+        if split {
+            let hardColumns = base.HTCFactors?.filter { $0 > 0 } ?? []
+            let hard = hardColumns.compactMap(id)
+            guard hard.count == hardColumns.count,
+                  let whole = id(base.WPCol), columnByID[whole]?.kind == .numeric,
+                  let metadata = splitMetadata(created, whole: whole, hard: hard, factors: factors,
+                                               roles: roles, columns: Set(columnByID.keys)) else { return nil }
+            layout.splitPlot = metadata
+        }
+        return layout
     }
-    private func stockTwoLevelLayout(_ design: Created, columns: [Column], plackettBurman: Bool) -> FactorialAnalysis.Layout? {
+    private func stockTwoLevelLayout(_ design: Created, columns: [Column], plackettBurman: Bool,
+                                     split: Bool) -> FactorialAnalysis.Layout? {
         guard let runs = design.Runs, let count = design.FactorCt,
               (2...50).contains(count), runs > 0,
               !plackettBurman || PlackettBurman.runChoices(factors: count).contains(runs),
@@ -1257,11 +1277,30 @@ private struct RawFactorialLayout: Decodable {
             factors.append(factor.id)
             levels[factor.id] = pair
         }
-        guard Set(factors + [block.id, center.id, standard.id, runOrder.id]).count == count + 4 else { return nil }
-        return .init(factors: factors, block: block.id, center: center.id, runOrder: runOrder.id,
+        let roles = factors + [block.id, center.id, standard.id, runOrder.id]
+        guard Set(roles).count == count + 4 else { return nil }
+        var layout = FactorialAnalysis.Layout(factors: factors, block: block.id, center: center.id, runOrder: runOrder.id,
                      coded: coded, levels: levels, standardOrder: standard.id, plackettBurmanRuns: plackettBurman ? runs : nil)
+        if split {
+            guard let hardCount = design.HTCFactorCt, (1...3).contains(hardCount), hardCount < count,
+                  let blockIndex = Int(block.id.dropFirst()), blockIndex < 2_048,
+                  let whole = columns.first(where: { $0.id == "C\(blockIndex + 1)" && $0.kind == .numeric }),
+                  let metadata = splitMetadata(design, whole: whole.id, hard: Array(factors.prefix(hardCount)),
+                                               factors: factors, roles: roles, columns: Set(columns.map(\.id))) else { return nil }
+            layout.splitPlot = metadata
+        }
+        return layout
     }
 
+    private func splitMetadata(_ design: Created, whole: String, hard: [String], factors: [String],
+                               roles: [String], columns: Set<String>) -> SplitPlotDesign.Layout? {
+        func positive(_ value: Int?) -> Int? { value.flatMap { $0 > 0 ? $0 : nil } }
+        let split = SplitPlotDesign.Layout(wholePlots: whole, hardToChange: hard,
+                                           baseWholePlots: positive(design.WPCt), baseSubplots: positive(design.WPSize),
+                                           wholeReplicates: positive(design.Replicates), subplotReplicates: positive(design.SPRepCt),
+                                           fraction: positive(design.Fraction))
+        return split.isValid(factors: factors, roles: roles, columns: columns) ? split : nil
+    }
 }
 
 private struct RawWorksheetVariable: Decodable {

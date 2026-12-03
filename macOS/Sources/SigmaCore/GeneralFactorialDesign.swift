@@ -8,6 +8,8 @@ public struct FactorialDesignReport: Codable, Equatable, Sendable {
     public let showMatrix: Bool
     public let matrix: [Column]?
     public var levelCounts: [Int]? = nil
+    public var wholePlotGenerators: [String]? = nil
+    public var wholePlotAliases: [String]? = nil
 
     func validate() throws {
         if let levelCounts {

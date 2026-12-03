@@ -486,7 +486,7 @@ SLICE	subcommand	1154	25	unverified
 SOFFSET	subcommand	1155	25	unverified
 SORT	command	109	25	session_command_subset
 SPCONT	command	395	25	unverified
-SPDESIGN	command	285	25	unverified
+SPDESIGN	command	285	25	session_command_subset
 SPFACTORIAL	command	322	25	unverified
 SPLIT	command	113	25	session_command_subset
 SPSIMP	command	387	25	unverified

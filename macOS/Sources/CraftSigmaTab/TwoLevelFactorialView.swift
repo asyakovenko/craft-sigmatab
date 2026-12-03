@@ -12,6 +12,17 @@ struct TwoLevelFactorialResultView: View {
         VStack(alignment: .leading, spacing: 12) {
             Button("Сохранить PNG", action: save)
             if let error { Text(error).foregroundStyle(.red) }
+            if report.wholePlotGenerators != nil {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
+                    ForEach(Array(run.metrics.enumerated()), id: \.offset) { _, metric in
+                        GridRow {
+                            Text(metric.name)
+                            Text(metric.value.formatted()).monospacedDigit()
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+            }
             TwoLevelFactorialView(report: report, stored: stored)
         }
     }
@@ -19,7 +30,8 @@ struct TwoLevelFactorialResultView: View {
     @MainActor private func save() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = run.generalFactorialDesign == nil ? "FFDESIGN.png" : "FDESIGN.png"
+        panel.nameFieldStringValue = report.wholePlotGenerators != nil ? "SPDESIGN.png"
+            : run.generalFactorialDesign == nil ? "FFDESIGN.png" : "FDESIGN.png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try TwoLevelFactorialView.render(run, columns: stored).write(to: url, options: .atomic); error = nil }
         catch { self.error = error.localizedDescription }
@@ -43,6 +55,12 @@ struct TwoLevelFactorialView: View {
             }
             if !report.blockGenerators.isEmpty {
                 section("Генераторы блоков", text: report.blockGenerators.joined(separator: "   "))
+            }
+            if let generators = report.wholePlotGenerators, !generators.isEmpty {
+                section("Генераторы целых участков", text: generators.joined(separator: "   "))
+            }
+            if let aliases = report.wholePlotAliases, !aliases.isEmpty {
+                section("Эффекты, смешанные с целыми участками", text: aliases.joined(separator: "   "))
             }
             if !report.definingRelation.isEmpty {
                 section("Определяющее соотношение", text: report.definingRelation.joined(separator: " "))

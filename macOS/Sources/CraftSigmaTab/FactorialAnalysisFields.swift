@@ -91,6 +91,9 @@ struct FactorialAnalysisFields: View {
         }
 
         private func inputs(in sheet: Worksheet) throws -> Inputs {
+            guard sheet.factorialLayout?.splitPlot == nil else {
+                throw SigmaError.invalid("План с целыми участками требует модели с отдельной ошибкой целых участков.")
+            }
             func column(_ id: String?) -> Column? { sheet.columns.first { $0.id == id } }
             let columns = factors.compactMap(column)
             guard let response = column(response), columns.count == factors.count, factors.count >= 2,

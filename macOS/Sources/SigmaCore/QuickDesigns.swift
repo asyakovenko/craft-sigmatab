@@ -2,7 +2,7 @@ import Foundation
 
 public enum QuickDesigns {
     public enum Kind: String, CaseIterable, Sendable {
-        case twoLevel, generalFactorial, responseSurface, screening
+        case twoLevel, generalFactorial, responseSurface, screening, splitPlot
 
         public var title: String {
             switch self {
@@ -10,15 +10,16 @@ public enum QuickDesigns {
             case .generalFactorial: GeneralFactorialDesign.title
             case .responseSurface: ResponseSurfaceDesign.title
             case .screening: DefinitiveScreeningDesign.title
+            case .splitPlot: SplitPlotDesign.title
             }
         }
 
         public static func choices(factors: Int, continuous: Int) -> [Self] {
             if (7...48).contains(factors) { return [.screening] }
             guard (2...6).contains(factors), (0...factors).contains(continuous) else { return [] }
-            if continuous == 0 { return [.twoLevel, .generalFactorial] }
-            if continuous >= 2 { return [.twoLevel, .responseSurface] }
-            return [.twoLevel]
+            if continuous == 0 { return [.twoLevel, .generalFactorial, .splitPlot] }
+            if continuous >= 2 { return [.twoLevel, .responseSurface, .splitPlot] }
+            return [.twoLevel, .splitPlot]
         }
     }
 
@@ -26,24 +27,38 @@ public enum QuickDesigns {
         public let name: String
         public let levels: [Cell]
         public let continuous: Bool
+        public let hardToChange: Bool
 
-        public init(_ name: String, levels: [Cell], continuous: Bool) {
+        public init(_ name: String, levels: [Cell], continuous: Bool, hardToChange: Bool = false) {
             self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             self.levels = levels
             self.continuous = continuous
+            self.hardToChange = hardToChange
         }
+    }
+
+    public struct SplitPlotSettings: Sendable {
+        public var profile: SplitPlotDesign.Profile?
+        public var subplotReplicates = 1
+        public var blockOnReplicates = false
+        public var fraction: Int?
+
+        public init() {}
     }
 
     public static func create(_ kind: Kind, factors: [Factor], response: String, replicates: Int = 1,
                               in workbook: Workbook, sourceID: Int, randomize: Bool = true,
+                              splitPlot: SplitPlotSettings = .init(),
                               cancellation: () throws -> Void = {}) throws -> (workbook: Workbook, report: AnalysisRun) {
         let continuous = factors.filter(\.continuous)
         guard workbook.sheets.contains(where: { $0.id == sourceID }),
-              Kind.choices(factors: factors.count, continuous: continuous.count).contains(kind) else {
+              Kind.choices(factors: factors.count, continuous: continuous.count).contains(kind)
+                || (kind == .splitPlot && factors.count == 7) else {
             throw SigmaError.invalid("Выберите план для заданного числа и типов факторов.")
         }
         let response = response.trimmingCharacters(in: .whitespacesAndNewlines)
         let reserved = factors.map(\.name) + ["StdOrder", "RunOrder", "CenterPt", "PtType", "Blocks"]
+            + (kind == .splitPlot ? ["WholePlots"] : [])
         guard !response.isEmpty, !reserved.contains(where: { $0.caseInsensitiveCompare(response) == .orderedSame }) else {
             throw SigmaError.invalid("Укажите имя отклика, отличное от имён факторов и служебных столбцов.")
         }
@@ -93,6 +108,20 @@ public enum QuickDesigns {
             let plan = try GeneralFactorialDesign.make(request, cancellation: cancellation)
             id = try plan.store(in: &result, worksheetID: sourceID, cancellation: cancellation)
             report = { plan.report(in: $0, brief: 3, stored: true) }
+        case .splitPlot:
+            let hard = factors.filter(\.hardToChange)
+            let ordered = hard + factors.filter { !$0.hardToChange }
+            var request = SplitPlotDesign.Options(factors: ordered.map(pair), hardToChange: hard.count)
+            request.wholePlots = splitPlot.profile?.wholePlots
+            request.subplots = splitPlot.profile?.subplots
+            request.wholeReplicates = replicates
+            request.subplotReplicates = splitPlot.subplotReplicates
+            request.blockOnReplicates = splitPlot.blockOnReplicates
+            request.fraction = splitPlot.fraction
+            request.randomize = randomize
+            let plan = try SplitPlotDesign.make(request, cancellation: cancellation)
+            id = try plan.store(in: &result, worksheetID: sourceID, cancellation: cancellation)
+            report = { plan.report(in: $0, brief: 4, stored: true) }
         case .responseSurface, .screening:
             let screening = kind == .screening
             var request = ResponseSurfaceDesign.Options(kind: screening ? .definitiveScreening : .centralComposite,

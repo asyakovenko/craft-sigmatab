@@ -4,6 +4,8 @@ enum MinitabFactorialDesignFormat {
     // CmDOEDesign::mRead maps DOEDesign to the field checked by IsGeneralFactorialDesign.
     static let generalType = 7
     static let plackettBurmanType = 2
+    // The native mGetWPColumn checks for DOEDesign 9 before reading the role.
+    static let splitPlotType = 9
 
     static func valid(_ levels: [Cell], isText: Bool) -> Bool {
         (2...100).contains(levels.count) && Set(levels).count == levels.count && levels.allSatisfy { cell in
@@ -46,6 +48,7 @@ enum MinitabFactorialDesignFormat {
         let available = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
         let factors = layout.factors.compactMap { available[$0] }
         let general = layout.isGeneralFull == true
+        let splitPlot = layout.splitPlot
         let plackettBurman = layout.plackettBurmanRuns
         let pointType = layout.center ?? (general ? sheet.columns.first { $0.name == "PtType" }?.id : nil)
         let standard = layout.standardOrder ?? sheet.columns.first { $0.name == "StdOrder" }?.id
@@ -53,6 +56,11 @@ enum MinitabFactorialDesignFormat {
         let ids = layout.factors + roles.compactMap { $0 }
         guard (2...50).contains(factors.count), factors.count == layout.factors.count,
               Set(ids).count == ids.count, ids.allSatisfy({ available[$0] != nil }) else { throw error }
+        if let splitPlot {
+            guard surface == nil, !general, plackettBurman == nil,
+                  splitPlot.isValid(factors: layout.factors, roles: ids, columns: Set(available.keys)),
+                  available[splitPlot.wholePlots]?.kind == .numeric else { throw error }
+        }
         let categories = surface?.categorical ?? []
         let categoryIDs = factors.map(\.id).filter(categories.contains)
         let continuousCount = factors.count - categoryIDs.count
@@ -113,7 +121,9 @@ enum MinitabFactorialDesignFormat {
         var replicates = counts.count == 1 ? (counts.first ?? 0) : 0
         var axialCenters = 0
         var terms: [Int] = []
-        if let plackettBurman {
+        if let splitPlot {
+            replicates = splitPlot.wholeReplicates ?? 1
+        } else if let plackettBurman {
             terms = Array(1...factors.count)
             for index in definitions.indices {
                 definitions[index]["LevelCt"] = 2
@@ -168,6 +178,8 @@ enum MinitabFactorialDesignFormat {
         let continuousRecords = screening ? definitions : zip(factors, definitions).filter { !categories.contains($0.0.id) }.map(\.1)
         let categoricalRecords = screening ? [] : zip(factors, definitions).filter { categories.contains($0.0.id) }.map(\.1)
         let roleIDs = roles.map { $0.flatMap { Int($0.dropFirst()) } ?? 0 }
+        let hardIDs = splitPlot?.hardToChange.compactMap { Int($0.dropFirst()) } ?? []
+        let wholeID = splitPlot.flatMap { Int($0.wholePlots.dropFirst()) } ?? 0
         let custom: [String: Any] = [
             "ClassId": 0, "DesignType": screening ? 4 : surface == nil ? 0 : 1,
             "BlockCol": roleIDs[0], "CtPtCol": roleIDs[1], "StdOrdrCol": roleIDs[2], "RunOrdrCol": roleIDs[3],
@@ -178,8 +190,9 @@ enum MinitabFactorialDesignFormat {
             "SpecifyValues": false, "UncodedDesign": !layout.coded, "AllSumToOne": false,
             "MixAmountCol": 0, "TotalsCol": 0, "LowerCol": 0, "UpperCol": 0,
             "LinearCols": Array(repeating: 0, count: 10), "ProcVars": Array(repeating: 0, count: 7),
-            "MixTotal": 0.0, "ProcVarString": "", "HTCFactorsString": "", "HTCFactors": [0, 0, 0],
-            "WPColString": "", "WPCol": 0, "CFactors": categoryColumns + Array(repeating: 0, count: 10 - categoryColumns.count),
+            "MixTotal": 0.0, "ProcVarString": "", "HTCFactorsString": "",
+            "HTCFactors": hardIDs + Array(repeating: 0, count: 3 - hardIDs.count),
+            "WPColString": "", "WPCol": wholeID, "CFactors": categoryColumns + Array(repeating: 0, count: 10 - categoryColumns.count),
             "Class_Version": [3]
         ]
         let blank = factorRecord("", levels: [], isText: false, general: false)
@@ -187,14 +200,15 @@ enum MinitabFactorialDesignFormat {
             : surface == nil && plackettBurman == nil ? min(255, (1 << factors.count) - 1) : terms.count
         let design: [String: Any] = [
             "ClassId": 0, "Alias": 0, "DisplayOrder": 0, "DisplayUnit": 0,
-            "DOEDesign": surface?.kind.rawValue ?? (general ? generalType : plackettBurman == nil ? 0 : plackettBurmanType),
+            "DOEDesign": splitPlot != nil ? splitPlotType
+                : surface?.kind.rawValue ?? (general ? generalType : plackettBurman == nil ? 0 : plackettBurmanType),
             "FoldType": 0, "FractionType": 0, "Results": 0, "RandomizeRuns": false, "StoreDesign": true,
             "UseCustomLabels": true, "UseCustomLevels": general || plackettBurman != nil, "UseCustomCntrPts": surface == nil && centerCount > 0,
             "UseCustomAlpha": false, "UseCustomBase": false, "HalfDesign": false, "HasDesign": true, "AugmentDesign": false,
             "FactorCt": screening ? factors.count : continuousCount, "Runs": plackettBurman ?? (surface == nil ? groups.count : 0), "NRuns": runCount,
             "CenterPoints": centerCount, "CenterAxialPoints": axialCenters, "Replicates": replicates,
             "Blocks": blockCount > 1 || plackettBurman != nil ? blockCount : 0, "BlocksSelection": 0, "DesignSelection": 0,
-            "RunsSelection": 0, "FoldFactor": 0, "Fraction": 0, "RandomBase": 0, "InteractionOrder": 0,
+            "RunsSelection": 0, "FoldFactor": 0, "Fraction": splitPlot?.fraction ?? 0, "RandomBase": 0, "InteractionOrder": 0,
             "AddFactors": 0, "BlocksAdded": 0, "Degree": plackettBurman == nil ? 0 : 1,
             "NumberOfTerms": termCount,
             "Terms": terms + Array(repeating: 0, count: 255 - terms.count),
@@ -203,9 +217,12 @@ enum MinitabFactorialDesignFormat {
             "TypeOfDesign": 0, "IdOfFraction": 0, "NumMixTotals": 0, "NumConstraints": 0,
             "PointTypes": Array(repeating: 0, count: 22), "RepValues": Array(repeating: 0, count: 22),
             "MixTotals": Array(repeating: 0.0, count: 5), "LinearConstraint": Array(repeating: 0.0, count: 520),
-            "AmountColumnName": "", "Filler_DEP": "", "Replicate": false, "BlockReps": plackettBurman != nil && blockCount > 1, "QuarterDesign": false,
+            "AmountColumnName": "", "Filler_DEP": "", "Replicate": false,
+            "BlockReps": (plackettBurman != nil || splitPlot != nil) && blockCount > 1, "QuarterDesign": false,
             "Factors": continuousRecords + Array(repeating: blank, count: 50 - continuousRecords.count),
-            "ProcVars": Array(repeating: blank, count: 7), "HTCFactorCt": 1, "WPCt": 0, "WPSize": 0, "SPRepCt": 1,
+            "ProcVars": Array(repeating: blank, count: 7), "HTCFactorCt": splitPlot == nil ? 1 : hardIDs.count,
+            "WPCt": splitPlot?.baseWholePlots ?? 0, "WPSize": splitPlot?.baseSubplots ?? 0,
+            "SPRepCt": splitPlot?.subplotReplicates ?? 1,
             "Filler": "", "CFactors": categoricalRecords, "Assistant": false, "Goal": -1,
             "Target": WorkbookReading.minitabMissingNumber, "Class_Version": [3]
         ]
