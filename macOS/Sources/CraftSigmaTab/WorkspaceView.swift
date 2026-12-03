@@ -283,7 +283,7 @@ struct WorkspaceView: View {
                 let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                 let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
                 let largePlot = command.map {
-                    ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "TOST"].contains($0)
+                    ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "MFFCUBE", "TOST"].contains($0)
                 } ?? false
                 let mixturePlot = run.minitabTables?.contains {
                     $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection

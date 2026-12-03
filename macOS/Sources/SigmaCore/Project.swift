@@ -148,7 +148,11 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var factorialPredictionModel: LinearRegressionModel? {
-        storedFactorialRegression ?? factorialAnalysis?.predictionModel
+        if let storedFactorialRegression { return storedFactorialRegression }
+        guard let factorialAnalysis, factorialAnalysis.fit.errorDF > 0,
+              let model = factorialAnalysis.predictionModel, model.factorialProjection?.curvatureIndex == nil
+        else { return nil }
+        return model
     }
 
     public var mixedPredictionModel: MixedEffectsModel.PredictionModel? {
@@ -161,7 +165,10 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
 
     public var generalizedFit: StoredGeneralizedModel.Fit? {
         if let storedGeneralizedModel { return storedGeneralizedModel.fit }
-        if let binary = binaryLogistic?.model ?? binaryFactorialAnalysis?.predictionModel { return .binary(binary) }
+        if let binary = binaryLogistic?.model { return .binary(binary) }
+        if let binary = binaryFactorialAnalysis?.predictionModel, binary.factorialProjection?.curvatureIndex == nil {
+            return .binary(binary)
+        }
         return poissonRegression.map { .poisson($0.model) }
     }
 

@@ -267,7 +267,7 @@ public enum SessionCommands {
         case balancedANOVA = "ANOVA"
         case generalMANOVA = "MANOVA"
         case analysisOfMeans = "ANOM"
-        case mainEffects = "MAIN", interactionEffects = "INTERACT", factorialCube = "FFCUBE"
+        case mainEffects = "MAIN", interactionEffects = "INTERACT", factorialCube = "FFCUBE", fittedFactorialCube = "MFFCUBE"
         case overlaidContour = "MOVERCONT"
         case modelContour = "RMCONTOUR"
         case modelSurface = "MSURFACE"
@@ -1461,8 +1461,9 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: original.name))
                 return
             }
-            if let verb, [.analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube].contains(verb) {
-                let (report, export) = try anovaGraph(command, verb: verb, sheet: sheet, cancellation: cancellation)
+            if let verb, [.analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube, .fittedFactorialCube].contains(verb) {
+                let models = verb == .fittedFactorialCube ? availableModels + reports : []
+                let (report, export) = try anovaGraph(command, verb: verb, sheet: sheet, models: models, cancellation: cancellation)
                 reports.append(report)
                 if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
@@ -2203,7 +2204,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .modelOptimization, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube, .fittedFactorialCube, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .modelOptimization, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -10033,7 +10034,8 @@ public enum SessionCommands {
         return (reports, ids.last)
     }
 
-    private static func anovaGraph(_ command: Command, verb: Verb, sheet: Worksheet, cancellation: () throws -> Void)
+    private static func anovaGraph(_ command: Command, verb: Verb, sheet: Worksheet, models: [AnalysisRun],
+                                   cancellation: () throws -> Void)
         throws -> (AnalysisRun, GraphExport?) {
         var analysis = Command(main: command.main), file: String?, format: GraphExport.FileFormat?, dpi: Double?
         for clause in command.subcommands {
@@ -10066,6 +10068,8 @@ public enum SessionCommands {
         switch verb {
         case .analysisOfMeans: report = try analysisOfMeans(analysis, sheet: sheet, cancellation: cancellation)
         case .factorialCube: report = try factorialCube(analysis, sheet: sheet, cancellation: cancellation)
+        case .fittedFactorialCube:
+            report = try fittedFactorialCube(analysis, sheet: sheet, models: models, cancellation: cancellation)
         default:
             report = try rawEffectsPlot(analysis, sheet: sheet, interaction: verb == .interactionEffects, cancellation: cancellation)
         }
@@ -10155,9 +10159,10 @@ public enum SessionCommands {
     private static func factorialCube(_ command: Command, sheet: Worksheet,
                                       cancellation: () throws -> Void) throws -> AnalysisRun {
         let factors = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
-        let keys = ["RESPONSE", "CTPT", "LEVELS", "INUNIT", "MIXTURE", "TITLE"]
+        let keys = ["RESPONSE", "FMEANS", "CTPT", "LEVELS", "INUNIT", "MIXTURE", "TITLE"]
         var seen = Set<String>()
-        var response: [Column] = [], center: Column?, levels: [[Cell]]?, title: String?, coded = false
+        var response: [Column] = [], fittedMeans: [Column] = []
+        var center: Column?, levels: [[Cell]]?, title: String?, coded = false
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let operands = Array(clause.tokens.dropFirst())
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для FFCUBE.")
@@ -10167,6 +10172,9 @@ public enum SessionCommands {
             case "RESPONSE":
                 response = try expandColumns(operands).map { try column($0, in: sheet) }
                 guard !response.isEmpty else { throw invalid }
+            case "FMEANS":
+                fittedMeans = try expandColumns(operands).map { try column($0, in: sheet) }
+                guard !fittedMeans.isEmpty else { throw invalid }
             case "CTPT":
                 guard operands.count == 1 else { throw invalid }
                 center = try column(operands[0], in: sheet)
@@ -10190,9 +10198,44 @@ public enum SessionCommands {
             default: throw invalid
             }
         }
-        return try FactorialCubePlot.report(in: sheet, factors: factors, responses: response, explicitLevels: levels,
+        return try FactorialCubePlot.report(in: sheet, factors: factors, responses: response, fittedMeans: fittedMeans, explicitLevels: levels,
                                             coded: coded, mixture: seen.contains("MIXTURE"), center: center,
                                             title: title, cancellation: cancellation)
+    }
+
+    private static func fittedFactorialCube(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
+                                            cancellation: () throws -> Void) throws -> AnalysisRun {
+        guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Укажите один отклик для MFFCUBE.") }
+        let response = try column(command.main.tokens[1], in: sheet)
+        var seen = Set<String>(), factors: [Column] = []
+        var title: String?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MFFCUBE.")
+            guard !clause.tokens[0].quoted, seen.insert(String(clause.verb.prefix(4))).inserted else { throw invalid }
+            switch clause.verb {
+            case "FACTORS", "FACT":
+                factors = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !factors.isEmpty else { throw invalid }
+            case "TITLE", "TITL":
+                guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
+                title = args[0].value
+            default:
+                throw invalid
+            }
+        }
+        let matching = models.reversed().lazy.compactMap { run -> (AnalysisRun, PredictionFit)? in
+            guard run.worksheetID == sheet.id, let model = FactorialCubePlot.fittedModel(in: run) else { return nil }
+            let identity = model.responseIdentity
+            let matches = identity.id.map { $0 == response.id }
+                ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame)
+            return matches ? (run, model) : nil
+        }
+        guard let (source, model) = matching.first, source.worksheetRevision == sheet.dataRevision else {
+            throw SigmaError.invalid("Для выбранного отклика нужна актуальная сохранённая модель факторного плана.")
+        }
+        return try FactorialCubePlot.fittedReport(in: sheet, response: response, factors: factors,
+                                                   source: source, model: model, title: title, cancellation: cancellation)
     }
 
     private static func overlaidContour(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

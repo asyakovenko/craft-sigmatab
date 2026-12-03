@@ -14,6 +14,9 @@ struct FactorialCubePlotView: View {
             if let response = plot.response, !plot.title.contains(response) {
                 Text(response).font(.subheadline).foregroundStyle(.secondary)
             }
+            if plot.fitted {
+                Text("Расчётные средние").font(.caption).foregroundStyle(.secondary)
+            }
             if panels == 1 {
                 panel(0).frame(maxWidth: 480)
             } else {
@@ -26,7 +29,7 @@ struct FactorialCubePlotView: View {
                     }
                 }
             }
-            if let center = plot.center, center.count > 0, panels > 1 {
+            if let center = plot.center, center.isPlotted, panels > 1 {
                 Label("Центральные точки: " + annotation(center), systemImage: "diamond.fill")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -59,17 +62,17 @@ struct FactorialCubePlotView: View {
                     ForEach(0..<cornersPerPanel, id: \.self) { corner in
                         let vertex = plot.vertices[index * cornersPerPanel + corner]
                         let point = position(corner, size: size)
-                        Circle().fill(vertex.count > 0 ? Color.teal : Color.secondary.opacity(0.18))
+                        Circle().fill(vertex.isPlotted ? Color.teal : Color.secondary.opacity(0.18))
                             .frame(width: 7, height: 7)
                             .position(point)
                             .accessibilityHidden(true)
-                        if vertex.count > 0 {
+                        if vertex.isPlotted {
                             Text(annotation(vertex)).font(.caption.monospacedDigit().weight(.semibold))
                                 .position(x: point.x, y: point.y + (corner & 2 == 0 ? 17 : -17))
                                 .accessibilityLabel(vertexLabel(vertex))
                         }
                     }
-                    if let vertex = plot.center, vertex.count > 0, panels == 1 {
+                    if let vertex = plot.center, vertex.isPlotted, panels == 1 {
                         let a = position(0, size: size)
                         let b = position(cornersPerPanel - 1, size: size)
                         let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)

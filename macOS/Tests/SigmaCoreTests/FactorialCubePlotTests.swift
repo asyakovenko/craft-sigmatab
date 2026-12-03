@@ -2,6 +2,110 @@ import XCTest
 @testable import SigmaCore
 
 final class FactorialCubePlotTests: XCTestCase {
+    func testImportedCubeMatchesPublishedFittedMeansAndReopens() throws {
+        let root = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_STORED_FACTORIAL_SAMPLES"])
+        let input = try WorkbookReading.openProject(URL(fileURLWithPath: root).appendingPathComponent("InsulationProperties_model.MWX"))
+        let sheet = try XCTUnwrap(input.workbook.sheets.first)
+        let result = try SessionCommands.execute("""
+        MFFCUBE C10;
+          FACTORS C5-C8;
+          TITLE "Insulation";
+          GSAVE "insulation.png".
+        """, workbook: input.workbook, sheetID: sheet.id, availableModels: input.runs)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, input.workbook)
+        XCTAssertEqual(result.graphExports.count, 1)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(FactorialCubePlot(table: table))
+        XCTAssertEqual(plot.title, "Insulation")
+        XCTAssertEqual(plot.vertices.count, 16)
+        let published = [
+            13.4349, 20.3298, 16.0565, 22.9649, 13.1416, 20.5795, 16.7998, 24.2511,
+            15.7869, 20.0665, 18.7380, 23.0311, 19.5320, 24.3546, 23.5197, 28.3558
+        ]
+        for (vertex, expected) in zip(plot.vertices, published) {
+            XCTAssertEqual(try XCTUnwrap(vertex.mean), expected, accuracy: 0.00005)
+        }
+        XCTAssertEqual(plot.vertices.last?.levels, [.text("Formula2"), .number(150), .number(100), .number(45)])
+        XCTAssertEqual(try XCTUnwrap(plot.vertices.last?.mean), 28.3558, accuracy: 0.00005)
+        XCTAssertEqual(plot.vertices.last?.mean, plot.vertices.compactMap(\.mean).max())
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let saved = SigmaProject(workbook: result.workbook, runs: input.runs + result.reports)
+        try MinitabProjectWriting.encode(saved).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.runs.last?.minitabTables?.first, table)
+
+        let stale = try SessionCommands.execute("""
+        LET C10 = C10 + 1
+        MFFCUBE C10;
+          FACTORS C5-C8.
+        """, workbook: input.workbook, sheetID: sheet.id, availableModels: input.runs)
+        XCTAssertNotNil(stale.issue)
+        XCTAssertTrue(stale.reports.isEmpty)
+    }
+
+    func testBinaryFactorialCubeMatchesPublishedMarginalProbabilities() throws {
+        let root = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_BINARY_FACTORIAL_SAMPLES"])
+        let input = try WorkbookReading.openProject(URL(fileURLWithPath: root).appendingPathComponent("FoodSpoilage.MWX"))
+        let sheet = try XCTUnwrap(input.workbook.sheets.first)
+        let result = try SessionCommands.execute("""
+        BFFACTORIAL;
+          RESPONSE C9 C10;
+          FACTOR C5-C8;
+          TERMS C5 C6 C7 C8 C5*C6 C5*C7 C5*C8 C6*C7 C6*C8 C7*C8.
+        MFFCUBE C9;
+          FACTORS C7 C8.
+        """, workbook: input.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        let table = try XCTUnwrap(result.reports.last?.minitabTables?.first)
+        let plot = try XCTUnwrap(FactorialCubePlot(table: table))
+        XCTAssertEqual(plot.vertices.count, 4)
+        for (actual, expected) in zip(plot.vertices, [0.06005, 0.06833, 0.04659, 0.07135]) {
+            XCTAssertEqual(try XCTUnwrap(actual.mean), expected, accuracy: 0.000005)
+        }
+    }
+
+    func testFittedCubeHandlesCurvatureAndSaturatedDesign() throws {
+        for withCenter in [true, false] {
+            let data: [[Double]] = [
+                [-1, 1, -1, 1, 0, 0], [-1, -1, 1, 1, 0, 0],
+                [11, 15, 5, 9, 20, 22], [1, 1, 1, 1, 0, 0]
+            ]
+            let count = withCenter ? 6 : 4
+            let columns = data.enumerated().map { index, values in
+                Column(id: "C\(index + 1)", name: ["A", "B", "Y", "Center"][index],
+                       kind: .numeric, values: values.prefix(count).map(Cell.number))
+            }
+            var sheet = Worksheet(id: 1, name: "Factorial", rowCount: count, columns: columns)
+            let pair: [Cell] = [.number(-1), .number(1)]
+            sheet.factorialLayout = .init(factors: ["C1", "C2"], center: withCenter ? "C4" : nil, coded: false,
+                                          levels: ["C1": pair, "C2": pair])
+            let terms = withCenter ? "C1 C2 C4" : "C1 C2 C1*C2"
+            let centerOption = withCenter ? "  CTPT C4;\n" : ""
+            let result = try SessionCommands.execute("""
+            FFACTORIAL;
+              RESPONSE C3;
+              FACTOR C1 C2;
+            \(centerOption)  TERMS \(terms).
+            MFFCUBE C3;
+              FACTORS C1 C2.
+            """, workbook: Workbook(name: "Factorial", sheets: [sheet]), sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let table = try XCTUnwrap(result.reports.last?.minitabTables?.first)
+            let plot = try XCTUnwrap(FactorialCubePlot(table: table))
+            for (vertex, expected) in zip(plot.vertices, data[2].prefix(4)) {
+                XCTAssertEqual(try XCTUnwrap(vertex.mean), expected, accuracy: 1e-10)
+            }
+            if withCenter {
+                XCTAssertEqual(try XCTUnwrap(plot.center?.mean), 21, accuracy: 1e-10)
+            } else {
+                XCTAssertNil(plot.center)
+            }
+        }
+    }
+
     func testMixtureObservedEffectsAndCubeReopenWithProcessLevels() throws {
         var sheet = Worksheet(id: 1, name: "Blend", rowCount: 6, columns: [
             Column(id: "C1", name: "A", kind: .numeric, values: [0.3, 0.5, 0.4, 0.3, 0.5, 0.4].map(Cell.number)),
@@ -85,5 +189,21 @@ final class FactorialCubePlotTests: XCTestCase {
         let rows = try XCTUnwrap(result.reports.first?.minitabTables?.first?.rows)
         XCTAssertEqual(rows[2], [.number(160), .number(15), .number(0), .missing])
         XCTAssertEqual(rows.last, [.number(170), .number(10), .number(1), .number(11)])
+
+        let supplied = try SessionCommands.execute("""
+        SET C5
+          2 5 7 17 8
+        END
+        FFCUBE C1 C2;
+          CTPT C3;
+          INUNIT 0;
+          LEVELS 160 180 5 15;
+          RESPONSE C4;
+          FMEANS C5.
+        """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(supplied.issue)
+        let fitted = try XCTUnwrap(supplied.reports.last?.minitabTables?.first)
+        XCTAssertEqual(fitted.rows[2], [.number(160), .number(15), .number(0), .number(7)])
+        XCTAssertEqual(fitted.rows.last, [.number(170), .number(10), .number(1), .number(8)])
     }
 }

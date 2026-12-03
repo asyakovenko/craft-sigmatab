@@ -206,18 +206,21 @@ public enum FactorialEffectsPlot {
         case .linear(let fitted, _):
             curved = false
             let fit = regression ? source.regression : source.factorialAnalysis?.fit
-            predict = try fitted.factorialMeanEvaluator(in: sheet, fitted: fit, levels: marginalLevels)
+            let evaluate = try fitted.factorialMeanEvaluator(in: sheet, fitted: fit, levels: marginalLevels)
+            predict = { try evaluate($0, false) }
         case .generalized(.binary(let fitted)):
             curved = true
-            predict = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
-                                          scales: fitted.scales, estimates: fitted.estimates, means: means) {
+            let evaluate = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
+                                               scales: fitted.scales, estimates: fitted.estimates, means: means) {
                 fitted.link.evaluate($0).probability
             }
+            predict = { try evaluate($0, false) }
         case .generalized(.poisson(let fitted)):
             curved = fitted.link != .identity
-            predict = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
-                                          scales: fitted.scales, estimates: fitted.estimates, means: means,
-                                          inverse: fitted.link.inverse)
+            let evaluate = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
+                                               scales: fitted.scales, estimates: fitted.estimates, means: means,
+                                               inverse: fitted.link.inverse)
+            predict = { try evaluate($0, false) }
         }
         let modelTerms = Set(terms.map { Set($0.predictorIDs) })
         func inModel(_ panel: [Column]) -> Bool { modeled(panel, terms: modelTerms) }
@@ -267,30 +270,41 @@ public enum FactorialEffectsPlot {
         }
     }
 
-    private static func generalizedMean(predictors: [RegressionPredictor], terms: [RegressionTerm],
-                                        centers: [Double], scales: [Double], estimates: [Double],
-                                        means: [String: Double], inverse: @escaping (Double) -> Double) throws
-        -> ([String: Cell]) throws -> Double {
+    static func generalizedMean(predictors: [RegressionPredictor], terms: [RegressionTerm],
+                                centers: [Double], scales: [Double], estimates: [Double],
+                                means: [String: Double], levels: [String: [Cell]] = [:],
+                                coding: [String: LinearRegressionModel.InputCoding] = [:],
+                                projection: FactorialAnalysis.PredictionProjection? = nil,
+                                inverse: @escaping (Double) -> Double) throws -> ([String: Cell], Bool) throws -> Double {
         let invalid = SigmaError.invalid("Параметры сохранённой модели повреждены.")
         let width = estimates.count
         guard (2...LikelihoodRegression.maxParameters).contains(width), centers.count == width, scales.count == width,
               scales.allSatisfy({ $0.isFinite && $0 > 0 }), predictors.allSatisfy({ $0.nested == nil }) else { throw invalid }
-        let design = try RegressionDesign(predictors: predictors, terms: [], limit: width, limitError: invalid, explicitTerms: terms)
-        guard design.names.count == width else { throw invalid }
+        let limit = projection?.width ?? width
+        guard (1...2_000).contains(limit) else { throw invalid }
+        let design = try RegressionDesign(predictors: predictors, terms: [], limit: limit, limitError: invalid, explicitTerms: terms)
+        guard projection?.validate(layoutWidth: design.names.count, fittedWidth: width) ?? (design.names.count == width) else {
+            throw invalid
+        }
+        func encode(_ value: Cell, for predictor: RegressionPredictor) throws -> [Double] {
+            try predictor.encode(coding[predictor.id]?.encode(value) ?? value)
+        }
         // Average the encoded levels before applying the inverse link.
         let marginal = try predictors.map { predictor -> [Double] in
-            if !predictor.isCategorical {
+            let values = levels[predictor.id] ?? predictor.levels
+            if values.isEmpty {
                 guard let mean = means[predictor.id] else { throw invalid }
-                return try predictor.encode(.number(mean))
+                return try encode(.number(mean), for: predictor)
             }
-            let rows = try predictor.levels.map { try predictor.encode($0) }
+            let rows = try values.map { try encode($0, for: predictor) }
             return try (0..<predictor.width).map { offset in try Statistics.center(rows.map { $0[offset] }) }
         }
-        return { settings in
+        return { settings, center in
             let encoded = try predictors.enumerated().map { index, predictor in
-                try settings[predictor.id].map { try predictor.encode($0) } ?? marginal[index]
+                try settings[predictor.id].map { try encode($0, for: predictor) } ?? marginal[index]
             }
-            let row = design.row(encoded)
+            let raw = design.row(encoded)
+            let row = projection?.project(raw, center: center) ?? raw
             let standardized = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
             let eta = LinearRegression.dot(standardized, estimates)
             let result = inverse(eta)

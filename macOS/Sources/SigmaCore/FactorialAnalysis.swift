@@ -332,14 +332,18 @@ public enum FactorialAnalysis {
     struct PredictionProjection: Codable, Equatable, Sendable {
         let width: Int
         let columns: [Int?]
+        var curvatureIndex: Int? = nil
 
         func validate(layoutWidth: Int, fittedWidth: Int) -> Bool {
             width == layoutWidth && columns.count == fittedWidth &&
+                (curvatureIndex.map { columns.indices.contains($0) && columns[$0] == nil } ?? true) &&
                 columns.compactMap { $0 }.allSatisfy { (0..<width).contains($0) }
         }
 
-        func project(_ row: [Double]) -> [Double] {
-            columns.map { $0.map { row[$0] } ?? 0 }
+        func project(_ row: [Double], center: Bool = false) -> [Double] {
+            columns.enumerated().map { index, column in
+                column.map { row[$0] } ?? (center && index == curvatureIndex ? 1 : 0)
+            }
         }
     }
 
@@ -367,8 +371,7 @@ public enum FactorialAnalysis {
         func predictionInputs(rows: [Int], covariates: [Column], general: Bool,
                               screeningCategories: Set<String>? = nil) -> PredictionInputs? {
             // A prediction averaged over blocks uses zero for each centered block contrast.
-            guard terms.allSatisfy({ $0.kind != .curvature }) else { return nil }
-            let used = Set(terms.filter { $0.kind != .block }.flatMap(\.predictors))
+            let used = Set(terms.filter { $0.kind != .block && $0.kind != .curvature }.flatMap(\.predictors))
             var inputs: [RegressionPredictor] = []
             var coding: [String: LinearRegressionModel.InputCoding] = [:]
             for (id, levels) in levels where used.contains(id) {
@@ -398,7 +401,7 @@ public enum FactorialAnalysis {
             var next = 1
             var fittedColumns: [Int?] = [0]
             for term in terms {
-                guard term.kind != .block else {
+                guard term.kind != .block && term.kind != .curvature else {
                     fittedColumns.append(nil)
                     continue
                 }
@@ -413,7 +416,8 @@ public enum FactorialAnalysis {
                 fittedColumns.append(starts[term.predictors]! + offset)
             }
             let projection = next == fittedColumns.count && fittedColumns.enumerated().allSatisfy { $0.offset == $0.element }
-                ? nil : PredictionProjection(width: next, columns: fittedColumns)
+                ? nil : PredictionProjection(width: next, columns: fittedColumns,
+                                             curvatureIndex: terms.firstIndex { $0.kind == .curvature }.map { $0 + 1 })
             return PredictionInputs(predictors: inputs, terms: groups, coding: coding, covariateMeans: averages,
                                     projection: projection)
         }
@@ -853,7 +857,7 @@ public enum FactorialAnalysis {
                             order: order?.numbers,
                             intervalType: options.intervalType, sourceRowCount: response.values.count, uncodedEquation: equation,
                             generalFactors: levels, means: means)
-        if model.errorDF > 0, let inputs = prepared.predictionInputs(rows: rows, covariates: covariates, general: options.generalFull) {
+        if let inputs = prepared.predictionInputs(rows: rows, covariates: covariates, general: options.generalFull) {
             result.predictionModel = model.model.usingFactorialDesign(inputs)
         }
         return Outcome(result: result, matrix: prepared.matrix(rows: rows))

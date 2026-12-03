@@ -363,7 +363,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     }
 
     func factorialMeanEvaluator(in sheet: Worksheet, fitted: LinearRegressionResult?,
-                                levels: [String: [Cell]]) throws -> ([String: Cell]) throws -> Double {
+                                levels: [String: [Cell]]) throws -> ([String: Cell], Bool) throws -> Double {
         let error = SigmaError.invalid("Для факторных графиков нужна сохранённая модель без вложенных факторов.")
         let width = coefficients.count
         let limit = factorialProjection?.width ?? width
@@ -393,12 +393,12 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                 try Statistics.center(rows.map { $0[column] })
             }
         }
-        return { settings in
+        return { settings, center in
             let inputs = try predictors.enumerated().map { index, predictor in
                 try settings[predictor.id].map { try encode($0, for: predictor) } ?? marginal[index]
             }
             let raw = design.row(inputs)
-            let row = factorialProjection?.project(raw) ?? raw
+            let row = factorialProjection?.project(raw, center: center) ?? raw
             let scaled = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
             return try originalResponse(yCenter + LinearRegression.dot(scaled, coefficients))
         }

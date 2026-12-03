@@ -191,6 +191,9 @@ struct CraftSigmaTabApp: App {
                         Button(OptimalFactorialDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "OPTDES-factorial") }
                         }
+                        Button(FactorialCubePlot.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-cube") }
+                        }
                     }
                     Menu("Поверхности отклика") {
                         Button(OptimalFactorialDesign.surfaceTitle + "…") {
@@ -619,6 +622,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.title, id: "OPTDES-factorial") {
             OptimalMixtureDesignDialog(workspace: workspace, family: .factorial)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(FactorialCubePlot.title, id: "factorial-cube") {
+            FactorialCubePlotDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {
