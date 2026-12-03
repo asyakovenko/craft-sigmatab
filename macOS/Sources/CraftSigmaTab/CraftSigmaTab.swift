@@ -153,6 +153,9 @@ struct CraftSigmaTabApp: App {
                         Button(MixtureDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "mixture-design") }
                         }
+                        Button(MixtureDesign.customTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "existing-mixture-design") }
+                        }
                         Button(MixtureRegression.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "MIXREG") }
                         }
@@ -571,6 +574,10 @@ struct CraftSigmaTabApp: App {
         Window(MixtureDesign.title, id: "mixture-design") {
             MixtureDesignDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(MixtureDesign.customTitle, id: "existing-mixture-design") {
+            ExistingMixtureDesignDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(MixtureRegression.title, id: "MIXREG") {
             MixtureRegressionDialog(workspace: workspace)

@@ -23,7 +23,8 @@ struct MixtureRegressionDialog: View {
         VStack(alignment: .leading, spacing: 12) {
             if let sheet, let layout {
                 let reserved = Set(layout.components + layout.process + [layout.amount].compactMap { $0 }
-                                   + [layout.standardOrder, layout.runOrder, layout.pointType, layout.block])
+                                   + [layout.standardOrder, layout.runOrder, layout.pointType, layout.block]
+                                   + (layout.parameterColumns?.ids ?? []))
                 let eligible = sheet.columns.filter { $0.kind == .numeric && !reserved.contains($0.id) }
                 Form {
                     Section("Компоненты") {

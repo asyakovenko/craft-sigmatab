@@ -43,6 +43,14 @@ public enum MixtureDesign {
         }
     }
 
+    public struct ParameterColumns: Codable, Equatable, Sendable {
+        public let totals: String
+        public let lower: String
+        public let upper: String
+        public let linear: [String]
+        public var ids: [String] { [totals, lower, upper] + linear }
+    }
+
     public struct Layout: Codable, Equatable, Sendable {
         public let kind: Kind
         public let degree: Int
@@ -59,6 +67,7 @@ public enum MixtureDesign {
         public let runOrder: String
         public let pointType: String
         public let block: String
+        public internal(set) var parameterColumns: ParameterColumns? = nil
 
         var columnIDs: [String] {
             [standardOrder, runOrder, pointType, block] + components + process + [amount].compactMap { $0 }

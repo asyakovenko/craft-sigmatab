@@ -267,6 +267,10 @@ enum MinitabFactorialDesignFormat {
             return factorRecord("", levels: levels, isText: isText, general: false)
         }
         let blank = factorRecord("", levels: [], isText: false, general: false)
+        let parameters = layout.parameterColumns.flatMap { options in
+            options.linear.count == layout.constraints.count
+                && options.ids.allSatisfy { columns[$0]?.kind == .numeric && number($0) > 0 } ? options : nil
+        }
         let custom: [String: Any] = [
             "ClassId": 0, "DesignType": 2, "BlockCol": number(layout.block), "CtPtCol": number(layout.pointType),
             "StdOrdrCol": number(layout.standardOrder), "RunOrdrCol": number(layout.runOrder),
@@ -274,8 +278,9 @@ enum MinitabFactorialDesignFormat {
             "Blocks": "", "CenterPts": "", "StdOrdr": "", "RunOrdr": "", "EffectsSN": false,
             "EffectsMeans": false, "EffectsStdDev": false, "UseIns": false, "StoreSN": false, "StoreMeans": false,
             "StoreStdDev": false, "StoreCoeff": false, "SpecifyValues": false, "UncodedDesign": true,
-            "AllSumToOne": false, "MixAmountCol": layout.amount.map(number) ?? 0, "TotalsCol": 0,
-            "LowerCol": 0, "UpperCol": 0, "LinearCols": pad([Int](), to: 10, with: 0),
+            "AllSumToOne": false, "MixAmountCol": layout.amount.map(number) ?? 0, "TotalsCol": parameters.map { number($0.totals) } ?? 0,
+            "LowerCol": parameters.map { number($0.lower) } ?? 0, "UpperCol": parameters.map { number($0.upper) } ?? 0,
+            "LinearCols": pad(parameters?.linear.map(number) ?? [], to: 10, with: 0),
             "ProcVars": pad(layout.process.map(number), to: 7, with: 0), "MixTotal": layout.total[0],
             "ProcVarString": "", "HTCFactorsString": "", "HTCFactors": [0, 0, 0], "WPColString": "",
             "WPCol": 0, "CFactors": pad([Int](), to: 10, with: 0), "Class_Version": [3]
@@ -298,7 +303,7 @@ enum MinitabFactorialDesignFormat {
             "InteractionOrder": 0, "AddFactors": 0, "BlocksAdded": 0, "Degree": layout.degree,
             "NumberOfTerms": count, "Terms": pad(Array(1...count), to: 255, with: 0), "Alpha": 0.0,
             "MixTotal": layout.total[0], "AddBlocks": pad([String](), to: 6, with: ""), "DisplayUnitProcVar": 0,
-            "StoreParameters": false, "AugmentCenter": false, "UseSelectedReps": false, "ProcVar": process.count,
+            "StoreParameters": parameters != nil, "AugmentCenter": false, "UseSelectedReps": false, "ProcVar": process.count,
             "TypeOfDesign": 0, "IdOfFraction": 0, "NumMixTotals": layout.total.count, "NumConstraints": layout.constraints.count,
             "PointTypes": pad([Int](), to: 22, with: 0), "RepValues": pad([Int](), to: 22, with: 0),
             "MixTotals": pad(layout.total, to: 5, with: 0), "LinearConstraint": pad(linear, to: 520, with: 0),

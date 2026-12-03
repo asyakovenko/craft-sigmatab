@@ -1104,6 +1104,10 @@ private struct RawFactorialLayout: Decodable {
         let ProcVars: [Int]?
         let MixAmountCol: Int?
         let MixTotal: Double?
+        let TotalsCol: Int?
+        let LowerCol: Int?
+        let UpperCol: Int?
+        let LinearCols: [Int]?
     }
 
     private struct Created: Decodable {
@@ -1234,11 +1238,20 @@ private struct RawFactorialLayout: Decodable {
                          coefficients: Array(values[(start + 1)..<(start + 1 + count)]),
                          upper: values[start + 1 + count] == missing ? nil : values[start + 1 + count])
         }
-        let layout = MixtureDesign.Layout(kind: kind, degree: created.Degree ?? 1, components: components,
+        var layout = MixtureDesign.Layout(kind: kind, degree: created.Degree ?? 1, components: components,
                                           lower: lower, upper: upper, total: total,
                                           unit: created.DisplayUnit == 0 ? .proportion : created.DisplayUnit == 1 ? .pseudo : .amount,
                                           constraints: constraints, process: process, processLevels: processLevels, amount: amount,
                                           standardOrder: standard, runOrder: run, pointType: point, block: block)
+        if let totalColumn = id(base.TotalsCol), let lowerColumn = id(base.LowerCol), let upperColumn = id(base.UpperCol) {
+            let linear = (base.LinearCols ?? []).filter { $0 > 0 }.compactMap { id($0) }
+            let parameters = MixtureDesign.ParameterColumns(totals: totalColumn, lower: lowerColumn, upper: upperColumn, linear: linear)
+            let all = layout.columnIDs + parameters.ids
+            if linear.count == constraintCount, Set(all).count == all.count,
+               parameters.ids.allSatisfy({ available[$0]?.kind == .numeric }) {
+                layout.parameterColumns = parameters
+            }
+        }
         return Set(layout.columnIDs).count == layout.columnIDs.count ? layout : nil
     }
 
