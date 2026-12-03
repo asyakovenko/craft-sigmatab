@@ -8,10 +8,10 @@ enum MinitabTaguchiDesignFormat {
             let LevelValsFiltered: String
             let Column: String
 
-            func values(for column: SigmaCore.Column) -> [Cell]? {
+            func values(for column: SigmaCore.Column, displayCoded: Bool) -> [Cell]? {
                 let source = LevelValsFiltered.isEmpty ? LevelVals : LevelValsFiltered
                 if let parsed = try? TaguchiDesign.Factor.parseLevels(source),
-                   TaguchiDesign.validLevels(parsed, kind: column.kind, maximum: 100) {
+                   TaguchiDesign.validLevels(parsed, kind: displayCoded && parsed.first?.number == nil ? .text : column.kind, maximum: 100) {
                     return parsed
                 }
                 let observed = column.levelOrder ?? Array(Set(column.values.filter { $0 != .missing })).sorted(by: Cell.levelPrecedes)
@@ -51,7 +51,7 @@ enum MinitabTaguchiDesignFormat {
             var factors: [String] = [], levels: [[Cell]] = [], arrayColumns: [Int] = []
             for factor in OAFactors {
                 let id = "C\(factor.ColumnID)"
-                guard let column = available[id], let values = factor.values(for: column) else { return nil }
+                guard let column = available[id], let values = factor.values(for: column, displayCoded: DisplayCoded) else { return nil }
                 factors.append(id)
                 levels.append(values)
                 arrayColumns.append(Int(factor.Column) ?? (arrayColumns.count + 1))
@@ -110,7 +110,9 @@ enum MinitabTaguchiDesignFormat {
         }
 
         let factors = try layout.factors.enumerated().map { index, id in
-            guard let column = available[id], TaguchiDesign.validLevels(layout.levels[index], kind: column.kind, maximum: 100) else { throw error }
+            guard let column = available[id] else { throw error }
+            let kind: Column.Kind = layout.displayCoded && layout.levels[index].first?.number == nil ? .text : column.kind
+            guard TaguchiDesign.validLevels(layout.levels[index], kind: kind, maximum: 100) else { throw error }
             return field(id, name: column.name, levels: layout.levels[index], arrayColumn: layout.arrayColumns[index],
                          label: TaguchiDesign.factorLabel(index))
         }

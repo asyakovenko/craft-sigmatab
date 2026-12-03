@@ -108,6 +108,14 @@ public enum ResponseSurfaceDesign {
         10: [["BFGK", "ABEK", "BCGH", "BDFJ", "AHJK", "CDEK", "ADGH", "CEGJ", "ACFJ", "DEFH"]]
     ]
 
+    static func axialCenterCount(factors: Int, corners: Int) -> Int {
+        let profiles = composite[factors] ?? [:]
+        if let fraction = profiles.keys.sorted().first(where: { (1 << factors) / $0 == corners }) {
+            return profiles[fraction]?.axialCenters ?? 0
+        }
+        return profiles[profiles.keys.min() ?? 1]?.axialCenters ?? 0
+    }
+
     public static func fractions(for count: Int) -> [Int] {
         (composite[count]?.keys).map { $0.sorted() } ?? []
     }

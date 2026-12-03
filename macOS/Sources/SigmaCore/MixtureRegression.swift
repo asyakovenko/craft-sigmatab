@@ -59,6 +59,7 @@ public enum MixtureRegression {
         let coding: [Coding]
         let terms: [Term]
         let blocks: String?
+        var lowerAmounts: [Double]? = nil
 
         func row(_ cells: [Cell], extrapolatingPseudo: Bool = false) throws -> [Cell] {
             guard cells.count == sources.count,
@@ -76,7 +77,14 @@ public enum MixtureRegression {
                 throw SigmaError.invalid("Доли компонентов смеси должны быть неотрицательными числами.")
             }
             let total = values.reduce(0, +)
-            let span = 1 - lower.reduce(0, +)
+            let rowLower: [Double]
+            if let lowerAmounts, let amount = amountIndex.flatMap({ cells[$0].number }) ?? (input == .amount ? total : nil) {
+                guard amount.isFinite, amount > 0, lowerAmounts.count == components else { throw Statistics.rangeError }
+                rowLower = lowerAmounts.map { $0 / amount }
+            } else {
+                rowLower = lower
+            }
+            let span = 1 - rowLower.reduce(0, +)
             guard total.isFinite, total > 0, span > 0 else { throw Statistics.rangeError }
             var proportions = values
             if input == .amount {
@@ -91,9 +99,9 @@ public enum MixtureRegression {
                 }
             }
             if input == .pseudo && output != .pseudo {
-                proportions = zip(proportions, lower).map { $0 * span + $1 }
+                proportions = zip(proportions, rowLower).map { $0 * span + $1 }
             } else if input != .pseudo && output == .pseudo {
-                proportions = zip(proportions, lower).map { ($0 - $1) / span }
+                proportions = zip(proportions, rowLower).map { ($0 - $1) / span }
             }
             proportions += try zip(coding, cells.dropFirst(components)).map { try $0.value($1) }
             let encoded = terms.map { $0.value(proportions) }
@@ -189,10 +197,9 @@ public enum MixtureRegression {
         let layout = sheet.mixturePlan
         let boundByID = layout.map { Dictionary(uniqueKeysWithValues: zip($0.components, $0.lower)) } ?? [:]
         let low = lower ?? components.map { column in
-            if let bound = boundByID[column.id], let layout, layout.unit == .amount {
-                return bound / (layout.total.first ?? 1)
+            if let bound = boundByID[column.id], let total = layout?.total.first, total > 0 {
+                return bound / total
             }
-            if let bound = boundByID[column.id] { return bound }
             if input == .pseudo { return 0 }
             if input == .amount {
                 return column.values.indices.compactMap { row -> Double? in
@@ -213,9 +220,12 @@ public enum MixtureRegression {
             }
             return Coding(levels: levels)
         }
-        let design = Design(sources: ids, components: compCount, input: input, output: pseudo ? .pseudo : .proportion,
+        var design = Design(sources: ids, components: compCount, input: input, output: pseudo ? .pseudo : .proportion,
                             lower: low, amountIndex: amount == nil ? nil : sources.count - 1, coding: coding,
                             terms: terms, blocks: blocks?.id)
+        if lower == nil, components.allSatisfy({ boundByID[$0.id] != nil }) {
+            design.lowerAmounts = components.compactMap { boundByID[$0.id] }
+        }
         let names = sources.map(\.name)
         let columns = try projectedColumns(design, sources: sources, blocks: blocks, rowCount: sheet.rowCount,
                                            cancellation: cancellation)
@@ -241,9 +251,10 @@ public enum MixtureRegression {
         guard sources.count == design.sources.count, design.blocks == nil || blocks != nil,
               let response = saved.model.responseColumnID.flatMap({ byID[$0] })
         else { throw SigmaError.invalid("На листе отсутствуют исходные столбцы модели смеси.") }
-        let new = Design(sources: design.sources, components: design.components, input: design.input,
+        var new = Design(sources: design.sources, components: design.components, input: design.input,
                          output: pseudo ? .pseudo : .proportion, lower: design.lower,
                          amountIndex: design.amountIndex, coding: design.coding, terms: design.terms, blocks: design.blocks)
+        new.lowerAmounts = design.lowerAmounts
         let columns = try projectedColumns(new, sources: sources, blocks: blocks, rowCount: sheet.rowCount,
                                            cancellation: cancellation)
         let fit = try LinearRegression.fit(response: response, predictors: columns,

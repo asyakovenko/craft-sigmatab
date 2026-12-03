@@ -58,10 +58,11 @@ public enum MixtureDesign {
         public let lower: [Double]
         public let upper: [Double]
         public let total: [Double]
-        public let unit: Unit
+        public internal(set) var unit: Unit
         public let constraints: [Constraint]
         public let process: [String]
-        public let processLevels: [[Cell]]
+        public internal(set) var processLevels: [[Cell]]
+        public internal(set) var processCoded: Bool? = nil
         public let amount: String?
         public let standardOrder: String
         public let runOrder: String

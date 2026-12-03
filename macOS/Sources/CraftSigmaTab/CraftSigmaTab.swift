@@ -135,6 +135,12 @@ struct CraftSigmaTabApp: App {
                     Button(QuickDesignsDialog.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "quick-designs") }
                     }
+                    Button(ModifyDesign.title + "…") {
+                        if workspace.commitEditing() { openWindow(id: "modify-design") }
+                    }
+                    Button(ModifyDesign.displayTitle + "…") {
+                        if workspace.commitEditing() { openWindow(id: "display-design") }
+                    }
                     Menu("Тагути") {
                         Button(TaguchiDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "OADESIGN") }
@@ -698,6 +704,14 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(BinaryFactorialAnalysis.surfaceTitle, id: "BRSREG") {
             BinaryResponseSurfaceDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ModifyDesign.title, id: "modify-design") {
+            ModifyDesignDialog(workspace: workspace, display: false)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ModifyDesign.displayTitle, id: "display-design") {
+            ModifyDesignDialog(workspace: workspace, display: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(ExistingFactorialDesign.screeningTitle, id: "CDSD") {

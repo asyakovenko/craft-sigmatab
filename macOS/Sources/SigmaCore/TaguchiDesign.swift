@@ -62,11 +62,11 @@ public enum TaguchiDesign {
     public struct Layout: Codable, Equatable, Sendable {
         public let runs: Int
         public let factors: [String]
-        public let levels: [[Cell]]
+        public internal(set) var levels: [[Cell]]
         public let arrayColumns: [Int]
         public let fullLevels: [Int]
-        public let signal: String?
-        public let signalLevels: [Double]
+        public internal(set) var signal: String?
+        public internal(set) var signalLevels: [Double]
         public let interactions: [Interaction]
         // These fields retain whether the source identified a stock orthogonal array.
         let designType: Int
@@ -74,7 +74,7 @@ public enum TaguchiDesign {
         let designSelection: Int
         let isStock: Bool
         let isCustom: Bool
-        let displayCoded: Bool
+        var displayCoded: Bool
 
         var columnIDs: [String] { factors + [signal].compactMap { $0 } }
     }

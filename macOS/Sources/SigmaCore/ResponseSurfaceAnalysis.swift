@@ -119,10 +119,9 @@ public enum ResponseSurfaceAnalysis {
                     ?? [observed.first, observed.first { $0 != observed.first }].compactMap { $0 }
                 guard lowToHigh.count == 2 else { throw error }
                 var factor = column
-                if options.coded && column.kind == .numeric && lowToHigh.first?.number == nil {
-                    guard Set(observed).isSubset(of: [.number(-1), .number(1)]) else { throw error }
+                if options.coded, column.kind == .numeric, Set(observed).isSubset(of: [.number(-1), .number(1)]) {
                     let labels: [Cell: Cell] = [.number(-1): lowToHigh[0], .number(1): lowToHigh[1]]
-                    factor.kind = .text
+                    factor.kind = lowToHigh[0].number == nil ? .text : .numeric
                     factor.values = column.values.map { labels[$0] ?? .missing }
                 } else {
                     guard Set(lowToHigh) == Set(observed) else { throw error }

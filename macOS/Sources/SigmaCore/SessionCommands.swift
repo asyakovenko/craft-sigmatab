@@ -241,6 +241,7 @@ public enum SessionCommands {
         case splitPlotDesign = "SPDESIGN"
         case customTwoLevel = "CFFD", customGeneralFactorial = "CGFD", customSplitPlot = "CSPD", customResponseSurface = "CRSD"
         case customDefinitiveScreening = "CDSD"
+        case modifyDesign = "MDESIGN"
         case taguchiDesign = "OADESIGN"
         case taguchiAnalysis = "ROBUST"
         case optimalMixtureDesign = "OPTDES"
@@ -1110,6 +1111,30 @@ public enum SessionCommands {
                 }
                 if brief > 0 { reports.append(plan.report(in: sheet, brief: brief, stored: save)) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .modifyDesign {
+                let sourceName = sheet.name
+                let options = try modifyDesignOptions(command, sheet: sheet)
+                var draft = try ModifyDesign.apply(options, to: sheet, cancellation: cancellation)
+                if options.newWorksheet {
+                    var staged = working
+                    let copyID = try staged.duplicateSheet(id: sheetID)
+                    guard let copy = staged.sheets.last else { throw ModifyDesign.invalid }
+                    draft.id = copyID
+                    draft.name = copy.name
+                    draft.minitabIdentity = nil
+                    draft.matrixIdentities = copy.matrixIdentities
+                    draft.dataRevision = copy.dataRevision
+                    try staged.replaceSheet(draft, cancellation: cancellation)
+                    working = staged
+                    sheetID = copyID
+                    updatesFormulaModeOrAllSheets = true
+                } else if draft != sheet {
+                    try working.replaceSheet(draft, cancellation: cancellation)
+                }
+                sheet = working.sheets.first { $0.id == sheetID } ?? draft
+                history.append(Record(text: command.text, worksheet: sourceName))
                 return
             }
             if let kind = verb.flatMap({ ExistingFactorialDesign.Kind(rawValue: $0.rawValue) }) {
@@ -2202,7 +2227,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .customDefinitiveScreening, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .customDefinitiveScreening, .modifyDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -12564,6 +12589,156 @@ public enum SessionCommands {
         options.signalName = signalName ?? "Signal"
         options.signalLevels = signalLevels ?? []
         return (try TaguchiDesign.make(options, cancellation: cancellation), save)
+    }
+
+    private static func modifyDesignOptions(_ command: Command, sheet: Worksheet) throws -> ModifyDesign.Options {
+        guard command.main.tokens.count == 1 else { throw ModifyDesign.invalid }
+        let keys = ["NEWWS", "VAR", "NAME", "LEVELS", "CODED", "UNCODED", "AMOUNT", "PROPORTION", "PSEUDO",
+                    "SORT", "EXCLUDE", "RANDOMIZE", "BASE", "BLOCKS", "WP", "REPLICATE", "RENUMBER", "SIGNAL", "INCLUDE", "IGNORE", "SNAME", "SLEVEL", "FOLD", "AXIAL", "ALPHA", "FACE", "CENTER"]
+        var options = ModifyDesign.Options()
+        var factor: String?
+        var parent: String?
+        var seen = Set<String>()
+        var foldAll = false
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для MDESIGN.")
+            guard clause.tokens.first?.quoted == false,
+                  let key = keys.first(where: { clause.verb == $0 || (clause.verb.count == 4 && $0.hasPrefix(clause.verb)) }),
+                  key == "VAR" || key == "NAME" || key == "LEVELS" || key == "FOLD" || seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func flag() throws {
+                guard args.isEmpty else { throw error }
+            }
+            func one() throws -> Token {
+                guard args.count == 1, let token = args.first else { throw error }
+                return token
+            }
+            func positiveInteger() throws -> Int {
+                guard let number = try scalarArgument(one(), sheet: sheet).flatMap(Int.init(exactly:)),
+                      number > 0 else { throw error }
+                return number
+            }
+            switch key {
+            case "VAR":
+                let id = try column(one(), in: sheet).id
+                guard options.changes[id] == nil else { throw error }
+                options.changes[id] = ModifyDesign.FactorChange()
+                factor = id
+                parent = key
+            case "NAME":
+                let name = try one()
+                guard parent == "VAR", let factor, name.quoted, options.changes[factor]?.name == nil else { throw error }
+                options.changes[factor]?.name = name.value
+            case "LEVELS":
+                guard parent == "VAR", let factor, options.changes[factor]?.levels == nil, !args.isEmpty else { throw error }
+                options.changes[factor]?.levels = try args.map { token in
+                    if token.quoted { return .text(token.value) }
+                    guard let number = try scalarArgument(token, sheet: sheet), number.isFinite else { throw error }
+                    return .number(number)
+                }
+            case "SORT":
+                options.sort = try column(one(), in: sheet).id
+                parent = key
+            case "EXCLUDE":
+                guard parent == "SORT", !args.isEmpty else { throw error }
+                options.excluded = try Set(expandColumns(args).map { try column($0, in: sheet).id })
+            case "RANDOMIZE":
+                try flag()
+                options.randomize = true
+                parent = key
+            case "BASE", "BLOCKS", "WP":
+                guard parent == "RANDOMIZE" else { throw error }
+                let value = try positiveInteger()
+                if key == "BASE" { options.seed = value }
+                else if key == "BLOCKS" { options.block = value }
+                else { options.wholePlot = value }
+            case "SIGNAL":
+                try flag()
+                options.signal = ModifyDesign.SignalChange()
+                parent = key
+            case "INCLUDE", "IGNORE":
+                try flag()
+                guard parent == "SIGNAL" else { throw error }
+                if key == "INCLUDE" { options.signal?.include = true }
+                else { options.signal?.ignore = true }
+            case "SNAME":
+                let token = try one()
+                guard parent == "SIGNAL", token.quoted else { throw error }
+                options.signal?.name = token.value
+            case "SLEVEL":
+                guard parent == "SIGNAL" else { throw error }
+                options.signal?.levels = try args.map { token in
+                    guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                    return value
+                }
+            case "FOLD":
+                guard args.count <= 1, !foldAll else { throw error }
+                if let token = args.first {
+                    let id = try column(token, in: sheet).id
+                    var selected = options.fold ?? []
+                    guard selected.insert(id).inserted else { throw error }
+                    options.fold = selected
+                } else {
+                    guard options.fold == nil else { throw error }
+                    options.fold = []
+                    foldAll = true
+                }
+                parent = nil
+            case "AXIAL":
+                try flag()
+                options.axial = ModifyDesign.AxialOptions()
+                parent = key
+            case "ALPHA", "FACE":
+                guard parent == "AXIAL", options.axial?.alpha == nil else { throw error }
+                if key == "FACE" {
+                    try flag()
+                    options.axial?.alpha = 1
+                } else {
+                    guard let alpha = try scalarArgument(one(), sheet: sheet), alpha.isFinite, alpha > 0 else { throw error }
+                    options.axial?.alpha = alpha
+                }
+            case "CENTER":
+                guard parent == "AXIAL", let center = try scalarArgument(one(), sheet: sheet).flatMap(Int.init(exactly:)),
+                      center >= 0 else { throw error }
+                options.axial?.center = center
+            case "REPLICATE":
+                options.replicates = try positiveInteger()
+                parent = nil
+            default:
+                try flag()
+                parent = nil
+                switch key {
+                case "NEWWS": options.newWorksheet = true
+                case "RENUMBER": options.renumber = true
+                case "CODED", "UNCODED":
+                    guard options.coded == nil else { throw error }
+                    options.coded = key == "CODED"
+                case "AMOUNT", "PROPORTION", "PSEUDO":
+                    guard options.unit == nil else { throw error }
+                    options.unit = MixtureDesign.Unit(rawValue: key.lowercased())
+                default: throw error
+                }
+            }
+        }
+        let changes = [!options.changes.isEmpty, options.randomize, options.replicates != nil, options.renumber, options.signal != nil, options.fold != nil, options.axial != nil]
+        let count = changes.filter { $0 }.count
+        guard count <= 1, options.changes.values.allSatisfy({ $0.name != nil || $0.levels != nil }),
+              count > 0 || options.sort != nil || options.coded != nil || options.unit != nil,
+              !options.randomize || (options.coded == nil && options.unit == nil),
+              !(options.renumber || options.signal != nil || options.fold != nil || options.axial != nil) || (options.sort == nil && options.coded == nil && options.unit == nil),
+              options.replicates == nil || (options.sort == nil && options.coded == nil && options.unit == nil) else {
+            throw ModifyDesign.invalid
+        }
+        if let signal = options.signal {
+            if signal.ignore {
+                guard !signal.include, signal.name == nil, signal.levels.isEmpty else { throw ModifyDesign.invalid }
+            } else if signal.include {
+                guard signal.levels.count >= 2 else { throw ModifyDesign.invalid }
+            } else {
+                guard signal.name == nil, !signal.levels.isEmpty else { throw ModifyDesign.invalid }
+            }
+        }
+        return options
     }
 
     private static func customFactorialDesign(_ command: Command, kind: ExistingFactorialDesign.Kind,

@@ -267,7 +267,7 @@ MCOLUMN	command	1192	18	unverified
 MCOLUMN	command	1192	19	unverified
 MCONSTANT	command	1192	18	unverified
 MCONSTANT	command	1192	19	unverified
-MDESIGN	command	421	18	unverified
+MDESIGN	command	421	18	session_command_subset
 MEALAB	subcommand	1124	18	unverified
 MEAN	command	77	18	session_command_subset
 MEAN	subcommand	1126	18	unverified

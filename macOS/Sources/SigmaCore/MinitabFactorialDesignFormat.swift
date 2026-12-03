@@ -262,8 +262,8 @@ enum MinitabFactorialDesignFormat {
             factorRecord(columns[id]?.name ?? "", levels: [.number(layout.lower[index]), .number(layout.upper[index])],
                          isText: false, general: false)
         }
-        let process = try zip(layout.process, layout.processLevels).map { id, levels in
-            let isText = columns[id]?.kind == .text
+        let process = try layout.processLevels.map { levels in
+            let isText = levels.first?.number == nil
             guard valid(levels, isText: isText) else { throw error }
             return factorRecord("", levels: levels, isText: isText, general: false)
         }
@@ -303,7 +303,7 @@ enum MinitabFactorialDesignFormat {
             "DesignSelection": 0, "RunsSelection": 0, "FoldFactor": 0, "Fraction": 0, "RandomBase": 0,
             "InteractionOrder": 0, "AddFactors": 0, "BlocksAdded": 0, "Degree": layout.degree,
             "NumberOfTerms": count, "Terms": pad(Array(1...count), to: 255, with: 0), "Alpha": 0.0,
-            "MixTotal": layout.total[0], "AddBlocks": pad([String](), to: 6, with: ""), "DisplayUnitProcVar": 0,
+            "MixTotal": layout.total[0], "AddBlocks": pad([String](), to: 6, with: ""), "DisplayUnitProcVar": layout.processCoded == true ? 1 : 0,
             "StoreParameters": parameters != nil, "AugmentCenter": false, "UseSelectedReps": false, "ProcVar": process.count,
             "TypeOfDesign": 0, "IdOfFraction": 0, "NumMixTotals": layout.total.count, "NumConstraints": layout.constraints.count,
             "PointTypes": pad([Int](), to: 22, with: 0), "RepValues": pad([Int](), to: 22, with: 0),

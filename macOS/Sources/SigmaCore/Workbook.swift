@@ -1185,6 +1185,7 @@ private struct RawFactorialLayout: Decodable {
         let LinearConstraint: [Double]?
         let Degree: Int?
         let DisplayUnit: Int?
+        let DisplayUnitProcVar: Int?
     }
 
     private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData, HasOADesign, OADesign }
@@ -1265,6 +1266,7 @@ private struct RawFactorialLayout: Decodable {
                                           unit: created.DisplayUnit == 0 ? .proportion : created.DisplayUnit == 1 ? .pseudo : .amount,
                                           constraints: constraints, process: process, processLevels: processLevels, amount: amount,
                                           standardOrder: standard, runOrder: run, pointType: point, block: block)
+        if created.DisplayUnitProcVar == 1, !process.isEmpty { layout.processCoded = true }
         if let totalColumn = id(base.TotalsCol), let lowerColumn = id(base.LowerCol), let upperColumn = id(base.UpperCol) {
             let linear = (base.LinearCols ?? []).filter { $0 > 0 }.compactMap { id($0) }
             let parameters = MixtureDesign.ParameterColumns(totals: totalColumn, lower: lowerColumn, upper: upperColumn, linear: linear)

@@ -13,7 +13,7 @@ public enum FactorialAnalysis {
         public var block: String?
         public var center: String?
         public var runOrder: String?
-        public let coded: Bool
+        public internal(set) var coded: Bool
         public var levels: [String: [Cell]]
         public var isGeneralFull: Bool? = nil
         public var standardOrder: String? = nil
@@ -599,7 +599,7 @@ public enum FactorialAnalysis {
             let levels: [Cell]
             if options.binarySurfaceCategoryCodes.contains(column.id) {
                 levels = natural[index].indices.map { .number(Double($0 + 1)) }
-            } else if options.coded && column.kind != .text && (!screening || natural[index].first?.number == nil) {
+            } else if options.coded && column.kind != .text && (!screening || Set(column.values.filter { $0 != .missing }).isSubset(of: [.number(-1), .number(1)])) {
                 levels = options.generalFull ? (1...natural[index].count).map { .number(Double($0)) } : [.number(-1), .number(1)]
             } else {
                 levels = natural[index]
