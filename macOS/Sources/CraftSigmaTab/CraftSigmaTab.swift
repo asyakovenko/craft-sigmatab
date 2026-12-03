@@ -116,6 +116,9 @@ struct CraftSigmaTabApp: App {
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Дисперсионный анализ") {
                     Button(AnalysisOfMeans.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOM") } }
+                    Menu("Общая линейная модель") {
+                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id: "regression-factorial-plots-glm") } }
+                    }
                     Button(GeneralMANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "MANOVA") } }
                     Button(BalancedANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOVA") } }
                     Button(RawEffectsPlot.mainTitle + "…") { if workspace.commitEditing() { openWindow(id: "MAIN") } }
@@ -469,6 +472,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window("Факторные графики регрессии Пуассона", id: "regression-factorial-plots-poisson") {
             RegressionFactorialPlotsDialog(workspace: workspace, family: .poisson)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Факторные графики общей линейной модели", id: "regression-factorial-plots-glm") {
+            RegressionFactorialPlotsDialog(workspace: workspace, family: .generalLinear)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {

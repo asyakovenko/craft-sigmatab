@@ -3,15 +3,19 @@ import Foundation
 public enum FactorialEffectsPlot {
     public static let title = "Графики факторного плана"
     private static let fittedSection = "FACPLOT · Подогнанные средние"
+    private static let observedSection = "FACPLOT · Средние по данным"
 
     public enum RegressionFamily: String {
         case linear = "multiple_regression"
+        case generalLinear = "general_linear_model"
         case binary = "binary_logistic_regression"
         case poisson = "poisson_regression"
 
         public func model(in run: AnalysisRun) -> PredictionFit? {
             switch (self, run.generalizedFit) {
             case (.linear, _):
+                return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
+            case (.generalLinear, _) where run.isGeneralLinearModel:
                 return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
             case (.binary, .binary(let model))
                 where run.binaryFactorialAnalysis == nil && model.factorialProjection == nil && model.factorialInputCoding == nil:
@@ -25,7 +29,8 @@ public enum FactorialEffectsPlot {
     }
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
-        table.section == fittedSection && table.title != nil && table.headers.count == 3 && !table.rows.isEmpty
+        (table.section == fittedSection || table.section == observedSection)
+            && table.title != nil && table.headers.count == 3 && !table.rows.isEmpty
             && table.rows.allSatisfy { row in
                 guard row.count == 3, row[0] != .missing, case .text = row[1] else { return false }
                 return row[2].number?.isFinite == true
@@ -34,10 +39,12 @@ public enum FactorialEffectsPlot {
 
     static func tables(response: Column, factors: [Column], sheet: Worksheet, model: PredictionFit,
                        source: AnalysisRun, regression: Bool = false, main: Bool, interactions: Bool, full: Bool,
+                       allTerms: Bool = false,
                        cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
-        guard (1...15).contains(factors.count), !factors.contains(where: { $0.id == response.id }),
+        let maximum = interactions ? 15 : 50
+        guard (1...maximum).contains(factors.count), !factors.contains(where: { $0.id == response.id }),
               Set(factors.map(\.id)).count == factors.count else {
-            throw SigmaError.invalid("Укажите от одного до 15 разных факторов.")
+            throw SigmaError.invalid("Укажите от одного до \(maximum) разных факторов.")
         }
         var levels = regression ? [:] : sheet.factorialLayout?.levels ?? [:]
         for predictor in model.predictors where levels[predictor.id] == nil && predictor.isCategorical {
@@ -116,6 +123,11 @@ public enum FactorialEffectsPlot {
                                           inverse: fitted.link.inverse)
         }
         let modeled = Set(terms.map { Set($0.predictorIDs) })
+        func inModel(_ panel: [Column]) -> Bool {
+            let ids = Set(panel.map(\.id))
+            if panel.count == 1 { return modeled.contains(ids) }
+            return modeled.contains { ids.isSubset(of: $0) }
+        }
         var panels = main ? factors.map { [$0] } : []
         if interactions {
             for i in factors.indices {
@@ -125,11 +137,11 @@ public enum FactorialEffectsPlot {
                 }
             }
         }
-        panels = panels.filter { modeled.contains(Set($0.map(\.id))) }
+        if !allTerms { panels = panels.filter(inModel) }
         guard !panels.isEmpty else {
             throw SigmaError.invalid("В модели нет выбранных главных эффектов или парных взаимодействий.")
         }
-        let activeIDs = Set(panels.joined().map(\.id))
+        let activeIDs = Set(panels.filter(inModel).joined().map(\.id))
         for factor in factors where activeIDs.contains(factor.id) {
             guard let values = levels[factor.id], (2...100).contains(values.count), Set(values).count == values.count else {
                 throw SigmaError.invalid("Для «\(factor.name)» нужно от 2 до 100 разных уровней.")
@@ -139,6 +151,19 @@ public enum FactorialEffectsPlot {
         return try panels.map { panel in
             try cancellation()
             let axis = panel[0], legend = panel.dropFirst().first
+            if !inModel(panel) {
+                let observed = try RawEffectsPlot.tables(response: response, factors: Array(panel.reversed()),
+                                                         interaction: legend != nil, full: false, title: nil,
+                                                         lower: nil, upper: nil, cancellation: cancellation)
+                let rows = observed[1].rows.map { row in
+                    let x = continuous.contains(axis.id) ? row[0] : .text(row[0].text)
+                    return [x, .text(row[1].text), row[2]]
+                }
+                rowBudget -= rows.count
+                guard rowBudget >= 0 else { throw SigmaError.invalid("Слишком много комбинаций уровней для факторных графиков.") }
+                return .init(section: observedSection, title: observed[1].title,
+                             headers: [axis.name, legend?.name ?? "", "Среднее"], rows: rows)
+            }
             var axisLevels = levels[axis.id] ?? []
             let polynomial = terms.contains { $0.predictorIDs.filter { $0 == axis.id }.count > 1 }
             if continuous.contains(axis.id), curved || polynomial,

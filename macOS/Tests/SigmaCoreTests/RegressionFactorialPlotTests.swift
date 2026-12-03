@@ -2,6 +2,60 @@ import XCTest
 @testable import SigmaCore
 
 final class RegressionFactorialPlotTests: XCTestCase {
+    func testStoredGLMPlotsUseFittedMeansAndGALLUsesObservedMeansForMissingTerms() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_GLM_SAMPLES"] else {
+            throw XCTSkip("MINITAB_GLM_SAMPLES is not set")
+        }
+        let source = try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent("SinteringTime.MWX"))
+        let sheet = try XCTUnwrap(source.workbook.sheets.first)
+        let fitted = try SessionCommands.execute("""
+            FACPLOT "general_linear_model|1";
+              FACTORS C1 C2;
+              GMAIN;
+              GINT;
+              FULL.
+            """, workbook: source.workbook, sheetID: sheet.id, availableModels: source.runs)
+        XCTAssertNil(fitted.issue)
+        let panels = try XCTUnwrap(fitted.reports.first?.minitabTables)
+        XCTAssertEqual(panels.map(\.title), ["SinterTime", "MetalType", "SinterTime × MetalType", "MetalType × SinterTime"])
+        let expected = [100.0, 150, 200].map { time in
+            zip(sheet.columns[0].values, sheet.columns[2].values).compactMap { x, y in
+                x.number == time ? y.number : nil
+            }.reduce(0, +) / 9
+        }
+        for (actual, mean) in zip(panels[0].rows, expected) {
+            XCTAssertEqual(try XCTUnwrap(actual[2].number), mean, accuracy: 1e-9)
+        }
+
+        let additive = try SessionCommands.execute("""
+            GLM;
+              RESPONSE C3;
+              CATEGORICAL C1 C2;
+              TERMS C1 C2.
+            FACPLOT C3;
+              FACTORS C1 C2;
+              GMAIN;
+              GINT;
+              GALL.
+            """, workbook: source.workbook, sheetID: sheet.id)
+        XCTAssertNil(additive.issue)
+        let report = try XCTUnwrap(additive.reports.last)
+        let mixed = try XCTUnwrap(report.minitabTables)
+        XCTAssertEqual(mixed.map(\.title), ["SinterTime", "MetalType", "SinterTime × MetalType"])
+        XCTAssertTrue(mixed.allSatisfy(FactorialEffectsPlot.isPlotTable))
+        XCTAssertEqual(mixed.last?.section, "FACPLOT · Средние по данным")
+        let cell = sheet.columns[2].values.indices.compactMap { row in
+            sheet.columns[0].values[row].number == 100 && sheet.columns[1].values[row].number == 1
+                ? sheet.columns[2].values[row].number : nil
+        }
+        XCTAssertEqual(try XCTUnwrap(mixed.last?.rows.first?[2].number), cell.reduce(0, +) / Double(cell.count), accuracy: 1e-9)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(.init(workbook: additive.workbook, runs: additive.reports)).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.first { $0.title == report.title }?.minitabTables, mixed)
+    }
+
     func testStoredThermalEnergyModelsAndReopenedPanels() throws {
         guard let dir = ProcessInfo.processInfo.environment["MINITAB_REGRESSION_SAMPLES"] else { throw XCTSkip("MINITAB_REGRESSION_SAMPLES") }
         let source = try WorkbookReading.openProject(URL(fileURLWithPath:dir).appendingPathComponent("ThermalEnergyTest.MWX"))

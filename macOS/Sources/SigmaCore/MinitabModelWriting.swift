@@ -17,7 +17,7 @@ enum MinitabModelWriting {
         let factorLetters = plackettBurman ? DefinitiveScreeningDesign.factorNames : TwoLevelFactorial.letters
         if factorial, layout?.coded != false || layout?.isGeneralFull == true { return nil }
         let surface = run.responseSurface == true || run.storedResponseSurface != nil
-        let glm = !surface && (run.generalLinearTablesOnly != nil || run.title == "Общая линейная модель")
+        let glm = !surface && run.isGeneralLinearModel
         let coded = surface || factorial
         let family = stability ? 10 : screening ? 11 : factorial ? 1 : surface ? 2 : glm ? 8 : 5
         let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })

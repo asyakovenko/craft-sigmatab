@@ -140,6 +140,10 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
         return storedLinearRegression ?? regression?.model
     }
 
+    var isGeneralLinearModel: Bool {
+        generalLinearTablesOnly != nil || title == "Общая линейная модель" || title.hasPrefix("Сохранённая общая линейная модель · ")
+    }
+
     public var factorialPredictionModel: LinearRegressionModel? {
         storedFactorialRegression ?? factorialAnalysis?.predictionModel
     }

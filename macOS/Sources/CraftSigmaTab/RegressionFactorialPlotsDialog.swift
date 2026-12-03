@@ -9,6 +9,8 @@ struct RegressionFactorialPlotsDialog: View {
     @State private var variables = Set<String>()
     @State private var main = true
     @State private var interaction = true
+    @State private var fullMatrix = false
+    @State private var allTerms = false
     @State private var submitted = false
 
     private var models: [(String, PredictionFit, Int)] {
@@ -25,22 +27,38 @@ struct RegressionFactorialPlotsDialog: View {
 
     var body: some View {
         let model = models.first { $0.0 == response }?.1
+        let interactionAvailable = (2...15).contains(variables.count)
         Form {
             Picker("Отклик",selection:$response) {
                 ForEach(models,id:\.0) { entry in Text(entry.1.responseIdentity.name).tag(entry.0) }
             }
-            if models.isEmpty { Text("Подгоните модель регрессии на активном листе.") }
+            if models.isEmpty {
+                Text(family == .generalLinear
+                     ? "Подгоните общую линейную модель на активном листе."
+                     : "Подгоните модель регрессии на активном листе.")
+            }
             if let model {
                 Section("Переменные на графиках") {
-                    ForEach(model.predictors,id:\.id) { predictor in
-                        Toggle(predictor.name,isOn:Binding(get:{ variables.contains(predictor.id) },set:{ selected in
-                            if selected { variables.insert(predictor.id) } else { variables.remove(predictor.id) }
-                        }))
-                    }
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            ForEach(model.predictors,id:\.id) { predictor in
+                                Toggle(predictor.name,isOn:Binding(get:{ variables.contains(predictor.id) },set:{ selected in
+                                    if selected { variables.insert(predictor.id) } else { variables.remove(predictor.id) }
+                                }))
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 180)
                 }
             }
             Toggle("Главные эффекты",isOn:$main)
-            Toggle("Взаимодействия",isOn:$interaction).disabled(variables.count < 2)
+            Toggle("Взаимодействия",isOn:$interaction).disabled(!interactionAvailable)
+            if family == .generalLinear {
+                Toggle("Оба направления взаимодействий", isOn: $fullMatrix).disabled(!interaction || !interactionAvailable)
+                Picker("Члены для отображения", selection: $allTerms) {
+                    Text("Только члены модели").tag(false)
+                    Text("Все члены").tag(true)
+                }
+            }
             if submitted, let issue = workspace.sessionIssue ?? workspace.error { Text(issue).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -50,11 +68,13 @@ struct RegressionFactorialPlotsDialog: View {
                     guard let entry = models.first(where: { $0.0 == response }) else { return }
                     var lines = ["FACPLOT \"\(family.rawValue)|\(entry.2)\"","FACTORS " + ids.joined(separator:" ")]
                     if main { lines.append("GMAIN") }
-                    if interaction && ids.count > 1 { lines += ["GINT","LOWER"] }
-                    lines.append("GMODEL")
+                    if interaction && interactionAvailable { lines += ["GINT", fullMatrix ? "FULL" : "LOWER"] }
+                    lines.append(allTerms ? "GALL" : "GMODEL")
                     submitted = true
                     workspace.runSession(lines.joined(separator:";\n") + ".",action:"Факторные графики")
-                }.keyboardShortcut(.defaultAction).disabled(model == nil || variables.isEmpty || (!main && !(interaction && variables.count > 1)) || workspace.sessionTask != nil)
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(model == nil || variables.isEmpty || variables.count > 50
+                              || (!main && !(interaction && interactionAvailable)) || workspace.sessionTask != nil)
             }
         }.padding(18).frame(width:440)
         .onAppear { response = models.first?.0 ?? "" }

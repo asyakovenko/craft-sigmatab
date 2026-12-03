@@ -10354,7 +10354,7 @@ public enum SessionCommands {
             (source, model) = selected
         }
         let regression = source.factorialPredictionModel == nil
-        let keys = ["FACTORS", "GMAIN", "GINT", "LOWER", "FULL", "GMODEL", "TITLE"]
+        let keys = ["FACTORS", "GMAIN", "GINT", "LOWER", "FULL", "GMODEL", "GALL", "TITLE"]
         var seen = Set<String>(), factors: [Column] = []
         var title: String?
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -10380,14 +10380,21 @@ public enum SessionCommands {
                 .filter { $0.isCategorical || surface?[$0.id] != nil }.map(\.id)
             factors = ids.compactMap { id in sheet.columns.first { $0.id == id } }
         }
-        guard !seen.isSuperset(of: ["FULL", "LOWER"]) else { throw Statistics.rangeError }
+        guard !seen.isSuperset(of: ["FULL", "LOWER"]), !seen.isSuperset(of: ["GMODEL", "GALL"]) else {
+            throw Statistics.rangeError
+        }
         guard !seen.contains("GINT") || factors.count >= 2 else {
             throw SigmaError.invalid("Для графика взаимодействия нужны минимум два фактора.")
         }
+        if seen.contains("GALL"), case .generalized = model {
+            throw SigmaError.invalid("GALL доступна для линейных моделей.")
+        }
         let defaults = seen.isDisjoint(with: ["GMAIN", "GINT"])
+        let interactions = seen.contains("GINT") || (defaults && (2...15).contains(factors.count))
         let tables = try FactorialEffectsPlot.tables(response: response, factors: factors, sheet: sheet, model: model,
                                                      source: source, regression: regression, main: defaults || seen.contains("GMAIN"),
-                                                     interactions: (defaults && factors.count >= 2) || seen.contains("GINT"), full: seen.contains("FULL"),
+                                                     interactions: interactions, full: seen.contains("FULL"),
+                                                     allTerms: seen.contains("GALL"),
                                                      cancellation: cancellation)
         var report = AnalysisRun(title: title ?? (regression ? "Факторные графики для " + response.name : FactorialEffectsPlot.title), worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])
