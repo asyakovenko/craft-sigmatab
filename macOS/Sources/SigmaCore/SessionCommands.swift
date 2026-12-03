@@ -245,6 +245,7 @@ public enum SessionCommands {
         case factorialAnalysis = "FFACTORIAL"
         case variabilityPreprocessing = "VPREPROCESS"
         case variabilityFactorialAnalysis = "VFACTORIAL"
+        case partialLeastSquares = "PLS"
         case orthogonalRegression = "OREG"
         case balancedANOVA = "ANOVA"
         case generalMANOVA = "MANOVA"
@@ -1383,7 +1384,7 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
@@ -2032,6 +2033,7 @@ public enum SessionCommands {
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
         if verb == .shelfLife { return ([try shelfLife(command, sheet: sheet, cancellation: cancellation)], nil) }
+        if verb == .partialLeastSquares { return try partialLeastSquares(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
@@ -2082,7 +2084,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -8898,6 +8900,123 @@ public enum SessionCommands {
             try sheet.storeMatrix(covariance, id: covarianceID)
         }
         return (reports, destinations.last)
+    }
+
+    private static func partialLeastSquares(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], String?) {
+        let source = sheet, tokens = Array(command.main.tokens.dropFirst())
+        let error = AtLine(number: command.main.number, detail: "Задайте модель PLS: отклики = предикторы и взаимодействия.")
+        guard let eq = tokens.firstIndex(where: { !$0.quoted && $0.value == "=" }), eq > 0, eq+1 < tokens.count else { throw error }
+        func columns(_ args: [Token]) throws -> [Column] { try expandColumns(args).map { try column($0,in:source) } }
+        let responses = try columns(Array(tokens[..<eq]))
+        let terms = try modelTerms(Array(tokens.dropFirst(eq+1)),sheet:source,error:error)
+        var ids = Set<String>()
+        let predictors = try terms.flatMap(\.predictorIDs).filter { ids.insert($0).inserted }.map { try column(Token(value:$0),in:source) }
+        guard responses.allSatisfy({ $0.kind == .numeric && !ids.contains($0.id) }),
+              Set(responses.map(\.id)).count == responses.count else { throw error }
+        var requested: Int?, validation: Token?, confidence = 95.0, coding = RegressionFactorCoding.effects
+        var factors = Set(predictors.filter { $0.kind == .text }.map(\.id)), declared = Set<String>()
+        var predictions = [String:[Token]](), actual = [Column](), outputs = [(String,[Token])](), seen = Set<String>()
+        let storage = ["FITS","RESIDUALS","HI","COEFFICIENTS","SCOEFFICIENTS","PFITS","PSEFITS","CLIMITS","PLIMITS"]
+        let flags = ["NODEFAULT","TMETHOD","TANOVA","TSELECTION","TCOEFFICIENTS","TPREDICTION","GSELECTIONPLOT"]
+        let keys = flags + storage + ["CONTINUOUS","CATEGORICAL","CODING","NCOMPONENTS","XVALIDATION","PCONTINUOUS","PCATEGORICAL","RESPONSE","CONFIDENCE"]
+        for clause in command.subcommands {
+            let args = Array(clause.tokens.dropFirst())
+            let issue = AtLine(number:clause.number,detail:"Проверьте подкоманду PLS " + clause.verb + ".")
+            guard let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb || ($0 == "NCOMPONENTS" && clause.verb == "NCOMP") }),
+                  seen.insert(key).inserted else { throw issue }
+            switch key {
+            case "NCOMPONENTS","CONFIDENCE","CODING":
+                guard args.count == 1, let v = try scalarArgument(args[0],sheet:source), v.isFinite else { throw issue }
+                if key == "CODING" {
+                    guard abs(v) == 1 else { throw issue }
+                    coding = v == 1 ? .reference : .effects
+                } else if key == "CONFIDENCE" { confidence = v }
+                else { guard let k = Int(exactly:v), k > 0 else { throw issue }; requested = k }
+            case "CONTINUOUS","CATEGORICAL":
+                guard !args.isEmpty else { throw issue }
+                for col in try columns(args) {
+                    guard ids.contains(col.id), declared.insert(col.id).inserted else { throw issue }
+                    if key == "CATEGORICAL" { factors.insert(col.id) }
+                    else if col.kind == .text { throw issue }
+                }
+            case "XVALIDATION": guard args.count == 1 else { throw issue }; validation = args[0]
+            case "PCONTINUOUS","PCATEGORICAL": guard !args.isEmpty else { throw issue }; predictions[key] = try expandColumns(args)
+            case "RESPONSE": actual = try columns(args); guard actual.count == responses.count else { throw issue }
+            case let k where storage.contains(k): guard !args.isEmpty else { throw issue }; outputs.append((k,try expandColumns(args)))
+            default: guard args.isEmpty else { throw issue }
+            }
+        }
+        let inputs = responses + predictors
+        let rows = (0..<(inputs.map(\.dataRowCount).min() ?? 0)).filter { i in inputs.allSatisfy { $0.values[i] != .missing } }
+        guard rows.count >= 2 else { throw error }
+        let models = try LinearRegression.modelPredictors(predictors,rows:rows,factors:predictors.map { factors.contains($0.id) },
+            nesting:[],factorCoding:coding,cancellation:cancellation)
+        let design = try RegressionDesign(predictors:models,terms:terms,limit:2048,limitError:Statistics.rangeError,explicitTerms:terms,includeConstant:false)
+        func encode(_ values: [Cell]) throws -> [Double] { design.row(try design.encode(values)) }
+        guard rows.count <= WorkbookReading.maxCells / max(1,design.names.count) else { throw Statistics.rangeError }
+        let x = try rows.map { i in try encode(predictors.map { $0.values[i] }) }
+        let y = try rows.map { i in try responses.map { guard let v = $0.values[i].number else { throw error }; return v } }
+        var folds: [Int]?
+        if let validation {
+            if let value = try scalarArgument(validation,sheet:source) {
+                guard let k = Int(exactly:value), k > 0, k < rows.count else { throw error }
+                folds = rows.indices.map { $0/k }
+            } else {
+                let groups = try column(validation,in:source)
+                folds = try rows.map { i in
+                    guard groups.values.indices.contains(i), let v = groups.values[i].number, let k = Int(exactly:v), k > 0 else { throw error }
+                    return k
+                }
+            }
+        }
+        var test = [[Double]]()
+        if !predictions.isEmpty {
+            var vectors = Array(repeating:[Cell](),count:predictors.count), lengths = Set<Int>()
+            var constants = Set<Int>()
+            for (key,category) in [("PCONTINUOUS",false),("PCATEGORICAL",true)] {
+                let positions = predictors.indices.filter { factors.contains(predictors[$0].id) == category }
+                let args = predictions[key] ?? []
+                guard args.count == positions.count else { throw error }
+                for (index,arg) in zip(positions,args) {
+                    if arg.quotedTextValue { vectors[index] = [.text(arg.value)]; constants.insert(index) }
+                    else if let scalar = try scalarArgument(arg,sheet:source) { vectors[index] = [.number(scalar)]; constants.insert(index) }
+                    else {
+                        let col = try column(arg,in:source)
+                        vectors[index] = Array(col.values.prefix(col.dataRowCount))
+                        lengths.insert(vectors[index].count)
+                    }
+                }
+            }
+            let length = lengths.first ?? 1
+            guard lengths.count <= 1, length > 0, length <= WorkbookReading.maxCells / max(1,design.names.count) - rows.count, actual.allSatisfy({ $0.dataRowCount == length && $0.kind == .numeric }) else { throw error }
+            test = try (0..<length).map { i in try encode(vectors.indices.map { vectors[$0][constants.contains($0) ? 0 : i] }) }
+        } else if !actual.isEmpty { throw error }
+        let result = try PartialLeastSquares.analyze(x:x,y:y,names:responses.map(\.name),terms:design.names,requested:requested,folds:folds,
+            test:test,actual:actual,confidence:confidence/100,options:seen,cancellation:cancellation)
+        var target = [Token](), stored = [Column]()
+        for (key,dests) in outputs {
+            guard let series = result.storage[key], series.count == dests.count else { throw error }
+            for cells in series {
+                var values = cells
+                if ["FITS","RESIDUALS","HI"].contains(key) {
+                    values = Array(repeating:.missing,count:source.rowCount)
+                    for (row,value) in zip(rows,cells) { values[row] = value }
+                }
+                stored.append(Column(id:key,name:key,kind:.numeric,values:values,storedRowCount:values.count))
+            }
+            target += dests
+        }
+        if let length = stored.map({ $0.values.count }).max() {
+            for i in stored.indices { stored[i].values += Array(repeating:.missing,count:length-stored[i].values.count) }
+        }
+        let last = stored.isEmpty ? nil : try store(stored,in:&sheet,at:target[...]).last
+        var run = AnalysisRun(title:PartialLeastSquares.title,worksheet:source.name,worksheetID:source.id,worksheetRevision:source.dataRevision,
+            inputs:inputs.map(\.name),metrics:[])
+        run.minitabSourceColumns = inputs.map(\.id)
+        run.minitabTables = result.tables
+        run.minitabCommandLines = command.text.components(separatedBy:.newlines)
+        return ([run],last)
     }
 
     private static func orthogonalRegression(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)

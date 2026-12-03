@@ -51,7 +51,7 @@ enum SessionSyntax {
         let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM"].contains(command) ? "*"
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : command == "TEST" ? "*/"
-            : ["LREGRESSION", "LREG"].contains(command) ? "=*"
+            : ["LREGRESSION", "LREG", "PLS"].contains(command) ? "=*"
             : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "WAFERPLOT", "WAFE", "WAFER", "LPLOT", "LPLO", "CONTOURPLOT", "CONT", "PLTX", "SURFACEPLOT", "SURF", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
             : ["PROBIT", "PROB"].contains(command) ? "=" : "")
         if ["LET", "FORM", "FORMULA"].contains(command), input.count > wordLength {
@@ -114,7 +114,7 @@ enum SessionSyntax {
                 if position < input.endIndex, !input[position].isWhitespace, !allowed.contains(input[position]) {
                     throw SigmaError.invalid("После имени в кавычках нужен пробел или знак окончания команды.")
                 }
-                tokens.append(Token(value: name, quoted: true, quotedTextValue: ["VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB", "WHERE", "AXLABEL", "AXLA"].contains(command) && char == "\""))
+                tokens.append(Token(value: name, quoted: true, quotedTextValue: ["PCATEGORICAL", "PCAT", "VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB", "WHERE", "AXLABEL", "AXLA"].contains(command) && char == "\""))
                 continue
             }
             word.append(char)

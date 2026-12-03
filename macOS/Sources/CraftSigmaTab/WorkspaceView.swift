@@ -946,6 +946,8 @@ private struct ResultView: View {
             if let stability = tables.first(where: { $0.section == StabilityStudy.plotSection }) {
                 StabilityShelfLifePlot(table: stability)
             }
+            let selections = tables.filter { $0.section == PartialLeastSquares.selectionPlot }
+            ForEach(selections.indices, id: \.self) { i in PLSSelectionPlot(table: selections[i]) }
             if let orthogonal = tables.first(where: { $0.section == OrthogonalRegression.plotSection }) {
                 OrthogonalRegressionPlot(table: orthogonal)
             }
@@ -1091,7 +1093,7 @@ private struct ResultView: View {
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
-                if tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
+                if tables[index].section == PartialLeastSquares.selectionPlot || tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
                 if run.generalizedPrediction != nil && tables[index].title?.hasPrefix("Прогноз · ") == true { return false }
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
                 if rawOptions != nil, !rawPanels.isEmpty, [RawEffectsPlot.optionsSection, RawEffectsPlot.panelSection].contains(tables[index].section ?? "") { return false }

@@ -396,7 +396,7 @@ PGOODNESS	command	167	22	unverified
 PGROWTH	command	800	22	session_command_subset
 PIECHART	command	1058	22	session_command_subset
 PLOT	command	1020	22	session_command_subset
-PLS	command	195	22	unverified
+PLS	command	195	22	session_command_subset
 PLTX	command	1068	22	session_command_subset
 POLYGON	subcommand	1136	22	unverified
 PONE	command	153	22	session_command_subset

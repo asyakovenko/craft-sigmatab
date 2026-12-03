@@ -90,6 +90,7 @@ struct CraftSigmaTabApp: App {
                         Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "stability-predict") } }
                             .disabled(workspace.stabilityRuns.isEmpty)
                     }
+                    Button(PartialLeastSquares.title + "…") { if workspace.commitEditing() { openWindow(id: "PLS") } }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Дисперсионный анализ") {
@@ -400,6 +401,10 @@ struct CraftSigmaTabApp: App {
         Window(StabilityWorksheetDialog.title, id: "SSWORKSHEET") {
             StabilityWorksheetDialog(workspace: workspace)
                 .id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(PartialLeastSquares.title, id: "PLS") {
+            PartialLeastSquaresDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OrthogonalRegression.title, id: "OREG") {
             OrthogonalRegressionDialog(workspace: workspace)
