@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RegressionFactorialPlotsDialog: View {
     @Bindable var workspace: Workspace
+    var family: FactorialEffectsPlot.RegressionFamily = .linear
     @Environment(\.dismiss) private var dismiss
     @State private var response = ""
     @State private var variables = Set<String>()
@@ -10,13 +11,13 @@ struct RegressionFactorialPlotsDialog: View {
     @State private var interaction = true
     @State private var submitted = false
 
-    private var models: [(String,LinearRegressionModel,Int)] {
+    private var models: [(String, PredictionFit, Int)] {
         guard let sheet = workspace.activeSheet else { return [] }
         var seen = Set<String>()
-        return (workspace.project?.runs ?? []).filter { $0.linearRegressionForFactorialPlot != nil }.enumerated().reversed().compactMap { index,run in
+        return (workspace.project?.runs ?? []).filter { family.model(in: $0) != nil }.enumerated().reversed().compactMap { index,run in
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
-                  let model = run.linearRegressionForFactorialPlot,
-                  let id = model.responseColumnID ?? sheet.columns.first(where: { $0.name == model.response })?.id,
+                  let model = family.model(in: run),
+                  let id = model.responseIdentity.id ?? sheet.columns.first(where: { $0.name == model.responseIdentity.name })?.id,
                   seen.insert(id).inserted else { return nil }
             return (id,model,index+1)
         }
@@ -26,7 +27,7 @@ struct RegressionFactorialPlotsDialog: View {
         let model = models.first { $0.0 == response }?.1
         Form {
             Picker("Отклик",selection:$response) {
-                ForEach(models,id:\.0) { entry in Text(entry.1.response).tag(entry.0) }
+                ForEach(models,id:\.0) { entry in Text(entry.1.responseIdentity.name).tag(entry.0) }
             }
             if models.isEmpty { Text("Подгоните модель регрессии на активном листе.") }
             if let model {
@@ -47,7 +48,7 @@ struct RegressionFactorialPlotsDialog: View {
                 Button("Построить") {
                     let ids = model?.predictors.map(\.id).filter(variables.contains) ?? []
                     guard let entry = models.first(where: { $0.0 == response }) else { return }
-                    var lines = ["FACPLOT \"multiple_regression|\(entry.2)\"","FACTORS " + ids.joined(separator:" ")]
+                    var lines = ["FACPLOT \"\(family.rawValue)|\(entry.2)\"","FACTORS " + ids.joined(separator:" ")]
                     if main { lines.append("GMAIN") }
                     if interaction && ids.count > 1 { lines += ["GINT","LOWER"] }
                     lines.append("GMODEL")

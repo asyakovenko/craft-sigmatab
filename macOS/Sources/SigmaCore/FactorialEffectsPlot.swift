@@ -4,6 +4,26 @@ public enum FactorialEffectsPlot {
     public static let title = "Графики факторного плана"
     private static let fittedSection = "FACPLOT · Подогнанные средние"
 
+    public enum RegressionFamily: String {
+        case linear = "multiple_regression"
+        case binary = "binary_logistic_regression"
+        case poisson = "poisson_regression"
+
+        public func model(in run: AnalysisRun) -> PredictionFit? {
+            switch (self, run.generalizedFit) {
+            case (.linear, _):
+                return run.linearRegressionForFactorialPlot.map { .linear($0, errorDF: nil) }
+            case (.binary, .binary(let model))
+                where run.binaryFactorialAnalysis == nil && model.factorialProjection == nil && model.factorialInputCoding == nil:
+                return .generalized(.binary(model))
+            case (.poisson, .poisson(let model)):
+                return .generalized(.poisson(model))
+            default:
+                return nil
+            }
+        }
+    }
+
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
         table.section == fittedSection && table.title != nil && table.headers.count == 3 && !table.rows.isEmpty
             && table.rows.allSatisfy { row in
@@ -12,54 +32,96 @@ public enum FactorialEffectsPlot {
             }
     }
 
-    static func tables(response: Column, factors: [Column], sheet: Worksheet, model: LinearRegressionModel,
-                       fit: LinearRegressionResult?, regression: Bool = false, main: Bool, interactions: Bool,
+    static func tables(response: Column, factors: [Column], sheet: Worksheet, model: PredictionFit,
+                       source: AnalysisRun, regression: Bool = false, main: Bool, interactions: Bool, full: Bool,
                        cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
         guard (1...15).contains(factors.count), !factors.contains(where: { $0.id == response.id }),
               Set(factors.map(\.id)).count == factors.count else {
             throw SigmaError.invalid("Укажите от одного до 15 разных факторов.")
         }
         var levels = regression ? [:] : sheet.factorialLayout?.levels ?? [:]
-        for predictor in model.predictors where levels[predictor.id] == nil {
-            if !predictor.levels.isEmpty {
-                levels[predictor.id] = predictor.levels
-            } else if let coding = model.surfaceCoding?[predictor.id],
-                      let column = sheet.columns.first(where: { $0.id == predictor.id }) {
-                let observed = Set(column.values.filter { $0.number?.isFinite == true })
-                levels[predictor.id] = [coding.midpoint - coding.halfSpan, coding.midpoint + coding.halfSpan].compactMap { target in
-                    observed.min { a, b in
-                        let da = abs(a.number! - target), db = abs(b.number! - target)
-                        return da == db ? Cell.levelPrecedes(a, b) : da < db
+        for predictor in model.predictors where levels[predictor.id] == nil && predictor.isCategorical {
+            levels[predictor.id] = predictor.levels
+        }
+        var measure = "Среднее"
+        let terms: [RegressionTerm]
+        var continuous = Set<String>()
+        var means: [String: Double] = [:]
+        let trainingRows: [Int]?
+        let weights: Column?
+        switch model {
+        case .linear(let fitted, _):
+            terms = fitted.modelTerms
+            trainingRows = source.regression?.observations.map { $0.row - 1 }
+            weights = sheet.columns.first { $0.name == fitted.weightColumn }
+            for predictor in model.predictors where levels[predictor.id] == nil {
+                if let coding = fitted.surfaceCoding?[predictor.id],
+                   let column = sheet.columns.first(where: { $0.id == predictor.id }) {
+                    let observed = Set(column.values.filter { $0.number?.isFinite == true })
+                    levels[predictor.id] = [coding.midpoint - coding.halfSpan, coding.midpoint + coding.halfSpan].compactMap { target in
+                        observed.min { a, b in
+                            let da = abs(a.number! - target), db = abs(b.number! - target)
+                            return da == db ? Cell.levelPrecedes(a, b) : da < db
+                        }
                     }
                 }
             }
+        case .generalized(.binary(let fitted)):
+            terms = fitted.explicitTerms ?? (model.predictors.map { RegressionTerm([$0.id]) } + fitted.terms)
+            measure = "Вероятность события"
+            trainingRows = source.binaryLogistic?.observations.map { $0.row - 1 }
+            weights = nil
+        case .generalized(.poisson(let fitted)):
+            terms = fitted.explicitTerms ?? (model.predictors.map { RegressionTerm([$0.id]) } + fitted.terms)
+            measure = "Ожидаемое число событий"
+            trainingRows = source.poissonRegression?.observations.map { $0.row - 1 }
+            weights = nil
         }
-        let predict = try model.factorialMeanEvaluator(in: sheet, fitted: fit, levels: levels)
-        var continuous = Set<String>()
+        let marginalLevels = levels
         if regression {
             let inputs = try model.predictors.map { predictor in
                 guard let col = sheet.columns.first(where: { $0.id == predictor.id }) else { throw Statistics.rangeError }
                 return col
             }
-            let weights = sheet.columns.first { $0.name == model.weightColumn }
             let required = [response] + inputs
-            let rows = fit?.observations.map { $0.row-1 } ?? (0..<response.dataRowCount).filter { row in
+            let rows = trainingRows ?? (0..<response.dataRowCount).filter { row in
                 required.allSatisfy { $0.values.indices.contains(row) && $0.values[row] != .missing }
                     && (weights.map { $0.values.indices.contains(row) && ($0.values[row].number ?? 0) > 0 } ?? true)
             }
-            for (p,col) in zip(model.predictors,inputs) where !p.isCategorical {
+            for (p, col) in zip(model.predictors, inputs) where !p.isCategorical {
                 let values = rows.compactMap { col.values.indices.contains($0) ? col.values[$0].number : nil }
                 guard let lo = values.min(), let hi = values.max(), hi > lo else { throw Statistics.rangeError }
                 continuous.insert(p.id)
-                levels[p.id] = [.number(lo),.number(hi)]
+                levels[p.id] = [.number(lo), .number(hi)]
+                if case .generalized = model { means[p.id] = try Statistics.center(values) }
             }
         }
-        let modeled = Set(model.modelTerms.map { Set($0.predictorIDs) })
+        let curved: Bool
+        let predict: ([String: Cell]) throws -> Double
+        switch model {
+        case .linear(let fitted, _):
+            curved = false
+            let fit = regression ? source.regression : source.factorialAnalysis?.fit
+            predict = try fitted.factorialMeanEvaluator(in: sheet, fitted: fit, levels: marginalLevels)
+        case .generalized(.binary(let fitted)):
+            curved = true
+            predict = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
+                                          scales: fitted.scales, estimates: fitted.estimates, means: means) {
+                fitted.link.evaluate($0).probability
+            }
+        case .generalized(.poisson(let fitted)):
+            curved = fitted.link != .identity
+            predict = try generalizedMean(predictors: model.predictors, terms: terms, centers: fitted.centers,
+                                          scales: fitted.scales, estimates: fitted.estimates, means: means,
+                                          inverse: fitted.link.inverse)
+        }
+        let modeled = Set(terms.map { Set($0.predictorIDs) })
         var panels = main ? factors.map { [$0] } : []
         if interactions {
             for i in factors.indices {
                 for j in factors.indices where i < j {
                     panels.append([factors[i], factors[j]])
+                    if full { panels.append([factors[j], factors[i]]) }
                 }
             }
         }
@@ -78,7 +140,8 @@ public enum FactorialEffectsPlot {
             try cancellation()
             let axis = panel[0], legend = panel.dropFirst().first
             var axisLevels = levels[axis.id] ?? []
-            if continuous.contains(axis.id), model.modelTerms.contains(where: { $0.predictorIDs.filter { $0 == axis.id }.count > 1 }),
+            let polynomial = terms.contains { $0.predictorIDs.filter { $0 == axis.id }.count > 1 }
+            if continuous.contains(axis.id), curved || polynomial,
                let lo = axisLevels.first?.number, let hi = axisLevels.last?.number {
                 axisLevels = (0...100).map { i in
                     let t = Double(i)/100
@@ -96,7 +159,39 @@ public enum FactorialEffectsPlot {
                 }
             }
             return .init(section: fittedSection, title: panel.map(\.name).joined(separator: " × "),
-                         headers: [axis.name, legend?.name ?? "", "Среднее"], rows: rows)
+                         headers: [axis.name, legend?.name ?? "", measure], rows: rows)
+        }
+    }
+
+    private static func generalizedMean(predictors: [RegressionPredictor], terms: [RegressionTerm],
+                                        centers: [Double], scales: [Double], estimates: [Double],
+                                        means: [String: Double], inverse: @escaping (Double) -> Double) throws
+        -> ([String: Cell]) throws -> Double {
+        let invalid = SigmaError.invalid("Параметры сохранённой модели повреждены.")
+        let width = estimates.count
+        guard (2...LikelihoodRegression.maxParameters).contains(width), centers.count == width, scales.count == width,
+              scales.allSatisfy({ $0.isFinite && $0 > 0 }), predictors.allSatisfy({ $0.nested == nil }) else { throw invalid }
+        let design = try RegressionDesign(predictors: predictors, terms: [], limit: width, limitError: invalid, explicitTerms: terms)
+        guard design.names.count == width else { throw invalid }
+        // Average the encoded levels before applying the inverse link.
+        let marginal = try predictors.map { predictor -> [Double] in
+            if !predictor.isCategorical {
+                guard let mean = means[predictor.id] else { throw invalid }
+                return try predictor.encode(.number(mean))
+            }
+            let rows = try predictor.levels.map { try predictor.encode($0) }
+            return try (0..<predictor.width).map { offset in try Statistics.center(rows.map { $0[offset] }) }
+        }
+        return { settings in
+            let encoded = try predictors.enumerated().map { index, predictor in
+                try settings[predictor.id].map { try predictor.encode($0) } ?? marginal[index]
+            }
+            let row = design.row(encoded)
+            let standardized = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
+            let eta = LinearRegression.dot(standardized, estimates)
+            let result = inverse(eta)
+            guard eta.isFinite, result.isFinite, result >= 0 else { throw Statistics.rangeError }
+            return result
         }
     }
 }

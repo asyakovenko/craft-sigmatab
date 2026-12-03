@@ -90,9 +90,11 @@ struct CraftSigmaTabApp: App {
                     }
                     Menu("Бинарная логистическая регрессия") {
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-binary") } }
+                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-binary") } }
                     }
                     Menu("Регрессия Пуассона") {
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-poisson") } }
+                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-poisson") } }
                     }
                     Menu("Исследование стабильности") {
                         Button(StabilityWorksheetDialog.title + "…") { if workspace.commitEditing() { openWindow(id: "SSWORKSHEET") } }
@@ -429,6 +431,14 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window("Факторные графики",id:"regression-factorial-plots") {
             RegressionFactorialPlotsDialog(workspace:workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Факторные графики вероятностей", id: "regression-factorial-plots-binary") {
+            RegressionFactorialPlotsDialog(workspace: workspace, family: .binary)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Факторные графики регрессии Пуассона", id: "regression-factorial-plots-poisson") {
+            RegressionFactorialPlotsDialog(workspace: workspace, family: .poisson)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OrdinalLogistic.title, id: "OLOGISTIC") {
