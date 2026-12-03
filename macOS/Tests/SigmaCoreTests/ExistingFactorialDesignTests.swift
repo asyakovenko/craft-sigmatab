@@ -136,6 +136,82 @@ final class ExistingFactorialDesignTests: XCTestCase {
         XCTAssertTrue(invalid.issue?.contains("разные столбцы") == true, invalid.issue ?? "")
     }
 
+    func testCustomSurfaceRebuildsSealStrengthAndFitsOriginalModel() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_RESPONSE_SURFACE_SAMPLES is not set")
+        }
+        let source = URL(fileURLWithPath: folder).appendingPathComponent("SealStrength.MWX")
+        let original = try XCTUnwrap(WorkbookReading.openProject(source).workbook.sheets.first)
+        let reference = try XCTUnwrap(original.responseSurfacePlan)
+        var sheet = original
+        sheet.responseSurfacePlan = nil
+        let workbook = Workbook(name: "Seal Strength", sheets: [sheet])
+        let levels = reference.columns.factors.flatMap { reference.columns.levels[$0] ?? [] }
+            .compactMap(\.number).map { String($0) }.joined(separator: " ")
+        let command = """
+        CRSD C5-C8;
+          LEVELS \(levels);
+          INUNIT 1;
+          DESIGN 1;
+          PTTYPE C3;
+          SORDER C1;
+          RORDER C2;
+          BLOCKS C4.
+        RSREG;
+          RESPONSE C9;
+          FACTOR C5-C8.
+        """
+        let execution = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(execution.issue, execution.issue ?? "")
+        let defined = execution.worksheet
+        XCTAssertEqual(defined.columns, sheet.columns)
+        XCTAssertEqual(defined.responseSurfacePlan, reference)
+        XCTAssertNotEqual(defined.dataRevision, sheet.dataRevision)
+        XCTAssertEqual(try roundTrip(defined).responseSurfacePlan, reference)
+        XCTAssertEqual(try SigmaProject.decode(SigmaProject(workbook: execution.workbook, runs: execution.reports).encode())
+            .workbook.sheets.first?.responseSurfacePlan, reference)
+        let fit = try XCTUnwrap(execution.reports.last?.regression)
+        XCTAssertEqual(fit.errorDF, 16)
+        XCTAssertEqual(fit.s, 4.40228, accuracy: 0.00001)
+        XCTAssertEqual(fit.rSquared, 0.7858, accuracy: 0.0001)
+    }
+
+    func testCustomSurfaceDefaultsAndCategoricalFactorsPreserveData() throws {
+        let sheet = try worksheet([
+            numeric("Time", [-1, 1, -1, 1, 0, 0]),
+            numeric("Temperature", [-1, -1, 1, 1, 0, 0]),
+            numeric("Lot", [20, 20, 60, 60, 20, 60]),
+            numeric("Strength", [12, 18, 21, 33, 23, 40])
+        ])
+        let workbook = Workbook(name: "DOE", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+        CRSD C1 C2;
+          CFACTORS C3;
+          LEVELS 20 50, 150 200;
+          INUNIT 0;
+          DESIGN 1.
+        """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue, result.issue ?? "")
+        let recorded = try XCTUnwrap(result.worksheet.responseSurfacePlan)
+        XCTAssertEqual(recorded.columns.levels["C1"], [.number(20), .number(50)])
+        XCTAssertEqual(recorded.columns.levels["C3"], [.number(20), .number(60)])
+        XCTAssertTrue(recorded.columns.coded)
+        XCTAssertEqual(recorded.categorical, ["C3"])
+        let reopened = try roundTrip(result.worksheet)
+        XCTAssertEqual(reopened.responseSurfacePlan, recorded)
+        XCTAssertEqual(reopened.columns.prefix(sheet.columns.count).map(\.values), sheet.columns.map(\.values))
+        XCTAssertEqual(Array(result.worksheet.columns.prefix(sheet.columns.count)), sheet.columns)
+        XCTAssertEqual(result.worksheet.columns.dropFirst(4).map(\.name), ["StdOrder", "RunOrder", "PtType", "Blocks"])
+        XCTAssertEqual(result.worksheet.columns[6].values, Array(repeating: .number(1), count: 6))
+
+        let invalid = try SessionCommands.execute("""
+        CRSD C1 C2;
+          BLOCKS C2.
+        """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.workbook, workbook)
+    }
+
     private func numeric(_ name: String, _ values: [Double?]) -> Column {
         Column(id: "", name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing })
     }

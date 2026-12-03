@@ -208,6 +208,9 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                     Menu("Поверхности отклика") {
+                        Button(ExistingFactorialDesign.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "CRSD") }
+                        }
                         Button(OptimalFactorialDesign.surfaceTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "OPTDES-surface") }
                         }
@@ -654,6 +657,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(ResponseOptimizer.title + " · Факторный план", id: "MMOPT-factorial") {
             RegressionOptimizerWindow(workspace: workspace, windowID: "MMOPT-factorial")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ExistingFactorialDesign.surfaceTitle, id: "CRSD") {
+            ExistingFactorialDesignDialog(workspace: workspace, surface: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {

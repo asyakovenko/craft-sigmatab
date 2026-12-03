@@ -239,7 +239,7 @@ public enum SessionCommands {
         case gageWorksheet = "GAWORKSHEET"
         case twoLevelFactorial = "FFDESIGN"
         case splitPlotDesign = "SPDESIGN"
-        case customTwoLevel = "CFFD", customGeneralFactorial = "CGFD", customSplitPlot = "CSPD"
+        case customTwoLevel = "CFFD", customGeneralFactorial = "CGFD", customSplitPlot = "CSPD", customResponseSurface = "CRSD"
         case taguchiDesign = "OADESIGN"
         case taguchiAnalysis = "ROBUST"
         case optimalMixtureDesign = "OPTDES"
@@ -2199,7 +2199,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -12483,9 +12483,11 @@ public enum SessionCommands {
                                               sheet: Worksheet) throws -> ExistingFactorialDesign.Options {
         let factors = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
         var options = ExistingFactorialDesign.Options(kind: kind, factors: factors.map(\.id))
-        var counts: [Int]?, levels: [Cell]?
+        let surface = kind == .responseSurface
+        var counts: [Int]?, levels: [Cell]?, categoryLevels: [Cell]?
+        var categories: [Column] = []
         var seen = Set<String>()
-        let keys = ["INUNIT", "SORDER", "RORDER", "CTPT", "BLOCKS", "LEVELS", "CNUM", "CLEVELS", "WP", "HTC"]
+        let keys = ["INUNIT", "SORDER", "RORDER", "CTPT", "BLOCKS", "LEVELS", "CNUM", "CLEVELS", "WP", "HTC", "DESIGN", "CFACTORS"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let word = clause.verb == "PTTYPE" || clause.verb == "PTTY" ? "CTPT" : clause.verb
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(kind.rawValue).")
@@ -12518,22 +12520,66 @@ public enum SessionCommands {
                 let flags = try args.map(integer)
                 guard (1...2).contains(flags.count), flags.allSatisfy({ $0 == 0 || $0 == 1 }) else { throw error }
                 options.coded = flags[0] == 0
+            case "DESIGN":
+                guard surface else { throw error }
+                switch try integer(one()) {
+                case 0: options.surfaceKind = .boxBehnken
+                case 1: options.surfaceKind = .centralComposite
+                default: throw error
+                }
+            case "CFACTORS":
+                guard surface, !args.isEmpty else { throw error }
+                categories = try expandColumns(args).map { try column($0, in: sheet) }
             case "CNUM":
-                guard kind == .generalFull else { throw error }
+                guard kind == .generalFull || surface else { throw error }
                 let values = try args.map(integer)
-                guard values.count == factors.count, values.allSatisfy({ (2...100).contains($0) }) else { throw error }
+                guard !values.isEmpty, (surface || values.count == factors.count),
+                      values.allSatisfy({ (2...100).contains($0) }) else { throw error }
                 counts = values
             case "LEVELS", "CLEVELS":
-                guard levels == nil, key != "CLEVELS" || kind == .generalFull else { throw error }
+                guard surface || (levels == nil && (key != "CLEVELS" || kind == .generalFull)) else { throw error }
                 let tokens = args.filter { $0.quoted || $0.value != "," }
                 guard !tokens.isEmpty else { throw error }
-                levels = try tokens.map { token in
+                let values = try tokens.map { token -> Cell in
                     if token.quoted { return .text(token.value) }
                     guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
                     return .number(value)
                 }
+                if surface && key == "CLEVELS" { categoryLevels = values } else { levels = values }
             default: throw error
             }
+        }
+        if surface {
+            guard factors.allSatisfy({ $0.kind == .numeric }),
+                  counts.map({ $0.count == categories.count }) ?? true,
+                  levels.map({ $0.count == 2 * factors.count }) ?? true else {
+                throw SigmaError.invalid("Укажите числовые непрерывные факторы и два уровня для каждого из них.")
+            }
+            options.factors += categories.map(\.id)
+            options.categorical = Set(categories.map(\.id))
+            if let levels {
+                for (index, factor) in factors.enumerated() {
+                    options.levels[factor.id] = Array(levels[(2 * index)...(2 * index + 1)])
+                }
+            }
+            let observed = categories.map { ExistingFactorialDesign.suggestedLevels(for: $0, kind: .generalFull, coded: false) }
+            let sizes = counts ?? observed.map(\.count)
+            guard categoryLevels.map({ $0.count == sizes.reduce(0, +) }) ?? true else {
+                throw SigmaError.invalid("Количество заданных уровней не соответствует категориальным факторам и CNUM.")
+            }
+            var offset = 0
+            for (index, category) in categories.enumerated() {
+                let size = sizes[index]
+                if let categoryLevels {
+                    options.levels[category.id] = Array(categoryLevels[offset..<(offset + size)])
+                } else {
+                    guard observed[index].count == size else {
+                        throw SigmaError.invalid("Проверьте число уровней фактора «\(category.name)».")
+                    }
+                }
+                offset += size
+            }
+            return options
         }
         if counts != nil || levels != nil {
             let sizes = counts ?? factors.map { column in

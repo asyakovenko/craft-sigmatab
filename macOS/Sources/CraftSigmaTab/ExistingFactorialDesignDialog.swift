@@ -5,8 +5,11 @@ struct ExistingFactorialDesignDialog: View {
     private typealias Kind = ExistingFactorialDesign.Kind
 
     @Bindable var workspace: Workspace
+    var surface = false
     @Environment(\.dismiss) private var dismiss
-    @State private var kind = Kind.twoLevel
+    @State private var factorialKind = Kind.twoLevel
+    @State private var surfaceKind = ResponseSurfaceAnalysis.Kind.centralComposite
+    @State private var categorical: Set<String> = []
     @State private var selected: [String] = []
     @State private var hard: Set<String> = []
     @State private var standard = ""
@@ -23,6 +26,7 @@ struct ExistingFactorialDesignDialog: View {
     @State private var issue: String?
 
     private var sheet: Worksheet? { workspace.activeSheet }
+    private var kind: Kind { surface ? .responseSurface : factorialKind }
     private var roles: [String] { [standard, runOrder, pointType, block, kind == .splitPlot ? wholePlots : ""] }
     private var factorColumns: [Column] {
         let lookup = Dictionary(uniqueKeysWithValues: (sheet?.columns ?? []).map { ($0.id, $0) })
@@ -32,8 +36,15 @@ struct ExistingFactorialDesignDialog: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Form {
-                Picker("Тип плана", selection: $kind) {
-                    ForEach(Kind.allCases, id: \.self) { Text($0.title).tag($0) }
+                if surface {
+                    Picker("Тип плана", selection: $surfaceKind) {
+                        Text("Центральный композиционный").tag(ResponseSurfaceAnalysis.Kind.centralComposite)
+                        Text("Бокса — Бенкена").tag(ResponseSurfaceAnalysis.Kind.boxBehnken)
+                    }
+                } else {
+                    Picker("Тип плана", selection: $factorialKind) {
+                        ForEach(Kind.allCases.filter { $0 != .responseSurface }, id: \.self) { Text($0.title).tag($0) }
+                    }
                 }
                 Section("Факторы") {
                     ScrollView {
@@ -43,6 +54,17 @@ struct ExistingFactorialDesignDialog: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 110)
+                }
+                if surface && !factorColumns.isEmpty {
+                    Section("Категориальные факторы") {
+                        ForEach(factorColumns) { column in
+                            if column.kind == .text {
+                                LabeledContent(column.name, value: "Текст")
+                            } else {
+                                Toggle(column.name, isOn: membership($categorical, column.id)).toggleStyle(.checkbox)
+                            }
+                        }
+                    }
                 }
                 if kind == .splitPlot {
                     Section("Целые участки") {
@@ -62,7 +84,7 @@ struct ExistingFactorialDesignDialog: View {
                 if kind != .generalFull && !factorColumns.isEmpty {
                     Section("Уровни факторов") {
                         Toggle("Данные записаны в кодированных единицах", isOn: $coded)
-                        ForEach(factorColumns) { column in
+                        ForEach(factorColumns.filter { !surface || ($0.kind == .numeric && !categorical.contains($0.id)) }) { column in
                             HStack {
                                 Text(column.name).frame(minWidth: 110, alignment: .leading)
                                 TextField("Нижний уровень " + column.name, text: field($lower, column.id),
@@ -71,7 +93,7 @@ struct ExistingFactorialDesignDialog: View {
                                 TextField("Верхний уровень " + column.name, text: field($upper, column.id),
                                           prompt: suggested(column.id, index: 1))
                                     .labelsHidden().accessibilityLabel("Верхний уровень " + column.name)
-                                if coded && column.kind == .numeric {
+                                if !surface && coded && column.kind == .numeric {
                                     Toggle("Текст", isOn: membership($textLevels, column.id))
                                         .accessibilityLabel("Текстовые уровни " + column.name)
                                 }
@@ -115,6 +137,7 @@ struct ExistingFactorialDesignDialog: View {
             } else {
                 selected.removeAll { $0 == id }
                 hard.remove(id)
+                categorical.remove(id)
             }
         })
     }
@@ -142,8 +165,17 @@ struct ExistingFactorialDesignDialog: View {
     }
 
     private func configure() {
-        if let design = sheet?.factorialLayout {
-            kind = design.splitPlot != nil ? .splitPlot : design.isGeneralFull == true ? .generalFull : .twoLevel
+        if surface, let previous = sheet?.responseSurfacePlan, previous.kind != .definitiveScreening {
+            surfaceKind = previous.kind
+            categorical = previous.categorical
+        }
+        let design = surface
+            ? sheet?.responseSurfacePlan.flatMap { $0.kind == .definitiveScreening ? nil : $0.columns }
+            : sheet?.factorialLayout
+        if let design {
+            if !surface {
+                factorialKind = design.splitPlot != nil ? .splitPlot : design.isGeneralFull == true ? .generalFull : .twoLevel
+            }
             selected = design.factors
             standard = design.standardOrder ?? ""
             runOrder = design.runOrder ?? ""
@@ -155,6 +187,7 @@ struct ExistingFactorialDesignDialog: View {
                 wholePlots = split.wholePlots
             }
             for column in factorColumns {
+                if surface && (column.kind == .text || categorical.contains(column.id)) { continue }
                 guard let pair = design.levels[column.id], pair.count == 2 else { continue }
                 lower[column.id] = pair[0].editingText
                 upper[column.id] = pair[1].editingText
@@ -172,6 +205,10 @@ struct ExistingFactorialDesignDialog: View {
             options.runOrder = runOrder.isEmpty ? nil : runOrder
             options.pointType = pointType.isEmpty ? nil : pointType
             options.block = block.isEmpty ? nil : block
+            if surface {
+                options.surfaceKind = surfaceKind
+                options.categorical = categorical.intersection(selected)
+            }
             if kind == .splitPlot {
                 options.hardToChange = selected.filter(hard.contains)
                 options.wholePlots = wholePlots.isEmpty ? nil : wholePlots
@@ -183,6 +220,7 @@ struct ExistingFactorialDesignDialog: View {
             } else if kind != .generalFull {
                 options.coded = coded
                 for column in factorColumns {
+                    if surface && (column.kind == .text || categorical.contains(column.id)) { continue }
                     let text = column.kind == .text || (coded && textLevels.contains(column.id))
                     let entered = [lower[column.id, default: ""], upper[column.id, default: ""]]
                     options.levels[column.id] = try entered.enumerated().map { index, raw in
@@ -199,7 +237,7 @@ struct ExistingFactorialDesignDialog: View {
             }
             let updated = try ExistingFactorialDesign.define(in: sheet, options: options)
             workspace.error = nil
-            workspace.changeWorkbook(ExistingFactorialDesign.title) { book in
+            workspace.changeWorkbook(surface ? ExistingFactorialDesign.surfaceTitle : ExistingFactorialDesign.title) { book in
                 try book.replaceSheet(updated)
                 return updated.id
             }
