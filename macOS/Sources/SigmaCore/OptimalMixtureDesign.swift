@@ -14,7 +14,7 @@ public enum OptimalMixtureDesign {
     }
 
     struct Metrics {
-        let condition: Double
+        let condition: Double?
         let determinant: Double
         let a: Double
         let g: Double
@@ -94,6 +94,7 @@ public enum OptimalMixtureDesign {
 
     static func dOptimal(_ points: [[Double]], count: Int, starting: [Int], locked: [Int],
                          evaluate: Bool, improve: Improvement, generate: Generation?, determinantLimit: Int,
+                         hasIntercept: Bool = false,
                          cancellation: () throws -> Void) throws -> Selection {
         let terms = points[0].count
         let total = evaluate || count == 0 ? starting.count : count
@@ -122,22 +123,28 @@ public enum OptimalMixtureDesign {
         func factor(_ rows: [Int]) -> (matrix: MixedMatrix, logDeterminant: Double)? {
             information(rows).inversePositiveDefinite(relativePivotTolerance: 1e-10)
         }
-        func metrics(_ rows: [Int], _ factor: (matrix: MixedMatrix, logDeterminant: Double)?) -> Metrics? {
-            guard let factor, factor.logDeterminant >= -Double(determinantLimit) * log(10),
-                  let eigen = information(rows).spectralDecomposition()?.values,
-                  let smallest = eigen.first, let largest = eigen.last, smallest > 0 else { return nil }
+        func metrics(_ rows: [Int], _ factor: (matrix: MixedMatrix, logDeterminant: Double)?) throws -> Metrics? {
+            guard let factor, factor.logDeterminant >= -Double(determinantLimit) * log(10) else { return nil }
             let leverage = rows.map { factor.matrix.quadratic(points[$0]) }
             guard let maximum = leverage.max(), maximum > 0 else { return nil }
             let mean = leverage.reduce(0, +) / Double(rows.count)
-            let condition = sqrt(largest / smallest)
+            let condition: Double?
+            if hasIntercept {
+                condition = try correlationCondition(points, selected: rows, cancellation: cancellation)
+            } else {
+                guard let eigen = information(rows).spectralDecomposition()?.values,
+                      let smallest = eigen.first, let largest = eigen.last, smallest > 0 else { return nil }
+                condition = sqrt(largest / smallest)
+            }
             let determinant = exp(factor.logDeterminant)
             let a = (0..<terms).reduce(0) { $0 + factor.matrix[$1, $1] }
-            guard [mean, condition, determinant, a, maximum].allSatisfy(\.isFinite) else { return nil }
+            guard [mean, determinant, a, maximum].allSatisfy(\.isFinite),
+                  condition?.isFinite ?? true else { return nil }
             return Metrics(condition: condition, determinant: determinant, a: a,
                            g: mean / maximum, v: mean, maxLeverage: maximum)
         }
         if evaluate {
-            guard let values = metrics(starting, factor(starting)) else { throw rankError }
+            guard let values = try metrics(starting, factor(starting)) else { throw rankError }
             return Selection(rows: starting, initial: [], optimality: values)
         }
 
@@ -274,12 +281,38 @@ public enum OptimalMixtureDesign {
             guard let initial = try complete(seed, preferUnselected: starting.isEmpty), factor(initial) != nil else { continue }
             let rows = try improveRows(initial)
             guard let solution = factor(rows), solution.logDeterminant > bestLog + 1e-10,
-                  let values = metrics(rows, solution) else { continue }
+                  let values = try metrics(rows, solution) else { continue }
             bestLog = solution.logDeterminant
-            best = Selection(rows: rows, initial: initial, optimality: values, initialOptimality: metrics(initial, factor(initial)))
+            best = Selection(rows: rows, initial: initial, optimality: values,
+                             initialOptimality: try metrics(initial, factor(initial)))
         }
         guard let best else { throw rankError }
         return best
+    }
+
+    private static func correlationCondition(_ points: [[Double]], selected: [Int],
+                                             cancellation: () throws -> Void) throws -> Double? {
+        // Factorial and response surface designs exclude the intercept from the correlation matrix.
+        let count = points[0].count - 1
+        var columns: [[Double]] = []
+        for column in 1...count {
+            try cancellation()
+            let values = selected.map { points[$0][column] }
+            guard let average = try? Statistics.center(values) else { return nil }
+            let centered = values.map { $0 - average }
+            let norm = centered.reduce(0, hypot)
+            guard norm.isFinite, norm > 0 else { return nil }
+            columns.append(centered.map { $0 / norm })
+        }
+        var correlation = MixedMatrix(rows: count, columns: count)
+        for i in columns.indices {
+            try cancellation()
+            correlation[i, i] = 1
+            for j in 0..<i { correlation[i, j] = LinearRegression.dot(columns[i], columns[j]) }
+        }
+        guard let eigen = correlation.spectralDecomposition()?.values, let smallest = eigen.first,
+              let largest = eigen.last, smallest > 0 else { return nil }
+        return largest / smallest
     }
 
     private static var rankError: SigmaError {
@@ -305,7 +338,7 @@ extension OptimalMixtureDesign {
                        title: String = OptimalMixtureDesign.title) -> AnalysisRun {
         func metrics(_ value: Metrics, title: String) -> MinitabProjectTable {
             MinitabProjectTable(section: nil, title: title, headers: ["Показатель", "Значение"], rows: [
-                [.text("Число обусловленности"), .number(value.condition)],
+                [.text("Число обусловленности"), value.condition.map(Cell.number) ?? .missing],
                 [.text("D-оптимальность"), .number(value.determinant)],
                 [.text("A-оптимальность"), .number(value.a)],
                 [.text("G-оптимальность"), .number(value.g)],

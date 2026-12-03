@@ -11233,7 +11233,8 @@ public enum SessionCommands {
         } else {
             result = try OptimalMixtureDesign.dOptimal(points, count: count, starting: starting, locked: locked,
                                                         evaluate: task == "EVALUATE", improve: improvement,
-                                                        generate: generation, determinantLimit: limit, cancellation: cancellation)
+                                                        generate: generation, determinantLimit: limit, hasIntercept: !usesMixture,
+                                                        cancellation: cancellation)
         }
 
         var draft = workbook

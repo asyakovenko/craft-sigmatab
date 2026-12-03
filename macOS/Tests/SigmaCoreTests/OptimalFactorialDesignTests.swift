@@ -88,6 +88,7 @@ final class OptimalFactorialDesignTests: XCTestCase {
             """, workbook: book, sheetID: sheet.id)
         XCTAssertNil(result.issue, result.issue ?? "")
         XCTAssertEqual(result.workbook, book)
+        XCTAssertEqual(try metric("Число обусловленности", result), 10.22920243055548, accuracy: 1e-10)
         XCTAssertEqual(try metric("D-оптимальность", result) / 1e18, 2.73818857344125, accuracy: 1e-10)
         XCTAssertEqual(try metric("A-оптимальность", result), 2.50390625, accuracy: 1e-10)
         XCTAssertEqual(try metric("G-оптимальность", result), 0.8, accuracy: 1e-10)
@@ -102,6 +103,7 @@ final class OptimalFactorialDesignTests: XCTestCase {
               BRIEF 3.
             """, workbook: book, sheetID: sheet.id)
         XCTAssertNil(selection.issue, selection.issue ?? "")
+        XCTAssertEqual(try metric("Число обусловленности", selection), 10.22920243055548, accuracy: 1e-10)
         XCTAssertEqual(try metric("D-оптимальность", selection) / 1e18, 2.73818857344125, accuracy: 1e-10)
         XCTAssertEqual(selection.workbook.sheets.last?.responseSurfacePlan, sheet.responseSurfacePlan)
         XCTAssertEqual(selection.workbook.sheets.last?.rowCount, 20)
