@@ -158,7 +158,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var factorialGraphModel: PredictionFit? {
         guard definitiveScreening != true, responseSurface != true else { return nil }
         if let model = storedFactorialRegression ?? factorialAnalysis?.predictionModel {
-            return .linear(model, errorDF: nil)
+            return .linear(model, errorDF: factorialAnalysis?.fit.errorDF ?? model.comparisonErrorDF)
         }
         if let model = binaryFactorialAnalysis?.predictionModel { return .generalized(.binary(model)) }
         guard case .binary(let model) = generalizedFit,

@@ -203,6 +203,9 @@ struct CraftSigmaTabApp: App {
                         Button(OverlaidContour.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "factorial-overlaid-contour") }
                         }
+                        Button(ResponseOptimizer.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "MMOPT-factorial") }
+                        }
                     }
                     Menu("Поверхности отклика") {
                         Button(OptimalFactorialDesign.surfaceTitle + "…") {
@@ -647,6 +650,10 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(OverlaidContour.title, id: "factorial-overlaid-contour") {
             OverlaidContourDialog(workspace: workspace, family: .factorial)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ResponseOptimizer.title + " · Факторный план", id: "MMOPT-factorial") {
+            RegressionOptimizerWindow(workspace: workspace, windowID: "MMOPT-factorial")
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OptimalFactorialDesign.surfaceTitle, id: "OPTDES-surface") {

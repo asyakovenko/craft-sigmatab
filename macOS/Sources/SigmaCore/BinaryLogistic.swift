@@ -101,7 +101,7 @@ public enum BinaryLogistic {
             return try predictionEvaluator()(values)
         }
 
-        func predictionEvaluator(confidence level: Double? = nil, interval: PredictionIntervalKind = .twoSided) throws
+        func predictionEvaluator(confidence level: Double? = nil, interval: PredictionIntervalKind = .twoSided, center: Bool = false) throws
             -> ([Cell]) throws -> Prediction {
             let confidence = level ?? self.confidence
             let damaged = SigmaError.invalid("Параметры сохранённой логистической модели повреждены.")
@@ -122,7 +122,7 @@ public enum BinaryLogistic {
                     try factorialInputCoding?[predictor.id]?.encode(value) ?? value
                 }
                 let row = try design.row(design.encode(inputs))
-                let raw = factorialProjection?.project(row) ?? row
+                let raw = factorialProjection?.project(row, center: center) ?? row
                 let x = raw.indices.map { (raw[$0] - centers[$0]) / scales[$0] }
                 let eta = LinearRegression.dot(x, estimates)
                 let variance = matrix.quadratic(x)

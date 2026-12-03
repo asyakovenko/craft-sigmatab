@@ -261,7 +261,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                                         predictionUpper: originalResponse(fit.predictionUpper))
     }
 
-    func batchPredictionEvaluator(confidence level: Double, interval: PredictionIntervalKind, errorDF: Int?) throws
+    func batchPredictionEvaluator(confidence level: Double, interval: PredictionIntervalKind, errorDF: Int?, center: Bool = false) throws
         -> ([Cell], Double) throws -> GeneralizedPredictionBatch.Estimate {
         let tail = (1 - level) / (interval == .twoSided ? 2 : 1)
         guard tail > 0, level > 0 else { throw Statistics.rangeError }
@@ -273,7 +273,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         } else {
             throw SigmaError.invalid("В модели нет степеней свободы для пересчёта интервала.")
         }
-        let evaluate = try predictionKernel(critical: quantile)
+        let evaluate = try predictionKernel(critical: quantile, center: center)
         let hasPredictionInterval = variabilityCountsColumnID == nil
         return { values, weight in
             let fit = try evaluate(values, weight)
@@ -286,17 +286,17 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         }
     }
 
-    private func predictionKernel(critical: Double? = nil) throws -> ([Cell], Double) throws -> RegressionPrediction {
-        let encode = try predictionRowEncoder()
+    private func predictionKernel(critical: Double? = nil, center: Bool = false) throws -> ([Cell], Double) throws -> RegressionPrediction {
+        let encode = try predictionRowEncoder(center: center)
         return { values, weight in
             try predict(raw: encode(values), critical: critical, weight: weight)
         }
     }
 
-    func responseEvaluator() throws -> ([Cell]) throws -> Double {
+    func responseEvaluator(center: Bool = false) throws -> ([Cell]) throws -> Double {
         let error = SigmaError.invalid("Сохранённая модель повреждена.")
         guard centers.count == coefficients.count, scales.count == coefficients.count else { throw error }
-        let encode = try predictionRowEncoder()
+        let encode = try predictionRowEncoder(center: center)
         return { values in
             let row = try encode(values)
             let scaled = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
@@ -304,7 +304,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         }
     }
 
-    private func predictionRowEncoder() throws -> ([Cell]) throws -> [Double] {
+    private func predictionRowEncoder(center: Bool = false) throws -> ([Cell]) throws -> [Double] {
         let error = SigmaError.invalid("Сохранённая модель повреждена.")
         let limit = factorialProjection?.width ?? coefficients.count
         guard (1...2_000).contains(limit) || factorialProjection == nil else { throw error }
@@ -318,7 +318,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                 try surfaceCoding?[predictor.id]?.encode(value) ?? value
             }
             let row = try layout.row(layout.encode(inputs))
-            return factorialProjection?.project(row) ?? row
+            return factorialProjection?.project(row, center: center) ?? row
         }
     }
 

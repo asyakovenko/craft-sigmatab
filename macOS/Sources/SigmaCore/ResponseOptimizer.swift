@@ -162,19 +162,42 @@ public enum ResponseOptimizer {
             guard factors.indices.contains(index), settings.count == factors.count, factors[index].contains(value) else { return nil }
             if let mixture, index < mixture.count { return mixture.adjusted(settings, component: index, value: value) }
             var adjusted = settings
+            let levels = ResponseOptimizer.curvatureLevels(targets: targets, factors: factors)
+            if let selected = levels[index] {
+                guard let side = selected.firstIndex(of: value) else { return nil }
+                if side == 1 || settings[index] == selected[1] {
+                    for (factor, choices) in levels {
+                        guard factors[factor].contains(choices[side]) else { return nil }
+                        adjusted[factor] = choices[side]
+                    }
+                    return adjusted
+                }
+            }
             adjusted[index] = value
             return adjusted
+        }
+
+        public func discreteFactorLevels(_ index: Int) -> [Cell]? {
+            guard factors.indices.contains(index) else { return nil }
+            let curvature = ResponseOptimizer.curvatureLevels(targets: targets, factors: factors)
+            guard let levels = curvature[index] else { return nil }
+            let canUseCenter = curvature.allSatisfy { factors[$0.key].contains($0.value[1]) }
+            return levels.filter { factors[index].contains($0) && (canUseCenter || $0 != levels[1]) }
         }
 
         public func profile(for index: Int, at settings: [Cell], measure: ProfileMeasure = .composite) -> [(Cell, Double?)] {
             guard factors.indices.contains(index), settings.count == factors.count,
                   let plan = try? Plan(targets: targets, factors: factors, mixture: mixture) else { return [] }
             let values: [Cell]
-            switch factors[index].domain {
-            case .range:
-                values = (0...40).map { factors[index].value(at: Double($0) / 40) }
-            case .levels(let levels):
-                values = levels
+            if let discrete = discreteFactorLevels(index) {
+                values = discrete
+            } else {
+                switch factors[index].domain {
+                case .range(let low, let high) where low < high:
+                    values = (0...40).map { factors[index].value(at: Double($0) / 40) }
+                case .range(let low, _): values = [.number(low)]
+                case .levels(let levels): values = levels
+                }
             }
             return values.map {
                 guard let varied = adjustedSettings(index, to: $0, from: settings),
@@ -282,6 +305,8 @@ public enum ResponseOptimizer {
         let factors: [Factor]
         let indices: [[Int]]
         let evaluators: [([Cell]) throws -> Double]
+        let centerEvaluators: [([Cell]) throws -> Double]
+        let curvature: [Int: [Cell]]
         let weights: [Double]
         let mixture: MixtureOptimization?
 
@@ -323,14 +348,19 @@ public enum ResponseOptimizer {
                 }
                 guard Set(indices.flatMap { $0 }).count == factors.count else { throw error }
             }
-            evaluators = try targets.map { target in
-                switch target.model {
-                case .linear(let model, _): return try model.responseEvaluator()
-                case .generalized(let model):
-                    let evaluator = try model.estimateEvaluator(confidence: nil, interval: .twoSided)
-                    return { try evaluator($0).fit }
+            func makeEvaluators(center: Bool) throws -> [([Cell]) throws -> Double] {
+                try targets.map { target in
+                    switch target.model {
+                    case .linear(let model, _): return try model.responseEvaluator(center: center)
+                    case .generalized(let model):
+                        let evaluator = try model.estimateEvaluator(confidence: nil, interval: .twoSided, center: center)
+                        return { try evaluator($0).fit }
+                    }
                 }
             }
+            curvature = ResponseOptimizer.curvatureLevels(targets: targets, factors: factors)
+            evaluators = try makeEvaluators(center: false)
+            centerEvaluators = curvature.isEmpty ? [] : try makeEvaluators(center: true)
             let total = targets.reduce(0) { $0 + $1.importance }
             weights = targets.map { $0.importance / total }
             self.targets = targets
@@ -338,12 +368,20 @@ public enum ResponseOptimizer {
         }
 
         func accepts(_ settings: [Cell]) -> Bool {
-            guard settings.count == factors.count else { return false }
+            guard settings.count == factors.count, isCenter(settings) || isCorner(settings) else { return false }
             if let mixture {
                 return mixture.proportions(settings) != nil
                     && zip(factors.dropFirst(mixture.count), settings.dropFirst(mixture.count)).allSatisfy { $0.contains($1) }
             }
             return zip(factors, settings).allSatisfy { $0.contains($1) }
+        }
+
+        private func isCenter(_ settings: [Cell]) -> Bool {
+            !curvature.isEmpty && curvature.allSatisfy { settings[$0.key] == $0.value[1] }
+        }
+
+        private func isCorner(_ settings: [Cell]) -> Bool {
+            curvature.allSatisfy { settings[$0.key] == $0.value[0] || settings[$0.key] == $0.value[2] }
         }
 
         func inputs(_ index: Int, from settings: [Cell], worksheetValues: Bool = false, block: Cell? = nil) throws -> [Cell] {
@@ -354,6 +392,9 @@ public enum ResponseOptimizer {
         }
 
         func evaluate(_ settings: [Cell], worksheetValues: Bool = false, block: Cell? = nil) -> Evaluation? {
+            let center = isCenter(settings)
+            guard center || isCorner(settings) else { return nil }
+            let evaluators = center ? centerEvaluators : self.evaluators
             var values: [Double] = []
             var desirabilities: [Double] = []
             var logDesirability = 0.0
@@ -374,6 +415,7 @@ public enum ResponseOptimizer {
         }
 
         func solution(_ value: Evaluation, includeIntervals: Bool, confidence: Double?, interval: PredictionIntervalKind?) -> Solution {
+            let center = isCenter(value.settings)
             let responses = targets.indices.map { index in
                 let model = targets[index].model
                 var row = Response(name: targets[index].response, value: value.values[index],
@@ -381,13 +423,17 @@ public enum ResponseOptimizer {
                 if includeIntervals, let inputs = try? inputs(index, from: value.settings) {
                     switch model {
                     case .linear(let fit, let errorDF):
-                        if confidence == nil && interval == nil, let legacy = try? fit.predict(inputs) {
+                        if !center, confidence == nil && interval == nil, let legacy = try? fit.predict(inputs) {
                             row = Response(name: row.name, value: row.value, desirability: row.desirability, interval: legacy)
-                        } else if let evaluate = try? fit.batchPredictionEvaluator(confidence: confidence ?? 0.95, interval: interval ?? .twoSided, errorDF: errorDF) {
+                        } else if let evaluate = try? fit.batchPredictionEvaluator(confidence: confidence ?? 0.95,
+                                interval: interval ?? .twoSided, errorDF: errorDF, center: center) {
                             row.estimate = try? evaluate(inputs, 1)
                         }
                     case .generalized(let fit):
-                        row.estimate = try? fit.estimate(inputs, confidence: confidence ?? 0.95, interval: interval ?? .twoSided)
+                        if let evaluate = try? fit.estimateEvaluator(confidence: confidence ?? 0.95,
+                                interval: interval ?? .twoSided, center: center) {
+                            row.estimate = try? evaluate(inputs)
+                        }
                     }
                 }
                 return row
@@ -396,16 +442,90 @@ public enum ResponseOptimizer {
         }
     }
 
+    private static func curvatureLevels(targets: [Target], factors: [Factor]) -> [Int: [Cell]] {
+        let models = targets.map(\.model)
+        guard models.contains(where: { model in
+            switch model {
+            case .linear(let fit, _): fit.factorialProjection?.curvatureIndex != nil
+            case .generalized(.binary(let fit)): fit.factorialProjection?.curvatureIndex != nil
+            case .generalized(.poisson): false
+            }
+        }) else { return [:] }
+        let coding = models.reduce(into: [String: LinearRegressionModel.InputCoding]()) {
+            $0.merge(OverlaidContour.factorialCoding(for: $1)) { first, _ in first }
+        }
+        return Dictionary(uniqueKeysWithValues: factors.enumerated().compactMap { index, factor in
+            guard let transform = coding[factor.id] else { return nil }
+            let delta = abs(transform.halfSpan)
+            return (index, [transform.midpoint - delta, transform.midpoint, transform.midpoint + delta].map(Cell.number))
+        })
+    }
+
+    public static func factorialSettings(models: [PredictionFit], in sheet: Worksheet) throws
+        -> (factors: [Factor], covariates: Set<String>) {
+        guard Set(models.map { model in
+            if case .generalized(.binary) = model { return true }
+            return false
+        }).count <= 1 else {
+            throw SigmaError.invalid("Для совместной оптимизации выберите отклики одного типа.")
+        }
+        let modelPredictors = models.flatMap(\.predictors)
+        var seen = Set<String>()
+        var factors: [Factor] = []
+        var covariates = Set<String>()
+        for predictor in modelPredictors where seen.insert(predictor.id).inserted {
+            let peers = models.filter { $0.predictors.contains(where: { $0.id == predictor.id }) }
+            let conflict = SigmaError.invalid("В выбранных моделях различаются роль или уровни переменной «\(predictor.name)».")
+            guard modelPredictors.filter({ $0.id == predictor.id }).allSatisfy({
+                $0.isCategorical == predictor.isCategorical && $0.nested == nil
+            }) else { throw conflict }
+            let domain: Factor.Domain
+            if predictor.isCategorical {
+                let levels = OverlaidContour.commonLevels(for: predictor, in: peers)
+                guard !levels.isEmpty else { throw conflict }
+                domain = .levels(levels)
+            } else {
+                let designs = peers.compactMap { OverlaidContour.factorialCoding(for: $0)[predictor.id] }
+                guard designs.allSatisfy({ $0 == designs.first }) else { throw conflict }
+                let roles = peers.map { OverlaidContour.factorialAxes(for: $0, in: sheet).contains { $0.id == predictor.id } }
+                guard roles.allSatisfy({ $0 == roles.first }) else { throw conflict }
+                if roles.first == true {
+                    if let coding = designs.first {
+                        let span = abs(coding.halfSpan)
+                        domain = .range(coding.midpoint - span, coding.midpoint + span)
+                    } else {
+                        guard let column = sheet.columns.first(where: { $0.id == predictor.id }) else { throw conflict }
+                        let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
+                        guard let low = values.min(), let high = values.max() else {
+                            throw Statistics.rangeError
+                        }
+                        domain = .range(low, high)
+                    }
+                } else {
+                    guard let model = peers.first,
+                          let mean = OverlaidContour.defaultHoldingValues(for: model, in: sheet, factorial: true)[predictor.id]?.number else {
+                        throw conflict
+                    }
+                    covariates.insert(predictor.id)
+                    domain = .range(mean, mean)
+                }
+            }
+            factors.append(Factor(id: predictor.id, name: predictor.name, domain: domain))
+        }
+        return (factors, covariates)
+    }
+
     public static func optimize(targets: [Target], factors: [Factor], start: [Cell]? = nil,
                                 confidence: Double? = nil, interval: PredictionIntervalKind? = nil,
+                                factorial: Bool = false,
                                 cancellation: () throws -> Void = {}) throws -> Result {
         try optimize(targets: targets, factors: factors, start: start, confidence: confidence, interval: interval,
-                     mixture: nil, cancellation: cancellation)
+                     mixture: nil, factorial: factorial, cancellation: cancellation)
     }
 
     static func optimize(targets: [Target], factors: [Factor], start: [Cell]? = nil,
                          confidence: Double? = nil, interval: PredictionIntervalKind? = nil,
-                         mixture: MixtureOptimization?, project: ([Cell]) -> [Cell] = { $0 },
+                         mixture: MixtureOptimization?, factorial: Bool = false, project: ([Cell]) -> [Cell] = { $0 },
                          cancellation: () throws -> Void) throws -> Result {
         let plan = try Plan(targets: targets, factors: factors, mixture: mixture)
         let free = factors.indices.filter { factors[$0].varies }
@@ -418,9 +538,33 @@ public enum ResponseOptimizer {
             Result(targets: targets, factors: factors, optimum: plan.solution(best, includeIntervals: true, confidence: confidence, interval: interval),
                    confidence: confidence, intervalKind: interval, start: start, mixture: mixture)
         }
+        let feasibleCorners = plan.curvature.map { index, levels in
+            (index, [levels[0], levels[2]].filter(factors[index].contains))
+        }
         func evaluate(_ position: [Double]) -> Evaluation? {
             var settings = factors.map { $0.value(at: 0) }
-            for (index, factor) in free.enumerated() { settings[factor] = factors[factor].value(at: position[index]) }
+            for (index, factor) in free.enumerated() {
+                var proportion = position[index]
+                if factorial, plan.curvature[factor] == nil, case .range = factors[factor].domain {
+                    // The factorial search samples 100 evenly spaced values including both ends.
+                    proportion = (proportion * 99).rounded() / 99
+                }
+                settings[factor] = factors[factor].value(at: proportion)
+            }
+            if !plan.curvature.isEmpty {
+                var center = settings
+                var corner = settings
+                for (index, legal) in feasibleCorners {
+                    guard let midpoint = plan.curvature[index]?[1], let number = midpoint.number else { continue }
+                    center[index] = midpoint
+                    if let low = legal.first, let high = legal.last {
+                        corner[index] = (settings[index].number ?? number) <= number ? low : high
+                    }
+                }
+                let optimalCorner = plan.accepts(corner) ? plan.evaluate(corner) : nil
+                if plan.accepts(center), let middle = plan.evaluate(center), middle.beats(optimalCorner) { return middle }
+                return optimalCorner
+            }
             return plan.evaluate(project(settings))
         }
         if free.isEmpty {
@@ -524,6 +668,7 @@ public enum ResponseOptimizer {
             }
             step /= 2
         }
+        if factorial, let start, let initial = plan.evaluate(start), initial.beats(best) { best = initial }
         return result(best)
     }
 }

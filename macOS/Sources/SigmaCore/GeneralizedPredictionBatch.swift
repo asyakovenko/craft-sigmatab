@@ -194,11 +194,11 @@ extension StoredGeneralizedModel.Fit {
         return try estimateEvaluator(confidence: confidence, interval: interval ?? intervalKind)(values)
     }
 
-    func estimateEvaluator(confidence: Double?, interval: PredictionIntervalKind) throws
+    func estimateEvaluator(confidence: Double?, interval: PredictionIntervalKind, center: Bool = false) throws
         -> ([Cell]) throws -> GeneralizedPredictionBatch.Estimate {
         switch self {
         case .binary(let model):
-            let evaluate = try model.predictionEvaluator(confidence: confidence, interval: interval)
+            let evaluate = try model.predictionEvaluator(confidence: confidence, interval: interval, center: center)
             return { values in
                 let p = try evaluate(values)
                 return .init(fit: p.probability, standardError: p.standardError,

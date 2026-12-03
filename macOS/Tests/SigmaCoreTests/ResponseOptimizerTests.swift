@@ -196,6 +196,44 @@ final class ResponseOptimizerTests: XCTestCase {
         XCTAssertEqual(stored, 1 - response.value / 100, accuracy: 1e-12)
     }
 
+    func testFactorialOptimumFixesCovariateAndMatchesInsulationExample() throws {
+        let source = try project("InsulationProperties_model.MWX", fixture: "MINITAB_STORED_FACTORIAL_SAMPLES")
+        let options = """
+        GOAL 3 1 3;
+        MINACCEPT 19.2189 0.4351 13.2905;
+        TARGET 38.1821 0.4351 27.7156;
+        MAXACCEPT 38.1821 1.60314 27.7156
+        """
+        let command = "MMOPT C12 C11 C10;\n" + options
+        let execution = try execute(command + ".", source: source)
+        XCTAssertNil(execution.issue)
+        let report = try XCTUnwrap(execution.reports.first)
+        let optimization = try XCTUnwrap(report.responseOptimization)
+        let best = optimization.optimum
+        XCTAssertEqual(best.settings[0], .text("Formula2"))
+        for (value, expected) in zip(best.settings.dropFirst(), [98.48484848, 100, 45, 21.4875]) {
+            XCTAssertEqual(try XCTUnwrap(value.number), expected, accuracy: 0.0001)
+        }
+        XCTAssertEqual(best.desirability, 0.7750, accuracy: 0.00005)
+        XCTAssertEqual(best.responses[0].value, 32.34, accuracy: 0.005)
+        XCTAssertEqual(best.responses[1].value, 0.6826, accuracy: 0.00005)
+        XCTAssertEqual(best.responses[2].value, 25.608, accuracy: 0.0005)
+        let strength = try XCTUnwrap(best.responses[0].estimate)
+        XCTAssertEqual(try XCTUnwrap(strength.predictionLower), 27.25, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(strength.predictionUpper), 37.43, accuracy: 0.01)
+
+        let held = try execute(command + ";\nHOLD 5 20.", source: source)
+        XCTAssertNil(held.issue)
+        XCTAssertEqual(held.reports.first?.responseOptimization?.optimum.settings.last, .number(20))
+        XCTAssertNotNil(try execute(command + ";\nHOLD 5 20 21.", source: source).issue)
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: execution.workbook, runs: source.runs + [report])).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.runs.last?.responseOptimization, optimization)
+    }
+
     private func project(_ file: String, fixture: String) throws -> SigmaProject {
         guard let folder = ProcessInfo.processInfo.environment[fixture] else { throw XCTSkip(fixture) }
         return try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent(file))

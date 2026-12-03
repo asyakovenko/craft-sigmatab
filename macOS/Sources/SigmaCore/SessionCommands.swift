@@ -10554,17 +10554,26 @@ public enum SessionCommands {
                 return (response, fit, OverlaidContour.family(of: fit, from: source))
             }
             let response = try column(selector, in: sheet)
-            for run in models.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
-                if let fit = run.predictionFit,
-                   fit.responseIdentity.id.map({ $0 == response.id }) ?? (fit.responseIdentity.name == response.name) {
-                    return (response, fit, OverlaidContour.family(of: fit, from: run))
+            var fallback: (Column, PredictionFit, OverlaidContour.Family)?
+            for run in models.reversed() where run.worksheetID == sheet.id {
+                let factorial = run.factorialGraphModel
+                guard let fit = factorial ?? run.predictionFit,
+                      fit.responseIdentity.id.map({ $0 == response.id }) ?? (fit.responseIdentity.name == response.name) else { continue }
+                if factorial != nil {
+                    guard run.worksheetRevision == sheet.dataRevision else { throw missingModel }
+                    return (response, fit, .factorial)
+                }
+                if fallback == nil, run.worksheetRevision == sheet.dataRevision {
+                    fallback = (response, fit, OverlaidContour.family(of: fit, from: run))
                 }
             }
-            throw missingModel
+            guard let fallback else { throw missingModel }
+            return fallback
         }
         let family = fits[0].family
         guard Set(fits.map { $0.column.id }).count == fits.count,
               fits.allSatisfy({ $0.family == family }) else { throw missingModel }
+        let factorial = family == .factorial
         var seen = Set<String>()
         let modelPredictors = fits.flatMap { $0.fit.predictors }
         if family == .generalLinear, modelPredictors.contains(where: { $0.nested != nil }) {
@@ -10572,16 +10581,25 @@ public enum SessionCommands {
         }
         let predictors = modelPredictors.filter { seen.insert($0.id).inserted }
         let predictorColumns = try predictors.map { try column(Token(value: $0.id), in: sheet) }
-        let domains = try zip(predictors, predictorColumns).map { predictor, source -> ResponseOptimizer.Factor.Domain in
-            if predictor.isCategorical {
-                let peers = modelPredictors.filter { $0.id == predictor.id }
-                return .levels(predictor.levels.filter { level in peers.allSatisfy { $0.levels.contains(level) } })
+        let covariates: Set<String>
+        var factors: [ResponseOptimizer.Factor]
+        if factorial {
+            guard Set(fits.map { $0.column.id }).isDisjoint(with: predictors.map(\.id)) else { throw missingModel }
+            (factors, covariates) = try ResponseOptimizer.factorialSettings(models: fits.map(\.fit), in: sheet)
+        } else {
+            covariates = []
+            factors = try zip(predictors, predictorColumns).map { predictor, source in
+                let domain: ResponseOptimizer.Factor.Domain
+                if predictor.isCategorical {
+                    domain = .levels(OverlaidContour.commonLevels(for: predictor, in: fits.map(\.fit)))
+                } else {
+                    let values = source.values.prefix(source.dataRowCount).compactMap(\.number).filter(\.isFinite)
+                    guard let low = values.min(), let high = values.max() else { throw Statistics.rangeError }
+                    domain = .range(low, high)
+                }
+                return .init(id: predictor.id, name: predictor.name, domain: domain)
             }
-            let values = source.values.prefix(source.dataRowCount).compactMap(\.number).filter(\.isFinite)
-            guard let low = values.min(), let high = values.max() else { throw Statistics.rangeError }
-            return .range(low, high)
         }
-        var factors = zip(predictors, domains).map { ResponseOptimizer.Factor(id: $0.id, name: $0.name, domain: $1) }
         var goals = Array(repeating: ResponseOptimizer.Goal.maximize, count: fits.count)
         var values: [String: [Double]] = [:]
         var output = Set<ResponseOptimizer.Output>()
@@ -10628,6 +10646,7 @@ public enum SessionCommands {
                 guard (2...3).contains(args.count), let index = Int(exactly: try numeric(args[0])),
                       index > 0, index <= factors.count, hold.insert(index).inserted else { throw error }
                 let factor = factors[index - 1]
+                guard !covariates.contains(factor.id) || args.count == 2 else { throw error }
                 let min = try cell(args[1], index: index - 1)
                 let domain: ResponseOptimizer.Factor.Domain
                 switch factor.domain {
@@ -10678,7 +10697,7 @@ public enum SessionCommands {
                          weight: values["UTWEIGHT"]?[i] ?? 1, importance: values["IMPORTANCE"]?[i] ?? 1)
         }
         var result = try ResponseOptimizer.optimize(targets: objectives, factors: factors, start: start, confidence: confidence,
-                                                     interval: interval, cancellation: cancellation)
+                                                     interval: interval, factorial: factorial, cancellation: cancellation)
         if !seen.contains("NODEFAULT") { output.formUnion([.plot, .parameters, .solution, .prediction]) }
         result.output = output
         var sources = fits.map { $0.column.id } + predictorColumns.map(\.id)

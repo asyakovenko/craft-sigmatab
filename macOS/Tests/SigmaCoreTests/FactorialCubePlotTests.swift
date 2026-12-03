@@ -84,12 +84,13 @@ final class FactorialCubePlotTests: XCTestCase {
                                           levels: ["C1": pair, "C2": pair])
             let terms = withCenter ? "C1 C2 C4" : "C1 C2 C1*C2"
             let centerOption = withCenter ? "  CTPT C4;\n" : ""
+            let optimizer = withCenter ? "MMOPT C3;\nGOAL 3;\nMINACCEPT 5;\nTARGET 25;\nMAXACCEPT 25.\n" : ""
             let result = try SessionCommands.execute("""
             FFACTORIAL;
               RESPONSE C3;
               FACTOR C1 C2;
             \(centerOption)  TERMS \(terms).
-            MFFCUBE C3;
+            \(optimizer)MFFCUBE C3;
               FACTORS C1 C2.
             """, workbook: Workbook(name: "Factorial", sheets: [sheet]), sheetID: sheet.id)
             XCTAssertNil(result.issue)
@@ -100,6 +101,14 @@ final class FactorialCubePlotTests: XCTestCase {
             }
             if withCenter {
                 XCTAssertEqual(try XCTUnwrap(plot.center?.mean), 21, accuracy: 1e-10)
+                let optimization = try XCTUnwrap(result.reports.dropLast().last?.responseOptimization)
+                XCTAssertEqual(optimization.optimum.settings, [.number(0), .number(0)])
+                XCTAssertEqual(optimization.optimum.responses[0].value, 21, accuracy: 1e-10)
+                XCTAssertThrowsError(try optimization.evaluate([.number(0), .number(1)]))
+                XCTAssertEqual(optimization.adjustedSettings(0, to: .number(1), from: optimization.optimum.settings),
+                               [.number(1), .number(1)])
+                XCTAssertEqual(optimization.adjustedSettings(0, to: .number(0), from: [.number(1), .number(-1)]),
+                               [.number(0), .number(0)])
             } else {
                 XCTAssertNil(plot.center)
             }

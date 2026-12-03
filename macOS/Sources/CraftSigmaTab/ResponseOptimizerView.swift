@@ -23,6 +23,7 @@ struct ResponseOptimizerForm: View {
     var includeAll = false
     let selected: String
     let worksheet: Worksheet
+    var factorial = false
     var optimizeMixture: (([ResponseOptimizer.Target]) throws -> Void)? = nil
     var busy = false
     let addResult: (AnalysisRun) -> Void
@@ -53,13 +54,17 @@ struct ResponseOptimizerForm: View {
                 }
             }
             if optimizeMixture == nil && !predictors.isEmpty {
+                let defaults = factorial ? try? ResponseOptimizer.factorialSettings(models: active, in: worksheet) : nil
                 Grid(alignment: .leading, horizontalSpacing: 9, verticalSpacing: 8) {
                     GridRow {
                         Text("Фактор").font(.caption)
                         Text("От").font(.caption)
                         Text("До").font(.caption)
                     }
-                    ForEach(predictors) { factor in factorRow(factor) }
+                    ForEach(predictors) { factor in
+                        factorRow(factor, domain: defaults?.factors.first(where: { $0.id == factor.id })?.domain,
+                                  covariate: defaults?.covariates.contains(factor.id) == true)
+                    }
                 }
                 Text("Чтобы зафиксировать непрерывный фактор, задайте одинаковые границы.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -124,7 +129,8 @@ struct ResponseOptimizerForm: View {
             .frame(minWidth: 40, maxWidth: 90)
     }
 
-    private func defaultLimits(_ id: String) -> Limits {
+    private func defaultLimits(_ id: String, domain: ResponseOptimizer.Factor.Domain?) -> Limits {
+        if case .range(let low, let high) = domain { return Limits(low: String(low), high: String(high)) }
         let pair = observed(worksheet.columns.first { $0.id == id })
         return Limits(low: pair.map { String($0.0) } ?? "", high: pair.map { String($0.1) } ?? "")
     }
@@ -134,8 +140,8 @@ struct ResponseOptimizerForm: View {
         return factor.levels.filter { value in peers.allSatisfy { $0.levels.contains(value) } }
     }
 
-    private func factorRow(_ factor: RegressionPredictor) -> some View {
-        let settings = Binding(get: { limits[factor.id] ?? defaultLimits(factor.id) }, set: { limits[factor.id] = $0 })
+    private func factorRow(_ factor: RegressionPredictor, domain: ResponseOptimizer.Factor.Domain?, covariate: Bool) -> some View {
+        let settings = Binding(get: { limits[factor.id] ?? defaultLimits(factor.id, domain: domain) }, set: { limits[factor.id] = $0 })
         return GridRow {
             Text(factor.name)
             if factor.isCategorical {
@@ -145,6 +151,9 @@ struct ResponseOptimizerForm: View {
                 }
                 .labelsHidden()
                 .gridCellColumns(2)
+            } else if covariate {
+                field("Фиксированное значение · \(factor.name)", settings.low)
+                Text("Ковариата").font(.caption).foregroundStyle(.secondary)
             } else {
                 field("От · \(factor.name)", settings.low)
                 field("До · \(factor.name)", settings.high)
@@ -175,17 +184,22 @@ struct ResponseOptimizerForm: View {
                 error = nil
                 return
             }
+            let defaults = factorial ? try ResponseOptimizer.factorialSettings(models: active, in: worksheet) : nil
             let factors = try predictors.map { factor in
-                let row = limits[factor.id] ?? defaultLimits(factor.id)
+                let original = defaults?.factors.first { $0.id == factor.id }?.domain
+                let row = limits[factor.id] ?? defaultLimits(factor.id, domain: original)
                 let domain: ResponseOptimizer.Factor.Domain
                 if factor.isCategorical {
                     domain = .levels(row.level == .missing ? availableLevels(factor) : [row.level])
                 } else {
-                    domain = try .range(number(row.low, "От · \(factor.name)"), number(row.high, "До · \(factor.name)"))
+                    let low = try number(row.low, "От · \(factor.name)")
+                    let high = try defaults?.covariates.contains(factor.id) == true ? low : number(row.high, "До · \(factor.name)")
+                    domain = .range(low, high)
                 }
                 return ResponseOptimizer.Factor(id: factor.id, name: factor.name, domain: domain)
             }
-            let result = try ResponseOptimizer.optimize(targets: targets, factors: factors)
+            let result = try ResponseOptimizer.optimize(targets: targets, factors: factors, confidence: factorial ? 0.95 : nil,
+                                                        factorial: factorial)
             error = nil
             addResult(result.report(in: worksheet))
         } catch {
@@ -196,22 +210,36 @@ struct ResponseOptimizerForm: View {
 
 struct RegressionOptimizerWindow: View {
     @Bindable var workspace: Workspace
-    let family: FactorialEffectsPlot.RegressionFamily
+    var family: FactorialEffectsPlot.RegressionFamily? = nil
     let windowID: String
     @Environment(\.dismissWindow) private var dismissWindow
+    @State private var binary = false
 
     var body: some View {
         ScrollView {
             if let sheet = workspace.activeSheet {
-                let models = candidates(sheet)
+                let available = candidates(sheet)
+                let continuous = available.filter { if case .linear = $0 { true } else { false } }
+                let probabilities = available.filter { if case .generalized(.binary) = $0 { true } else { false } }
+                let mixed = family == nil && !continuous.isEmpty && !probabilities.isEmpty
+                let models = mixed ? (binary ? probabilities : continuous) : available
                 if let first = models.first {
-                    ResponseOptimizerForm(models: models, includeAll: true, selected: first.responseIdentity.name, worksheet: sheet) { report in
+                    if mixed {
+                        Picker("Тип отклика", selection: $binary) {
+                            Text("Числовой").tag(false)
+                            Text("Бинарный").tag(true)
+                        }
+                    }
+                    ResponseOptimizerForm(models: models, includeAll: true, selected: first.responseIdentity.name,
+                                          worksheet: sheet, factorial: family == nil) { report in
                         guard workspace.commitEditing(), workspace.activeSheet?.dataRevision == sheet.dataRevision else { return }
                         workspace.addResult(report)
                         dismissWindow(id: windowID)
                     }
+                    .id(binary)
                 } else {
                     Text(family == .generalLinear ? "Подгоните общую линейную модель без вложенных факторов на активном листе."
+                         : family == nil ? "Выполните анализ факторного плана на активном листе."
                          : "Подгоните модель выбранного типа на активном листе.")
                 }
             }
@@ -224,7 +252,8 @@ struct RegressionOptimizerWindow: View {
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
-                  let fit = family.model(in: run), seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted,
+                  let fit = family == nil ? run.factorialGraphModel : family?.model(in: run),
+                  seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted,
                   fit.predictors.allSatisfy({ $0.nested == nil }) else { return nil }
             return fit
         }
@@ -331,7 +360,7 @@ struct ResponseOptimizerResultView: View {
                         settings = coordinated
                     }
                 })
-                switch factor.domain {
+                switch result.discreteFactorLevels(index).map(ResponseOptimizer.Factor.Domain.levels) ?? factor.domain {
                 case .range(let low, let high) where low < high:
                     HStack {
                         Slider(value: Binding(get: { value.number ?? low }, set: { selection.wrappedValue = .number($0) }),
