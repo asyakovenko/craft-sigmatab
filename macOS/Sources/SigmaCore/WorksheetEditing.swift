@@ -141,6 +141,7 @@ extension Worksheet {
             throw SigmaError.invalid("Столбец \(id) используется формулой \(dependent). Снимите формулу перед удалением.")
         }
         removeFormulas(for: [id])
+        invalidateReliabilityDefinitions(referencing: id)
         columns.remove(at: index)
         if let uuid = minitabIdentity?.columns.removeValue(forKey: id) {
             if minitabIdentity?.deletedColumns == nil { minitabIdentity?.deletedColumns = [:] }
@@ -508,6 +509,9 @@ extension Workbook {
     }
 
     static func checkDimensions(_ sheets: [Worksheet]) throws {
+        for sheet in sheets where !sheet.reliabilityDefinitions.isEmpty {
+            try ReliabilityDataDefinition.validateArchive(sheet.reliabilityDefinitions)
+        }
         var remaining = WorkbookReading.maxCells
         var ids = Set<Int>()
         for sheet in sheets {

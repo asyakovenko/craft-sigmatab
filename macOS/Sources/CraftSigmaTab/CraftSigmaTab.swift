@@ -114,6 +114,15 @@ struct CraftSigmaTabApp: App {
                     Button(PartialLeastSquares.title + "…") { if workspace.commitEditing() { openWindow(id: "PLS") } }
                     Button(OrthogonalRegression.title + "…") { if workspace.commitEditing() { openWindow(id: "OREG") } }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Надёжность и выживаемость") {
+                    Menu("Анализ распределения") {
+                        ForEach(ReliabilityDataDefinition.Procedure.allCases) { procedure in
+                            Button(procedure.title + "…") {
+                                if workspace.commitEditing() { openWindow(id: "reliability-distribution", value: procedure) }
+                            }
+                        }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Дисперсионный анализ") {
                     Button(AnalysisOfMeans.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOM") } }
                     Menu("Общая линейная модель") {
@@ -705,6 +714,13 @@ struct CraftSigmaTabApp: App {
         Window(BinaryFactorialAnalysis.surfaceTitle, id: "BRSREG") {
             BinaryResponseSurfaceDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        WindowGroup("Анализ распределения времени до отказа", id: "reliability-distribution",
+                    for: ReliabilityDataDefinition.Procedure.self) { $procedure in
+            if let procedure {
+                ReliabilityDataDialog(workspace: workspace, procedure: procedure)
+                    .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(procedure.id)")
+            }
         }.windowResizability(.contentSize)
         Window(ModifyDesign.title, id: "modify-design") {
             ModifyDesignDialog(workspace: workspace, display: false)

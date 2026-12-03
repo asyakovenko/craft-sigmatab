@@ -15,25 +15,64 @@ extension ReliabilityLifeTest {
         public var showComponents = true
 
         public init() {}
+
+        func selection(in causes: Set<Cell>) throws -> Set<Cell> {
+            guard (keep?.isSubset(of: causes) ?? true), eliminate.isSubset(of: causes),
+                  Set(distributions.keys).isSubset(of: causes), distributions.values.allSatisfy(Analysis.models.contains)
+            else { throw badFailureModes }
+            let selected = (keep ?? causes).subtracting(eliminate)
+            guard (1...50).contains(selected.count) else { throw badFailureModes }
+            return selected
+        }
+
+        func censor(_ row: IntervalReliability.Observation, retaining causes: Set<Cell>) -> IntervalReliability.Observation {
+            guard row.upper.isFinite, row.failureMode.map(causes.contains) != true else { return row }
+            let time: Double = if !row.lower.isFinite || endpoint == .upper { row.upper }
+                else if endpoint == .lower { row.lower }
+                else { row.lower / 2 + row.upper / 2 }
+            return .init(lower: time, upper: .infinity, frequency: row.frequency)
+        }
     }
+
+    static let badFailureModes = SigmaError.invalid("Проверьте выбранные причины отказа во всех выборках.")
 
     public static func runIntervals(_ inputs: [IntervalReliability.Input], by group: Column? = nil,
                                     mode: Overview.Mode = .parametric(.weibull), options: Analysis.Options = .init(),
                                     times: [Double] = [], failureProbability: Bool = false,
                                     tables: Set<Table>? = nil, plots: Set<Plot>? = nil, failureModes: FailureModes = .init(),
                                     cancellation: () throws -> Void = {}) throws -> Result {
-        let (names, samples) = try IntervalReliability.prepare(inputs, by: group, cancellation: cancellation)
+        let (names, sourceSamples) = try IntervalReliability.prepare(inputs, by: group, cancellation: cancellation)
+        var samples = sourceSamples
         try validateSize(samples.count, times: times, options: options)
         let defaults = defaultOutput(mode, multiple: samples.count > 1, failureProbability: failureProbability)
         let tables = tables ?? defaults.0, plots = plots ?? defaults.1
         if inputs.contains(where: { $0.failureMode != nil }) {
-            guard case .parametric(let model) = mode, options.method == .likelihood,
-                  inputs.allSatisfy({ $0.failureMode != nil }), options.valid else {
-                throw SigmaError.invalid("Для этой комбинации причин отказа выберите параметрический расчёт максимального правдоподобия.")
+            guard inputs.allSatisfy({ $0.failureMode != nil }) else { throw badFailureModes }
+            if case .parametric(let model) = mode {
+                guard options.method == .likelihood, options.valid else {
+                    throw SigmaError.invalid("Для анализа нескольких причин отказа выберите метод максимального правдоподобия.")
+                }
+                return try competingResult(samples, names: names, model: model, options: options, times: times,
+                                           failureProbability: failureProbability, tables: tables, plots: plots,
+                                           failureModes: failureModes, cancellation: cancellation)
             }
-            return try competingResult(samples, names: names, model: model, options: options, times: times,
-                                       failureProbability: failureProbability, tables: tables, plots: plots,
-                                       failureModes: failureModes, cancellation: cancellation)
+            let selected = try failureModes.selection(in: Set(samples.flatMap { $0.rows.compactMap(\.failureMode) }))
+            var budget = WorkbookReading.maxCells
+            samples = try sourceSamples.flatMap { sample -> [IntervalReliability.Prepared] in
+                let labels = Set(sample.rows.compactMap(\.failureMode)).intersection(selected).sorted(by: Cell.levelPrecedes)
+                guard !labels.isEmpty else { throw badFailureModes }
+                let slices: [Set<Cell>] = [selected] + (failureModes.showComponents ? labels.map { [$0] } : [])
+                guard sample.rows.count <= budget / slices.count else { throw Statistics.rangeError }
+                budget -= sample.rows.count * slices.count
+                return try slices.enumerated().map { index, causes in
+                    try cancellation()
+                    let rows = sample.rows.map { failureModes.censor($0, retaining: causes) }
+                        .sorted { ($0.upper, $0.lower) < ($1.upper, $1.lower) }
+                    let label = index == 0 ? sample.name : sample.name + " · " + labels[index - 1].text
+                    return .init(name: label, rows: rows, missing: sample.missing, counts: IntervalReliability.counts(rows))
+                }
+            }
+            try validateSize(samples.count, times: times, options: options)
         }
         let overview = try Overview.runIntervalsPrepared(samples, names: names, mode: mode, options: options, times: times,
                                                          cancellation: cancellation)
@@ -60,13 +99,7 @@ extension ReliabilityLifeTest {
                                         cancellation: () throws -> Void) throws -> Result {
         var options = suppliedOptions
         options.models = [model]
-        let causes = Set(prepared.flatMap { $0.rows.compactMap(\.failureMode) })
-        guard (failureModes.keep?.isSubset(of: causes) ?? true), failureModes.eliminate.isSubset(of: causes),
-              Set(failureModes.distributions.keys).isSubset(of: causes), failureModes.distributions.values.allSatisfy(Analysis.models.contains) else {
-            throw SigmaError.invalid("Проверьте уровни причин отказа и их распределения.")
-        }
-        let selected = (failureModes.keep ?? causes).subtracting(failureModes.eliminate)
-        guard !selected.isEmpty, selected.count <= 50 else { throw SigmaError.invalid("Выберите от 1 до 50 причин отказа.") }
+        let selected = try failureModes.selection(in: Set(prepared.flatMap { $0.rows.compactMap(\.failureMode) }))
         var overviews: [Overview.Sample] = [], probabilities: [[Probability]] = []
         var percentiles: [[Analysis.Estimate?]] = [], summaries: [Characteristics] = []
         let critical = -Statistics.normalQuantile((1 - options.confidence) / (options.confidenceSide == .twoSided ? 2 : 1))
@@ -75,14 +108,9 @@ extension ReliabilityLifeTest {
             let labels = Set(sample.rows.compactMap(\.failureMode)).intersection(selected).sorted(by: Cell.levelPrecedes)
             guard !labels.isEmpty else { throw SigmaError.invalid("В выборке «\(sample.name)» отсутствуют выбранные причины отказа.") }
             let fits = try labels.map { label in
-                let rows = try sample.rows.map { row -> IntervalReliability.Observation in
+                let rows = try sample.rows.map { row in
                     try cancellation()
-                    guard row.upper.isFinite, row.failureMode != label else { return row }
-                    let censor: Double = if !row.lower.isFinite { row.upper }
-                        else if failureModes.endpoint == .upper { row.upper }
-                        else if failureModes.endpoint == .lower { row.lower }
-                        else { row.lower / 2 + row.upper / 2 }
-                    return .init(lower: censor, upper: .infinity, frequency: row.frequency)
+                    return failureModes.censor(row, retaining: [label])
                 }.sorted { ($0.upper, $0.lower) < ($1.upper, $1.lower) }
                 let counts = IntervalReliability.counts(rows)
                 let prepared = IntervalReliability.Prepared(name: label.text, rows: rows, missing: sample.missing, counts: counts)

@@ -299,6 +299,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var responseSurfacePlan: ResponseSurfaceAnalysis.Layout?
     public internal(set) var mixturePlan: MixtureDesign.Layout?
     public internal(set) var taguchiPlan: TaguchiDesign.Layout?
+    var storedReliabilityDefinitions: [ReliabilityDataDefinition.Named]?
     public struct Description: Codable, Equatable, Sendable {
         public var creator = ""
         public var date = ""
@@ -343,7 +344,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
-        case mixturePlan, taguchiPlan
+        case mixturePlan, taguchiPlan, storedReliabilityDefinitions
         case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }
@@ -523,6 +524,10 @@ public enum WorkbookReading {
                 return column
             }
             var worksheet = Worksheet(id: index, name: link.Name, rowCount: rowCount, columns: columns)
+            if let definitions = sheet.Data.CraftSigmaTabReliabilityDefinitions {
+                try ReliabilityDataDefinition.validateArchive(definitions)
+                worksheet.storedReliabilityDefinitions = definitions
+            }
             if sheet.Data.ConditionalFormatManager?.Formats?.isEmpty == false {
                 guard let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
                       let payload = document["Data"] as? [String: Any],
@@ -733,6 +738,7 @@ public enum WorkbookReading {
                         let anova = content.oneWayANOVA?.result
                         let optimization = content.responseOptimization?.result
                         let mixedModel = content.mixedEffectsModel?.result
+                        let reliability = content.reliability?.result
                         let plotResult = TTestPlots.restore(tables: selection.tables)
                         let tTest = group.Title.flatMap {
                             TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
@@ -744,7 +750,7 @@ public enum WorkbookReading {
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
                             || content.binaryDesign?.historical == true
                             || content.responseOptimization?.historical == true || content.mixedEffectsModel?.historical == true
-                            || tTest?.historical == true
+                            || content.reliability?.historical == true || tTest?.historical == true
                         let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
@@ -784,6 +790,7 @@ public enum WorkbookReading {
                             inputs = [binaryDesign.fit.model.response, binaryDesign.trialsColumn] + binaryDesign.factors.map(\.name)
                         }
                         if let mixedInputs { inputs = mixedInputs }
+                        if let reliability { inputs = reliability.inputs }
                         if inputs.isEmpty, let charts = controlCharts, !charts.isEmpty,
                            charts.allSatisfy({ $0.kind == .individuals || $0.kind == .movingRange }),
                            sourceColumns.count == dependencies.count, let response = sourceColumns.first,
@@ -797,8 +804,11 @@ public enum WorkbookReading {
                                               metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
                                               oneWayANOVA: anova, moodMedian: mood,
                                               timeSeriesPlot: timeSeries, normalCapability: capability,
-                                              gageLinearity: gage, attributeAgreement: agreement, factorialAnalysis: factorial,
-                                              binaryFactorialAnalysis: binaryDesign)
+                                              gageLinearity: gage, attributeAgreement: agreement,
+                                              reliabilityDistributionID: reliability?.identification,
+                                              reliabilityDistributionOverview: reliability?.overview,
+                                              reliabilityLifeTest: reliability?.lifeTest,
+                                              factorialAnalysis: factorial, binaryFactorialAnalysis: binaryDesign)
                         if binaryDesign?.responseSurface == true { run.responseSurface = true }
                         run.fittedLine = line
                         run.responseOptimization = optimization
@@ -1088,6 +1098,7 @@ private struct Sheet: Decodable {
         let WorksheetId_DEP: String?
         let Columns: [RawWorksheetVariable]
         let HasDOE: Bool?
+        let CraftSigmaTabReliabilityDefinitions: [ReliabilityDataDefinition.Named]?
         let DOE: RawFactorialLayout?
         let FormulaManager: MinitabFormulaManager?
         let Constants: [OptionalWorksheetVariable]?

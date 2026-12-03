@@ -143,7 +143,8 @@ public enum MinitabProjectWriting {
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
             try run.toleranceSampleSize?.validate()
             let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables ?? run.toleranceSampleSize?.exportTables ?? run.responseOptimization?.exportTables
-            var tables = reportTables ?? []
+            let reliability = MinitabProjectOutput.ReliabilitySnapshot(run)
+            var tables = reportTables ?? reliability?.exportTables ?? []
             let tSettings = TTestReport.exportSettings(run)
             let metricHeaders = ["Показатель", "Значение"]
             if !run.metrics.isEmpty, reportTables == nil || (tSettings != nil && !tables.contains(where: {
@@ -379,6 +380,11 @@ public enum MinitabProjectWriting {
             if let mixed = run.mixedPredictionModel {
                 snapshots[MinitabProjectOutput.ExtraKey.mixedEffectsModel.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: mixed, historical: outdated).encodedText()
+            }
+            if let reliability {
+                try reliability.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.reliability.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: reliability, historical: outdated).encodedText()
             }
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,

@@ -61,11 +61,17 @@ public enum ReliabilityDistributionID {
         public let time: Column
         public let frequency: Column?
         public let censoring: Censoring
+        let failureMode: Column?
 
         public init(time: Column, frequency: Column? = nil, censoring: Censoring = .none) {
+            self.init(time: time, frequency: frequency, censoring: censoring, failureMode: nil)
+        }
+
+        init(time: Column, frequency: Column?, censoring: Censoring, failureMode: Column?) {
             self.time = time
             self.frequency = frequency
             self.censoring = censoring
+            self.failureMode = failureMode
         }
     }
 
@@ -196,6 +202,7 @@ public enum ReliabilityDistributionID {
         let time: Double
         let weight: Int
         let failure: Bool
+        var cause: Cell? = nil
     }
 
     struct PreparedSample {
@@ -260,6 +267,23 @@ public enum ReliabilityDistributionID {
         return (names, samples)
     }
 
+    static func intervalsWithFailureModes(_ inputs: [Input], by group: Column?,
+                                          cancellation: () throws -> Void) throws -> [IntervalReliability.Input] {
+        let (_, samples) = try prepare(inputs, by: group, cancellation: cancellation)
+        return samples.map { sample in
+            let rows = sample.records
+            let times = rows.map { Cell.number($0.time) }
+            let upper = rows.map { $0.failure ? Cell.number($0.time) : .missing }
+            let causes = rows.map { $0.failure ? $0.cause ?? .missing : .missing }
+            let causeKind: Column.Kind = causes.contains { if case .text = $0 { true } else { false } } ? .text : .numeric
+            return IntervalReliability.Input(
+                lower: Column(id: "", name: sample.name, kind: .numeric, values: times),
+                upper: Column(id: "", name: "Конец", kind: .numeric, values: upper),
+                frequency: Column(id: "", name: "Частота", kind: .numeric, values: rows.map { .number(Double($0.weight)) }),
+                failureMode: Column(id: "", name: "Причина отказа", kind: causeKind, values: causes))
+        }
+    }
+
     private static func records(_ input: Input, by group: Column?,
                                 cancellation: () throws -> Void) throws -> [(String, [Record], Int)] {
         guard input.time.kind == .numeric, input.frequency?.kind != .text,
@@ -296,7 +320,9 @@ public enum ReliabilityDistributionID {
                   weight <= WorkbookReading.maxCells - weightedCount else { throw badInput }
             if weight == 0 { continue }
             weightedCount += weight
-            strata[key, default: []].append(Record(time: value, weight: weight, failure: censored == nil || status != censored))
+            let cause = input.failureMode.flatMap { $0.values.indices.contains(row) ? $0.values[row] : nil }
+            strata[key, default: []].append(Record(time: value, weight: weight,
+                                                 failure: censored == nil || status != censored, cause: cause))
         }
         return strata.keys.sorted(by: Cell.levelPrecedes).map { key in
             (key.text, strata[key]!.sorted { first, second in
@@ -321,7 +347,7 @@ public enum ReliabilityDistributionID {
                     output.append(row)
                     remaining -= row.weight
                 } else {
-                    if remaining > 0 { output.append(Record(time: row.time, weight: remaining, failure: true)) }
+                    if remaining > 0 { output.append(Record(time: row.time, weight: remaining, failure: true, cause: row.cause)) }
                     output.append(Record(time: row.time, weight: n - rank + 1, failure: false))
                     break
                 }

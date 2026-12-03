@@ -396,6 +396,7 @@ final class MinitabProjectOutput: Decodable {
         case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
         case responseOptimization = "CraftSigmaTab.ResponseOptimization.v1"
         case mixedEffectsModel = "CraftSigmaTab.MixedEffectsModel.v1"
+        case reliability = "CraftSigmaTab.Reliability.v1"
     }
 
     struct Snapshot<Value: Codable>: Codable {
@@ -406,6 +407,44 @@ final class MinitabProjectOutput: Decodable {
             let data = try JSONEncoder().encode(self)
             guard data.count <= WorkbookReading.maxFile else { throw Statistics.rangeError }
             return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    struct ReliabilitySnapshot: Codable {
+        let identification: ReliabilityDistributionID.Result?
+        let overview: ReliabilityDistributionOverview.Result?
+        let lifeTest: ReliabilityLifeTest.Result?
+
+        init?(_ run: AnalysisRun) {
+            guard run.reliabilityDistributionID != nil || run.reliabilityDistributionOverview != nil
+                    || run.reliabilityLifeTest != nil else { return nil }
+            identification = run.reliabilityDistributionID
+            overview = run.reliabilityDistributionOverview
+            lifeTest = run.reliabilityLifeTest
+        }
+
+        var inputs: [String] { identification?.inputs ?? overview?.inputs ?? lifeTest?.overview.inputs ?? [] }
+
+        var exportTables: [MinitabProjectTable] {
+            let counts: [(String, Int, Int, Int)]
+            if let identification {
+                counts = identification.samples.map { ($0.name, $0.failures, $0.censored, $0.missing) }
+            } else {
+                counts = (overview ?? lifeTest?.overview)?.samples.map { ($0.name, $0.failures, $0.censored, $0.missing) } ?? []
+            }
+            return [.init(section: nil, title: "Цензурирование",
+                          headers: ["Выборка", "Отказы", "Цензурировано", "Пропуски"],
+                          rows: counts.map { [.text($0.0), .number(Double($0.1)), .number(Double($0.2)), .number(Double($0.3))] })]
+        }
+
+
+        func validate() throws {
+            guard [identification != nil, overview != nil, lifeTest != nil].filter({ $0 }).count == 1 else {
+                throw WorkbookReading.archiveError
+            }
+            try identification?.validate()
+            try overview?.validate()
+            try lifeTest?.validate()
         }
     }
 
@@ -880,10 +919,11 @@ final class MinitabProjectOutput: Decodable {
     let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
     let responseOptimization: Snapshot<ResponseOptimizer.Result>?
     let mixedEffectsModel: Snapshot<MixedEffectsModel.PredictionModel>?
+    let reliability: Snapshot<ReliabilitySnapshot>?
     var hasSnapshot: Bool {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
             || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
-            || responseOptimization != nil || mixedEffectsModel != nil || binaryDesign != nil
+            || responseOptimization != nil || mixedEffectsModel != nil || binaryDesign != nil || reliability != nil
     }
     private let damagedSnapshot: Bool
     private let listSeparator: String
@@ -921,6 +961,7 @@ final class MinitabProjectOutput: Decodable {
         oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
         responseOptimization = decode(.responseOptimization) { try $0.validate() }
         mixedEffectsModel = decode(.mixedEffectsModel) { try $0.validateStored() }
+        reliability = decode(.reliability) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
@@ -932,6 +973,7 @@ final class MinitabProjectOutput: Decodable {
             || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
             || extra?.contains(.responseOptimization) == true && responseOptimization == nil
             || extra?.contains(.mixedEffectsModel) == true && mixedEffectsModel == nil
+            || extra?.contains(.reliability) == true && reliability == nil
     }
 
     var assistantActions: Set<AssistantAction> {

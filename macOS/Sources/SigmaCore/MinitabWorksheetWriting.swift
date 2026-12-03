@@ -101,6 +101,11 @@ public enum MinitabWorksheetWriting {
             "WorksheetId_DEP": identifier, "Class_Version": [1, 7]
         ]
         payload["DOE"] = design
+        if !sheet.reliabilityDefinitions.isEmpty {
+            try ReliabilityDataDefinition.validateArchive(sheet.reliabilityDefinitions)
+            let json = try JSONEncoder().encode(sheet.reliabilityDefinitions)
+            payload["CraftSigmaTabReliabilityDefinitions"] = try JSONSerialization.jsonObject(with: json)
+        }
         let now = WorksheetDates.serial(local: Date())
         return [
             "Data": payload, "Word_DEP": [:], "MaxRows_DEP": sheet.rowCount, "MaxColumns_DEP": columns.count,

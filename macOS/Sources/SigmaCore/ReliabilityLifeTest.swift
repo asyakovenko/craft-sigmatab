@@ -120,8 +120,39 @@ public enum ReliabilityLifeTest {
     public static func run(_ inputs: [Analysis.Input], by group: Column? = nil, mode: Overview.Mode = .parametric(.weibull),
                            options: Analysis.Options = .init(), times: [Double] = [], failureProbability: Bool = false,
                            tables: Set<Table>? = nil, plots: Set<Plot>? = nil, showCensored: Bool = false,
-                           cancellation: () throws -> Void = {}) throws -> Result {
+                           failureModes: FailureModes = .init(), cancellation: () throws -> Void = {}) throws -> Result {
         let (names, data) = try Analysis.prepare(inputs, by: group, cancellation: cancellation)
+        if inputs.contains(where: { $0.failureMode != nil }) {
+            guard inputs.allSatisfy({ $0.failureMode != nil }) else { throw badFailureModes }
+            if case .parametric = mode { throw badFailureModes }
+            let selected = try failureModes.selection(in: Set(data.flatMap { $0.records.compactMap { $0.failure ? $0.cause : nil } }))
+            var prepared: [Analysis.PreparedSample] = []
+            var budget = WorkbookReading.maxCells
+            for sample in data {
+                let labels = Set(sample.records.compactMap(\.cause)).intersection(selected).sorted(by: Cell.levelPrecedes)
+                guard !labels.isEmpty else { throw badFailureModes }
+                let slices: [Set<Cell>] = [selected] + (failureModes.showComponents ? labels.map { [$0] } : [])
+                guard sample.records.count <= budget / slices.count else { throw Statistics.rangeError }
+                budget -= sample.records.count * slices.count
+                for (index, causes) in slices.enumerated() {
+                    try cancellation()
+                    let records = sample.records.map { record -> Analysis.Record in
+                        let selected = record.failure && (record.cause.map(causes.contains) ?? false)
+                        return .init(time: record.time, weight: record.weight, failure: selected)
+                    }
+                    let failures = records.reduce(0) { $0 + ($1.failure ? $1.weight : 0) }
+                    let label = index == 0 ? sample.name : sample.name + " · " + labels[index - 1].text
+                    prepared.append(.init(name: label, records: records, missing: sample.missing,
+                                          failures: failures, censored: sample.failures + sample.censored - failures))
+                }
+            }
+            try validateSize(prepared.count, times: times, options: options)
+            let overview = try Overview.runPrepared(prepared, names: names, mode: mode, options: options,
+                                                    showCensored: showCensored, times: times, cancellation: cancellation)
+            let defaults = defaultOutput(mode, multiple: data.count > 1, failureProbability: failureProbability)
+            return try makeResult(overview, times: times, failureProbability: failureProbability,
+                                  tables: tables ?? defaults.0, plots: plots ?? defaults.1, cancellation: cancellation)
+        }
         try validateSize(data.count, times: times, options: options)
         let overview = try Overview.runPrepared(data, names: names, mode: mode, options: options,
                                                 showCensored: showCensored, times: times, cancellation: cancellation)
