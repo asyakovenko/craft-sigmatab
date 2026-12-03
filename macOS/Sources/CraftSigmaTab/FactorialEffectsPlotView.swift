@@ -85,10 +85,11 @@ struct FactorialEffectsPlotView: View {
         var seen = Set<String>()
         let levels = table.rows.map { $0[0].text }.filter { seen.insert($0).inserted }
         let grouped = !legend.isEmpty
+        let measureInCaption = settings == nil && measure != "Среднее"
         return VStack(alignment: .leading, spacing: 6) {
             if settings == nil || !grouped { Text(table.title ?? axis).font(.headline) }
             if settings == nil, let section = table.section {
-                Text(section.replacingOccurrences(of: "FACPLOT · ", with: ""))
+                Text(measureInCaption ? measure : section.replacingOccurrences(of: "FACPLOT · ", with: ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
             let continuous = table.rows.first?[0].number != nil
@@ -119,7 +120,7 @@ struct FactorialEffectsPlotView: View {
             .chartYAxis { AxisMarks(position: settings == nil && !continuous ? .trailing : .leading) }
             .chartYScale(domain: domain, range: .plotDimension(padding: 10))
             .chartXAxisLabel(axis)
-            .chartYAxisLabel(settings == nil ? measure : "Среднее")
+            .chartYAxisLabel(measureInCaption ? "" : (settings == nil ? measure : "Среднее"))
             .chartLegend(position: settings == nil ? .bottom : .trailing)
             .chartLegend(grouped ? .visible : .hidden)
             .frame(height: 205)
