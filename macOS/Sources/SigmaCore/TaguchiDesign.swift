@@ -161,10 +161,12 @@ public enum TaguchiDesign {
         let defaults = defaultColumns(profile, counts: counts)
         let assigned: [Int]
         if let columns = options.columns {
+            let validRange = 1...available.count
+            if let invalidColumn = columns.first(where: { !validRange.contains($0) }) {
+                throw SigmaError.invalid("Столбец массива Тагути \(invalidColumn) вне допустимого диапазона 1–\(available.count).")
+            }
             guard interactions.isEmpty, columns.count == counts.count, Set(columns).count == counts.count,
-                  zip(columns, counts).allSatisfy({ column, levels in
-                      (1...available.count).contains(column) && profile.levels[column - 1] == levels
-                  }) else { throw invalid }
+                  zip(columns, counts).allSatisfy({ profile.levels[$0 - 1] == $1 }) else { throw invalid }
             assigned = columns.map { $0 - 1 }
         } else if interactions.isEmpty {
             assigned = defaults

@@ -28,10 +28,11 @@ final class TaguchiDesignTests: XCTestCase {
     func testInvalidExplicitArrayColumnLeavesWorkbookUntouched() throws {
         var book = Workbook(name: "DOE", sheets: [])
         let id = try book.addSheet(name: "Input")
-        for columns in ["1 99 2", "0 1 2"] {
+        for (columns, invalidIndex) in [("1 99 2", "99"), ("0 1 2", "0")] {
             let result = try SessionCommands.execute("OADESIGN 4 2 2;\nCOLUMNS \(columns);\nDESIGN.",
                                                      workbook: book, sheetID: id)
-            XCTAssertNotNil(result.issue)
+            XCTAssertTrue(result.issue?.contains("Столбец массива Тагути " + invalidIndex) == true, result.issue ?? "")
+            XCTAssertTrue(result.issue?.contains("1–3") == true, result.issue ?? "")
             XCTAssertEqual(result.workbook, book)
         }
     }
