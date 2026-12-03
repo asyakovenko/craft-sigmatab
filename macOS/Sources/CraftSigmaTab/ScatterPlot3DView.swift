@@ -31,6 +31,9 @@ struct ScatterPlot3DView: View {
                         Button("Исходный вид") { rotation = .zero }
                     }
                     .fixedSize()
+                    if plot.settings.modelPanel != nil, let footnote = plot.settings.footnote {
+                        Text(footnote).font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
                     Button("Сохранить PNG", action: save)
                 }
@@ -67,7 +70,9 @@ struct ScatterPlot3DView: View {
                     }
                 }
             }
-            if let footnote = plot.settings.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
+            if (!allowSave || plot.settings.modelPanel == nil), let footnote = plot.settings.footnote {
+                Text(footnote).font(.caption).foregroundStyle(.secondary)
+            }
             if let issue { Text(issue).font(.caption).foregroundStyle(.red) }
         }
         .frame(maxWidth: 780, alignment: .leading)
@@ -79,7 +84,10 @@ struct ScatterPlot3DView: View {
     }
 
     private func accessiblePlotValue(groups: Int) -> String {
-        if let mesh = plot.mesh { return "Сетка \(mesh.xs.count) на \(mesh.ys.count), \(plot.points.count) наблюдений" }
+        if let mesh = plot.mesh {
+            let grid = "Сетка \(mesh.xs.count) на \(mesh.ys.count)"
+            return plot.settings.modelPanel != nil ? grid : grid + ", \(plot.points.count) наблюдений"
+        }
         return "\(plot.points.count) точек, \(groups) групп"
     }
 
@@ -236,6 +244,7 @@ struct ScatterPlot3DView: View {
 
         let origins = [SIMD3<Double>(0, 0, 0), SIMD3(1, 0, 0), SIMD3(0, 0, 0)]
         let labelOffsets = [CGPoint(x: 0, y: 15), CGPoint(x: 18, y: 9), CGPoint(x: -22, y: 0)]
+        let fittedTitleOffsets = [CGPoint(x: 0, y: 26), CGPoint(x: 28, y: 31), CGPoint(x: -39, y: 0)]
         for (index, axis) in settings.axes.enumerated() {
             let origin = origins[index]
             let offset = labelOffsets[index]
@@ -254,8 +263,10 @@ struct ScatterPlot3DView: View {
             var middle = origin
             middle[index] = 0.5
             let point = screen(middle)
+            let titleOffset = settings.modelPanel == nil
+                ? CGPoint(x: offset.x * 1.6, y: offset.y * 1.6) : fittedTitleOffsets[index]
             context.draw(Text(axis.label).font(.caption.bold()),
-                         at: CGPoint(x: point.x + offset.x * 1.6, y: point.y + offset.y * 1.6),
+                         at: CGPoint(x: point.x + titleOffset.x, y: point.y + titleOffset.y),
                          anchor: index == 2 ? .trailing : .center)
         }
     }

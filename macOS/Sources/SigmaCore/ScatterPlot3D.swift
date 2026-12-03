@@ -87,6 +87,7 @@ public struct ScatterPlot3D: Sendable {
         var windowTitle: String?
         var surfacePlot: Bool?
         public var surfaceStyle: SurfaceStyle?
+        public var modelPanel: Bool?
 
         var command: String { surfacePlot == true ? "SURFACEPLOT" : "PLTX" }
         var settingsSection: String { command + " · Настройки" }
@@ -130,7 +131,7 @@ public struct ScatterPlot3D: Sendable {
     public let groups: [String]
     public let points: [Point]
     public let mesh: FittedGraphMesh?
-    public var tableCount: Int { mesh == nil ? 2 : 3 }
+    public var tableCount: Int { mesh == nil || settings.modelPanel != nil ? 2 : 3 }
     public var plotTitle: String { settings.surfacePlot == true ? Self.surfaceTitle : Self.title }
 
     public var heading: String {
@@ -155,8 +156,16 @@ public struct ScatterPlot3D: Sendable {
         guard ["PLTX · Настройки", "SURFACEPLOT · Настройки"].contains(metadata.section),
               metadata.rows.count == 1, metadata.rows[0].count == 1, case .text(let json) = metadata.rows[0][0],
               json.utf8.count <= 64 * 1024, let meta = try? JSONDecoder().decode(Metadata.self, from: Data(json.utf8)),
-              metadata.section == meta.settings.settingsSection, observations.section == meta.settings.pointsSection,
+              metadata.section == meta.settings.settingsSection,
               meta.settings.bases.isEmpty, meta.settings.valid, meta.groups.count <= 3 else { return nil }
+        if meta.settings.modelPanel != nil {
+            guard meta.settings.surfaceStyle != nil, !meta.settings.symbols, !meta.settings.projects, meta.groups.isEmpty,
+                  let isRegular = meta.meshRegular, observations.section == Self.meshSection,
+                  let fitted = FittedGraphMesh(table: observations, isRegular: isRegular) else { return nil }
+            self.init(settings: meta.settings, groups: [], points: [], mesh: fitted)
+            return
+        }
+        guard observations.section == meta.settings.pointsSection else { return nil }
         let mesh: FittedGraphMesh?
         if let isRegular = meta.meshRegular {
             guard meta.settings.surfaceStyle != nil, let grid, grid.section == Self.meshSection,
@@ -246,6 +255,27 @@ public struct ScatterPlot3D: Sendable {
         return ScatterPlot3D(settings: settings, groups: groups.map(\.name), points: samples, mesh: mesh)
     }
 
+    static func fitted(response: String, x: Column, y: Column, mesh: FittedGraphMesh, probability: Bool,
+                       settings requested: Settings) throws -> ScatterPlot3D {
+        var settings = requested
+        let values = mesh.values.flatMap { $0 }
+        let low = probability ? 0 : values.min()!
+        let high = probability ? 1 : values.max()!
+        let padding = low == high ? max(0.5, abs(low) * 0.05) : 0
+        let bounds = [(mesh.xs[0], mesh.xs.last!), (mesh.ys[0], mesh.ys.last!), (low - padding, high + padding)]
+        for (index, name) in [x.name, y.name, response].enumerated() {
+            if settings.axes[index].label.isEmpty { settings.axes[index].label = name }
+            settings.axes[index].minimum = settings.axes[index].minimum ?? bounds[index].0
+            settings.axes[index].maximum = settings.axes[index].maximum ?? bounds[index].1
+            if settings.axes[index].ticks == nil, settings.axes[index].tickCount == nil,
+               let lower = settings.axes[index].minimum, let upper = settings.axes[index].maximum, lower < upper {
+                settings.axes[index].ticks = Self.niceTicks(low: lower, high: upper)
+            }
+        }
+        guard settings.valid else { throw SigmaError.invalid("Проверьте шкалы и оформление MSURFACE.") }
+        return ScatterPlot3D(settings: settings, groups: [], points: [], mesh: mesh)
+    }
+
     private static func niceTicks(low: Double, high: Double) -> [Double]? {
         let guess = (high - low) / 4
         guard guess.isFinite, guess > 0 else { return nil }
@@ -297,8 +327,19 @@ public struct ScatterPlot3D: Sendable {
         let title = settings.windowTitle ?? settings.title ?? plotTitle + " · " + settings.axes[2].label
         var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
+        report.minitabTables = try tables()
+        report.minitabSourceColumns = sources.map(\.id)
+        report.minitabCommandLines = command.components(separatedBy: .newlines)
+        return report
+    }
+
+    func tables() throws -> [MinitabProjectTable] {
         let metadata = Metadata(settings: settings, groups: groups, meshRegular: mesh?.isRegular)
         let json = String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self)
+        let title = settings.windowTitle ?? settings.title ?? plotTitle + " · " + settings.axes[2].label
+        var tables: [MinitabProjectTable] = [
+            .init(section: settings.settingsSection, title: title, headers: ["Параметры"], rows: [[.text(json)]])
+        ]
         var headers = ["Строка", "X", "Y", "Z"] + groups
         if settings.projects { headers.append("База") }
         let rows = points.map { point -> [Cell] in
@@ -306,13 +347,10 @@ public struct ScatterPlot3D: Sendable {
                                        .number(point.values.y), .number(point.values.z)]
             return coordinates + point.group + (point.base.map { [.number($0)] } ?? [])
         }
-        report.minitabTables = [
-            .init(section: settings.settingsSection, title: title, headers: ["Параметры"], rows: [[.text(json)]]),
-            .init(section: settings.pointsSection, title: heading, headers: headers, rows: rows)
-        ]
-        if let mesh { report.minitabTables?.append(mesh.table(section: Self.meshSection, title: heading)) }
-        report.minitabSourceColumns = sources.map(\.id)
-        report.minitabCommandLines = command.components(separatedBy: .newlines)
-        return report
+        if settings.modelPanel == nil {
+            tables.append(.init(section: settings.pointsSection, title: heading, headers: headers, rows: rows))
+        }
+        if let mesh { tables.append(mesh.table(section: Self.meshSection, title: heading)) }
+        return tables
     }
 }

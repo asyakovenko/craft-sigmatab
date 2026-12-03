@@ -299,7 +299,7 @@ MRCHART	command	502	19	session_command_subset
 MROPT	command	411	19	unverified
 MRPREDICT	command	894	19	unverified
 MSPREDICT	command	882	19	unverified
-MSURFACE	command	1181	19	unverified
+MSURFACE	command	1181	19	session_command_subset
 MTITLE	command	1204	19	unverified
 MTYPE	command	1192	18	unverified
 MTYPE	command	1192	19	unverified

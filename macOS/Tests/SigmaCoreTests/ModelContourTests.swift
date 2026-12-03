@@ -63,6 +63,59 @@ final class ModelContourTests: XCTestCase {
         }
     }
 
+    func testModelSurfaceUsesContourPredictionsWithIndependentDisplaySettings() throws {
+        let examples = [
+            ("MINITAB_LOGISTIC_SAMPLES", "CreditSurvey.MWX", "'American Express'", "", [0.0, 1.0]),
+            ("MINITAB_POISSON_SAMPLES", "ResinDefects.MWX", "'Discoloration Defects'", "CHOLD \"large\";\n", [45.0, 90.0])
+        ]
+        for (key, file, response, hold, range) in examples {
+            let source = try project(file, fixture: key)
+            let contourResult = try execute("RMCONTOUR " + response + ";\nSINGLE 2 1;\n" + hold + "NLEVELS 3.", source: source)
+            let contour = try XCTUnwrap(ContourPlot.plots(in: contourResult.reports.first?.minitabTables ?? []).first?.plot)
+            let command = """
+            MSURFACE \(response);
+            SINGLE 2 1;
+            \(hold)LEVELS \(range[0]) \(range[1]);
+            WIREFRAME;
+            SFIT;
+            ESIZE 1.5;
+            VPOSITION 1.5 -3.5 1;
+            GSAVE "surface.png".
+            """
+            let result = try execute(command, source: source)
+            XCTAssertNil(result.issue)
+            let report = try XCTUnwrap(result.reports.first)
+            let graph = try XCTUnwrap(ScatterPlot3D.plots(in: report.minitabTables ?? []).first?.plot)
+            XCTAssertEqual(graph.mesh?.values, contour.mesh)
+            XCTAssertEqual(graph.mesh?.xs, contour.xs)
+            XCTAssertEqual(graph.mesh?.ys, contour.ys)
+            XCTAssertEqual(graph.settings.footnote, contour.settings.footnote)
+            XCTAssertEqual(graph.settings.axes[2].minimum, range[0])
+            XCTAssertEqual(graph.settings.axes[2].maximum, range[1])
+            XCTAssertEqual(graph.settings.surfaceStyle?.wireframe, true)
+            XCTAssertEqual(graph.settings.surfaceStyle?.edgeWidth, 1.5)
+            XCTAssertTrue(graph.points.isEmpty)
+            XCTAssertEqual(result.graphExports.first?.path, "surface.png")
+            let saved = SigmaProject(workbook: result.workbook, runs: source.runs + [report])
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(saved).write(to: url)
+            let reopened = try WorkbookReading.openProject(url)
+            XCTAssertEqual(reopened.runs.count, saved.runs.count)
+            let restored = try XCTUnwrap(reopened.runs.first { $0.title == report.title })
+            let restoredGraph = try XCTUnwrap(ScatterPlot3D.plots(in: restored.minitabTables ?? []).first?.plot)
+            XCTAssertEqual(restoredGraph.mesh?.values, graph.mesh?.values)
+            XCTAssertEqual(restoredGraph.settings.surfaceStyle?.wireframe, true)
+        }
+        let thermal = try project("ThermalEnergyTest.MWX", fixture: "MINITAB_REGRESSION_SAMPLES")
+        let panels = try execute("MSURFACE Insolation;\nALLPAIRS;\nPANEL;\nHOLD 31 35 17.", source: thermal)
+        XCTAssertNil(panels.issue)
+        XCTAssertEqual(panels.reports.count, 1)
+        let graphs = ScatterPlot3D.plots(in: panels.reports.first?.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(graphs.compactMap { $0.settings.footnote }, ["North = 17", "South = 35", "East = 31"])
+        XCTAssertTrue(graphs.allSatisfy { $0.settings.modelPanel == true })
+    }
+
     private func project(_ file: String, fixture: String) throws -> SigmaProject {
         guard let folder = ProcessInfo.processInfo.environment[fixture] else { throw XCTSkip(fixture) }
         return try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent(file))

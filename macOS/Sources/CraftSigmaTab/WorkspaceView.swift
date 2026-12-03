@@ -1009,7 +1009,13 @@ private struct ResultView: View {
             }
             let scatter3D = ScatterPlot3D.plots(in: tables)
             let scatter3DIndices = Set(scatter3D.flatMap { $0.index..<($0.index + $0.plot.tableCount) })
-            ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
+            if scatter3D.first?.plot.settings.modelPanel == true {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 318), alignment: .topLeading)], alignment: .leading) {
+                    ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
+                }
+            } else {
+                ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
+            }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
             }

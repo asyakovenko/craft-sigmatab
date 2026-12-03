@@ -256,6 +256,7 @@ public enum SessionCommands {
         case mainEffects = "MAIN", interactionEffects = "INTERACT"
         case overlaidContour = "MOVERCONT"
         case modelContour = "RMCONTOUR"
+        case modelSurface = "MSURFACE"
         case factorialPlots = "FACPLOT"
         case responseSurface = "RSREG"
         case definitiveScreening = "SCREEN"
@@ -810,6 +811,14 @@ public enum SessionCommands {
                 let (graphs, exports) = try linePlot(command, sheet: sheet, cancellation: cancellation)
                 reports += graphs
                 graphExports += exports
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .modelContour || verb == .modelSurface {
+                let (plots, export) = try modelPlots(command, sheet: sheet, models: availableModels + reports,
+                                                     surface: verb == .modelSurface, cancellation: cancellation)
+                reports += plots
+                if let export { graphExports.append(export) }
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -1383,7 +1392,7 @@ public enum SessionCommands {
             }
             let previous = sheet
             var draft = sheet
-            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelContour
+            let usesModel = verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour
             let models = usesModel ? availableModels + reports : []
             let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
                                       cancellation: cancellation)
@@ -2043,7 +2052,6 @@ public enum SessionCommands {
         if verb == .partialLeastSquares { return try partialLeastSquares(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .orthogonalRegression { return try orthogonalRegression(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .balancedANOVA || verb == .generalMANOVA { return try balancedANOVA(command, general: verb == .generalMANOVA, sheet: &sheet, cancellation: cancellation) }
-        if verb == .modelContour { return (try modelContours(command, sheet: sheet, models: models, cancellation: cancellation), nil) }
         if verb == .overlaidContour { return ([try overlaidContour(command,sheet:sheet,models:models,cancellation:cancellation)],nil) }
         if verb == .factorialPlots { return ([try factorialPlots(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .bestSubsets {
@@ -2093,7 +2101,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
-        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .factorialPlots, .oneWayANOVA,
+        case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
@@ -9939,9 +9947,10 @@ public enum SessionCommands {
         return run
     }
 
-    private static func modelContours(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
-                                      cancellation: () throws -> Void) throws -> [AnalysisRun] {
-        let invalidModel = SigmaError.invalid("Для RMCONTOUR выберите актуальную модель с двумя непрерывными предикторами.")
+    private static func modelPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],
+                                   surface: Bool, cancellation: () throws -> Void) throws -> ([AnalysisRun], GraphExport?) {
+        let verb = surface ? "MSURFACE" : "RMCONTOUR"
+        let invalidModel = SigmaError.invalid("Для \(verb) выберите актуальную модель с двумя непрерывными предикторами.")
         guard command.main.tokens.count == 2 else { throw invalidModel }
         let selector = command.main.tokens[1]
         let parts = selector.quoted ? selector.value.split(separator: "|") : []
@@ -9973,11 +9982,18 @@ public enum SessionCommands {
         var fixed: [String: Cell] = [:]
         var seen = Set<String>()
         var settings = ContourPlot.Settings()
-        let keys = ["SINGLE", "ALLPAIRS", "PANEL", "SEPARATE", "HOLD", "CHOLD", "LEVELS", "NLEVELS", "TITLE", "INUNIT"]
+        var view = ScatterPlot3D.Settings()
+        var style = ScatterPlot3D.SurfaceStyle()
+        var surfaceAttributes = false
+        var path: String?
+        let keys = ["SINGLE", "ALLPAIRS", "PANEL", "SEPARATE", "HOLD", "CHOLD", "LEVELS", "TITLE", "INUNIT"]
+        let surfaceKeys = ["SUBTITLE", "FOOTNOTE", "SFIT", "WIREFRAME", "COLOR", "ESIZE", "ECOLOR", "LBRIGHT",
+                           "VBOX", "VASPECT", "VFIELD", "VPOSITION", "VUP", "MGRID", "NOGRID", "NOMGRID", "GSAVE"]
+        let allowed = keys + (surface ? surfaceKeys : ["NLEVELS"])
         for clause in command.subcommands where !clause.tokens.isEmpty {
-            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для RMCONTOUR.")
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду " + clause.verb + " для \(verb).")
             guard clause.tokens.first?.quoted == false,
-                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  let key = allowed.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
                   seen.insert(key).inserted else { throw invalid }
             let args = Array(clause.tokens.dropFirst())
             func number(_ token: Token) throws -> Double {
@@ -10000,15 +10016,64 @@ public enum SessionCommands {
                     fixed[predictor.id] = value
                 }
             case "LEVELS":
-                let values = try args.map(number).sorted()
-                guard (2...11).contains(values.count), Set(values).count == values.count else { throw invalid }
-                settings.levels = values
+                let values = try args.map(number)
+                if surface {
+                    guard values.count == 2, values[0] < values[1] else { throw invalid }
+                    view.axes[2].minimum = values[0]
+                    view.axes[2].maximum = values[1]
+                } else {
+                    guard (2...11).contains(values.count), Set(values).count == values.count else { throw invalid }
+                    settings.levels = values.sorted()
+                }
             case "NLEVELS":
                 guard args.count == 1, let count = Int(exactly: try number(args[0])), (2...11).contains(count) else { throw invalid }
                 settings.levelCount = count
             case "TITLE":
                 guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
                 settings.title = args[0].value
+            case "SFIT", "WIREFRAME":
+                guard args.isEmpty else { throw invalid }
+                surfaceAttributes = true
+                if key == "WIREFRAME" { style.wireframe = true }
+            case "COLOR", "ECOLOR", "LBRIGHT", "VBOX":
+                guard args.count == 1, let value = Int(exactly: try number(args[0])) else { throw invalid }
+                switch key {
+                case "COLOR":
+                    guard surfaceAttributes else { throw invalid }
+                    style.color = value
+                case "ECOLOR":
+                    guard surfaceAttributes else { throw invalid }
+                    style.edgeColor = value
+                case "LBRIGHT": style.brightness = value
+                default: view.box = value
+                }
+            case "ESIZE":
+                guard surfaceAttributes, args.count == 1 else { throw invalid }
+                style.edgeWidth = try number(args[0])
+            case "VASPECT", "VPOSITION", "VUP":
+                if key == "VASPECT", args.isEmpty { view.aspect = nil; continue }
+                guard args.count == 3 else { throw invalid }
+                let vector = try SIMD3(number(args[0]), number(args[1]), number(args[2]))
+                if key == "VASPECT" { view.aspect = vector }
+                else if key == "VPOSITION" { view.position = vector }
+                else { view.up = vector }
+            case "VFIELD":
+                guard args.count == 2 else { throw invalid }
+                view.field = try SIMD2(number(args[0]), number(args[1]))
+            case "MGRID", "NOGRID", "NOMGRID":
+                let indices = try args.map { token -> Int in
+                    guard let axis = Int(exactly: try number(token)), (1...3).contains(axis) else { throw invalid }
+                    return axis - 1
+                }
+                for index in indices.isEmpty ? [0, 1, 2] : indices { view.axes[index].grid = key == "MGRID" }
+            case "SUBTITLE", "FOOTNOTE", "GSAVE":
+                guard args.count == 1, args[0].quoted, !args[0].value.trimmingCharacters(in: .whitespaces).isEmpty else { throw invalid }
+                if key == "SUBTITLE" { view.subtitle = args[0].value }
+                else if key == "FOOTNOTE" { view.footnote = args[0].value }
+                else {
+                    guard ["", "png"].contains((args[0].value as NSString).pathExtension.lowercased()) else { throw invalid }
+                    path = args[0].value
+                }
             case "INUNIT":
                 guard args.count == 1, [0, 1].contains(try number(args[0])) else { throw invalid }
             default:
@@ -10019,18 +10084,21 @@ public enum SessionCommands {
         let grouped = seen.contains("PANEL")
         guard !(allPairs && seen.contains("SINGLE")), !seen.isSuperset(of: ["LEVELS", "NLEVELS"]),
               !seen.isSuperset(of: ["PANEL", "SEPARATE"]), allPairs || seen.isDisjoint(with: ["PANEL", "SEPARATE"]) else {
-            throw SigmaError.invalid("Проверьте совместимость параметров RMCONTOUR.")
+            throw SigmaError.invalid("Проверьте совместимость параметров \(verb).")
         }
         let maximumPlots = WorkbookReading.maxCells / (42 * 42)
         if allPairs, continuous.count > 1, continuous.count > 2 * maximumPlots / (continuous.count - 1) {
-            throw SigmaError.invalid("Слишком много пар непрерывных предикторов для RMCONTOUR.")
+            throw SigmaError.invalid("Слишком много пар непрерывных предикторов для \(verb).")
         }
         let pairs = allPairs ? continuous.indices.flatMap { first in
             ((first + 1)..<continuous.count).map { (first, $0) }
         } : [axes]
         let sources = [response] + (try fit.predictors.map { try column(Token(value: $0.id), in: sheet) })
-        let title = settings.title ?? ContourPlot.title + " · " + response.name
-        let plots = try pairs.map { first, second -> ContourPlot in
+        let title = settings.title ?? (surface ? ScatterPlot3D.surfaceTitle : ContourPlot.title) + " · " + response.name
+        let probability = OverlaidContour.family(of: fit) == .binary
+        var contours: [ContourPlot] = []
+        var surfaces: [ScatterPlot3D] = []
+        for (first, second) in pairs {
             let x = try column(Token(value: continuous[first].id), in: sheet)
             let y = try column(Token(value: continuous[second].id), in: sheet)
             let held = fit.predictors.filter { $0.id != x.id && $0.id != y.id }
@@ -10043,23 +10111,42 @@ public enum SessionCommands {
             let mesh = try OverlaidContour.grid(model: fit, x: x, y: y, fixed: fixed,
                                                xs: OverlaidContour.coordinates(x), ys: OverlaidContour.coordinates(y),
                                                cancellation: cancellation)
-            var options = settings
-            options.modelPanel = grouped
-            options.title = grouped ? x.name + " × " + y.name : title
-            if allPairs && !grouped { options.windowTitle = title + " · " + x.name + " × " + y.name }
-            options.footnote = holds.isEmpty ? nil : holds.joined(separator: ", ")
-            return try ContourPlot.fitted(response: response.name, x: x, y: y, mesh: mesh,
-                                          probability: OverlaidContour.family(of: fit) == .binary, settings: options)
+            let heading = grouped ? x.name + " × " + y.name : title
+            let windowTitle = allPairs && !grouped ? title + " · " + x.name + " × " + y.name : nil
+            let holdNote = holds.isEmpty ? nil : holds.joined(separator: ", ")
+            if surface {
+                var options = view
+                options.surfacePlot = true
+                options.surfaceStyle = style
+                options.symbols = false
+                options.modelPanel = grouped
+                options.title = heading
+                options.windowTitle = windowTitle
+                let notes = [options.footnote, holdNote].compactMap { $0 }
+                options.footnote = notes.isEmpty ? nil : notes.joined(separator: "\n")
+                surfaces.append(try ScatterPlot3D.fitted(response: response.name, x: x, y: y, mesh: mesh,
+                                                         probability: probability, settings: options))
+            } else {
+                var options = settings
+                options.modelPanel = grouped
+                options.title = heading
+                options.windowTitle = windowTitle
+                options.footnote = holdNote
+                contours.append(try ContourPlot.fitted(response: response.name, x: x, y: y, mesh: mesh,
+                                                       probability: probability, settings: options))
+            }
         }
+        let export = path.map { GraphExport(path: $0, plot: .scatter3D(surfaces)) }
         if !grouped {
-            return try plots.map { try $0.report(in: sheet, sourceColumns: sources, command: command.text) }
+            if surface { return (try surfaces.map { try $0.report(in: sheet, sources: sources, command: command.text) }, export) }
+            return (try contours.map { try $0.report(in: sheet, sourceColumns: sources, command: command.text) }, nil)
         }
         var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
-                          inputs: sources.map(\.name), metrics: [])
-        run.minitabTables = try plots.flatMap { try $0.tables() }
+                              inputs: sources.map(\.name), metrics: [])
+        run.minitabTables = try surface ? surfaces.flatMap { try $0.tables() } : contours.flatMap { try $0.tables() }
         run.minitabSourceColumns = sources.map(\.id)
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
-        return [run]
+        return ([run], export)
     }
 
     private static func factorialPlots(_ command: Command, sheet: Worksheet, models: [AnalysisRun],

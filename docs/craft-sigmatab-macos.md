@@ -2090,6 +2090,20 @@ CHOLD "large".
 
 Для CreditSurvey.MWX отклик American Express отображается в шкале вероятности. Craft восстанавливает сетку и настройки графика из MPX и SigmaTab. [Исходный пример CreditSurvey](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/contour-plot/before-you-start/example-with-a-binary-logistic-regression-model/) · [Исходный пример ResinDefects](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/contour-plot/before-you-start/example-with-a-poisson-regression-model/)
 
+## 3D-поверхность сохранённой регрессии
+
+В подменю бинарной логистической регрессии или регрессии Пуассона выберите «Трёхмерная поверхность». Укажите отклик, две оси и значения остальных предикторов. Можно построить все пары непрерывных предикторов на одной панели или отдельными графиками. Перетаскивайте график или используйте меню «Поворот». Отчёт можно сохранить в PNG, а сетку прогнозов и параметры графика восстановить из MPX или SigmaTab.
+
+Для ResinDefects.MWX команда строит график ожидаемого числа дефектов при размере винта large.
+
+```text
+MSURFACE 'Discoloration Defects';
+SINGLE 2 1;
+CHOLD "large".
+```
+
+В CreditSurvey.MWX вертикальная ось показывает вероятность American Express. Параметр `LEVELS` задаёт нижнюю и верхнюю границы шкалы Z. Команда `SFIT` принимает `COLOR`, `ESIZE` и `ECOLOR`, а `GSAVE` сохраняет PNG. [Исходный пример CreditSurvey](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/surface-plot/before-you-start/example-with-a-binary-logistic-regression-model/) · [Исходный пример ResinDefects](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/surface-plot/before-you-start/example-with-a-poisson-regression-model/)
+
 ## Факторные графики для сохранённой регрессии
 
 Выберите «Статистика → Регрессия → Регрессия → Факторные графики». Выберите отклик, переменные и тип графика. Форма предлагает модели активного листа. Для ThermalEnergyTest.MWX выберите Insolation. Программа выводит три графика главных эффектов и взаимодействие East × South. На главных графиках остальные непрерывные предикторы зафиксированы на средних значениях. На графике взаимодействия две линии соответствуют минимальному и максимальному значениям South.

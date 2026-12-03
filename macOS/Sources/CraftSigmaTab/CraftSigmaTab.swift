@@ -90,11 +90,13 @@ struct CraftSigmaTabApp: App {
                     }
                     Menu("Бинарная логистическая регрессия") {
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-binary") } }
+                        Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-binary") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-binary") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-binary") } }
                     }
                     Menu("Регрессия Пуассона") {
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-poisson") } }
+                        Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-poisson") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-poisson") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-poisson") } }
                     }
@@ -432,11 +434,19 @@ struct CraftSigmaTabApp: App {
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Контурный график вероятностей", id: "RMCONTOUR-binary") {
-            OverlaidContourDialog(workspace: workspace, family: .binary, modelContour: true)
+            OverlaidContourDialog(workspace: workspace, family: .binary, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Контурный график регрессии Пуассона", id: "RMCONTOUR-poisson") {
-            OverlaidContourDialog(workspace: workspace, family: .poisson, modelContour: true)
+            OverlaidContourDialog(workspace: workspace, family: .poisson, mode: .contour)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Трёхмерная поверхность вероятностей", id: "MSURFACE-binary") {
+            OverlaidContourDialog(workspace: workspace, family: .binary, mode: .surface)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Трёхмерная поверхность регрессии Пуассона", id: "MSURFACE-poisson") {
+            OverlaidContourDialog(workspace: workspace, family: .poisson, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Факторные графики",id:"regression-factorial-plots") {

@@ -4,7 +4,9 @@ import SwiftUI
 struct OverlaidContourDialog: View {
     @Bindable var workspace: Workspace
     var family: OverlaidContour.Family = .linear
-    var modelContour = false
+    enum Mode { case overlaid, contour, surface }
+    var mode: Mode = .overlaid
+    private var modelPlot: Bool { mode != .overlaid }
     @Environment(\.dismiss) private var dismiss
     @State private var selected = Set<String>()
     @State private var response = ""
@@ -12,6 +14,9 @@ struct OverlaidContourDialog: View {
     @State private var panel = true
     @State private var count = ""
     @State private var levels = ""
+    @State private var wireframe = false
+    @State private var zMinimum = ""
+    @State private var zMaximum = ""
     @State private var low = [String:String]()
     @State private var high = [String:String]()
     @State private var held = [String:String]()
@@ -33,7 +38,7 @@ struct OverlaidContourDialog: View {
         guard let sheet = workspace.activeSheet else { return [] }
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
-            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision, let model = modelContour ? regressionFamily.model(in: run) : OverlaidContour.model(in: run),
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision, let model = modelPlot ? regressionFamily.model(in: run) : OverlaidContour.model(in: run),
                   let id = model.responseIdentity.id ?? sheet.columns.first(where:{ $0.name == model.responseIdentity.name })?.id,
                   OverlaidContour.family(of:model) == family, seen.insert(id).inserted else { return nil }
             return (id,model)
@@ -41,7 +46,7 @@ struct OverlaidContourDialog: View {
     }
     private var fields: [RegressionPredictor] {
         var seen = Set<String>()
-        return models.filter { modelContour ? $0.0 == response : selected.contains($0.0) }.flatMap { $0.1.predictors }.filter { seen.insert($0.id).inserted }
+        return models.filter { modelPlot ? $0.0 == response : selected.contains($0.0) }.flatMap { $0.1.predictors }.filter { seen.insert($0.id).inserted }
     }
     private var continuous: [RegressionPredictor] { fields.filter { !$0.isCategorical } }
     private func binding(_ store: Binding<[String:String]>,_ id: String) -> Binding<String> {
@@ -49,7 +54,7 @@ struct OverlaidContourDialog: View {
     }
     var body: some View {
         Form {
-            if modelContour {
+            if modelPlot {
                 Picker("Отклик", selection: $response) {
                     ForEach(models, id: \.0) { id, model in Text(model.responseIdentity.name).tag(id) }
                 }
@@ -57,9 +62,15 @@ struct OverlaidContourDialog: View {
                     Toggle("Все пары непрерывных переменных", isOn: $allPairs)
                     if allPairs { Toggle("Общая панель", isOn: $panel) }
                 }
-                TextField("Число уровней", text: $count, prompt: Text("Авто (2–11)"))
-                    .disabled(!levels.isEmpty)
-                TextField("Заданные уровни", text: $levels, prompt: Text("Разделите значения пробелами"))
+                if mode == .surface {
+                    Toggle("Каркас", isOn: $wireframe)
+                    TextField("Нижняя граница Z", text: $zMinimum, prompt: Text("Авто"))
+                    TextField("Верхняя граница Z", text: $zMaximum, prompt: Text("Авто"))
+                } else {
+                    TextField("Число уровней", text: $count, prompt: Text("Авто (2–11)"))
+                        .disabled(!levels.isEmpty)
+                    TextField("Заданные уровни", text: $levels, prompt: Text("Разделите значения пробелами"))
+                }
             } else {
                 Section("Отклики и допустимые границы") {
                     ForEach(models, id: \.0) { id, model in
@@ -91,11 +102,11 @@ struct OverlaidContourDialog: View {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Построить") { submit() }.keyboardShortcut(.defaultAction)
-                    .disabled((modelContour ? response.isEmpty : selected.isEmpty) || (!allPairs && x == y) || continuous.count < 2 || workspace.sessionTask != nil)
+                    .disabled((modelPlot ? response.isEmpty : selected.isEmpty) || (!allPairs && x == y) || continuous.count < 2 || workspace.sessionTask != nil)
             }
         }.padding(18).frame(width:560)
         .onAppear {
-            if modelContour { response = models.first?.0 ?? "" }
+            if modelPlot { response = models.first?.0 ?? "" }
             else { selected = Set(models.prefix(2).map(\.0)) }
             updateFields()
         }
@@ -137,7 +148,7 @@ struct OverlaidContourDialog: View {
             guard let xi = continuous.firstIndex(where: { $0.id == x }),
                   let yi = continuous.firstIndex(where: { $0.id == y }) else { return }
             var lines: [String]
-            if modelContour {
+            if modelPlot {
                 guard let sheet = workspace.activeSheet,
                       let selected = models.first(where: { $0.0 == response })?.1.responseIdentity else { return }
                 let candidates = (workspace.project?.runs ?? []).compactMap { run in
@@ -147,17 +158,25 @@ struct OverlaidContourDialog: View {
                     run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision &&
                         (identity.id.map { $0 == response } ?? (identity.name == selected.name))
                 }) else { return }
-                lines = ["RMCONTOUR " + (try quoted("\(regressionFamily.rawValue)|\(index + 1)"))]
+                let verb = mode == .surface ? "MSURFACE " : "RMCONTOUR "
+                lines = [verb + (try quoted("\(regressionFamily.rawValue)|\(index + 1)"))]
                 if allPairs {
                     lines += ["ALLPAIRS", panel ? "PANEL" : "SEPARATE"]
                 } else {
                     lines.append("SINGLE \(xi + 1) \(yi + 1)")
                 }
-                let levelValues = levels.split(whereSeparator: \.isWhitespace)
-                if !levelValues.isEmpty {
-                    lines.append("LEVELS " + (try levelValues.map { try number(String($0)) }).joined(separator: " "))
-                } else if !count.isEmpty {
-                    lines.append("NLEVELS " + (try number(count)))
+                if mode == .surface {
+                    if wireframe { lines.append("WIREFRAME") }
+                    if !zMinimum.isEmpty || !zMaximum.isEmpty {
+                        lines.append("LEVELS " + (try number(zMinimum)) + " " + (try number(zMaximum)))
+                    }
+                } else {
+                    let levelValues = levels.split(whereSeparator: \.isWhitespace)
+                    if !levelValues.isEmpty {
+                        lines.append("LEVELS " + (try levelValues.map { try number(String($0)) }).joined(separator: " "))
+                    } else if !count.isEmpty {
+                        lines.append("NLEVELS " + (try number(count)))
+                    }
                 }
             } else {
                 lines = ["MOVERCONT " + ids.joined(separator: " "), "SINGLE \(xi + 1) \(yi + 1)"]
@@ -179,7 +198,13 @@ struct OverlaidContourDialog: View {
             }
             if !title.isEmpty { lines.append("TITLE " + (try quoted(title))) }
             submitted = true; issue = nil
-            workspace.runSession(lines.joined(separator:";\n") + ".",action: modelContour ? ContourPlot.title : OverlaidContour.title)
+            let action: String
+            switch mode {
+            case .overlaid: action = OverlaidContour.title
+            case .contour: action = ContourPlot.title
+            case .surface: action = ScatterPlot3D.surfaceTitle
+            }
+            workspace.runSession(lines.joined(separator: ";\n") + ".", action: action)
         } catch { issue = error.localizedDescription }
     }
 }
