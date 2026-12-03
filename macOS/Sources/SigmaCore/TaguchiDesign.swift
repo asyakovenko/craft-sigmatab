@@ -133,8 +133,8 @@ public enum TaguchiDesign {
         return String(alphabet[(index / alphabet.count) - 1]) + String(alphabet[index % alphabet.count])
     }
 
-    static func validLevels(_ values: [Cell], kind: Column.Kind) -> Bool {
-        (2...8).contains(values.count) && Set(values).count >= 2
+    static func validLevels(_ values: [Cell], kind: Column.Kind, maximum: Int = 8) -> Bool {
+        (2...maximum).contains(values.count) && Set(values).count >= 2
             && MinitabFactorialDesignFormat.valid(Array(Set(values)), isText: kind == .text) && kind != .dateSerial
     }
 

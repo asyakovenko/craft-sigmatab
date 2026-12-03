@@ -239,6 +239,8 @@ public enum SessionCommands {
         case twoLevelFactorial = "FFDESIGN"
         case splitPlotDesign = "SPDESIGN"
         case taguchiDesign = "OADESIGN"
+        case taguchiAnalysis = "ROBUST"
+        case taguchiPrediction = "OAPREDICT"
         case simplexCentroidDesign = "SCDESIGN"
         case simplexLatticeDesign = "SLDESIGN"
         case extremeVerticesDesign = "EVDESIGN"
@@ -1449,14 +1451,14 @@ public enum SessionCommands {
                                       cancellation: cancellation)
             if draft != sheet {
                 let preserve = verb.map {
-                    [.modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
                 let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
                 try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power,
-                                         preservingRevisionWhenPadding: verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
+                                         preservingRevisionWhenPadding: verb == .taguchiAnalysis || verb == .taguchiPrediction || verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression || verb == .ordinalLogistic || verb == .nominalLogistic, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
@@ -2094,6 +2096,8 @@ public enum SessionCommands {
             return try regression(command, sheet: &sheet, defaultConstant: includeRegressionConstant,
                                   generalLinear: verb == .generalLinearModel, cancellation: cancellation)
         }
+        if verb == .taguchiAnalysis { return try taguchiAnalysis(command, sheet: &sheet, cancellation: cancellation) }
+        if verb == .taguchiPrediction { return try taguchiPrediction(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
         if verb == .oneWayANOVA { return ([try oneWayANOVA(command, sheet: sheet, cancellation: cancellation)], nil) }
@@ -2149,7 +2153,7 @@ public enum SessionCommands {
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
-        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .simplexCentroidDesign, .simplexLatticeDesign,
+        case .twoLevelFactorial, .splitPlotDesign, .taguchiDesign, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -10644,6 +10648,275 @@ public enum SessionCommands {
         }
         let stored = try storeRectangularResults(columns, in: &sheet, at: destinations)
         return (plan, save, brief, stored)
+    }
+
+    private static func taguchiAnalysis(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let invalid = AtLine(number: command.main.number, detail: "Укажите отклики, знак = и факторы для ROBUST.")
+        let tokens = Array(command.main.tokens.dropFirst())
+        guard let join = tokens.firstIndex(where: { !$0.quoted && $0.value == "=" }),
+              join > 0, join + 1 < tokens.count else { throw invalid }
+        let responseIDs = try expandColumns(Array(tokens[..<join])).map { try column($0, in: sheet).id }
+        let terms = try modelTerms(Array(tokens[(join + 1)...]), sheet: sheet, error: invalid)
+        var seenIDs = Set<String>()
+        var factorIDs = terms.flatMap(\.predictorIDs).filter { seenIDs.insert($0).inserted }
+        var options = TaguchiAnalysis.Options()
+        var signalID: String?, signalReference: Double?, responseReference: Double?, averageReference: Double?
+        var tableChoices = Set<TaguchiAnalysis.Characteristic>()
+        var saveModel = false, noReference = false, explicitGoal = false
+        var seen = Set<String>()
+        var writes: [(String, [Token])] = []
+        let metrics: [(TaguchiAnalysis.Characteristic, String, String)] = [
+            (.sn, "ASN", "GSN"), (.mean, "AMEANS", "GMEANS"), (.slope, "ASLOPES", "GSLOPES"), (.deviation, "ASTDS", "GSTDS")
+        ]
+        let stored = ["SNRATIO", "MEANS", "SLOPES", "INTERCEPTS", "STDEVS", "LSTDEVS", "CV",
+                      "FITS", "RESIDUALS", "SRESIDUALS", "TRESIDUALS", "COEFFICIENTS", "HI", "COOK", "DFITS", "XMATRIX"]
+        let keys = ["DESIGN", "DOE", "DYNAMIC", "SREF", "YREF", "NOREF", "EACHREF", "ADJUST", "LOGSTD", "INTSEP"]
+            + TaguchiAnalysis.Goal.allCases.map(\.rawValue) + metrics.flatMap { [$0.0.tableOption, $0.1, $0.2] } + stored
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            let word = clause.verb
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(word) для ROBUST.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }),
+                  seen.insert(key).inserted else { throw error }
+            func scalar() throws -> Double {
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                return value
+            }
+            if let item = metrics.first(where: { [$0.0.tableOption, $0.1, $0.2].contains(key) }) {
+                guard args.isEmpty else { throw error }
+                if key == item.0.tableOption { tableChoices.insert(item.0) }
+                if key == item.1 { options.models.insert(item.0) }
+                if key == item.2 { options.graphs.insert(item.0) }
+            } else if let goal = TaguchiAnalysis.Goal(rawValue: key) {
+                guard args.isEmpty, !explicitGoal else { throw error }
+                options.goal = goal
+                explicitGoal = true
+            } else if stored.contains(key) {
+                let output = try expandColumns(args)
+                guard !output.isEmpty else { throw error }
+                writes.append((key, output))
+            } else {
+                switch key {
+                case "DESIGN":
+                    factorIDs = try expandColumns(args).map { try column($0, in: sheet).id }
+                case "DYNAMIC":
+                    guard args.count == 1 else { throw error }
+                    signalID = try column(args[0], in: sheet).id
+                case "SREF": signalReference = try scalar()
+                case "YREF": responseReference = try scalar()
+                case "EACHREF": averageReference = try scalar()
+                case "NOREF", "DOE", "ADJUST", "LOGSTD", "INTSEP":
+                    guard args.isEmpty else { throw error }
+                    switch key {
+                    case "NOREF": noReference = true
+                    case "DOE": saveModel = true
+                    case "ADJUST": options.adjusted = true
+                    case "LOGSTD": options.logDeviation = true
+                    default: options.interactionPlots = true
+                    }
+                default: throw error
+                }
+            }
+        }
+        let hasFixed = signalReference != nil || responseReference != nil
+        guard signalID == nil || !explicitGoal,
+              signalID != nil || !(hasFixed || noReference || averageReference != nil),
+              [hasFixed, noReference, averageReference != nil].count(where: { $0 }) <= 1,
+              !options.adjusted || signalID != nil || options.goal == .nominal,
+              !saveModel || !options.models.isEmpty else { throw invalid }
+        if noReference { options.reference = .free }
+        else if let averageReference { options.reference = .average(signal: averageReference) }
+        else { options.reference = .fixed(signal: signalReference ?? 0, response: responseReference ?? 0) }
+        options.terms = terms
+        if !tableChoices.isEmpty { options.tables = tableChoices }
+        let result = try TaguchiAnalysis.analyze(sheet, responseIDs: responseIDs, factorIDs: factorIDs, signalID: signalID,
+                                                 options: options, cancellation: cancellation)
+        var values: [Column] = [], destinations: [Token] = [], matrixID: Int?
+        let fits = TaguchiAnalysis.Characteristic.allCases.compactMap { result.fits[$0] }
+        for (key, targets) in writes {
+            try cancellation()
+            if key == "XMATRIX" {
+                guard fits.count == 1, targets.count == 1,
+                      let id = try matrixNumber(targets[0], in: sheet) else { throw invalid }
+                let fit = fits[0]
+                let design = try RegressionDesign(predictors: fit.model.predictors, terms: [],
+                                                  limit: fit.coefficients.count + 1, limitError: Statistics.rangeError,
+                                                  explicitTerms: fit.model.explicitTerms)
+                let matrixRows = try fit.observations.map { observation in
+                    let settings = result.observations[observation.row - 1].setting
+                    let byID = Dictionary(uniqueKeysWithValues: zip(factorIDs, settings))
+                    let encoded = try design.encode(fit.model.predictors.map { byID[$0.id] ?? .missing })
+                    return design.row(encoded)
+                }
+                guard let width = matrixRows.first?.count else { throw invalid }
+                sheet.setMatrix((0..<width).map { col in matrixRows.map { $0[col] } }, id: id)
+                matrixID = id
+                continue
+            }
+            let output: [[Cell]]
+            if ["SNRATIO", "MEANS", "SLOPES", "INTERCEPTS", "STDEVS", "LSTDEVS", "CV"].contains(key) {
+                guard signalID != nil || !["SLOPES", "INTERCEPTS"].contains(key),
+                      signalID == nil || !["MEANS", "CV"].contains(key) else { throw invalid }
+                var data = Array(repeating: Cell.missing, count: sheet.rowCount)
+                for row in result.observations {
+                    let value: Double?
+                    switch key {
+                    case "SNRATIO": value = row.metrics[.sn]
+                    case "MEANS": value = row.metrics[.mean]
+                    case "SLOPES": value = row.metrics[.slope]
+                    case "INTERCEPTS": value = row.intercept
+                    case "CV": value = row.coefficientOfVariation
+                    case "LSTDEVS": value = row.metrics[.deviation].map { options.logDeviation ? $0 : log($0) }
+                    default: value = row.metrics[.deviation].map { options.logDeviation ? exp($0) : $0 }
+                    }
+                    data[row.sourceRow] = value.flatMap { $0.isFinite ? .number($0) : nil } ?? .missing
+                }
+                output = [data]
+            } else {
+                guard !fits.isEmpty else { throw invalid }
+                output = fits.map { fit in
+                    if key == "COEFFICIENTS" { return fit.coefficients.map { .number($0.estimate) } }
+                    var cells = Array(repeating: Cell.missing, count: sheet.rowCount)
+                    for row in fit.observations {
+                        let value: Double?
+                        switch key {
+                        case "FITS": value = row.fitted
+                        case "RESIDUALS": value = row.residual
+                        case "SRESIDUALS": value = row.standardizedResidual
+                        case "TRESIDUALS", "DFITS":
+                            let r = row.standardizedResidual ?? .nan
+                            let scaled = fit.errorDF > 1 && Double(fit.errorDF) > r * r
+                                ? r * sqrt(Double(fit.errorDF - 1) / (Double(fit.errorDF) - r * r)) : .nan
+                            value = key == "DFITS" ? scaled * sqrt(row.leverage / (1 - row.leverage)) : scaled
+                        case "COOK": value = row.cooksDistance
+                        default: value = row.leverage
+                        }
+                        cells[result.observations[row.row - 1].sourceRow] =
+                            value.flatMap { $0.isFinite ? .number($0) : nil } ?? .missing
+                    }
+                    return cells
+                }
+            }
+            guard output.count == targets.count else { throw invalid }
+            values += output.map { Column(id: "", name: "", kind: .numeric, values: $0) }
+            destinations += targets
+        }
+        var report = result.report(in: sheet)
+        let last = try storeRectangularResults(values, in: &sheet, at: destinations)
+        if saveModel { report.taguchiModels = result.savedModels }
+        return ([report], last ?? matrixID.map { "M\($0)" })
+    }
+
+    private static func taguchiPrediction(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> (reports: [AnalysisRun], column: String?) {
+        let invalid = AtLine(number: command.main.number, detail: "Укажите сохранённые характеристики, факторы и новые уровни для OAPREDICT.")
+        let args = Array(command.main.tokens.dropFirst())
+        guard let equals = args.firstIndex(where: { !$0.quoted && $0.value == "=" }), equals > 0, equals + 1 < args.count else { throw invalid }
+        let responses = try expandColumns(Array(args[..<equals])).map { try column($0, in: sheet) }
+        let terms = try modelTerms(Array(args[(equals + 1)...]), sheet: sheet, error: invalid)
+        var unique = Set<String>()
+        let ids = terms.flatMap(\.predictorIDs).filter { unique.insert($0).inserted }
+        let factors = try ids.map { id -> Column in
+            guard let input = sheet.columns.first(where: { $0.id == id }), input.kind != .dateSerial else { throw invalid }
+            return input
+        }
+        guard !factors.isEmpty else { throw invalid }
+        var labels: [String] = [], inputs: [Token] = [], destinations: [Token] = [], levelCounts: [Int] = []
+        var definedLevels: [Cell] = [], seen = Set<String>()
+        var units = [1, 1]
+        func numeric(_ token: Token) throws -> Int {
+            guard let value = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)) else { throw invalid }
+            return value
+        }
+        func literal(_ token: Token) throws -> Cell {
+            if token.quoted { return .text(token.value) }
+            if let number = try scalarArgument(token, sheet: sheet) { return .number(number) }
+            throw invalid
+        }
+        let keys = ["LEVELS", "LABELS", "PFITS", "UNITS", "NLEVELS", "FLEVELS"]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst()), word = clause.verb
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }),
+                  seen.insert(key).inserted else { throw invalid }
+            switch key {
+            case "LEVELS": inputs = try expandColumns(args)
+            case "LABELS":
+                guard args.allSatisfy(\.quoted) else { throw invalid }
+                labels = args.map(\.value)
+            case "PFITS": destinations = try expandColumns(args)
+            case "UNITS":
+                units = try args.map(numeric)
+                guard units.count == 2, units.allSatisfy({ $0 == 0 || $0 == 1 }) else { throw invalid }
+            case "NLEVELS": levelCounts = try args.map(numeric)
+            case "FLEVELS": definedLevels = try args.map(literal)
+            default: throw invalid
+            }
+        }
+        var settings: [[Cell]]
+        let columns = try inputs.map { token in
+            try !token.quoted && columnNumber(token.value) != nil ? column(token, in: sheet) : nil
+        }
+        if columns.contains(where: { $0 != nil }) {
+            guard inputs.count == factors.count, let count = columns.compactMap({ $0?.dataRowCount }).max(),
+                  count > 0, columns.allSatisfy({ $0 == nil || $0?.dataRowCount == count }) else { throw invalid }
+            let values = try inputs.indices.map { index -> [Cell] in
+                if let column = columns[index] { return Array(column.values.prefix(count)) }
+                return try Array(repeating: literal(inputs[index]), count: count)
+            }
+            settings = (0..<count).map { row in values.map { $0[row] } }
+        } else {
+            guard !inputs.isEmpty, inputs.count.isMultiple(of: factors.count) else { throw invalid }
+            let levels = try inputs.map(literal)
+            settings = stride(from: 0, to: levels.count, by: factors.count).map {
+                Array(levels[$0..<($0 + factors.count)])
+            }
+        }
+        if units[0] != units[1] {
+            guard levelCounts.count == factors.count, levelCounts.allSatisfy({ (2...100).contains($0) }),
+                  definedLevels.count == levelCounts.reduce(0, +) else { throw invalid }
+            var start = 0
+            for (index, count) in levelCounts.enumerated() {
+                let names = Array(definedLevels[start..<(start + count)])
+                start += count
+                for row in settings.indices {
+                    let value = settings[row][index]
+                    if units[0] == 1 {
+                        guard let code = value.number.flatMap(Int.init(exactly:)), (1...count).contains(code) else { throw invalid }
+                        settings[row][index] = names[code - 1]
+                    } else {
+                        guard let offset = names.firstIndex(of: value) else { throw invalid }
+                        settings[row][index] = .number(Double(offset + 1))
+                    }
+                }
+            }
+        }
+        let factorSet = Set(ids)
+        let levels = Dictionary(uniqueKeysWithValues: factors.map { ($0.id, TaguchiAnalysis.orderedLevels($0)) })
+        let fits = try responses.map {
+            try LinearRegression.fit(response: $0, predictors: factors, categorical: factorSet, factorCoding: .effects,
+                                     allowSaturated: true, explicitTerms: terms, categoricalLevels: levels, cancellation: cancellation)
+        }
+        guard labels.isEmpty || labels.count == settings.count,
+              destinations.isEmpty || destinations.count == responses.count else { throw invalid }
+        let predictions = try settings.map { values in
+            try cancellation()
+            return try fits.map { try $0.model.predict(values).value }
+        }
+        let headers = ["Настройка"] + factors.map(\.name) + responses.map(\.name)
+        let rows = settings.enumerated().map { row, setting -> [Cell] in
+            [labels.isEmpty ? .number(Double(row + 1)) : .text(labels[row])] + setting + predictions[row].map(Cell.number)
+        }
+        var report = AnalysisRun(title: "Прогноз по плану Тагути", worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: responses.map(\.name) + factors.map(\.name), metrics: [])
+        report.minitabTables = [.init(section: nil, title: nil, headers: headers, rows: rows)]
+        if destinations.isEmpty { return ([report], nil) }
+        let output = responses.indices.map { index in
+            Column(id: "", name: "", kind: .numeric, values: predictions.map { .number($0[index]) })
+        }
+        return ([report], try storeRectangularResults(output, in: &sheet, at: destinations))
     }
 
     private static func taguchiDesign(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)

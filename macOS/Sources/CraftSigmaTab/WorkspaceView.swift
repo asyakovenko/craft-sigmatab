@@ -961,9 +961,18 @@ private struct ResultView: View {
             }
             let anom = tables.filter(AnalysisOfMeans.isPlotTable)
             if !anom.isEmpty { AnalysisOfMeansReportView(tables: anom, title: run.title) }
-            let rawPanels = tables.filter { $0.section == RawEffectsPlot.panelSection && $0.headers.count == 3 && $0.rows.allSatisfy { $0.count == 3 } }
-            let rawOptions = tables.first { $0.section == RawEffectsPlot.optionsSection && !$0.rows.isEmpty && $0.rows.allSatisfy { $0.count == 6 } }
-            if let rawOptions, !rawPanels.isEmpty { FactorialEffectsPlotView(tables: rawPanels, settings: rawOptions).id(run.id) }
+            let rawOptions = tables.indices.filter { tables[$0].section == RawEffectsPlot.optionsSection }
+            let rawGroups = rawOptions.compactMap { index -> [Int]? in
+                let option = tables[index]
+                guard !option.rows.isEmpty, option.rows.allSatisfy({ $0.count == 6 }) else { return nil }
+                let panels = tables.indices.dropFirst(index + 1).prefix { tables[$0].section == RawEffectsPlot.panelSection }
+                guard !panels.isEmpty, panels.allSatisfy({ tables[$0].headers.count == 3 && tables[$0].rows.allSatisfy { $0.count == 3 } }) else { return nil }
+                return [index] + panels
+            }
+            let rawIndices = Set(rawGroups.joined())
+            ForEach(rawGroups, id: \.self) { group in
+                FactorialEffectsPlotView(tables: group.dropFirst().map { tables[$0] }, settings: tables[group[0]])
+            }
             let overlay = OverlaidContour(tables:tables)
             if let overlay { OverlaidContourView(plot:overlay).id(run.id) }
             let factorialPlots = tables.filter(FactorialEffectsPlot.isPlotTable)
@@ -1112,7 +1121,7 @@ private struct ResultView: View {
                 if tables[index].section == NonlinearRegression.curveSection || tables[index].section == PartialLeastSquares.selectionPlot || tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
                 if run.generalizedPrediction != nil && tables[index].title?.hasPrefix("Прогноз · ") == true { return false }
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
-                if rawOptions != nil, !rawPanels.isEmpty, [RawEffectsPlot.optionsSection, RawEffectsPlot.panelSection].contains(tables[index].section ?? "") { return false }
+                if rawIndices.contains(index) { return false }
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }

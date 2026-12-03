@@ -11,11 +11,11 @@ enum MinitabTaguchiDesignFormat {
             func values(for column: SigmaCore.Column) -> [Cell]? {
                 let source = LevelValsFiltered.isEmpty ? LevelVals : LevelValsFiltered
                 if let parsed = try? TaguchiDesign.Factor.parseLevels(source),
-                   TaguchiDesign.validLevels(parsed, kind: column.kind) {
+                   TaguchiDesign.validLevels(parsed, kind: column.kind, maximum: 100) {
                     return parsed
                 }
                 let observed = column.levelOrder ?? Array(Set(column.values.filter { $0 != .missing })).sorted(by: Cell.levelPrecedes)
-                return TaguchiDesign.validLevels(observed, kind: column.kind) ? observed : nil
+                return TaguchiDesign.validLevels(observed, kind: column.kind, maximum: 100) ? observed : nil
             }
         }
 
@@ -44,7 +44,7 @@ enum MinitabTaguchiDesignFormat {
         let SelectedInteractions: [Interaction]
 
         func layout(for columns: [Column]) -> TaguchiDesign.Layout? {
-            guard (1...WorkbookReading.maxCells).contains(Runs), (1...31).contains(NumberOfFactors),
+            guard (1...WorkbookReading.maxCells).contains(Runs), (1...50).contains(NumberOfFactors),
                   NumberOfFactors == OAFactors.count, (0...31).contains(FullFactors0), (0...31).contains(FullFactors1),
                   FullFactors0 + FullFactors1 <= 31 else { return nil }
             let available = Dictionary(uniqueKeysWithValues: columns.map { ($0.id, $0) })
@@ -59,7 +59,7 @@ enum MinitabTaguchiDesignFormat {
             var fullLevels = Array(repeating: Levels0, count: FullFactors0) + Array(repeating: Levels1, count: FullFactors1)
             if let profile = TaguchiDesign.catalogue.first(where: { $0.runs == Runs && $0.levels.sorted() == fullLevels.sorted() }) {
                 fullLevels = profile.levels
-            } else if fullLevels.isEmpty {
+            } else if fullLevels.isEmpty && !CustomDesign {
                 fullLevels = levels.map(\.count)
             }
             var signal: String?, signalValues: [Double] = []
@@ -76,7 +76,7 @@ enum MinitabTaguchiDesignFormat {
             }
             let ids = factors + [signal].compactMap { $0 }
             guard Set(ids).count == ids.count, Set(arrayColumns).count == arrayColumns.count,
-                  arrayColumns.allSatisfy({ (1...fullLevels.count).contains($0) }),
+                  arrayColumns.allSatisfy({ (1...max(NumberOfFactors, fullLevels.count)).contains($0) }),
                   interactions.allSatisfy({ $0.first >= 0 && $0.first < $0.second && $0.second < NumberOfFactors }) else { return nil }
             return TaguchiDesign.Layout(runs: Runs, factors: factors, levels: levels, arrayColumns: arrayColumns,
                                         fullLevels: fullLevels, signal: signal, signalLevels: signalValues,
@@ -90,12 +90,12 @@ enum MinitabTaguchiDesignFormat {
         let available = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
         let error = SigmaError.invalid("Проверьте столбцы плана Тагути «\(sheet.name)» перед экспортом.")
         let count = layout.factors.count
-        guard (1...31).contains(count), count == layout.levels.count, count == layout.arrayColumns.count,
+        guard (1...50).contains(count), count == layout.levels.count, count == layout.arrayColumns.count,
               layout.columnIDs.allSatisfy({ available[$0] != nil }),
-              !layout.fullLevels.isEmpty, layout.fullLevels.allSatisfy({ (2...8).contains($0) }),
+              (layout.isCustom || !layout.fullLevels.isEmpty), layout.fullLevels.allSatisfy({ (2...8).contains($0) }),
               Set(layout.fullLevels).count <= 2, Set(layout.columnIDs).count == layout.columnIDs.count,
               Set(layout.arrayColumns).count == count,
-              layout.arrayColumns.allSatisfy({ (1...layout.fullLevels.count).contains($0) }),
+              layout.arrayColumns.allSatisfy({ (1...max(count, layout.fullLevels.count)).contains($0) }),
               layout.interactions.allSatisfy({ $0.first >= 0 && $0.first < $0.second && $0.second < count })
         else { throw error }
 
@@ -110,11 +110,13 @@ enum MinitabTaguchiDesignFormat {
         }
 
         let factors = try layout.factors.enumerated().map { index, id in
-            guard let column = available[id], TaguchiDesign.validLevels(layout.levels[index], kind: column.kind) else { throw error }
+            guard let column = available[id], TaguchiDesign.validLevels(layout.levels[index], kind: column.kind, maximum: 100) else { throw error }
             return field(id, name: column.name, levels: layout.levels[index], arrayColumn: layout.arrayColumns[index],
                          label: TaguchiDesign.factorLabel(index))
         }
-        let first = layout.fullLevels.min()!, second = layout.fullLevels.max() == first ? 0 : layout.fullLevels.max()!
+        let first = layout.fullLevels.min() ?? 0
+        let last = layout.fullLevels.max() ?? 0
+        let second = last == first ? 0 : last
         let counts = layout.levels.map(\.count)
         let interactions: [[String: Any]] = layout.interactions.map {
             ["ClassId": 0, "Selected": true,

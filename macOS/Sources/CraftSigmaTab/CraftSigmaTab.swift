@@ -139,6 +139,15 @@ struct CraftSigmaTabApp: App {
                         Button(TaguchiDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "OADESIGN") }
                         }
+                        Button(TaguchiAnalysis.customTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "taguchi-custom") }
+                        }
+                        Button(TaguchiAnalysis.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "ROBUST") }
+                        }
+                        Button("Прогноз по плану Тагути…") {
+                            if workspace.commitEditing() { openWindow(id: "OAPREDICT") }
+                        }
                     }
                     Menu("Планы смесей") {
                         Button(MixtureDesign.title + "…") {
@@ -531,6 +540,15 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(TaguchiDesign.title, id: "OADESIGN") {
             TaguchiDesignDialog(workspace: workspace).id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(TaguchiAnalysis.customTitle, id: "taguchi-custom") {
+            TaguchiAnalysisDialog(mode: .define, workspace: workspace).id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window(TaguchiAnalysis.title, id: "ROBUST") {
+            TaguchiAnalysisDialog(mode: .analyze, workspace: workspace).id(workspace.projectID)
+        }.windowResizability(.contentSize)
+        Window("Прогноз по плану Тагути", id: "OAPREDICT") {
+            TaguchiAnalysisDialog(mode: .predict, workspace: workspace).id(workspace.projectID)
         }.windowResizability(.contentSize)
         Window(MixtureDesign.title, id: "mixture-design") {
             MixtureDesignDialog(workspace: workspace)
