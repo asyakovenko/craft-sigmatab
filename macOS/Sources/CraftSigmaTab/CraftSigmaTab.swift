@@ -89,10 +89,12 @@ struct CraftSigmaTabApp: App {
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots") } }
                     }
                     Menu("Бинарная логистическая регрессия") {
+                        Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-binary") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-binary") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-binary") } }
                     }
                     Menu("Регрессия Пуассона") {
+                        Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-poisson") } }
                         Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT-poisson") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-poisson") } }
                     }
@@ -427,6 +429,14 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window("Наложенная контурная диаграмма Пуассона",id:"MOVERCONT-poisson") {
             OverlaidContourDialog(workspace:workspace,family:.poisson)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Контурный график вероятностей", id: "RMCONTOUR-binary") {
+            OverlaidContourDialog(workspace: workspace, family: .binary, modelContour: true)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Контурный график регрессии Пуассона", id: "RMCONTOUR-poisson") {
+            OverlaidContourDialog(workspace: workspace, family: .poisson, modelContour: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window("Факторные графики",id:"regression-factorial-plots") {

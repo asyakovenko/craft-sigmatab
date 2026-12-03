@@ -999,8 +999,14 @@ private struct ResultView: View {
             let wafer = WaferPlot(tables: tables)
             if let wafer { WaferPlotView(plot: wafer).id(run.id) }
             let contours = ContourPlot.plots(in: tables)
-            let contourIndices = Set(contours.flatMap { [$0.index, $0.index + 1, $0.index + 2] })
-            ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
+            let contourIndices = Set(contours.flatMap { $0.index..<($0.index + $0.plot.tableCount) })
+            if contours.first?.plot.settings.modelPanel == true {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 318), alignment: .topLeading)], alignment: .leading) {
+                    ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
+                }
+            } else {
+                ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
+            }
             let scatter3D = ScatterPlot3D.plots(in: tables)
             let scatter3DIndices = Set(scatter3D.flatMap { $0.index..<($0.index + $0.plot.tableCount) })
             ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }

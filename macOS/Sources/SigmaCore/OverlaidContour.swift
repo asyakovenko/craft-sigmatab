@@ -54,6 +54,14 @@ public struct OverlaidContour: Sendable {
         } ?? []
     }
 
+    static func coordinates(_ column: Column) throws -> [Double] {
+        let values = column.values.prefix(column.dataRowCount).compactMap(\.number)
+        guard let low = values.min(), let high = values.max(), high > low else { throw Statistics.rangeError }
+        let axis = FittedGraphMesh.axis(from: low, to: high, count: 41)
+        guard FittedGraphMesh.validAxis(axis) else { throw Statistics.rangeError }
+        return axis
+    }
+
     static func grid(model: PredictionFit, x: Column, y: Column, fixed: [String:Cell],
                      xs: [Double], ys: [Double], cancellation: () throws -> Void) throws -> FittedGraphMesh {
         let evaluate: ([Cell]) throws -> Double

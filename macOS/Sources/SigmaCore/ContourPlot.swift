@@ -59,6 +59,7 @@ public struct ContourPlot: Sendable {
         public var subtitle: String?
         public var footnote: String?
         public var colors: [Int] = []
+        public var modelPanel: Bool?
 
         public init() {}
     }
@@ -90,16 +91,17 @@ public struct ContourPlot: Sendable {
     public var isRegular: Bool { fitted.isRegular }
     public let settings: Settings
     public var levels: [Double] { settings.levels ?? [] }
+    public var tableCount: Int { settings.modelPanel == nil ? 3 : 2 }
 
     public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: ContourPlot)] {
-        tables.indices.dropLast(2).compactMap { index in
-            ContourPlot(metadata: tables[index], mesh: tables[index + 1], points: tables[index + 2])
-                .map { (index, $0) }
+        tables.indices.dropLast().compactMap { index in
+            let points = tables.indices.contains(index + 2) ? tables[index + 2] : nil
+            return ContourPlot(metadata: tables[index], mesh: tables[index + 1], points: points).map { (index, $0) }
         }
     }
 
-    private init?(metadata table: MinitabProjectTable, mesh grid: MinitabProjectTable, points: MinitabProjectTable) {
-        guard table.section == Self.metadataSection, grid.section == Self.meshSection, points.section == Self.pointsSection,
+    private init?(metadata table: MinitabProjectTable, mesh grid: MinitabProjectTable, points: MinitabProjectTable?) {
+        guard table.section == Self.metadataSection, grid.section == Self.meshSection,
               table.rows.count == 1, table.rows[0].count == 1, case .text(let json) = table.rows[0][0],
               json.utf8.count <= 64 * 1024, let meta = try? JSONDecoder().decode(Metadata.self, from: Data(json.utf8)),
               meta.settings.x.valid, meta.settings.y.valid,
@@ -107,8 +109,13 @@ public struct ContourPlot: Sendable {
               meta.settings.colors.count <= 12, meta.settings.colors.allSatisfy(BubblePlot.validColor),
               let fitted = FittedGraphMesh(table: grid, isRegular: meta.regular),
               meta.settings.x.logBase == nil || fitted.xs[0] > 0,
-              meta.settings.y.logBase == nil || fitted.ys[0] > 0,
-              points.rows.count <= WorkbookReading.maxCells / 4 else { return nil }
+              meta.settings.y.logBase == nil || fitted.ys[0] > 0 else { return nil }
+        if meta.settings.modelPanel != nil {
+            guard !meta.settings.showsSymbols else { return nil }
+            self.init(response: meta.response, fitted: fitted, samples: [], settings: meta.settings)
+            return
+        }
+        guard let points, points.section == Self.pointsSection, points.rows.count <= WorkbookReading.maxCells / 4 else { return nil }
         let samples = points.rows.compactMap { row -> Sample? in
             guard row.count == 4, let ordinal = row[0].number.flatMap(Int.init(exactly:)),
                   (1...WorkbookReading.maxCells).contains(ordinal),
@@ -127,15 +134,18 @@ public struct ContourPlot: Sendable {
         self.settings = settings
     }
 
-    private func tables() throws -> [MinitabProjectTable] {
+    func tables() throws -> [MinitabProjectTable] {
         let meta = Metadata(response: response, regular: isRegular, settings: settings)
         let json = String(decoding: try JSONEncoder().encode(meta), as: UTF8.self)
-        return [
+        var tables: [MinitabProjectTable] = [
             .init(section: Self.metadataSection, title: response, headers: ["Параметры"], rows: [[.text(json)]]),
-            fitted.table(section: Self.meshSection, title: response),
-            .init(section: Self.pointsSection, title: response, headers: ["Строка", "X", "Y", "Z"],
-                  rows: samples.map { [.number(Double($0.row)), .number($0.x), .number($0.y), .number($0.z)] })
+            fitted.table(section: Self.meshSection, title: response)
         ]
+        if settings.modelPanel == nil {
+            tables.append(.init(section: Self.pointsSection, title: response, headers: ["Строка", "X", "Y", "Z"],
+                                rows: samples.map { [.number(Double($0.row)), .number($0.x), .number($0.y), .number($0.z)] }))
+        }
+        return tables
     }
 
     public func value(x: Double, y: Double) -> Double? { fitted.value(x: x, y: y) }
@@ -175,6 +185,37 @@ public struct ContourPlot: Sendable {
             }
         }
         return (1...count).map { index in low + range * (Double(index) / Double(count + 1)) }
+    }
+
+    static func fitted(response: String, x: Column, y: Column, mesh: FittedGraphMesh,
+                       probability: Bool, settings: Settings) throws -> ContourPlot {
+        var options = settings
+        if options.levels == nil {
+            let values = mesh.values.flatMap { $0 }
+            let low = values.min()!, high = values.max()!
+            if options.levelCount == nil, probability, low < 0.1, high > 0.9 {
+                options.levels = [0.1, 0.3, 0.5, 0.7, 0.9]
+            } else if options.levelCount == nil, high > low {
+                let target = (high - low) / 7
+                let decade = pow(10, floor(log10(target)))
+                if let step = [1.0, 2, 2.5, 5, 10].map({ $0 * decade }).first(where: { $0 >= target }), step > 0 {
+                    let first = ceil(low / step) * step
+                    let ticks = (0...7).map { first + Double($0) * step }.filter { $0 < high }
+                    if (4...7).contains(ticks.count), validLevels(ticks) { options.levels = ticks }
+                }
+            }
+            if options.levels == nil {
+                options.levels = try contourLevels(values, requested: options.levelCount)
+            }
+        }
+        options.x.label = x.name
+        options.y.label = y.name
+        options.x.minimum = mesh.xs.first
+        options.x.maximum = mesh.xs.last
+        options.y.minimum = mesh.ys.first
+        options.y.maximum = mesh.ys.last
+        guard options.levels.map(validLevels) == true, options.x.valid, options.y.valid else { throw Statistics.rangeError }
+        return ContourPlot(response: response, fitted: mesh, samples: [], settings: options)
     }
 
     static func make(x: Column, y: Column, z: Column, selection: Set<Int>? = nil, settings: Settings = .init(),

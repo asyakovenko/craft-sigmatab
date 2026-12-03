@@ -2076,6 +2076,20 @@ LEVELS 725 775 175 225.
 
 Порядок значений `HOLD` соответствует непрерывным предикторам, значения для осей пропускаются при расчёте. Команда `CHOLD` задаёт уровни категориальных предикторов. Для бинарной регрессии границы задаются в шкале вероятности от 0 до 1. [Пример Minitab для линейной регрессии](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/overlaid-contour-plot/before-you-start/example-with-regression-models/) · [Пример для бинарной регрессии](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/overlaid-contour-plot/before-you-start/example-with-binary-logistic-regression-models/)
 
+## Контурный график сохранённой регрессии
+
+В разделе «Статистика → Регрессия» откройте «Контурный график» в подменю бинарной логистической регрессии или регрессии Пуассона. Выберите отклик и оси. Если в модели три или более непрерывных предиктора, можно построить все пары на общей панели или отдельными графиками. Для остальных предикторов задайте фиксированные значения. Оставьте уровни автоматическими или задайте от 2 до 11 уровней. Щелчок по полю показывает координаты и прогноз.
+
+Для ResinDefects.MWX команда ниже строит график ожидаемого числа дефектов при размере винта large.
+
+```text
+RMCONTOUR 'Discoloration Defects';
+SINGLE 1 2;
+CHOLD "large".
+```
+
+Для CreditSurvey.MWX отклик American Express отображается в шкале вероятности. Craft восстанавливает сетку и настройки графика из MPX и SigmaTab. [Исходный пример CreditSurvey](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/contour-plot/before-you-start/example-with-a-binary-logistic-regression-model/) · [Исходный пример ResinDefects](https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/contour-plot/before-you-start/example-with-a-poisson-regression-model/)
+
 ## Факторные графики для сохранённой регрессии
 
 Выберите «Статистика → Регрессия → Регрессия → Факторные графики». Выберите отклик, переменные и тип графика. Форма предлагает модели активного листа. Для ThermalEnergyTest.MWX выберите Insolation. Программа выводит три графика главных эффектов и взаимодействие East × South. На главных графиках остальные непрерывные предикторы зафиксированы на средних значениях. На графике взаимодействия две линии соответствуют минимальному и максимальному значениям South.

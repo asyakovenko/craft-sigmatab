@@ -438,7 +438,7 @@ RETURN	command	1202	13	unverified
 RETURN	command	1202	23	unverified
 RFORMULA	command	138	23	session_command_subset
 RMAXIMUM	command	78	23	session_command_subset
-RMCONTOUR	command	1190	23	unverified
+RMCONTOUR	command	1190	23	session_command_subset
 RMEAN	command	79	23	session_command_subset
 RMEDIAN	command	79	23	session_command_subset
 RMERGE	command	132	23	session_command_subset
