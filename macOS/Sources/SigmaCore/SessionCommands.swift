@@ -6304,6 +6304,9 @@ public enum SessionCommands {
                                             cancellation: () throws -> Void) throws -> AnalysisRun {
         let attribute = verb == .assistantBinomialCapability || verb == .assistantPoissonCapability
         let snapshot = verb == .assistantSnapshotCapability
+        if !snapshot, command.subcommands.contains(where: { $0.verb == "IMPROVED" || $0.verb == "IMPR" }) {
+            return try assistantCapabilityComparison(command, verb: verb, attribute: attribute, sheet: sheet, cancellation: cancellation)
+        }
         let inputs = snapshot ? ["RESPONSE"] : attribute ? ["BASELINE"] : ["BASELINE", "ONECOLUMN", "RSUBGROUPS"]
         let settings = attribute ? ["MAXIMUM"] : ["LSPEC", "USPEC", "TARGET"]
         let flag = attribute ? "LANEY" : "BOXCOX"
@@ -6375,6 +6378,78 @@ public enum SessionCommands {
         options.boxCox = apply
         return try AssistantCapability.continuous(measurements, grouping: grouping, snapshot: snapshot,
                                                    options: options, in: sheet, cancellation: cancellation)
+    }
+
+    private static func assistantCapabilityComparison(_ command: Command, verb: Verb, attribute: Bool, sheet: Worksheet,
+                                                      cancellation: () throws -> Void) throws -> AnalysisRun {
+        let settings = attribute ? ["MAXIMUM"] : ["LSPEC", "USPEC", "TARGET"]
+        let flag = attribute ? "LANEY" : "BOXCOX"
+        let keys = ["BASELINE", "IMPROVED", flag] + settings + (attribute ? [] : ["ONECOLUMN", "RSUBGROUPS"])
+        let incomplete = SigmaError.invalid("Для \(verb.rawValue) укажите данные для этапов BASELINE и IMPROVED.")
+        guard command.main.tokens.count == 1 else { throw incomplete }
+        var current: String?
+        var declared = Set<String>()
+        var sources: [String: (kind: String, args: [Token])] = [:]
+        var flags = Set<String>()
+        var values: [String: Double] = [:]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }) else { throw error }
+            switch key {
+            case "BASELINE", "IMPROVED":
+                guard declared.insert(key).inserted, args.count == (attribute ? 2 : 0) else { throw error }
+                current = key
+                if attribute { sources[key] = (key, args) }
+            case flag:
+                guard let current, args.isEmpty, flags.insert(current).inserted else { throw error }
+            case "ONECOLUMN", "RSUBGROUPS":
+                guard let current, sources[current] == nil, key == "ONECOLUMN" ? args.count == 2 : !args.isEmpty else { throw error }
+                sources[current] = (key, args)
+            default:
+                guard values[key] == nil, args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                values[key] = value
+            }
+        }
+        let stages = ["BASELINE", "IMPROVED"]
+        let ordered = try stages.map { stage in
+            guard let source = sources[stage] else { throw incomplete }
+            return source
+        }
+        if attribute {
+            guard let maximum = values["MAXIMUM"] else { throw SigmaError.invalid("Укажите допустимую частоту в MAXIMUM.") }
+            let samples = try zip(stages, ordered).map { stage, source in
+                let sizes: AttributeCapability.Sizes
+                if let value = try scalarArgument(source.args[1], sheet: sheet) { sizes = .constant(value) }
+                else { sizes = .column(try column(source.args[1], in: sheet)) }
+                return AssistantCapabilityComparison.Counts(try column(source.args[0], in: sheet), sizes: sizes, laney: flags.contains(stage))
+            }
+            return try AssistantCapabilityComparison.attribute(verb == .assistantBinomialCapability ? .binomial : .poisson,
+                                                               before: samples[0], after: samples[1], maximum: maximum,
+                                                               in: sheet, cancellation: cancellation)
+        }
+        let samples = try zip(stages, ordered).map { stage, source in
+            if source.kind == "RSUBGROUPS" {
+                let measurements = try expandColumns(source.args).map { try column($0, in: sheet) }
+                return AssistantCapabilityComparison.Measurements(measurements, grouping: .acrossRows, boxCox: flags.contains(stage))
+            }
+            let grouping: NormalCapability.Grouping
+            if let value = try scalarArgument(source.args[1], sheet: sheet) {
+                guard let size = Int(exactly: value), size > 0 else {
+                    throw SigmaError.invalid("Для ONECOLUMN укажите целое положительное число или столбец подгрупп.")
+                }
+                grouping = .size(size)
+            } else {
+                grouping = .identifiers(try column(source.args[1], in: sheet))
+            }
+            return AssistantCapabilityComparison.Measurements([try column(source.args[0], in: sheet)], grouping: grouping,
+                                                               boxCox: flags.contains(stage))
+        }
+        let options = NormalCapability.Options(lower: values["LSPEC"], upper: values["USPEC"], target: values["TARGET"])
+        return try AssistantCapabilityComparison.continuous(before: samples[0], after: samples[1], options: options,
+                                                            in: sheet, cancellation: cancellation)
     }
 
     private static func attributeCapability(_ command: Command, model: AttributeCapability.Model, sheet: inout Worksheet,

@@ -4,6 +4,12 @@ import SwiftUI
 struct AssistantCapabilityWindow: View {
     @Environment(\.dismiss) private var dismiss
     let workspace: Workspace
+    let comparison: Bool
+
+    init(workspace: Workspace, comparison: Bool = false) {
+        self.workspace = workspace
+        self.comparison = comparison
+    }
 
     private enum Mode: String, CaseIterable, Identifiable {
         case complete = "Полный анализ"
@@ -23,77 +29,64 @@ struct AssistantCapabilityWindow: View {
         var id: Self { self }
     }
 
+    private struct Phase {
+        var grouping = Grouping.size
+        var response: String?
+        var subgroup: String?
+        var chosenColumns = Set<String>()
+        var size = "1"
+        var laney = false
+        var boxCox = false
+    }
+
     @State private var mode = Mode.complete
-    @State private var grouping = Grouping.size
-    @State private var response: String?
-    @State private var subgroup: String?
-    @State private var chosenColumns = Set<String>()
-    @State private var size = "1"
+    @State private var before = Phase()
+    @State private var after = Phase()
     @State private var lower = ""
     @State private var upper = ""
     @State private var target = ""
     @State private var maximum = ""
-    @State private var laney = false
     @State private var combine = false
-    @State private var boxCox = false
     @State private var error: String?
     @State private var task: Task<Void, Never>?
 
     private var columns: [Column] { workspace.activeSheet?.columns ?? [] }
     private var numeric: [Column] { columns.filter { $0.kind == .numeric } }
-    private var usesMultiple: Bool { mode == .snapshot ? combine : mode == .complete && grouping == .rows }
+    private func usesMultiple(_ phase: Phase) -> Bool {
+        mode == .snapshot ? combine : mode == .complete && phase.grouping == .rows
+    }
+    private func hasInput(_ phase: Phase) -> Bool {
+        usesMultiple(phase) ? !phase.chosenColumns.isEmpty : phase.response != nil
+    }
     private var canRun: Bool {
         !workspace.loading && workspace.sessionTask == nil && task == nil && workspace.activeSheet != nil
-            && (usesMultiple ? !chosenColumns.isEmpty : response != nil)
+            && hasInput(before) && (!comparison || hasInput(after))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Picker("Сценарий", selection: $mode) {
-                ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(Mode.allCases.filter { !comparison || $0 != .snapshot }) { Text($0.rawValue).tag($0) }
             }
             .disabled(task != nil)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if mode == .snapshot {
-                        Toggle("Объединить несколько столбцов в одну выборку", isOn: $combine)
-                    } else {
-                        Picker("Подгруппы", selection: $grouping) {
-                            ForEach(Grouping.allCases.filter { !mode.measuresDefects || $0 != .rows }) { grouping in
-                                Text(mode.measuresDefects && grouping == .identifier ? "Столбец размеров" : grouping.rawValue)
-                                    .tag(grouping)
-                            }
-                        }
-                    }
-                    if usesMultiple {
-                        ForEach(numeric) { column in
-                            Toggle(columnLabel(column), isOn: Binding(
-                                get: { chosenColumns.contains(column.id) },
-                                set: { value in
-                                    if value { chosenColumns.insert(column.id) }
-                                    else { chosenColumns.remove(column.id) }
-                                }
-                            ))
+                    if comparison {
+                        HStack(alignment: .top, spacing: 20) {
+                            GroupBox("До") { phaseFields($before, stage: "До") }
+                            GroupBox("После") { phaseFields($after, stage: "После") }
                         }
                     } else {
-                        columnPicker(mode.measuresDefects ? "Число дефектов" : "Измерения", selection: $response, candidates: numeric)
+                        phaseFields($before)
                     }
-                    if mode != .snapshot && grouping == .size {
-                        numberField("Размер подгруппы", text: $size)
-                    }
-                    if mode != .snapshot && grouping == .identifier {
-                        columnPicker(mode.measuresDefects ? "Размеры подгрупп" : "Подгруппы", selection: $subgroup,
-                                     candidates: (mode.measuresDefects ? numeric : columns).filter { $0.id != response })
-                    }
+                    Divider()
                     if mode.measuresDefects {
                         numberField(mode == .binomial ? "Допустимый % дефектных изделий" : "Допустимые дефекты на единицу",
-                                  text: $maximum)
-                        Toggle("Использовать карту Лейни", isOn: $laney)
+                                    text: $maximum)
                     } else {
                         numberField("Нижняя граница допуска", text: $lower)
                         numberField("Верхняя граница допуска", text: $upper)
                         numberField("Цель для среднего (необязательно)", text: $target)
-                        Toggle("Применить Бокса — Кокса при подтверждённой нормальности", isOn: $boxCox)
                     }
                 }
                 .disabled(task != nil)
@@ -107,11 +100,65 @@ struct AssistantCapabilityWindow: View {
             }
         }
         .padding(20)
-        .frame(width: 530, height: 405)
+        .frame(width: comparison ? 800 : 530, height: comparison ? 395 : 405)
+        .onDisappear { task?.cancel() }
         .onAppear(perform: resetColumns)
         .onChange(of: workspace.activeSheetID) { resetColumns() }
         .onChange(of: workspace.projectID) { resetColumns() }
         .onChange(of: mode) { resetColumns() }
+    }
+
+    private func phaseFields(_ phase: Binding<Phase>, stage: String? = nil) -> some View {
+        let selected = phase.wrappedValue
+        func accessLabel(_ field: String) -> String {
+            stage.map { "\($0) · \(field)" } ?? field
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            if mode == .snapshot {
+                Toggle("Объединить несколько столбцов в одну выборку", isOn: $combine)
+            } else {
+                Picker("Подгруппы", selection: phase.grouping) {
+                    ForEach(Grouping.allCases.filter { !mode.measuresDefects || $0 != .rows }) { grouping in
+                        Text(mode.measuresDefects && grouping == .identifier ? "Столбец размеров" : grouping.rawValue)
+                            .tag(grouping)
+                    }
+                }
+                .accessibilityLabel(accessLabel("Подгруппы"))
+            }
+            if usesMultiple(selected) {
+                ForEach(numeric) { column in
+                    Toggle(columnLabel(column), isOn: Binding(
+                        get: { phase.wrappedValue.chosenColumns.contains(column.id) },
+                        set: { value in
+                            if value { phase.wrappedValue.chosenColumns.insert(column.id) }
+                            else { phase.wrappedValue.chosenColumns.remove(column.id) }
+                        }
+                    ))
+                    .accessibilityLabel(accessLabel(columnLabel(column)))
+                }
+            } else {
+                let label = mode.measuresDefects ? "Число дефектов" : "Измерения"
+                columnPicker(label, selection: phase.response, candidates: numeric)
+                    .accessibilityLabel(accessLabel(label))
+            }
+            if mode != .snapshot && selected.grouping == .size {
+                numberField("Размер подгруппы", text: phase.size, accessibility: accessLabel("Размер подгруппы"))
+            }
+            if mode != .snapshot && selected.grouping == .identifier {
+                let label = mode.measuresDefects ? "Размеры подгрупп" : "Идентификаторы подгрупп"
+                columnPicker(label, selection: phase.subgroup,
+                             candidates: (mode.measuresDefects ? numeric : columns).filter { $0.id != selected.response })
+                    .accessibilityLabel(accessLabel(label))
+            }
+            if mode.measuresDefects {
+                Toggle("Использовать карту Лейни", isOn: phase.laney)
+                    .accessibilityLabel(accessLabel("Использовать карту Лейни"))
+            } else {
+                Toggle("Применить Бокса — Кокса при подтверждённой нормальности", isOn: phase.boxCox)
+                    .accessibilityLabel(accessLabel("Бокс — Кокс"))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func columnLabel(_ column: Column) -> String { "\(column.id) · \(column.name)" }
@@ -123,29 +170,34 @@ struct AssistantCapabilityWindow: View {
         }
     }
 
-    private func numberField(_ label: String, text: Binding<String>) -> some View {
+    private func numberField(_ label: String, text: Binding<String>, accessibility: String? = nil) -> some View {
         LabeledContent(label) {
             TextField("", text: text)
-                .accessibilityLabel(label)
-                .frame(width: 155)
+                .accessibilityLabel(accessibility ?? label)
+                .frame(width: 112)
         }
     }
 
     private func resetColumns() {
         error = nil
-        if mode.measuresDefects {
+        if comparison {
+            before = Phase(response: numeric.first?.id, size: mode.measuresDefects ? "100" : "1")
+            after = Phase(response: numeric.dropFirst().first?.id, size: before.size)
+            before.chosenColumns = Set(before.response.map { [$0] } ?? [])
+            after.chosenColumns = Set(after.response.map { [$0] } ?? [])
+        } else if mode.measuresDefects {
             let names = ["Unanswered Calls", "Defects", "Defective", "Дефекты"]
-            response = numeric.first(where: { candidate in
+            before.response = numeric.first(where: { candidate in
                 names.contains { candidate.name.caseInsensitiveCompare($0) == .orderedSame }
             })?.id ?? numeric.first?.id
-            subgroup = numeric.first { $0.id != response }?.id
-            grouping = subgroup == nil ? .size : .identifier
+            before.subgroup = numeric.first { $0.id != before.response }?.id
+            before.grouping = before.subgroup == nil ? .size : .identifier
         } else {
-            response = numeric.first?.id
-            subgroup = nil
-            grouping = .size
+            before.response = numeric.first?.id
+            before.subgroup = nil
+            before.grouping = .size
+            before.chosenColumns = Set(before.response.map { [$0] } ?? [])
         }
-        chosenColumns = Set(response.map { [$0] } ?? [])
     }
 
     private func run() {
@@ -155,7 +207,7 @@ struct AssistantCapabilityWindow: View {
             let input = try analysis(in: sheet)
             let project = workspace.projectID
             task = Task {
-                let worker = Task.detached(priority: .userInitiated) { try input.calculate(in: sheet) }
+                let worker = Task.detached(priority: .userInitiated, operation: input)
                 defer { task = nil }
                 do {
                     let run = try await withTaskCancellationHandler {
@@ -182,51 +234,75 @@ struct AssistantCapabilityWindow: View {
     }
 
     private func analysis(in sheet: Worksheet) throws -> Input {
-        func selected(_ id: String?, label: String) throws -> Column {
-            guard let column = sheet.columns.first(where: { $0.id == id }) else {
-                throw SigmaError.invalid("Выберите столбец «\(label)».")
-            }
-            return column
-        }
         if mode.measuresDefects {
             let model: AttributeCapability.Model = mode == .binomial ? .binomial : .poisson
             guard let limit = try number(maximum, label: "Допустимая частота"), limit >= 0 else {
                 throw SigmaError.invalid("Укажите допустимую частоту дефектов.")
             }
-            let exposure: AttributeCapability.Sizes
-            if grouping == .identifier {
-                exposure = .column(try selected(subgroup, label: "Размеры подгрупп"))
-            } else {
-                guard let value = try number(size, label: "Размер подгруппы"), value > 0 else {
-                    throw SigmaError.invalid("Укажите положительный размер подгруппы.")
-                }
-                exposure = .constant(value)
+            let first = try counts(before, in: sheet)
+            if comparison {
+                let second = try counts(after, in: sheet)
+                let firstStage = AssistantCapabilityComparison.Counts(first.0, sizes: first.1, laney: before.laney)
+                let secondStage = AssistantCapabilityComparison.Counts(second.0, sizes: second.1, laney: after.laney)
+                return { try AssistantCapabilityComparison.attribute(model, before: firstStage, after: secondStage,
+                                                                     maximum: limit, in: sheet, cancellation: Task.checkCancellation) }
             }
-            return .attribute(model, try selected(response, label: "Число дефектов"), exposure, limit, laney)
-        }
-        let measurements = usesMultiple ? numeric.filter { chosenColumns.contains($0.id) }
-            : [try selected(response, label: "Измерения")]
-        let grouping: NormalCapability.Grouping
-        if mode == .snapshot {
-            grouping = .size(1)
-        } else {
-            switch self.grouping {
-            case .size:
-                guard let n = Int(size.trimmingCharacters(in: .whitespaces)), n > 0 else {
-                    throw SigmaError.invalid("Размер подгруппы должен быть положительным целым числом.")
-                }
-                grouping = .size(n)
-            case .identifier:
-                grouping = .identifiers(try selected(subgroup, label: "Подгруппы"))
-            case .rows:
-                grouping = .acrossRows
-            }
+            let laney = before.laney
+            return { try AssistantCapability.attribute(model, counts: first.0, sizes: first.1,
+                                                        maximum: limit, laney: laney, in: sheet, cancellation: Task.checkCancellation) }
         }
         var options = try NormalCapability.Options(lower: number(lower, label: "Нижняя граница допуска"),
                                                    upper: number(upper, label: "Верхняя граница допуска"),
                                                    target: number(target, label: "Цель"))
-        options.boxCox = boxCox
-        return .continuous(measurements, grouping, mode == .snapshot, options)
+        let first = try measurements(before, in: sheet)
+        if comparison {
+            let second = try measurements(after, in: sheet)
+            let firstStage = AssistantCapabilityComparison.Measurements(first.0, grouping: first.1, boxCox: before.boxCox)
+            let secondStage = AssistantCapabilityComparison.Measurements(second.0, grouping: second.1, boxCox: after.boxCox)
+            let comparisonOptions = options
+            return { try AssistantCapabilityComparison.continuous(before: firstStage, after: secondStage, options: comparisonOptions,
+                                                                  in: sheet, cancellation: Task.checkCancellation) }
+        }
+        options.boxCox = before.boxCox
+        let baseline = options
+        let snapshot = mode == .snapshot
+        return { try AssistantCapability.continuous(first.0, grouping: first.1, snapshot: snapshot,
+                                                     options: baseline, in: sheet, cancellation: Task.checkCancellation) }
+    }
+
+    private func selected(_ id: String?, label: String, in sheet: Worksheet) throws -> Column {
+        guard let column = sheet.columns.first(where: { $0.id == id }) else {
+            throw SigmaError.invalid("Выберите столбец «\(label)».")
+        }
+        return column
+    }
+
+    private func counts(_ phase: Phase, in sheet: Worksheet) throws -> (Column, AttributeCapability.Sizes) {
+        let response = try selected(phase.response, label: "Число дефектов", in: sheet)
+        if phase.grouping == .identifier {
+            return (response, .column(try selected(phase.subgroup, label: "Размеры подгрупп", in: sheet)))
+        }
+        guard let value = try number(phase.size, label: "Размер подгруппы"), value > 0 else {
+            throw SigmaError.invalid("Укажите положительный размер подгруппы.")
+        }
+        return (response, .constant(value))
+    }
+
+    private func measurements(_ phase: Phase, in sheet: Worksheet) throws -> ([Column], NormalCapability.Grouping) {
+        let values = usesMultiple(phase) ? sheet.columns.filter { $0.kind == .numeric && phase.chosenColumns.contains($0.id) }
+            : [try selected(phase.response, label: "Измерения", in: sheet)]
+        if mode == .snapshot { return (values, .size(1)) }
+        switch phase.grouping {
+        case .size:
+            guard let n = Int(phase.size.trimmingCharacters(in: .whitespaces)), n > 0 else {
+                throw SigmaError.invalid("Размер подгруппы должен быть положительным целым числом.")
+            }
+            return (values, .size(n))
+        case .identifier:
+            return (values, .identifiers(try selected(phase.subgroup, label: "Подгруппы", in: sheet)))
+        case .rows:
+            return (values, .acrossRows)
+        }
     }
 
     private func number(_ raw: String, label: String) throws -> Double? {
@@ -238,19 +314,5 @@ struct AssistantCapabilityWindow: View {
         return number
     }
 
-    private enum Input: Sendable {
-        case continuous([Column], NormalCapability.Grouping, Bool, NormalCapability.Options)
-        case attribute(AttributeCapability.Model, Column, AttributeCapability.Sizes, Double, Bool)
-
-        func calculate(in sheet: Worksheet) throws -> AnalysisRun {
-            switch self {
-            case .continuous(let measurements, let grouping, let snapshot, let options):
-                try AssistantCapability.continuous(measurements, grouping: grouping, snapshot: snapshot,
-                                                    options: options, in: sheet, cancellation: Task.checkCancellation)
-            case .attribute(let model, let counts, let sizes, let maximum, let laney):
-                try AssistantCapability.attribute(model, counts: counts, sizes: sizes, maximum: maximum, laney: laney,
-                                                   in: sheet, cancellation: Task.checkCancellation)
-            }
-        }
-    }
+    private typealias Input = @Sendable () throws -> AnalysisRun
 }
