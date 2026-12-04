@@ -95,6 +95,17 @@ public enum ControlChartTables {
         if let assistant = AssistantControlComparison.Kind.allCases.first(where: { command.count >= 4 && $0.command.hasPrefix(command) }) {
             kinds = assistant.series
         }
+        if let assistant = AssistantControlComparison.Kind.allCases.first(where: {
+            command.count >= 4 && AssistantMonitoringCharts.command($0).hasPrefix(command)
+        }) {
+            let laney = lines.dropFirst().contains { line in
+                let verb = try? SessionSyntax.read(line[...], number: 0).verb
+                return verb == "LANEY" || verb == "LANE"
+            }
+            if laney && assistant == .proportion { kinds = [.laneyP] }
+            else if laney && assistant == .defects { kinds = [.laneyU] }
+            else { kinds = assistant.series }
+        }
         if command.count >= 4 && "BWCHART".hasPrefix(command) {
             let spreads = [ControlChartKind.range, .standardDeviation].filter { kind in tables.contains { matches($0, kind: kind) } }
             guard spreads.count == 1 else { return nil }

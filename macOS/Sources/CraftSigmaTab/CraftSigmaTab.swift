@@ -767,6 +767,8 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button(AssistantControlComparison.title + "…") { presentWindow(id: "assistant-control-comparison") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(AssistantMonitoringCharts.title + "…") { presentWindow(id: "assistant-monitoring-charts") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
             }
         }
         Window(AssistantMSA.title, id: "assistant-msa") {
@@ -783,6 +785,10 @@ struct CraftSigmaTabApp: App {
         .windowResizability(.contentSize)
         Window(AssistantControlComparison.title, id: "assistant-control-comparison") {
             AssistantControlComparisonWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        Window(AssistantMonitoringCharts.title, id: "assistant-monitoring-charts") {
+            AssistantMonitoringChartsWindow(workspace: workspace)
         }
         .windowResizability(.contentSize)
         Window("Удалить переменные", id: "erase-variables") {

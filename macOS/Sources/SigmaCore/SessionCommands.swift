@@ -224,6 +224,8 @@ public enum SessionCommands {
         case assistantBinomialCapability = "XBCAPA", assistantPoissonCapability = "XPCAPA"
         case assistantBeforeAfterIMR = "XBIMRCHART", assistantBeforeAfterXR = "XBXRCHART", assistantBeforeAfterXS = "XBXSCHART"
         case assistantBeforeAfterP = "XBPCHART", assistantBeforeAfterU = "XBUCHART"
+        case assistantMonitorIMR = "XIMRCHART", assistantMonitorXR = "XXRCHART", assistantMonitorXS = "XXSCHART"
+        case assistantMonitorP = "XPCHART", assistantMonitorU = "XUCHART"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -975,6 +977,11 @@ public enum SessionCommands {
                 var report = try assistantControlComparison(command, verb: verb, sheet: sheet, cancellation: cancellation)
                 report.minitabCommandLines = command.text.components(separatedBy: .newlines)
                 reports.append(report)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, let chart = AssistantControlComparison.Kind.allCases.first(where: { AssistantMonitoringCharts.command($0) == verb.rawValue }) {
+                reports.append(try assistantMonitoringChart(command, kind: chart, sheet: sheet, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2778,7 +2785,8 @@ public enum SessionCommands {
         case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .customDefinitiveScreening, .modifyDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability,
              .assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability, .assistantPoissonCapability,
-             .assistantBeforeAfterIMR, .assistantBeforeAfterXR, .assistantBeforeAfterXS, .assistantBeforeAfterP, .assistantBeforeAfterU, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
+             .assistantBeforeAfterIMR, .assistantBeforeAfterXR, .assistantBeforeAfterXS, .assistantBeforeAfterP, .assistantBeforeAfterU,
+             .assistantMonitorIMR, .assistantMonitorXR, .assistantMonitorXS, .assistantMonitorP, .assistantMonitorU, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -6309,6 +6317,80 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func assistantMonitoringChart(_ command: Command, kind: AssistantControlComparison.Kind, sheet: Worksheet,
+                                                 cancellation: () throws -> Void) throws -> AnalysisRun {
+        let args = Array(command.main.tokens.dropFirst())
+        let usesGrouping = kind == .meanRange || kind == .meanDeviation
+        let keys = ["FCLIMITS", "OMIT"] + (usesGrouping ? ["ONECOLUMN", "RSUBGROUPS"] : [])
+            + (kind == .individuals ? ["BOXCOX"] : []) + (kind.usesCounts ? ["LANEY"] : [])
+        let missing = SigmaError.invalid("Укажите данные и параметры подгрупп для \(command.main.verb).")
+        var settings = AssistantMonitoringCharts.Settings()
+        var source: AssistantMonitoringCharts.Input?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(command.main.verb).")
+            let values = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "FCLIMITS":
+                guard values.count == kind.series.count * 3 else { throw error }
+                let numeric = try values.map { token in
+                    guard let n = try scalarArgument(token, sheet: sheet), n.isFinite else { throw error }
+                    return n
+                }
+                settings.limits = stride(from: 0, to: numeric.count, by: 3).map {
+                    ControlLimits(lower: numeric[$0], center: numeric[$0 + 1], upper: numeric[$0 + 2])
+                }
+            case "OMIT":
+                let selection = try chartEstimation(values, omits: true, length: sheet.rowCount, sheet: sheet, invalid: error)
+                settings.estimation = selection.selection
+                settings.estimationColumn = selection.columnID
+            case "BOXCOX":
+                if values.isEmpty { settings.boxCox = .automatic }
+                else {
+                    guard values.count == 1, let lambda = try scalarArgument(values[0], sheet: sheet),
+                          (-5...5).contains(lambda) else { throw error }
+                    settings.boxCox = .fixed(lambda)
+                }
+            case "LANEY":
+                guard values.isEmpty else { throw error }
+                settings.laney = true
+            case "ONECOLUMN":
+                guard source == nil, args.isEmpty, values.count == 2 else { throw error }
+                let grouping: NormalCapability.Grouping
+                if let number = try scalarArgument(values[1], sheet: sheet) {
+                    guard let size = Int(exactly: number), size >= 2 else { throw error }
+                    grouping = .size(size)
+                } else {
+                    grouping = .identifiers(try column(values[1], in: sheet))
+                }
+                source = .measurements([try column(values[0], in: sheet)], grouping: grouping)
+            case "RSUBGROUPS":
+                guard source == nil, args.isEmpty else { throw error }
+                let columns = try expandColumns(values).map { try column($0, in: sheet) }
+                guard columns.count >= 2, Set(columns.map(\.id)).count == columns.count else { throw error }
+                source = .measurements(columns, grouping: .acrossRows)
+            default: throw error
+            }
+        }
+        if kind == .individuals {
+            guard args.count == 1 else { throw missing }
+            source = .measurements([try column(args[0], in: sheet)], grouping: .size(1))
+        } else if kind.usesCounts {
+            guard args.count == 2 else { throw missing }
+            let size: AttributeCapability.Sizes
+            if let n = try scalarArgument(args[1], sheet: sheet) { size = .constant(n) }
+            else { size = .column(try column(args[1], in: sheet)) }
+            source = .counts(try column(args[0], in: sheet), sizes: size)
+        }
+        guard let source else { throw missing }
+        return try AssistantMonitoringCharts.report(kind, input: source, settings: settings, in: sheet,
+                                                    lines: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
     private static func assistantControlComparison(_ command: Command, verb: Verb, sheet: Worksheet,
