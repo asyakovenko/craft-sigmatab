@@ -4,9 +4,10 @@
 
 ## Сборка из исходного кода
 
-Для приложения нужны macOS 14 или новее и инструменты Swift 6. Swift Package Manager загрузит ZIPFoundation при первой сборке. Из корня репозитория:
+Для приложения нужны macOS 14 или новее и Xcode с Swift 6. Swift Package Manager загрузит ZIPFoundation при первой сборке. Из корня репозитория (если Xcode установлен в другой папке, скорректируйте путь):
 
 ```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 macOS/build-app.sh
 open 'dist/macOS/Craft SigmaTab.app'
 ```
