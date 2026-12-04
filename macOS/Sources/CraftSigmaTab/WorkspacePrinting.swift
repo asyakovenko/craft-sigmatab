@@ -4,6 +4,10 @@ import PDFKit
 import SigmaCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var workspacePrintLayout = false
+}
+
 enum WorkspacePrintTarget: Hashable {
     case worksheet, result, history
 
@@ -161,6 +165,7 @@ enum WorkspacePrinting {
     static func report<Content: View>(_ content: Content) throws -> PDFDocument {
         let width: CGFloat = 786
         let renderer = ImageRenderer(content: content.frame(width: width).fixedSize(horizontal: false, vertical: true)
+            .environment(\.workspacePrintLayout, true)
             .environment(\.colorScheme, .light))
         return try pdf(width: 842, height: 595) { context, paper in
             let bounds = paper.insetBy(dx: 28, dy: 28)

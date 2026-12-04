@@ -1,13 +1,15 @@
 import SwiftUI
 
 struct AnalysisResultsTable: View {
+    @Environment(\.workspacePrintLayout) private var printLayout
+
     let header: [String]
     let rows: [[String]]
     var scrolls = true
 
     var body: some View {
         Group {
-            if scrolls { ScrollView(.horizontal) { cells } }
+            if scrolls && !printLayout { ScrollView(.horizontal) { cells } }
             else { cells }
         }
         .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
@@ -31,7 +33,7 @@ struct AnalysisResultsTable: View {
                 }
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: !printLayout, vertical: false)
         .padding(12)
     }
 }

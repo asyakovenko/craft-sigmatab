@@ -32,6 +32,13 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(pdf.string?.contains("Hidden value") == true)
     }
 
+    func testReportPrintsScrollableTableContents() async throws {
+        let pdf = try WorkspacePrinting.report(AnalysisResultsTable(header: ["Sample", "Average"],
+                                                                    rows: [["Rating", "69.8"]]))
+        XCTAssertTrue(pdf.string?.contains("Average") == true)
+        XCTAssertTrue(pdf.string?.contains("69.8") == true)
+    }
+
     func testSplitMovesActiveOutputAndKeepsItWhenReturningToOnePane() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()

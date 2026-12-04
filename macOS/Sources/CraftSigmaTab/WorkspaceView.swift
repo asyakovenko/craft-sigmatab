@@ -95,7 +95,7 @@ struct WorkspaceView: View {
                                           title: options.title.isEmpty ? sheet.name : options.title, landscape: true)
             case .result:
                 guard let run = workspace.activeOutput else { return }
-                try WorkspacePrinting.run(WorkspacePrinting.report(makeResultView(run, project: project).reportContent),
+                try WorkspacePrinting.run(WorkspacePrinting.report(makeResultView(run, project: project, isPrinting: true).reportContent),
                                           title: run.title, landscape: true)
             case .history:
                 try WorkspacePrinting.run(WorkspacePrinting.history(project.sessionHistory), title: target.title)
@@ -367,7 +367,7 @@ struct WorkspaceView: View {
             .id(run.id)
     }
 
-    private func makeResultView(_ run: AnalysisRun, project: SigmaProject) -> ResultView {
+    private func makeResultView(_ run: AnalysisRun, project: SigmaProject, isPrinting: Bool = false) -> ResultView {
         let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
         let optimizerModels = project.runs.reversed().filter {
             $0.worksheetID == run.worksheetID && !project.isOutdated($0)
@@ -400,7 +400,7 @@ struct WorkspaceView: View {
             guard let source, workspace.commitEditing() else { return }
             if workspace.paneMode == .outputOnly { workspace.paneMode = .dataAndOutput }
             workspace.selection = .sheet(source.id)
-        }, zoom: workspace.zoom(for: .result(run.id)))
+        }, zoom: workspace.zoom(for: .result(run.id)), isPrinting: isPrinting)
     }
 
     private func storeAnalysisColumns(_ columns: [Column], run: AnalysisRun, matrixID: Int? = nil) {
@@ -532,6 +532,7 @@ private struct ResultView: View {
     let backToSheet: () -> Void
     var isGraphPreview = false
     var zoom = 100
+    var isPrinting = false
 
     var body: some View {
         Group {
@@ -566,7 +567,7 @@ private struct ResultView: View {
             Section { timeSeriesResults }
             Section { multivariateResults }
             Section { regressionResults }
-            Section { experimentActions }
+            if !isPrinting { Section { experimentActions } }
             Section { storedGraphsAndTables }
             if !isGraphPreview { Section { metrics } }
         }
@@ -587,7 +588,7 @@ private struct ResultView: View {
 
     @ViewBuilder
     private var header: some View {
-        if source != nil {
+        if source != nil && !isPrinting {
             Button(action: backToSheet) { Label(run.worksheet, systemImage: "tablecells") }
                 .buttonStyle(.link)
         } else {
