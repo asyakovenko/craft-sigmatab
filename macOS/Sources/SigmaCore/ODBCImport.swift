@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public actor ODBCImport {
-    private static let columnLimit = 2_048
+    fileprivate static let columnLimit = 2_048
 
     public enum Source: Sendable {
         case named(String)
@@ -67,37 +67,14 @@ public actor ODBCImport {
         let selected = try fields.map { try connection.quote($0) }.joined(separator: ", ")
         let name = try connection.tableName(table)
         let sql = "SELECT \(selected) FROM \(name)" + (expression.isEmpty ? "" : " WHERE \(expression)")
-        return try connection.statement { statement in
-            try statement.execute(sql)
-            var columns = try statement.columns()
-            let rowLimit = WorkbookReading.maxCells / columns.count
-            while try statement.next() {
-                try Task.checkCancellation()
-                guard columns[0].values.count < rowLimit else {
-                    throw SigmaError.invalid("Превышен лимит ячеек. Уточните условие WHERE.")
-                }
-                for index in columns.indices {
-                    let column = columns[index]
-                    let number = UInt16(index + 1)
-                    let value: Cell
-                    switch column.kind {
-                    case .numeric:
-                        value = try statement.number(number).map(Cell.number) ?? .missing
-                    case .dateSerial:
-                        if let text = try statement.text(number) {
-                            guard let serial = WorksheetDates.parse(text) else {
-                                throw SigmaError.invalid("ODBC вернул дату или время в неподдерживаемом формате.")
-                            }
-                            value = .number(serial)
-                        } else { value = .missing }
-                    case .text:
-                        value = try statement.text(number).map { .text(String($0.prefix(80))) } ?? .missing
-                    }
-                    columns[index].values.append(value)
-                }
-            }
-            return columns
-        }
+        return try connection.read(sql, cancellation: Task.checkCancellation)
+    }
+
+    static func readSession(_ query: String, connection request: ODBCSession.Connection,
+                            cancellation: () throws -> Void) throws -> [Column] {
+        try cancellation()
+        let connection = try ODBCConnection(target: request.target)
+        return try connection.read(query, cancellation: cancellation)
     }
 
     public static func append(_ columns: [Column], to sheet: inout Worksheet) throws {
@@ -261,7 +238,17 @@ private final class ODBCConnection {
     private let catalogLocation: UInt16
     private let disconnect: @convention(c) (Handle?) -> Int16
 
-    init(source: ODBCImport.Source, user: String, password: String) throws {
+    convenience init(source: ODBCImport.Source, user: String, password: String) throws {
+        let target: ODBCSession.Target
+        switch source {
+        case .named(let name): target = .named(name, user: user, password: password)
+        case .file(let url): target = .attributes([("FILEDSN", url.path), ("UID", user), ("PWD", password)],
+                                                  file: url, driver: nil)
+        }
+        try self.init(target: target)
+    }
+
+    init(target: ODBCSession.Target) throws {
         let environment = try ODBCEnvironment()
         let api = environment.api
         let connect: @convention(c) (Handle?, UnsafeRawPointer?, Int16, UnsafeRawPointer?, Int16,
@@ -272,36 +259,29 @@ private final class ODBCConnection {
         let set: @convention(c) (Handle?, Int32, Handle?, Int32) -> Int16 = try api.function("SQLSetConnectAttr")
         let info: @convention(c) (Handle?, UInt16, UnsafeMutableRawPointer?, Int16, UnsafeMutablePointer<Int16>?) -> Int16
             = try api.function("SQLGetInfo")
-        func attribute(_ key: String, _ value: String) -> String {
-            "\(key)={\(value.replacingOccurrences(of: "}", with: "}}"))};"
-        }
-        let input: String
-        switch source {
-        case .named(let name): input = name
-        case .file(let url):
-            try environment.checkFileSource(url)
-            input = url.path
-        }
-        guard [input, user, password].allSatisfy({ !$0.utf8.contains(0) }) else {
-            throw SigmaError.invalid("Недопустимый параметр соединения ODBC.")
-        }
+        try target.validate()
         let handle = try api.allocate(.connection, under: environment.handle)
         var connected = false
         do {
             _ = set(handle, 103, Handle(bitPattern: 15), 0) // SQL_ATTR_LOGIN_TIMEOUT
             _ = set(handle, 101, Handle(bitPattern: 1), 0) // SQL_MODE_READ_ONLY
             let status: Int16
-            switch source {
-            case .named:
+            switch target {
+            case .named(let input, let user, let password):
                 status = input.withCString { name in
                     user.withCString { user in
                         password.withCString { connect(handle, name, -3, user, -3, $0, -3) }
                     }
                 }
-            case .file:
-                var text = attribute("FILEDSN", input)
-                if !user.isEmpty { text += attribute("UID", user) }
-                if !password.isEmpty { text += attribute("PWD", password) }
+            case .attributes(let options, let file, let driver):
+                if let file { try environment.checkFileSource(file) }
+                if let driver {
+                    let installed = try environment.names(using: "SQLDrivers")
+                    guard installed.contains(where: { $0.caseInsensitiveCompare(driver) == .orderedSame }) else {
+                        throw SigmaError.invalid("Укажите зарегистрированный драйвер ODBC.")
+                    }
+                }
+                let text = options.map { ODBCSession.connectionAttribute($0.0, $0.1) }.joined()
                 status = text.withCString { connectFile(handle, nil, $0, -3, nil, 0, nil, 0) }
             }
             try api.check(status, kind: .connection, handle: handle, action: "подключиться к источнику")
@@ -363,6 +343,41 @@ private final class ODBCConnection {
         defer { api.free(.statement, handle) }
         return try body(ODBCStatement(api: api, handle: handle))
     }
+
+    func read(_ query: String, cancellation: () throws -> Void) throws -> [Column] {
+        try statement { statement in
+            try cancellation()
+            try statement.execute(query)
+            var columns = try statement.columns()
+            let rowLimit = WorkbookReading.maxCells / columns.count
+            while try statement.next() {
+                try cancellation()
+                guard columns[0].values.count < rowLimit else {
+                    throw SigmaError.invalid("Превышен лимит ячеек. Уточните условие WHERE.")
+                }
+                for index in columns.indices {
+                    let number = UInt16(index + 1)
+                    let value: Cell
+                    switch columns[index].kind {
+                    case .numeric:
+                        value = try statement.number(number).map(Cell.number) ?? .missing
+                    case .dateSerial:
+                        if let text = try statement.text(number) {
+                            guard let serial = WorksheetDates.parse(text) else {
+                                throw SigmaError.invalid("ODBC вернул дату или время в неподдерживаемом формате.")
+                            }
+                            value = .number(serial)
+                        } else { value = .missing }
+                    case .text:
+                        value = try statement.text(number).map { .text(String($0.prefix(80))) } ?? .missing
+                    }
+                    columns[index].values.append(value)
+                }
+            }
+            try cancellation()
+            return columns
+        }
+    }
 }
 
 private struct ODBCStatement {
@@ -419,7 +434,9 @@ private struct ODBCStatement {
             = try? api.function("SQLColAttribute")
         var count: Int16 = 0
         try check(countColumns(handle, &count), "получить число полей")
-        guard (1...4_000).contains(count) else { throw SigmaError.invalid("Запрос должен возвращать от 1 до 4000 полей.") }
+        guard (1...ODBCImport.columnLimit).contains(Int(count)) else {
+            throw SigmaError.invalid("Запрос должен возвращать от 1 до \(ODBCImport.columnLimit) полей.")
+        }
         return try (1...UInt16(count)).map { index in
             var name = [UInt8](repeating: 0, count: 1024)
             var type: Int16 = 0

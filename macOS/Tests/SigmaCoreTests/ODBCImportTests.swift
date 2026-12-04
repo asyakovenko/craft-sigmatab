@@ -2,6 +2,52 @@ import XCTest
 @testable import SigmaCore
 
 final class ODBCImportTests: XCTestCase {
+    func testODBCSessionCommandAndExecRefreshColumns() throws {
+        guard ProcessInfo.processInfo.environment["CRAFT_ODBC_FIXTURE"] == "1" else {
+            throw XCTSkip("CRAFT_ODBC_FIXTURE is not set")
+        }
+        let book = try DelimitedWorkbook.read(Data("Original\n24\n14\n18\n".utf8), name: "ODBC")
+        let sheetID = book.sheets[0].id
+        let result = try SessionCommands.execute(#"""
+            ODBC;
+            CONNECT "DSN=CraftFixture;UID=fixture-user;PWD=fixture-only;";
+            SQLSTRING "SELECT run, ""Label name"" FROM ""Process data"" WHERE run >= 2 ORDER BY run".
+            """#, workbook: book, sheetID: sheetID)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.map(\.name), ["Original", "run", "Label name"])
+        XCTAssertEqual(result.worksheet.columns.dropFirst().first?.values, [.number(2), .number(3), .missing])
+        XCTAssertFalse(result.history.contains { $0.text.contains("fixture-only") || $0.text.contains("fixture-user") })
+        XCTAssertTrue(result.history.first?.text.contains("DSN=CraftFixture") == true)
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try #"""
+            ODBC;
+            CONNECT "DSN=CraftFixture;";
+            SQLSTRING "WITH sample AS (
+              SELECT run, ""Label name"" FROM ""Process data"" WHERE run = 1
+            ) SELECT * FROM sample;";
+            COLUMNS 2:k1.
+            """#.write(to: folder.appending(path: "Refresh.MTB"), atomically: false, encoding: .utf8)
+        let refresh = try SessionCommands.execute("LET K1 = 3\nEXECUTE \"Refresh.MTB\" 2.", workbook: result.workbook,
+                                                  sheetID: sheetID, execDirectory: folder)
+        XCTAssertNil(refresh.issue)
+        XCTAssertEqual(refresh.worksheet.columns.count, 3)
+        XCTAssertEqual(refresh.worksheet.columns[0].values, [.number(24), .number(14), .number(18)])
+        XCTAssertEqual(refresh.worksheet.columns.dropFirst().first?.values, [.number(1), .missing, .missing])
+        XCTAssertEqual(refresh.worksheet.columns.dropFirst(2).first?.values, [.text("omit"), .missing, .missing])
+        XCTAssertEqual(refresh.history.filter { $0.text.hasPrefix("ODBC;") }.count, 2)
+
+        let rejected = try SessionCommands.execute(#"""
+            ODBC;
+            CONNECT "DSN=CraftFixture;";
+            SQLSTRING "SELECT run FROM ""Process data""; DELETE FROM ""Process data""".
+            """#, workbook: book, sheetID: sheetID)
+        XCTAssertTrue(rejected.issue?.contains("SELECT") == true)
+        XCTAssertEqual(rejected.workbook, book)
+    }
+
     @MainActor
     func testDatabaseQueryAppendsSelectedTypedFieldsToTheRight() async throws {
         guard ProcessInfo.processInfo.environment["CRAFT_ODBC_FIXTURE"] == "1" else {

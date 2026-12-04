@@ -528,9 +528,20 @@ public enum SessionCommands {
             if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
             history.append(Record(text: historyText, worksheet: sheet.name))
         }
-        func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
+        func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil,
+                   sourceDirectory: URL? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if command.main.verb == "ODBC", command.main.tokens.first?.quoted == false {
+                var draft = sheet
+                let result = try databaseQuery(command, sheet: &draft, relativeTo: sourceDirectory, cancellation: cancellation)
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                         cancellation: cancellation)
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                lastColumnID = result.lastColumn
+                history.append(Record(text: result.replay, worksheet: sheet.name))
+                return
+            }
             if ["BASE", "RANDOM", "RAND", "SAMPLE", "SAMP"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 if command.main.verb == "BASE" {
                     guard command.subcommands.isEmpty, command.main.tokens.count == 2,
@@ -1631,7 +1642,7 @@ public enum SessionCommands {
             func applyCommand(_ command: Command) throws {
                 guard command.main.tokens.first?.quoted == false,
                       command.main.verb == "EXEC" || command.main.verb == "EXECUTE" else {
-                    try apply(command)
+                    try apply(command, sourceDirectory: file?.deletingLastPathComponent() ?? execDirectory)
                     return
                 }
                 currentLine = command.main.number
@@ -1681,10 +1692,19 @@ public enum SessionCommands {
             }
             do {
                 while offset < lines.count {
-                    let raw = lines[offset]
+                    var raw = lines[offset]
                     try cancellation()
                     offset += 1
                     currentLine = offset
+                    if pending?.main.verb == "ODBC", ODBCSession.continuesQuotedAttribute(raw) {
+                        var literal = String(raw)
+                        while offset < lines.count && ODBCSession.continuesQuotedAttribute(literal[...]) {
+                            try cancellation()
+                            literal += "\n" + lines[offset]
+                            offset += 1
+                        }
+                        raw = literal[...]
+                    }
                     let line = try SessionSyntax.read(raw, number: currentLine)
                     if line.tokens.isEmpty, line.ending == .newline { continue }
                     if var open = pending {
@@ -1735,6 +1755,71 @@ public enum SessionCommands {
             return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
                           issue: issue, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         }
+    }
+
+    private static func databaseQuery(_ command: Command, sheet: inout Worksheet, relativeTo directory: URL?,
+                                      cancellation: () throws -> Void) throws -> (lastColumn: String?, replay: String) {
+        let invalid = SigmaError.invalid("Для ODBC укажите CONNECT и SQLSTRING в кавычках. COLUMNS задаёт столбцы результата.")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        var connection: String?
+        var query: String?
+        var destination: [Token]?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let args = Array(clause.tokens.dropFirst())
+            guard clause.tokens.first?.quoted == false else { throw invalid }
+            switch clause.verb {
+            case "CONNECT", "CONN":
+                guard connection == nil, args.count == 1, args[0].quoted else { throw invalid }
+                connection = args[0].value
+            case "SQLSTRING", "SQLS":
+                guard query == nil, args.count == 1, args[0].quoted else { throw invalid }
+                query = args[0].value
+            case "COLUMNS", "COLU":
+                guard destination == nil, !args.isEmpty, args.allSatisfy({ !$0.quoted }) else { throw invalid }
+                destination = args
+            default: throw invalid
+            }
+        }
+        guard let connection, let query else { throw invalid }
+        try ODBCSession.validateQuery(query)
+        let request = try ODBCSession.Connection(connection, relativeTo: directory)
+        let ids = try destination.map { tokens in
+            func number(_ text: String) throws -> Int {
+                let index = try columnNumber(text) ?? scalarArgument(Token(value: text), sheet: sheet).flatMap(Int.init(exactly:))
+                guard let index else { throw SigmaError.invalid("В COLUMNS укажите номер столбца или числовую константу.") }
+                try validateColumnNumber(index)
+                return index
+            }
+            let ranges = tokens.map(\.value).joined(separator: " ")
+                .replacingOccurrences(of: #"\s*:\s*"#, with: ":", options: .regularExpression)
+            let values = try ranges.split(whereSeparator: \.isWhitespace).flatMap { token -> [Int] in
+                let ends = token.split(separator: ":", omittingEmptySubsequences: false)
+                guard ends.count <= 2 else { throw invalid }
+                let first = try number(String(ends[0]))
+                guard ends.count == 2 else { return [first] }
+                let last = try number(String(ends[1]))
+                return Array(stride(from: first, through: last, by: first <= last ? 1 : -1))
+            }
+            guard Set(values).count == values.count else { throw SigmaError.invalid("В COLUMNS номера должны быть уникальными.") }
+            return values.map { "C\($0)" }
+        }
+
+        let columns = try ODBCImport.readSession(query, connection: request, cancellation: cancellation)
+        if let ids {
+            guard ids.count == columns.count else {
+                throw SigmaError.invalid("Число столбцов в COLUMNS должно совпадать с числом полей запроса.")
+            }
+            for (id, column) in zip(ids, columns) where !sheet.columns.contains(where: { $0.id == id }) {
+                try sheet.addColumn(id: id, name: column.name, kind: column.kind)
+            }
+            try sheet.storeAnalysisColumns(columns, replacing: ids)
+        } else {
+            try ODBCImport.append(columns, to: &sheet)
+        }
+        let connect = Token(value: request.replaySource, quoted: true, quotedTextValue: true).text
+        let sql = Token(value: query, quoted: true, quotedTextValue: true).text
+        let output = destination.map { ";\nCOLUMNS " + $0.map(\.text).joined(separator: " ") } ?? ""
+        return (ids?.last ?? sheet.columns.last?.id, "ODBC;\nCONNECT \(connect);\nSQLSTRING \(sql)\(output).")
     }
 
     private static func randomData(_ command: Command, sheet: inout Worksheet, state: inout MinitabRandomState,
