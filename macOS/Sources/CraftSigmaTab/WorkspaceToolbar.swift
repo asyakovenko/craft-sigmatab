@@ -1,4 +1,5 @@
 import Foundation
+import SigmaCore
 
 enum WorkspaceToolbar: Int, CaseIterable, Identifiable {
     case standard
@@ -87,7 +88,8 @@ enum WorkspaceToolbar: Int, CaseIterable, Identifiable {
             [.command(.goToCell), .command(.appendRow), .command(.insertRows), .command(.deleteRows),
              .command(.addColumn), .dialog("calculator", "Калькулятор…")]
         case .assistant:
-            [.analysis(.gageRR), .analysis(.capability), .dialog("graph-builder", "Конструктор графиков"),
+            [.dialog("assistant-msa", AssistantMSA.title), .analysis(.gageRR), .analysis(.capability),
+             .dialog("graph-builder", "Конструктор графиков"),
              .analysis(.one), .analysis(.regression), .analysis(.individuals),
              .dialog("quick-designs", "План эксперимента")]
         case .regression:

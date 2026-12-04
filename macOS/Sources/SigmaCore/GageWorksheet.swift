@@ -43,7 +43,7 @@ public enum GageWorksheet {
     }
 
     enum Field {
-        case run, standardOrder, part, appraiser, response, reference
+        case run, standardOrder, part, appraiser, trial, response, reference
     }
 
     public struct Plan: Sendable {
@@ -62,9 +62,13 @@ public enum GageWorksheet {
             self.referenceOrder = referenceOrder
         }
 
-        public func worksheetColumns() throws -> [Column] {
-            var fields: [Field] = [.run, .part, .appraiser, .response]
-            if options.standards != nil { fields.append(.reference) }
+        public func worksheetColumns(includeTrialNumber: Bool = false) throws -> [Column] {
+            var fields: [Field] = [.run, .part, .appraiser]
+            if includeTrialNumber { fields.append(.trial) }
+            fields.append(.response)
+            if options.standards != nil || (includeTrialNumber && options.study == .attribute) {
+                fields.append(.reference)
+            }
             if options.storeStandardOrder { fields.append(.standardOrder) }
             guard rowCount <= WorkbookReading.maxCells / fields.count else {
                 throw SigmaError.invalid("Число испытаний и столбцов превышает лимит размера листа.")
@@ -100,6 +104,11 @@ public enum GageWorksheet {
                 kind = .text
                 values = standardOrder.map { operators[(($0 - 1) / parts.count) % operators.count] }
                 levels = operators
+            case .trial:
+                name = "Испытание"
+                kind = .numeric
+                values = standardOrder.map { .number(Double(($0 - 1) / parts.count / operators.count + 1)) }
+                levels = nil
             case .response:
                 name = options.study == .measurement ? "Измерение" : "Оценка"
                 let numeric = options.standards?.first.map { $0.number != nil } ?? options.numericRatings
@@ -108,7 +117,8 @@ public enum GageWorksheet {
                 levels = referenceOrder
             case .reference:
                 name = "Эталон"
-                kind = options.standards?.first?.number == nil ? .text : .numeric
+                let numeric = options.standards?.first.map { $0.number != nil } ?? options.numericRatings
+                kind = numeric ? .numeric : .text
                 values = options.standards.map { standards in
                     standardOrder.map { standards[($0 - 1) % parts.count] }
                 } ?? Array(repeating: .missing, count: rowCount)

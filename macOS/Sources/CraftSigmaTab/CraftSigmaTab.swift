@@ -758,7 +758,15 @@ struct CraftSigmaTabApp: App {
         }
         .commands {
             WorkspaceToolbarCommands(workspace: workspace, openWindow: presentWindow)
+            CommandMenu("Помощник") {
+                Button(AssistantMSA.title + "…") { presentWindow(id: "assistant-msa") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
         }
+        Window(AssistantMSA.title, id: "assistant-msa") {
+            AssistantMSAWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
         Window("Удалить переменные", id: "erase-variables") {
             WorksheetVariablesDialog(workspace: workspace, erase: true)
         }
