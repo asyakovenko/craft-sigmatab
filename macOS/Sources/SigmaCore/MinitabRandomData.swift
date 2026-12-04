@@ -44,7 +44,7 @@ public struct MinitabRandomState: Equatable, Sendable {
         return rows
     }
 
-    fileprivate mutating func normal(spare: inout Double?, cancellation: () throws -> Void) rethrows -> Double {
+    mutating func normal(spare: inout Double?, cancellation: () throws -> Void) rethrows -> Double {
         if let saved = spare {
             spare = nil
             return saved
@@ -69,17 +69,31 @@ public enum RandomDataDistribution: String, CaseIterable, Codable, Sendable {
     case exponential = "EXPONENTIAL", cauchy = "CAUCHY", laplace = "LAPLACE"
     case largestExtreme = "LEXTREME", logistic = "LOGISTIC", loglogistic = "LLOGISTIC", smallestExtreme = "SEXTREME"
     case triangular = "TRIANGULAR", weibull = "WEIBULL"
+    case lognormal = "LNORMAL", discrete = "DISCRETE", multivariateNormal = "MNORMAL"
+    case beta = "BETA", gamma = "GAMMA", chiSquare = "CHISQUARE", fisher = "F", student = "T"
+    case geometric = "GEOMETRIC", negativeBinomial = "NEGBINOMIAL"
 
     private var distribution: ContinuousDistribution? { ContinuousDistribution(rawValue: rawValue) }
 
-    public var title: String { distribution?.fullTitle ?? "Распределение Бернулли" }
+    public var title: String {
+        if self == .multivariateNormal { return "Многомерное нормальное распределение" }
+        return distribution?.fullTitle ?? "Распределение Бернулли"
+    }
+
+    public var usesWorksheetParameters: Bool { self == .discrete || self == .multivariateNormal }
+
+    public var hasTrialCountMode: Bool { self == .geometric || self == .negativeBinomial }
 
     public var parameterLabels: [String] {
+        if self == .multivariateNormal { return ["Столбец средних", "Матрица ковариаций"] }
         guard let distribution else { return ["Вероятность события"] }
-        return [distribution.labels.first, distribution.labels.second, distribution.thirdLabel].compactMap { $0 }
+        if self == .student || self == .chiSquare { return [distribution.labels.first] }
+        let thirdLabel = self == .fisher ? nil : distribution.thirdLabel
+        return [distribution.labels.first, distribution.labels.second, thirdLabel].compactMap { $0 }
     }
 
     public var defaults: [Double] {
+        if usesWorksheetParameters { return [] }
         guard let distribution else { return [0.5] }
         let values = distribution.defaults
         return Array([values.first, values.second, self == .triangular ? 1 : self == .hypergeometric ? 5 : 0]
@@ -93,16 +107,19 @@ public enum RandomDataDistribution: String, CaseIterable, Codable, Sendable {
         switch self {
         case .normal, .uniform, .exponential, .cauchy, .laplace, .largestExtreme, .logistic, .smallestExtreme:
             range = 0...2
-        case .loglogistic: range = 0...3
-        case .integer, .binomial: range = 2...2
-        case .bernoulli, .poisson: range = 1...1
+        case .loglogistic, .lognormal: range = 0...3
+        case .integer, .binomial, .beta, .fisher, .negativeBinomial: range = 2...2
+        case .bernoulli, .poisson, .chiSquare, .student, .geometric: range = 1...1
         case .hypergeometric, .triangular: range = 3...3
-        case .weibull: range = 2...3
+        case .weibull, .gamma: range = 2...3
+        case .discrete, .multivariateNormal:
+            throw SigmaError.invalid("Для распределения \(title) укажите данные листа.")
         }
         guard range.contains(count), self != .uniform || count != 1, arguments.allSatisfy(\.isFinite) else {
             throw SigmaError.invalid("Проверьте параметры распределения \(title).")
         }
-        let values = arguments + Array(defaults.dropFirst(count)) + Array(repeating: 0.0, count: 3 - defaults.count)
+        var values = arguments + Array(defaults.dropFirst(count)) + Array(repeating: 0.0, count: 3 - defaults.count)
+        if self == .geometric { values[1] = 1 }
         if let distribution {
             try distribution.validate(first: values[0], second: values[1], third: values[2])
         }
@@ -122,11 +139,30 @@ public enum RandomDataDistribution: String, CaseIterable, Codable, Sendable {
     }
 
     func draw(parameters: [Double], state: inout MinitabRandomState, spare: inout Double?,
-              cancellation: () throws -> Void) throws -> Double {
+              countTrials: Bool, cancellation: () throws -> Void) throws -> Double {
         let a = parameters[0], b = parameters[1], c = parameters[2]
         switch self {
         case .normal:
             return try a + b * state.normal(spare: &spare, cancellation: cancellation)
+        case .lognormal:
+            return try c + exp(a + b * state.normal(spare: &spare, cancellation: cancellation))
+        case .beta:
+            return try state.beta(a, b, cancellation: cancellation)
+        case .gamma:
+            return try c + b * state.gamma(a, spare: &spare, cancellation: cancellation)
+        case .chiSquare:
+            return try 2 * state.gamma(a / 2, spare: &spare, cancellation: cancellation)
+        case .fisher:
+            return try state.fisher(a, b, cancellation: cancellation)
+        case .student:
+            let magnitude = sqrt(try state.fisher(1, a, cancellation: cancellation))
+            return state.uniform() < 0.5 ? magnitude : -magnitude
+        case .geometric, .negativeBinomial:
+            let offset = countTrials ? b : 0
+            let mean = try state.gamma(b, spare: &spare, cancellation: cancellation) * (1 - a) / a
+            let probability = state.uniform()
+            return try offset + (mean == 0 ? 0 : ContinuousDistribution.poisson.calculate(
+                "INVCDF", x: probability, first: mean, second: 0, third: 0))
         case .bernoulli:
             return state.uniform() <= a ? 1 : 0
         case .binomial:
@@ -155,5 +191,76 @@ public enum RandomDataDistribution: String, CaseIterable, Codable, Sendable {
             guard let distribution else { throw Statistics.rangeError }
             return try distribution.calculate("INVCDF", x: state.uniform(), first: a, second: b, third: c)
         }
+    }
+}
+
+struct MinitabDiscreteSampler {
+    private let values: [Double]
+    private let weights: [Double]
+    private let aliases: [Int]
+
+    init(table: DiscreteProbabilityTable, cancellation: () throws -> Void) throws {
+        let points = table.supportAndMasses
+        values = points.map(\.value)
+        let count = points.count
+        var weights = points.map { $0.mass * Double(count) }
+        var aliases = Array(points.indices)
+        var underfull: [Int] = []
+        var full: [Int] = []
+        for index in weights.indices {
+            if weights[index] < 1 - 1e-12 { underfull.append(index) }
+            else { full.append(index) }
+        }
+        var steps = 0
+        while let deficit = underfull.popLast(), let donor = full.last {
+            if steps.isMultiple(of: 1024) { try cancellation() }
+            steps += 1
+            aliases[deficit] = donor
+            weights[donor] -= 1 - weights[deficit]
+            if weights[donor] < 1 - 1e-12 {
+                full.removeLast()
+                underfull.append(donor)
+            }
+        }
+        self.weights = weights
+        self.aliases = aliases
+    }
+
+    func draw(state: inout MinitabRandomState) -> Double {
+        let bucket = state.uniform() * Double(values.count)
+        let index = min(values.count - 1, Int(bucket))
+        return values[weights[index] >= Double(index + 1) - bucket ? index : aliases[index]]
+    }
+}
+
+extension MinitabRandomState {
+    mutating func multivariateNormal(means: [Double], covariance: [[Double?]], count: Int,
+                                     cancellation: () throws -> Void) throws -> [[Cell]] {
+        let width = means.count
+        let error = SigmaError.invalid("Матрица ковариаций должна быть симметричной и положительно определённой.")
+        guard width > 0, covariance.count == width, covariance.allSatisfy({ $0.count == width }) else { throw error }
+        var matrix = MixedMatrix(rows: width, columns: width)
+        for i in 0..<width {
+            try cancellation()
+            for j in 0...i {
+                guard let first = covariance[i][j], let mirrored = covariance[j][i],
+                      first.isFinite, mirrored.isFinite,
+                      abs(first - mirrored) <= 1e-12 * max(1, abs(first), abs(mirrored)) else { throw error }
+                matrix[i, j] = first
+            }
+        }
+        guard let factor = matrix.choleskyLower() else { throw error }
+        var output = Array(repeating: [Cell](), count: width)
+        var spare: Double?
+        for row in 0..<count {
+            if row.isMultiple(of: 128) { try cancellation() }
+            let independent = try (0..<width).map { _ in try normal(spare: &spare, cancellation: cancellation) }
+            for j in 0..<width {
+                let value = means[j] + (0...j).reduce(0.0) { $0 + factor[j, $1] * independent[$1] }
+                guard value.isFinite else { throw Statistics.rangeError }
+                output[j].append(.number(value))
+            }
+        }
+        return output
     }
 }

@@ -63,6 +63,16 @@ struct MixedMatrix {
         return result
     }
 
+    func choleskyLower() -> Self? {
+        guard rows > 0, rows == columns else { return nil }
+        var factor = self
+        var lower = Int8(bitPattern: UInt8(ascii: "L"))
+        var order = Int32(rows), leading = order, info: Int32 = 0
+        dpotrf_(&lower, &order, &factor.values, &leading, &info)
+        guard info == 0 else { return nil }
+        return factor
+    }
+
     func inversePositiveDefinite(relativePivotTolerance: Double = 0) -> (matrix: Self, logDeterminant: Double)? {
         var result = self
         var lower = Int8(bitPattern: UInt8(ascii: "L"))

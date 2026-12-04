@@ -1672,8 +1672,8 @@ public enum SessionCommands {
         let verb = sampling ? "SAMPLE" : "RANDOM"
         let invalid = SigmaError.invalid("Укажите число строк и столбцы для \(verb).")
         let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
-        guard command.main.tokens.count >= 3, clauses.count <= 1,
-              clauses.first?.tokens.first?.quoted != true,
+        guard command.main.tokens.count >= 3, clauses.count <= (sampling ? 1 : 2),
+              clauses.allSatisfy({ $0.tokens.first?.quoted == false }),
               let countValue = try scalarArgument(command.main.tokens[1], sheet: sheet),
               let count = Int(exactly: countValue), count > 0 else { throw invalid }
         let tokens = try expandColumns(Array(command.main.tokens.dropFirst(2)))
@@ -1721,20 +1721,63 @@ public enum SessionCommands {
             guard let distribution = RandomDataDistribution(rawValue: name) ?? RandomDataDistribution.allCases.first(where: {
                 name.count == 4 && $0.rawValue.hasPrefix(name)
             }) else { throw SigmaError.invalid("Распределение \(name) пока недоступно для RANDOM.") }
-            let arguments = try (clauses.first?.tokens.dropFirst() ?? []).map { token in
-                guard let number = try scalarArgument(token, sheet: sheet) else { throw invalid }
-                return number
-            }
-            let parameters = try distribution.parameters(from: arguments)
-            var spare: Double?
-            output = try ids.map { id in
-                let cells: [Cell] = try (0..<count).map { row in
-                    if row.isMultiple(of: 1024) { try cancellation() }
-                    let value = try distribution.draw(parameters: parameters, state: &state, spare: &spare, cancellation: cancellation)
-                    guard value.isFinite else { throw Statistics.rangeError }
-                    return .number(value)
+            let usesTotalTrials: Bool
+            if let mode = clauses.dropFirst().first {
+                guard distribution.hasTrialCountMode, mode.tokens.count == 1,
+                      ["TOTAL", "TOTA", "NONEVENT", "NONE"].contains(mode.verb) else {
+                    throw SigmaError.invalid("Проверьте способ подсчёта испытаний RANDOM.")
                 }
-                return Column(id: id, name: id, kind: .numeric, values: cells, storedRowCount: count)
+                usesTotalTrials = mode.verb.hasPrefix("TOTA")
+            } else {
+                usesTotalTrials = distribution.hasTrialCountMode
+            }
+            let parameters = Array(clauses.first?.tokens.dropFirst() ?? [])
+            if distribution == .multivariateNormal {
+                guard parameters.count == 2,
+                      let matrixID = try matrixNumber(parameters[1], in: sheet),
+                      let covariance = sheet.matrices?[matrixID] else {
+                    throw SigmaError.invalid("Для MNORMAL укажите столбец средних и матрицу ковариаций.")
+                }
+                let meansColumn = try column(parameters[0], in: sheet)
+                let means = meansColumn.values.prefix(meansColumn.dataRowCount).compactMap(\.number)
+                guard meansColumn.kind == .numeric, means.count == meansColumn.dataRowCount,
+                      means.count == ids.count, means.allSatisfy(\.isFinite) else {
+                    throw SigmaError.invalid("Укажите по одному среднему в числовом столбце для каждого выходного столбца.")
+                }
+                let values = try state.multivariateNormal(means: means, covariance: covariance, count: count, cancellation: cancellation)
+                output = zip(ids, values).map { Column(id: $0, name: $0, kind: .numeric, values: $1, storedRowCount: count) }
+            } else {
+                let draw: (inout MinitabRandomState, () throws -> Void) throws -> Double
+                if distribution == .discrete {
+                    guard parameters.count == 2 else {
+                        throw SigmaError.invalid("Для DISCRETE укажите столбец значений и столбец вероятностей.")
+                    }
+                    let table = try DiscreteProbabilityTable(values: column(parameters[0], in: sheet),
+                                                             probabilities: column(parameters[1], in: sheet),
+                                                             includeZeroMass: true, cancellation: cancellation)
+                    let sampler = try MinitabDiscreteSampler(table: table, cancellation: cancellation)
+                    draw = { state, _ in sampler.draw(state: &state) }
+                } else {
+                    let arguments = try parameters.map { token in
+                        guard let number = try scalarArgument(token, sheet: sheet) else { throw invalid }
+                        return number
+                    }
+                    let values = try distribution.parameters(from: arguments)
+                    var spare: Double?
+                    draw = { state, check in
+                        try distribution.draw(parameters: values, state: &state, spare: &spare,
+                                              countTrials: usesTotalTrials, cancellation: check)
+                    }
+                }
+                output = try ids.map { id in
+                    let cells: [Cell] = try (0..<count).map { row in
+                        if row.isMultiple(of: 1024) { try cancellation() }
+                        let value = try draw(&state, cancellation)
+                        guard value.isFinite else { throw Statistics.rangeError }
+                        return .number(value)
+                    }
+                    return Column(id: id, name: id, kind: .numeric, values: cells, storedRowCount: count)
+                }
             }
         }
         try sheet.storeAnalysisColumns(output, replacing: ids)

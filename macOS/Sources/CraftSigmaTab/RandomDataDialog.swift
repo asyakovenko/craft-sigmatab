@@ -22,6 +22,7 @@ struct RandomDataDialog: View {
     @State private var sources = ""
     @State private var destinations = ""
     @State private var replacement = false
+    @State private var totalTrials = true
     @State private var arguments: [String]
     @State private var submitting = false
 
@@ -29,7 +30,9 @@ struct RandomDataDialog: View {
         self.workspace = workspace
         self.mode = mode
         if case .generate(let distribution) = mode {
-            _arguments = State(initialValue: distribution.defaults.map { Cell.number($0).text })
+            _arguments = State(initialValue: distribution.usesWorksheetParameters
+                ? Array(repeating: "", count: distribution.parameterLabels.count)
+                : distribution.defaults.map { Cell.number($0).text })
         } else {
             _arguments = State(initialValue: [])
         }
@@ -61,6 +64,9 @@ struct RandomDataDialog: View {
                     } else if case .generate(let distribution) = mode {
                         ForEach(Array(distribution.parameterLabels.enumerated()), id: \.offset) { index, label in
                             TextField(label, text: $arguments[index])
+                        }
+                        if distribution.hasTrialCountMode {
+                            Toggle("Считать все испытания", isOn: $totalTrials)
                         }
                     }
                 }
@@ -100,6 +106,11 @@ struct RandomDataDialog: View {
             guard let sources = columnList(sources) else { return nil }
             return "SAMPLE \(count) \(sources) \(destinations);\n  \(replacement ? "REPLACE" : "NOREPLACE")."
         case .generate(let distribution):
+            if distribution.usesWorksheetParameters {
+                let references = arguments.compactMap(columnList)
+                guard references.count == arguments.count else { return nil }
+                return "RANDOM \(count) \(destinations);\n  \(distribution.rawValue) \(references.joined(separator: " "))."
+            }
             let values = arguments.compactMap { argument -> Double? in
                 guard let value = Double(argument.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
                       value.isFinite else { return nil }
@@ -107,7 +118,8 @@ struct RandomDataDialog: View {
             }
             guard values.count == arguments.count else { return nil }
             let parameters = values.map { String($0) }.joined(separator: " ")
-            return "RANDOM \(count) \(destinations);\n  \(distribution.rawValue) \(parameters)."
+            let mode = distribution.hasTrialCountMode ? ";\n  " + (totalTrials ? "TOTAL" : "NONEVENT") : ""
+            return "RANDOM \(count) \(destinations);\n  \(distribution.rawValue) \(parameters)\(mode)."
         }
     }
 
