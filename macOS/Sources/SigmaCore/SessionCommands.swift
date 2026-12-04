@@ -339,13 +339,18 @@ public enum SessionCommands {
     private struct AtLine: LocalizedError {
         let number: Int
         let detail: String
-        var errorDescription: String? { "Строка \(number). \(detail)" }
+        var file: String? = nil
+        var errorDescription: String? {
+            if let file { return "\(file), строка \(number). \(detail)" }
+            return "Строка \(number). \(detail)"
+        }
     }
 
     public static func executeInBackground(_ source: String, workbook: Workbook, sheetID: Int,
                                            availableModels: [AnalysisRun] = [],
                                            precedingHistory: [Record] = [],
-                                           initialRandomState: MinitabRandomState? = nil) async throws -> Result {
+                                           initialRandomState: MinitabRandomState? = nil,
+                                           execDirectory: URL? = nil) async throws -> Result {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -354,7 +359,7 @@ public enum SessionCommands {
                     do {
                         let result = try execute(source, workbook: workbook, sheetID: sheetID,
                                                  availableModels: availableModels, precedingHistory: precedingHistory,
-                                                 initialRandomState: initialRandomState) {
+                                                 initialRandomState: initialRandomState, execDirectory: execDirectory) {
                             if cancelled.withLock({ $0 }) { throw CancellationError() }
                         }
                         continuation.resume(returning: result)
@@ -375,6 +380,7 @@ public enum SessionCommands {
     public static func execute(_ source: String, workbook: Workbook, sheetID initialSheetID: Int,
                                availableModels: [AnalysisRun] = [], precedingHistory: [Record] = [],
                                initialRandomState: MinitabRandomState? = nil,
+                               execDirectory: URL? = nil,
                                cancellation: () throws -> Void = {}) throws -> Result {
         var sheetID = initialSheetID
         guard var sheet = workbook.sheets.first(where: { $0.id == sheetID }) else {
@@ -387,7 +393,6 @@ public enum SessionCommands {
         var lastColumnID: String?
         var randomState = initialRandomState
         var updatesFormulaModeOrAllSheets = false
-        var pending: Command?
         var currentLine = 0
         let historyTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))
         let lastConstantMode = precedingHistory.reversed().lazy.compactMap { record in
@@ -1619,9 +1624,48 @@ public enum SessionCommands {
             }
             history.append(Record(text: command.text, worksheet: sheet.name))
         }
-        do {
+        func interpret(_ source: String, from file: URL? = nil, depth: Int = 0) throws {
+            var pending: Command?
             let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             var offset = 0
+            func applyCommand(_ command: Command) throws {
+                guard command.main.tokens.first?.quoted == false,
+                      command.main.verb == "EXEC" || command.main.verb == "EXECUTE" else {
+                    try apply(command)
+                    return
+                }
+                currentLine = command.main.number
+                guard let directory = file?.deletingLastPathComponent() ?? execDirectory else {
+                    throw SigmaError.invalid("Для EXECUTE требуется локальный каталог сценариев.")
+                }
+                let args = Array(command.main.tokens.dropFirst())
+                guard args.count <= 2, !command.subcommands.contains(where: { !$0.tokens.isEmpty }) else {
+                    throw SigmaError.invalid("Для EXECUTE укажите имя файла и число повторов.")
+                }
+                let path: String
+                if let token = args.first, !token.quoted {
+                    guard let id = try SessionCalculator.constantID(token), let text = sheet.resolvedConstant(id)?.text else {
+                        throw SigmaError.invalid("Укажите имя файла в кавычках или текстовую константу.")
+                    }
+                    path = text
+                } else {
+                    path = args.first?.value ?? "Minitab"
+                }
+                let repetitions: Int
+                if args.count == 2 {
+                    guard let value = try scalarArgument(args[1], sheet: sheet), let count = Int(exactly: value) else {
+                        throw SigmaError.invalid("Число повторов EXECUTE должно быть целым.")
+                    }
+                    repetitions = count
+                } else { repetitions = 1 }
+                guard repetitions > 0 else { return }
+                guard depth < 5 else { throw SigmaError.invalid("Допускается до 5 уровней вложенности EXECUTE.") }
+                let (url, text) = try SessionExec.read(path, relativeTo: directory)
+                for _ in 0..<repetitions {
+                    try cancellation()
+                    try interpret(text, from: url, depth: depth + 1)
+                }
+            }
             func applyInline(_ command: Command) throws {
                 let start = offset
                 while offset < lines.count {
@@ -1635,41 +1679,52 @@ public enum SessionCommands {
                 offset += 1
                 try apply(command, inline: rows, historyText: lines[(command.main.number - 1)..<offset].joined(separator: "\n"))
             }
-            while offset < lines.count {
-                let raw = lines[offset]
-                try cancellation()
-                offset += 1
-                currentLine = offset
-                let line = try SessionSyntax.read(raw, number: currentLine)
-                if line.tokens.isEmpty, line.ending == .newline { continue }
-                if var open = pending {
-                    if !line.tokens.isEmpty, open.subcommands.last?.ending == .newline {
-                        throw SigmaError.invalid("Завершите предыдущую подкоманду точкой или точкой с запятой.")
-                    }
-                    open.subcommands.append(line)
-                    if line.ending == .period {
-                        if ["READ", "SET", "TSET"].contains(open.main.verb), !open.subcommands.contains(where: { $0.verb == "FILE" }) {
-                            try applyInline(open)
-                        } else { try apply(open) }
-                        pending = nil
+            do {
+                while offset < lines.count {
+                    let raw = lines[offset]
+                    try cancellation()
+                    offset += 1
+                    currentLine = offset
+                    let line = try SessionSyntax.read(raw, number: currentLine)
+                    if line.tokens.isEmpty, line.ending == .newline { continue }
+                    if var open = pending {
+                        if !line.tokens.isEmpty, open.subcommands.last?.ending == .newline {
+                            throw SigmaError.invalid("Завершите предыдущую подкоманду точкой или точкой с запятой.")
+                        }
+                        open.subcommands.append(line)
+                        if line.ending == .period {
+                            if ["READ", "SET", "TSET"].contains(open.main.verb), !open.subcommands.contains(where: { $0.verb == "FILE" }) {
+                                try applyInline(open)
+                            } else { try applyCommand(open) }
+                            pending = nil
+                        } else {
+                            pending = open
+                        }
+                    } else if !line.tokens.isEmpty {
+                        let command = Command(main: line)
+                        if ["READ", "SET", "TSET"].contains(line.verb), !line.tokens[0].quoted, line.ending != .subcommand {
+                            try applyInline(command)
+                            continue
+                        }
+                        if line.ending == .subcommand { pending = command }
+                        else { try applyCommand(command) }
                     } else {
-                        pending = open
+                        throw SigmaError.invalid("Нет команды перед знаком окончания.")
                     }
-                } else if !line.tokens.isEmpty {
-                    let command = Command(main: line)
-                    if ["READ", "SET", "TSET"].contains(line.verb), !line.tokens[0].quoted, line.ending != .subcommand {
-                        try applyInline(command)
-                        continue
-                    }
-                    if line.ending == .subcommand { pending = command }
-                    else { try apply(command) }
-                } else {
-                    throw SigmaError.invalid("Нет команды перед знаком окончания.")
                 }
+                if let pending {
+                    throw AtLine(number: pending.main.number, detail: "Завершите последнюю подкоманду точкой.", file: file?.lastPathComponent)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let failure as AtLine {
+                throw failure
+            } catch {
+                throw AtLine(number: currentLine, detail: error.localizedDescription, file: file?.lastPathComponent)
             }
-            if let pending {
-                throw AtLine(number: pending.main.number, detail: "Завершите последнюю подкоманду точкой.")
-            }
+        }
+        do {
+            try interpret(source)
             return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
                           issue: nil, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         } catch is CancellationError {

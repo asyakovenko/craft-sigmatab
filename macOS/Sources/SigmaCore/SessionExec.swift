@@ -1,0 +1,30 @@
+import Foundation
+
+enum SessionExec {
+    static func read(_ path: String, relativeTo directory: URL) throws -> (URL, String) {
+        guard !path.isEmpty, !path.contains("\0") else { throw SigmaError.invalid("Укажите имя файла Exec.") }
+        let normalized = (path.replacingOccurrences(of: "\\", with: "/") as NSString).expandingTildeInPath
+        var url = URL(fileURLWithPath: normalized, relativeTo: directory).standardizedFileURL
+        if url.pathExtension.isEmpty {
+            let uppercase = url.appendingPathExtension("MTB")
+            url = FileManager.default.fileExists(atPath: uppercase.path) ? uppercase : url.appendingPathExtension("mtb")
+        }
+        guard url.pathExtension.lowercased() == "mtb",
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            throw SigmaError.invalid("Файл Exec «\(url.lastPathComponent)» не найден или недоступен.")
+        }
+        let data = try WorkbookReading.fileData(url)
+        let decoded: String?
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            decoded = String(data: data, encoding: .utf16)
+        } else {
+            decoded = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)
+        }
+        guard var text = decoded, !text.contains("\0") else {
+            throw SigmaError.invalid("Файл «\(url.lastPathComponent)» должен содержать текст команд Minitab.")
+        }
+        if text.first == "\u{FEFF}" { text.removeFirst() }
+        if text.last == "\u{1A}" { text.removeLast() }
+        return (url, text)
+    }
+}

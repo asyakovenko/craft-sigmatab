@@ -152,7 +152,7 @@ EVDESIGN	command	367	15	session_command_subset
 EWMACHART	command	583	15	session_command_subset
 EXCLUDE	subcommand	1109	15	unverified
 EXCLUDE	subcommand	1109	17	unverified
-EXECUTE	command	1213	15	unverified
+EXECUTE	command	1213	15	session_command_subset
 EXIT	command	1203	15	unverified
 FACPLOT	command	277	15	session_command_subset
 FACTOR	command	912	15	session_command_subset

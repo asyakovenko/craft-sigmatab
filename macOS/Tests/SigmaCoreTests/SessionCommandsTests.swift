@@ -3,6 +3,44 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testExecReplaysNestedFilesWithSharedWorksheetAndHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let subfolder = root.appending(path: "nested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: subfolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "MTB > EXEC \"nested/inner script\".\n".write(to: root.appending(path: "Minitab.MTB"), atomically: false, encoding: .utf8)
+        try "LET K1 = K1 + 1\nLET C1 = C1 + K1\n".write(to: subfolder.appending(path: "inner script.MTB"), atomically: false, encoding: .utf16)
+        let book = try DelimitedWorkbook.read(Data("Rating\n1\n2\n".utf8), name: "Ratings")
+        let result = try SessionCommands.execute("""
+            LET K1 = 0
+            LET K2 = 2
+            EXECUTE "Minitab" K2.
+            EXECUTE "missing" 0.
+            EXECUTE.
+            """, workbook: book, sheetID: book.sheets[0].id, execDirectory: root)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.first?.numbers, [7, 8])
+        XCTAssertEqual(result.history.filter { $0.text.hasPrefix("LET C1") }.count, 3)
+    }
+
+    func testExecReportsNestedLocationAndKeepsCompletedCommands() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "LET C1 = C1 + 1\nNOTHING\nLET C1 = C1 + 100\n"
+            .write(to: root.appending(path: "partial.mtb"), atomically: false, encoding: .utf8)
+        try "EXEC \"loop.mtb\"\n".write(to: root.appending(path: "loop.mtb"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("Rating\n1\n2\n".utf8), name: "Ratings")
+        let result = try SessionCommands.execute("EXEC \"partial.mtb\"\nLET C1 = C1 + 100", workbook: book,
+                                                 sheetID: book.sheets[0].id, execDirectory: root)
+        XCTAssertEqual(result.worksheet.columns.first?.numbers, [2, 3])
+        XCTAssertTrue(result.issue?.contains("partial.mtb, строка 2") == true)
+        let loop = try SessionCommands.execute("EXEC \"loop.mtb\"", workbook: book,
+                                               sheetID: book.sheets[0].id, execDirectory: root)
+        XCTAssertTrue(loop.issue?.contains("5") == true)
+        XCTAssertEqual(loop.workbook, book)
+    }
+
     func testConvertWorksheetColumnsToTextAndConcatenate() throws {
         let book = try DelimitedWorkbook.read(Data("Item,Size,Price\n6501,S,\n6502,L,1.375\n".utf8), name: "Parts")
         let run = try execute("TEXT C1 C1.\nCONCATENATE C1 C2 'Item and size'.\nTEXT C3 C5;\nDECIMALS 2;\nMISSING \"NA\".", workbook: book)

@@ -52,6 +52,8 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.loading)
                 Button("Открыть пример", action: workspace.openDemo)
                     .disabled(workspace.loading)
+                Button("Выполнить сценарий Exec…", action: workspace.chooseExec)
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Divider()
                 Button("Сохранить") { _ = workspace.save() }
                     .keyboardShortcut("s")
@@ -1383,6 +1385,40 @@ final class Workspace {
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 
+    func chooseExec() {
+        guard !loading, sessionTask == nil, activeSheet != nil, commitEditing() else { return }
+        let version = projectID
+        let alert = NSAlert()
+        alert.messageText = "Выполнить сценарий Exec"
+        alert.informativeText = "Число повторов"
+        let repeats = NSTextField(frame: NSRect(x: 0, y: 0, width: 96, height: 24))
+        repeats.stringValue = "1"
+        repeats.setAccessibilityLabel("Число повторов")
+        alert.accessoryView = repeats
+        alert.addButton(withTitle: "Выбрать файл…")
+        alert.addButton(withTitle: "Отменить")
+        alert.window.initialFirstResponder = repeats
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let count = Int(repeats.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 else {
+            error = "Укажите целое число повторов больше нуля."
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.title = "Выбрать сценарий Exec"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mtb") ?? .plainText]
+        panel.directoryURL = projectURL?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url, projectID == version else { return }
+        let name = url.lastPathComponent
+        guard !name.contains(where: \.isNewline) else {
+            error = "Имя сценария Exec должно занимать одну строку."
+            return
+        }
+        sessionVisible = true
+        let quoted = name.replacingOccurrences(of: "\"", with: "\"\"")
+        runSession("EXECUTE \"\(quoted)\" \(count).", action: "Сценарий Exec · \(name)",
+                   execDirectory: url.deletingLastPathComponent())
+    }
+
     func newProject() {
         guard !loading, mayReplaceProject() else { return }
         do {
@@ -1671,11 +1707,13 @@ final class Workspace {
     }
 
     func runSession() {
-        runSession(sessionInput)
+        let directory = projectURL?.deletingLastPathComponent()
+            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        runSession(sessionInput, execDirectory: directory)
     }
 
     func runSession(_ text: String, action: String = "Команды сессии", newSheet: String? = nil,
-                    modelIDs: Set<UUID>? = nil) {
+                    modelIDs: Set<UUID>? = nil, execDirectory: URL? = nil) {
         if let sessionTask {
             sessionTask.cancel()
             return
@@ -1704,7 +1742,8 @@ final class Workspace {
                 let result = try await SessionCommands.executeInBackground(text, workbook: input, sheetID: inputID,
                                                                            availableModels: models,
                                                                            precedingHistory: snapshot.sessionHistory,
-                                                                           initialRandomState: randomState)
+                                                                           initialRandomState: randomState,
+                                                                           execDirectory: execDirectory)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
                 if newSheet != nil, let issue = result.issue { sessionIssue = issue; return }
