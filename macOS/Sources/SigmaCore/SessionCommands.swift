@@ -226,6 +226,9 @@ public enum SessionCommands {
         case assistantBeforeAfterP = "XBPCHART", assistantBeforeAfterU = "XBUCHART"
         case assistantMonitorIMR = "XIMRCHART", assistantMonitorXR = "XXRCHART", assistantMonitorXS = "XXSCHART"
         case assistantMonitorP = "XPCHART", assistantMonitorU = "XUCHART"
+        case assistantHistogram = "XHIST", assistantBoxplot = "XBOXPLOT", assistantIndividuals = "XINDPLOT"
+        case assistantBars = "XCHART", assistantPie = "XPIECHART", assistantPareto = "XPARETO"
+        case assistantTimePlot = "XTSPLOT", assistantScatter = "XPLOT", assistantScreener = "XMATRIXPLOT"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -864,6 +867,11 @@ public enum SessionCommands {
                     lastColumnID = sheet.columns.last?.id
                 }
                 if let report = lags.report { reports.append(report) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, let kind = AssistantGraphicalAnalysis.Kind(rawValue: verb.rawValue) {
+                reports += try graphicalAssistant(command, kind: kind, sheet: sheet, cancellation: cancellation)
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2786,7 +2794,8 @@ public enum SessionCommands {
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability,
              .assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability, .assistantPoissonCapability,
              .assistantBeforeAfterIMR, .assistantBeforeAfterXR, .assistantBeforeAfterXS, .assistantBeforeAfterP, .assistantBeforeAfterU,
-             .assistantMonitorIMR, .assistantMonitorXR, .assistantMonitorXS, .assistantMonitorP, .assistantMonitorU, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
+             .assistantMonitorIMR, .assistantMonitorXR, .assistantMonitorXS, .assistantMonitorP, .assistantMonitorU,
+             .assistantHistogram, .assistantBoxplot, .assistantIndividuals, .assistantBars, .assistantPie, .assistantPareto, .assistantTimePlot, .assistantScatter, .assistantScreener, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -6317,6 +6326,62 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func graphicalAssistant(_ command: Command, kind: AssistantGraphicalAnalysis.Kind, sheet: Worksheet,
+                                          cancellation: () throws -> Void) throws -> [AnalysisRun] {
+        let keys: [String] = switch kind {
+        case .histogram: ["PANEL", "NORMAL"]
+        case .boxplot, .individual, .scatterplot, .screener: ["GROUP"]
+        case .bars: ["NAMES", "PANEL", "INCREASING", "DECREASING", "PERCENT"]
+        case .pie: ["NAMES", "PANEL", "INCREASING", "DECREASING", "COMBINE"]
+        case .pareto: ["BY", "COUNTS", "OTHERS", "NOOTHERS", "NOCUMULATIVE"]
+        case .timeSeries: ["GROUP", "CONSECUTIVE"]
+        }
+        var options = AssistantGraphicalAnalysis.Options()
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(kind.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "PANEL", "GROUP", "BY":
+                options.groups = try expandColumns(args).map { try column($0, in: sheet) }
+                guard (1...kind.groupLimit).contains(options.groups.count) else { throw error }
+            case "NAMES":
+                guard args.count == 1 else { throw error }
+                options.names = try column(args[0], in: sheet)
+            case "COUNTS":
+                options.counts = try expandColumns(args).map { try column($0, in: sheet) }
+                guard !options.counts.isEmpty, options.counts.allSatisfy({ $0.kind == .numeric }),
+                      Set(options.counts.map(\.id)).count == options.counts.count else { throw error }
+            case "OTHERS", "COMBINE":
+                guard !options.noOthers, args.count == 1,
+                      let value = try scalarArgument(args[0], sheet: sheet), (0...100).contains(value) else { throw error }
+                options.combine = value
+            case "NOOTHERS":
+                guard args.isEmpty, options.combine == nil else { throw error }
+                options.noOthers = true
+            case "INCREASING", "DECREASING":
+                guard args.isEmpty, options.order == .original else { throw error }
+                options.order = key == "INCREASING" ? .increasing : .decreasing
+            case "NORMAL", "PERCENT", "NOCUMULATIVE":
+                guard args.isEmpty else { throw error }
+                if key == "NORMAL" { options.normalCurve = true }
+                if key == "PERCENT" { options.percent = true }
+                if key == "NOCUMULATIVE" { options.showCumulative = false }
+            case "CONSECUTIVE":
+                guard args.isEmpty else { throw error }
+                options.consecutive = true
+            default: throw error
+            }
+        }
+        let columns = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        return try AssistantGraphicalAnalysis.reports(kind, columns: columns, options: options, in: sheet,
+                                                       command: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
     private static func assistantMonitoringChart(_ command: Command, kind: AssistantControlComparison.Kind, sheet: Worksheet,

@@ -79,6 +79,16 @@ public struct MarginalPlot {
         table.section.flatMap(Section.init(rawValue:)) != nil
     }
 
+    public static func assistantPanels(in tables: [MinitabProjectTable]) -> [(range: Range<Int>, name: String, plot: Self)] {
+        tables.indices.compactMap { index in
+            guard tables[index].section == AssistantGraphicalAnalysis.scatterPanelSection,
+                  let title = tables[index].title else { return nil }
+            let parts = tables.indices.dropFirst(index + 1).prefix { isPlotTable(tables[$0]) }
+            guard let last = parts.last, let plot = Self(tables: parts.map { tables[$0] }) else { return nil }
+            return (index..<(last + 1), title, plot)
+        }
+    }
+
     public init?(tables: [MinitabProjectTable]) {
         var parts: [Section: MinitabProjectTable] = [:]
         for table in tables {

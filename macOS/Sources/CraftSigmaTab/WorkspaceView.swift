@@ -1231,7 +1231,16 @@ private struct ResultView: View {
                     MarginalPlotView(plot: panel.scatter, accent: accent, bubbles: panel)
                 }
             }
-            let marginal = bubbles.isEmpty ? MarginalPlot(tables: tables) : nil
+            let assistantScatters = MarginalPlot.assistantPanels(in: tables)
+            let assistantScatterIndices = Set(assistantScatters.flatMap { Array($0.range) })
+            if !assistantScatters.isEmpty {
+                panelGrid(count: assistantScatters.count, layout: nil) { index in
+                    let panel = assistantScatters[index]
+                    Text(panel.name).font(.subheadline)
+                    MarginalPlotView(plot: panel.plot, accent: accent)
+                }
+            }
+            let marginal = bubbles.isEmpty && assistantScatters.isEmpty ? MarginalPlot(tables: tables) : nil
             if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
             let binned = BinnedScatterPlot.plots(in: tables)
             let binnedIndices = Set(binned.flatMap { [$0.index, $0.index + 1] })
@@ -1347,7 +1356,7 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+            if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, assistantScatters.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, verb != "TOST", run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
@@ -1373,7 +1382,7 @@ private struct ResultView: View {
                 if FactorialEffectsPlot.isPlotTable(tables[index]) { return false }
                 if distribution != nil, ProbabilityDistributionPlot.isPlotTable(tables[index]) { return false }
                 if marginal != nil, MarginalPlot.isPlotTable(tables[index]) { return false }
-                if bubbleIndices.contains(index) { return false }
+                if bubbleIndices.contains(index) || assistantScatterIndices.contains(index) { return false }
                 if binnedIndices.contains(index) { return false }
                 if correlogramIndices.contains(index) { return false }
                 if parallelIndices.contains(index) { return false }

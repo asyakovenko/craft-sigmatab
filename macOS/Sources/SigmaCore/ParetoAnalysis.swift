@@ -156,6 +156,7 @@ public enum ParetoAnalysis {
         let commands = lines.enumerated().compactMap { index, source in
             try? SessionSyntax.read(Substring(source.trimmingCharacters(in: .whitespacesAndNewlines)), number: index + 1)
         }
+        let tables = tables.filter { $0.title != "Карта проверки" }
         guard commands.first?.verb == "PARETO", (1...25).contains(tables.count),
               tables.allSatisfy({ $0.headers == headers && (1...2_048).contains($0.rows.count) }) else { return nil }
         let panels = tables.map { table in
