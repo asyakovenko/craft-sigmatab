@@ -367,7 +367,9 @@ struct CraftSigmaTabApp: App {
                                 Button(rule.title + "…") {
                                     if workspace.commitEditing() { openWindow(id: "conditional-format", value: rule) }
                                 }
-                                .disabled(workspace.activeSheet?.columns.contains(where: rule.accepts) != true)
+                                .disabled(workspace.activeSheet.map { sheet in
+                                    sheet.columns.contains { rule.accepts($0, in: sheet, models: workspace.project?.runs ?? []) }
+                                } != true)
                             }
                         }
                     }

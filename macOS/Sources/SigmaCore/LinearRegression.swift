@@ -293,6 +293,43 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         }
     }
 
+    var diagnosticParameterCount: Int { coefficients.count }
+
+    func worksheetDiagnostics(response: Column, in sheet: Worksheet, rows: IndexSet, cancellation: () throws -> Void) rethrows
+        -> [RegressionObservation]? {
+        let inputs = predictors.compactMap { predictor in sheet.columns.first { $0.id == predictor.id } }
+        let weights = weightColumn.flatMap { name in
+            sheet.columns.first { $0.id == name || $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        let width = coefficients.count
+        guard inputs.count == predictors.count, weightColumn == nil || weights != nil,
+              width > 0, centers.count == width, scales.count == width, inverse.count == width,
+              inverse.allSatisfy({ $0.count == width }), let encode = try? predictionRowEncoder() else { return nil }
+        var diagnostics: [RegressionObservation] = []
+        diagnostics.reserveCapacity(rows.count)
+        for (index, row) in rows.enumerated() {
+            if index.isMultiple(of: 256) { try cancellation() }
+            let weight = weights.map { $0.values[row] } ?? .number(1)
+            guard var measured = response.values[row].number, measured.isFinite,
+                  let weightsValue = weight.number, weightsValue.isFinite, weightsValue > 0,
+                  let raw = try? encode(inputs.map { $0.values[row] }) else { return nil }
+            if let power = responsePower {
+                guard measured > 0 else { return nil }
+                measured = power == 0 ? log(measured) : pow(measured, power) * (power < 0 ? -1 : 1)
+            }
+            let scaled = raw.indices.map { (raw[$0] - centers[$0]) / scales[$0] }
+            let fitted = yCenter + LinearRegression.dot(scaled, coefficients)
+            let residual = measured - fitted
+            let leverage = min(1, weightsValue * LinearRegression.leverage(scaled, inverse: inverse))
+            guard fitted.isFinite, residual.isFinite, leverage.isFinite else { return nil }
+            let remainder = 1 - leverage
+            let standardized = remainder > 1e-12 && s > 0 ? residual * sqrt(weightsValue) / (s * sqrt(remainder)) : nil
+            diagnostics.append(RegressionObservation(row: row + 1, fitted: fitted, residual: residual,
+                standardizedResidual: standardized.flatMap { $0.isFinite ? $0 : nil }, leverage: leverage, cooksDistance: nil))
+        }
+        return diagnostics
+    }
+
     func responseEvaluator(center: Bool = false) throws -> ([Cell]) throws -> Double {
         let error = SigmaError.invalid("Сохранённая модель повреждена.")
         guard centers.count == coefficients.count, scales.count == coefficients.count else { throw error }

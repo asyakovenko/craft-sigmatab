@@ -10,6 +10,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         case mostFrequent = "MFREQUENT", mostFrequentPercent = "MPERCENT"
         case leastFrequent = "BFREQUENT", leastFrequentPercent = "BPERCENT"
         case outlier = "OUTLIER", specification = "SPECIFICATION", control = "CONTROL"
+        case largeResidual = "RESIDUAL", unusualPredictors = "UNUSUAL"
 
         public var title: String {
             switch self {
@@ -40,12 +41,16 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             case .outlier: "Выбросы"
             case .specification: "За пределами допуска"
             case .control: "Выход за контрольные границы"
+            case .largeResidual: "Большие остатки"
+            case .unusualPredictors: "Необычные значения предикторов"
             }
         }
 
         public static var dateCriteria: [Self] {
             [.yesterday, .today, .lastDays, .lastWeek, .thisWeek, .lastMonth, .thisMonth]
         }
+
+        public var usesModel: Bool { self == .largeResidual || self == .unusualPredictors }
 
         var isRanked: Bool { [.highest, .highestPercent, .lowest, .lowestPercent].contains(self) }
 
@@ -103,6 +108,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
     private var controlIndividualMethod = 0
     private var controlSubgroupMethod = 0
     private var controlMovingSpan = 2
+    private var unusualPredictorsNativeLimit: Double = 2
 
     public init(_ criterion: Criterion, values: [Cell] = [], style: Style = .green) {
         self.criterion = criterion
@@ -192,6 +198,20 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             key = 13
             value["LSL"] = values[0].number ?? WorkbookReading.minitabMissingNumber
             value["USL"] = values[1].number ?? WorkbookReading.minitabMissingNumber
+        case .largeResidual, .unusualPredictors:
+            guard kind != .text else { throw error }
+            let limit: Double
+            if criterion == .largeResidual {
+                guard values.count <= 1, values.isEmpty || values.first?.number.map({ $0.isFinite && $0 >= 0 }) == true
+                else { throw error }
+                limit = values.first?.number ?? 2
+            } else {
+                guard values.isEmpty else { throw error }
+                limit = unusualPredictorsNativeLimit
+            }
+            key = 15
+            value["Residual"] = criterion == .largeResidual ? 1 : 0
+            value["Limit"] = limit
         case .control:
             guard kind != .text, let parameters = controlParameters else { throw error }
             key = parameters.attribute ? 4 : 3
@@ -265,10 +285,16 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             } else {
                 values = []
             }
+        case 15:
+            guard let residual = raw["Residual"] as? Int, (0...1).contains(residual),
+                  let limit = cell(raw["Limit"])?.number, residual == 0 || limit >= 0 else { return nil }
+            criterion = residual == 1 ? .largeResidual : .unusualPredictors
+            values = residual == 1 ? [.number(limit)] : []
         default: return nil
         }
         self.init(criterion, values: values, style: Style(raw))
         if criterion == .outlier { outlierIQRType = raw["IQRType"] as? Int ?? 0 }
+        if criterion == .unusualPredictors { unusualPredictorsNativeLimit = raw["Limit"] as? Double ?? 2 }
         if criterion == .control {
             controlBiased = (raw["Biased"] as? Int ?? 0) != 0
             controlIndividualMethod = raw["IndividualSigmaType"] as? Int ?? 0
@@ -452,7 +478,8 @@ extension Column {
         minitabConditionalFormat = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
     }
 
-    public func conditionalFormatting(now: Date = Date(), cancellation: () throws -> Void = {}) rethrows
+    public func conditionalFormatting(now: Date = Date(), diagnostics: WorksheetModelDiagnostics? = nil,
+                                      cancellation: () throws -> Void = {}) rethrows
         -> [Int: WorksheetConditionalFormat] {
         let rules = conditionalFormats
         guard !rules.isEmpty else { return [:] }
@@ -475,6 +502,22 @@ extension Column {
         let orderedFrequencies = frequencies.values.sorted()
         for rule in rules {
             let criterion = rule.criterion
+            if criterion.usesModel {
+                guard let diagnostics else { continue }
+                let limit = rule.values.first?.number ?? 2
+                for (index, observation) in diagnostics.observations.enumerated() {
+                    if index.isMultiple(of: 1024) { try cancellation() }
+                    guard observation.row > 0, observation.row <= end else { continue }
+                    let row = observation.row - 1
+                    guard values[row].number != nil else { continue }
+                    if criterion == .largeResidual {
+                        if observation.standardizedResidual.map({ abs($0) > limit }) == true { result[row] = rule }
+                    } else if observation.leverage > diagnostics.leverageLimit {
+                        result[row] = rule
+                    }
+                }
+                continue
+            }
             if criterion == .control {
                 try cancellation()
                 for row in (try? rule.controlRows(in: self)) ?? [] {
@@ -516,5 +559,49 @@ extension Column {
             }
         }
         return result
+    }
+}
+
+public struct WorksheetModelDiagnostics: Sendable {
+    let observations: [RegressionObservation]
+    let leverageLimit: Double
+}
+
+extension Worksheet {
+    private func conditionalFormattingModel(for response: Column, models: [AnalysisRun])
+        -> (run: AnalysisRun, model: LinearRegressionModel)? {
+        for run in models.reversed() where run.worksheetID == id {
+            guard let fit = run.predictionFit else { continue }
+            let identity = fit.responseIdentity
+            guard identity.id.map({ $0 == response.id })
+                    ?? (identity.name.caseInsensitiveCompare(response.name) == .orderedSame) else { continue }
+            guard run.worksheetRevision == dataRevision, case .linear(let model, _) = fit,
+                  model.variabilityCountsColumnID == nil else { return nil }
+            return (run, model)
+        }
+        return nil
+    }
+
+    public func hasConditionalFormattingModel(for response: Column, models: [AnalysisRun]) -> Bool {
+        conditionalFormattingModel(for: response, models: models) != nil
+    }
+
+    public func conditionalFormattingDiagnostics(for response: Column, models: [AnalysisRun],
+                                                 cancellation: () throws -> Void) rethrows -> WorksheetModelDiagnostics? {
+        guard response.conditionalFormats.contains(where: { $0.criterion.usesModel }),
+              let (run, model) = conditionalFormattingModel(for: response, models: models) else { return nil }
+        let observations: [RegressionObservation]
+        if let fit = run.regression ?? run.factorialAnalysis?.fit {
+            observations = fit.observations
+        } else if let record = run.minitabLinearRegressionRecord ?? run.minitabResponseSurfaceRecord,
+                  let rows = MinitabStoredModel.diagnosticRows(from: record, rowCount: rowCount),
+                  let restored = try model.worksheetDiagnostics(response: response, in: self, rows: rows, cancellation: cancellation) {
+            observations = restored
+        } else {
+            return nil
+        }
+        guard !observations.isEmpty else { return nil }
+        return WorksheetModelDiagnostics(observations: observations, leverageLimit:
+            min(0.99, 3 * Double(model.diagnosticParameterCount) / Double(observations.count)))
     }
 }

@@ -558,7 +558,8 @@ public enum SessionCommands {
                 }
             }
             if ["SUBSET", "SUBS"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
-                try subsetWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
+                try subsetWorksheet(command, source: sheet, workbook: &working, models: availableModels + reports,
+                                    cancellation: cancellation)
                 updatesFormulaModeOrAllSheets = true
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
@@ -591,7 +592,7 @@ public enum SessionCommands {
                 if command.main.verb.hasPrefix("FNUM") {
                     try formatNumericColumns(command, sheet: &draft)
                 } else if command.main.verb.hasPrefix("CFOR") {
-                    try applyConditionalFormat(command, sheet: &draft)
+                    try applyConditionalFormat(command, sheet: &draft, models: availableModels + reports)
                 } else {
                     try setValueOrder(command, sheet: &draft)
                 }
@@ -19460,7 +19461,7 @@ public enum SessionCommands {
         }
     }
 
-    private static func applyConditionalFormat(_ command: Command, sheet: inout Worksheet) throws {
+    private static func applyConditionalFormat(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun]) throws {
         let arguments = try expandColumns(Array(command.main.tokens.dropFirst()))
         guard !arguments.isEmpty else { throw SigmaError.invalid("Для CFORMAT укажите столбцы.") }
         var rule: (WorksheetConditionalFormat.Criterion, [Token])?
@@ -19514,6 +19515,11 @@ public enum SessionCommands {
                     guard let token = subrules[name] else { return .missing }
                     return try WorksheetRecode.value(token, kind: input.kind, sheet: sheet)
                 }
+            } else if criterion.usesModel {
+                guard sheet.hasConditionalFormattingModel(for: input, models: models) else {
+                    throw SigmaError.invalid("Для «\(input.name)» нужна актуальная линейная модель отклика.")
+                }
+                values = try args.map { try WorksheetRecode.value($0, kind: .numeric, sheet: sheet) }
             } else if (criterion == .matches || criterion == .doesNotMatch), args.count == 1,
                !args[0].quotedTextValue, let source = try find(args[0], in: sheet) {
                 guard source.kind == input.kind else { throw SigmaError.invalid("Столбец со списком должен иметь тот же тип данных.") }
@@ -20334,7 +20340,7 @@ public enum SessionCommands {
     }
 
     private static func subsetWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,
-                                        cancellation: () throws -> Void) throws {
+                                        models: [AnalysisRun], cancellation: () throws -> Void) throws {
         let invalid = SigmaError.invalid("Для SUBSET укажите INCLUDE или EXCLUDE и условия отбора строк.")
         guard command.main.tokens.count == 1 else { throw invalid }
         let count = source.rowCount
@@ -20369,7 +20375,9 @@ public enum SessionCommands {
                     throw SigmaError.invalid("Для отбора по форматированию выберите столбец с поддерживаемым правилом подсветки.")
                 }
                 conditionColumn = input
-                return IndexSet(try input.conditionalFormatting(cancellation: cancellation).keys.filter { $0 < count })
+                let diagnostics = try source.conditionalFormattingDiagnostics(for: input, models: models, cancellation: cancellation)
+                return IndexSet(try input.conditionalFormatting(diagnostics: diagnostics, cancellation: cancellation)
+                    .keys.filter { $0 < count })
             default:
                 let interval = ["LELE", "LELT", "LTLE", "LTLT"].contains(line.verb)
                 let any = line.verb == "ANY"

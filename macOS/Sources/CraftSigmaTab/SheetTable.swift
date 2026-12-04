@@ -39,6 +39,7 @@ struct SheetTable: NSViewRepresentable {
     }
 
     let sheet: Worksheet
+    var models: [AnalysisRun] = []
     let revealColumnID: String?
     var destination: Destination? = nil
     var onGoTo: (() -> Void)? = nil
@@ -102,7 +103,7 @@ struct SheetTable: NSViewRepresentable {
         let previous = coordinator.input
         coordinator.input = self
         guard let table = scroll.documentView as? NSTableView else { return }
-        if previous.sheet != sheet {
+        if previous.sheet != sheet || previous.models != models {
             coordinator.refreshColumnDisplay()
             let oldColumns = previous.sheet.columns
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
@@ -253,7 +254,10 @@ struct SheetTable: NSViewRepresentable {
             conditionalStyles.removeAll(keepingCapacity: true)
             for column in input.sheet.columns {
                 if column.kind != .text { storedEnds[column.id] = column.dataRowCount }
-                if column.hasConditionalFormatting { conditionalStyles[column.id] = column.conditionalFormatting(cancellation: {}) }
+                if column.hasConditionalFormatting {
+                    let diagnostics = input.sheet.conditionalFormattingDiagnostics(for: column, models: input.models, cancellation: {})
+                    conditionalStyles[column.id] = column.conditionalFormatting(diagnostics: diagnostics, cancellation: {})
+                }
             }
         }
 

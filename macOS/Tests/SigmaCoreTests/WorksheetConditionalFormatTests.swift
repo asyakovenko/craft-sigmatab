@@ -291,6 +291,110 @@ final class WorksheetConditionalFormatTests: XCTestCase {
         XCTAssertNil(invalid.worksheet.columns[0].minitabConditionalFormat)
     }
 
+    func testModelRulesSelectDifferentResponseRowsAndDeactivateWhenModelIsStale() throws {
+        let predictors = Array(0...16) + [50]
+        let responses = predictors.enumerated().map { index, x in
+            Cell.number(Double(1 + 2 * x + index % 2 + (index == 6 ? 30 : 0)))
+        } + [.number(10_000)]
+        let sheet = Worksheet(id: 0, name: "Diagnostic", rowCount: responses.count, columns: [
+            Column(id: "C1", name: "Response", kind: .numeric, values: responses),
+            Column(id: "C2", name: "Predictor", kind: .numeric, values: predictors.map { .number(Double($0)) } + [.missing])
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let fit = "REGRESS;\n  RESPONSE C1;\n  CONTINUOUS C2;\n  TERMS C2."
+        let select = "SUBSET;\n  INCLUDE;\n  CFORMAT C1;\n  NAME 'Flagged'."
+        for (rule, expected) in [("RESIDUAL", [responses[6]]), ("RESIDUAL 5", []), ("UNUSUAL", [responses[17]])] {
+            let apply = "CFORMAT C1;\n  \(rule)."
+            let result = try SessionCommands.execute([fit, apply, select].joined(separator: "\n"), workbook: workbook, sheetID: sheet.id)
+            if expected.isEmpty {
+                XCTAssertTrue(result.issue?.description.contains("ни одна строка") == true)
+            } else {
+                XCTAssertNil(result.issue, rule)
+                let flagged = try XCTUnwrap(result.workbook.sheets.last(where: { $0.name == "Flagged" }))
+                XCTAssertEqual(flagged.columns.first?.values, expected, rule)
+            }
+
+            if rule == "UNUSUAL" {
+                let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mwx")
+                defer { try? FileManager.default.removeItem(at: path) }
+                try MinitabWorksheetWriting.encode(result.worksheet, runs: result.reports).write(to: path)
+                let opened = try WorkbookReading.openProject(path)
+                let reopenedSheet = try XCTUnwrap(opened.workbook.sheets.first)
+                let response = try XCTUnwrap(reopenedSheet.columns.first)
+                let diagnostics = try XCTUnwrap(reopenedSheet.conditionalFormattingDiagnostics(for: response, models: opened.runs, cancellation: {}))
+                XCTAssertEqual(diagnostics.observations.map(\.row), Array(1...18))
+                XCTAssertEqual(Array(response.conditionalFormatting(diagnostics: diagnostics, cancellation: {}).keys), [17])
+            }
+
+            var edited = result.worksheet
+            try edited.editCell(row: 0, columnID: "C2", text: "-1")
+            var updated = result.workbook
+            try updated.replaceSheet(edited)
+            let stale = try SessionCommands.execute(apply, workbook: updated, sheetID: sheet.id, availableModels: result.reports)
+            XCTAssertNotNil(stale.issue)
+            let subset = try SessionCommands.execute(select.replacingOccurrences(of: "Flagged", with: "Stale"),
+                                                     workbook: updated, sheetID: sheet.id, availableModels: result.reports)
+            XCTAssertTrue(subset.issue?.description.contains("ни одна строка") == true)
+            XCTAssertFalse(subset.workbook.sheets.contains { $0.name == "Stale" })
+
+            let refitted = try SessionCommands.execute(fit + "\n" + select.replacingOccurrences(of: "Flagged", with: "Refitted"),
+                                                        workbook: updated, sheetID: sheet.id, availableModels: result.reports)
+            if expected.isEmpty {
+                XCTAssertTrue(refitted.issue?.description.contains("ни одна строка") == true)
+            } else {
+                XCTAssertNil(refitted.issue)
+                XCTAssertEqual(refitted.workbook.sheets.last(where: { $0.name == "Refitted" })?.columns.first?.values, expected, rule)
+            }
+        }
+    }
+
+    func testModelFormattingMatchesThermalEnergyAndSurvivesMinitabArchiveRoundTrips() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_REGRESSION_SAMPLES"] else {
+            throw XCTSkip("Set MINITAB_REGRESSION_SAMPLES to verify the Minitab diagnostics example")
+        }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("ThermalEnergyTest.MWX")
+        let original = try WorkbookReading.openProject(file)
+        let sheet = try XCTUnwrap(original.workbook.sheets.first)
+        let result = try SessionCommands.execute("""
+        CFORMAT 'Heat Flux';
+          RESIDUAL 2;
+          COLOR 121.
+        CFORMAT 'Heat Flux';
+          UNUSUAL;
+          COLOR 115.
+        """, workbook: original.workbook, sheetID: sheet.id, availableModels: original.runs)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: original.runs)
+        func check(_ project: SigmaProject) throws {
+            let sheet = try XCTUnwrap(project.workbook.sheets.first)
+            let response = try XCTUnwrap(sheet.columns.first { $0.name == "Heat Flux" })
+            let diagnostics = try XCTUnwrap(sheet.conditionalFormattingDiagnostics(for: response, models: project.runs, cancellation: {}))
+            let styled = response.conditionalFormatting(diagnostics: diagnostics, cancellation: {})
+            XCTAssertEqual(styled.mapValues(\.criterion), [3: .largeResidual, 21: .largeResidual])
+            let highResidual = try XCTUnwrap(diagnostics.observations.first { $0.row == 22 })
+            XCTAssertEqual(highResidual.standardizedResidual ?? .nan, 2.31921910, accuracy: 1e-8)
+            for rule in response.conditionalFormats {
+                let native = try rule.native(for: response.kind)
+                let fields = try XCTUnwrap(native["Value"] as? [String: Any])
+                XCTAssertEqual(native["Key"] as? Int, 15)
+                XCTAssertEqual(fields["Residual"] as? Int, rule.criterion == .largeResidual ? 1 : 0)
+                XCTAssertEqual(fields["Limit"] as? Double, 2)
+            }
+        }
+        try check(project)
+        try check(SigmaProject.decode(project.encode()))
+        let archives = [
+            ("mwx", try MinitabWorksheetWriting.encode(result.worksheet, runs: project.runs)),
+            ("mpx", try MinitabProjectWriting.encode(project))
+        ]
+        for (ext, data) in archives {
+            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            try data.write(to: temporary)
+            try check(WorkbookReading.openProject(temporary))
+        }
+    }
+
     private func fixture() -> Workbook {
         let sheet = Worksheet(id: 0, name: "Data", rowCount: 6, columns: [
             Column(id: "C1", name: "Numbers", kind: .numeric, values: [

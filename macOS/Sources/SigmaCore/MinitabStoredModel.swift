@@ -185,6 +185,33 @@ struct MinitabStoredModel: Decodable {
         let Blocks: [UInt8]?
     }
 
+    static func diagnosticRows(from record: Data, rowCount: Int) -> IndexSet? {
+        struct ModelRows: Decodable { let RowsToUse: RowSelection }
+        guard let selection = try? JSONDecoder().decode(ModelRows.self, from: record).RowsToUse,
+              selection.RowCt > 0, selection.RowCt <= rowCount else { return nil }
+        if selection.UseAllRows == true {
+            return selection.RowCt == rowCount ? IndexSet(integersIn: 0..<rowCount) : nil
+        }
+        guard let blocks = selection.Blocks, blocks.count.isMultiple(of: 16),
+              blocks.count / 16 <= (rowCount + 63) / 64 else { return nil }
+        var rows = IndexSet()
+        var previousStart: UInt64 = 0
+        for offset in stride(from: 0, to: blocks.count, by: 16) {
+            let start = blocks[offset..<offset + 8].reversed().reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            var mask = blocks[offset + 8..<offset + 16].reversed().reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            guard start > previousStart, start <= UInt64(rowCount), (start - 1).isMultiple(of: 64), mask != 0
+            else { return nil }
+            previousStart = start
+            while mask != 0 {
+                let row = Int(start) - 1 + mask.trailingZeroBitCount
+                guard row < rowCount else { return nil }
+                rows.insert(row)
+                mask &= mask - 1
+            }
+        }
+        return rows.count == selection.RowCt ? rows : nil
+    }
+
     private let ClassId: Int
     private let ModelType: Int
     private let ModelAnalysisType: Int

@@ -11,7 +11,7 @@ struct ConditionalFormatDialog: View {
             case .cells: [.missing, .greater, .less, .between, .outside, .equal, .list, .contains, .date]
             case .ranks: [.highest, .highestPercent, .lowest, .lowestPercent]
             case .pareto: [.mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent]
-            case .statistical: [.outlier, .control, .specification]
+            case .statistical: [.outlier, .control, .specification, .largeResidual, .unusualPredictors]
             }
         }
     }
@@ -20,7 +20,7 @@ struct ConditionalFormatDialog: View {
         case missing, greater, less, between, outside, equal, list, contains, date
         case highest, highestPercent, lowest, lowestPercent
         case mostFrequent, mostFrequentPercent, leastFrequent, leastFrequentPercent
-        case outlier, control, specification
+        case outlier, control, specification, largeResidual, unusualPredictors
 
         var id: Self { self }
 
@@ -46,6 +46,8 @@ struct ConditionalFormatDialog: View {
             case .outlier: .outlier
             case .control: .control
             case .specification: .specification
+            case .largeResidual: .largeResidual
+            case .unusualPredictors: .unusualPredictors
             }
         }
 
@@ -57,10 +59,12 @@ struct ConditionalFormatDialog: View {
             }
         }
 
-        func accepts(_ column: Column) -> Bool {
+        func accepts(_ column: Column, in sheet: Worksheet, models: [AnalysisRun]) -> Bool {
             switch self {
             case .contains: column.kind == .text
             case .date: column.kind == .dateSerial
+            case .largeResidual, .unusualPredictors:
+                column.kind != .text && sheet.hasConditionalFormattingModel(for: column, models: models)
             case .highest, .highestPercent, .lowest, .lowestPercent, .outlier, .control, .specification: column.kind != .text
             default: true
             }
@@ -71,6 +75,7 @@ struct ConditionalFormatDialog: View {
             case .mostFrequent, .leastFrequent: "10"
             case .mostFrequentPercent: "80"
             case .leastFrequentPercent: "20"
+            case .largeResidual: "2"
             default: ""
             }
         }
@@ -118,7 +123,9 @@ struct ConditionalFormatDialog: View {
     private var columns: [Column] { workspace.activeSheet?.columns.filter { !$0.isHidden } ?? [] }
 
     var body: some View {
-        let candidates = columns.filter(operation.accepts)
+        let candidates = workspace.activeSheet.map { sheet in
+            columns.filter { operation.accepts($0, in: sheet, models: workspace.project?.runs ?? []) }
+        } ?? []
         let active = candidates.first { $0.id == source }
         let command = active.flatMap(makeCommand)
         VStack(alignment: .leading, spacing: 14) {
@@ -219,6 +226,10 @@ struct ConditionalFormatDialog: View {
                 Text("Число дефектных изделий").tag(true)
             }
             TextField("Размер подгруппы", text: $number)
+        case .largeResidual:
+            TextField("Модуль стандартизованного остатка больше", text: $number)
+        case .unusualPredictors:
+            EmptyView()
         }
     }
 
@@ -288,6 +299,10 @@ struct ConditionalFormatDialog: View {
         case .control:
             guard let size = Int32(number.trimmingCharacters(in: .whitespaces)), size > 0 else { return nil }
             rule[0] += " \(attributeData ? 2 : 1) \(size)"
+        case .largeResidual:
+            guard let value = literal(number, as: .numeric), let limit = Double(value), (0...6).contains(limit) else { return nil }
+            rule[0] += " " + value
+        case .unusualPredictors: break
         }
         let back: Int?
         let front: Int?

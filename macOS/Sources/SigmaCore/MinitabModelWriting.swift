@@ -51,6 +51,9 @@ enum MinitabModelWriting {
             let inputs = inputIDs.prefix(3).compactMap { columns[$0] }
             guard inputs.count == min(3, inputIDs.count) else { return nil }
             rows = (0..<sheet.rowCount).filter { i in inputs.allSatisfy { $0.values.indices.contains(i) && $0.values[i] != .missing } }
+        } else if family == 5, let fitted {
+            guard fitted.observations.allSatisfy({ $0.row > 0 && $0.row <= sheet.rowCount }) else { return nil }
+            rows = fitted.observations.map { $0.row - 1 }
         } else {
             rows = Array(0..<sheet.rowCount)
         }

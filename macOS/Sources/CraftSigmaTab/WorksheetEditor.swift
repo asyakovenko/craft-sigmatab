@@ -83,7 +83,7 @@ struct WorksheetEditor: View {
             .padding(.horizontal, 23)
             .padding(.vertical, 16)
             Divider()
-            SheetTable(sheet: sheet,
+            SheetTable(sheet: sheet, models: workspace.project?.runs ?? [],
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
                        onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
