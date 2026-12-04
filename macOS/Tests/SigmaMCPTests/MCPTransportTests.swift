@@ -5,33 +5,34 @@ import XCTest
 @MainActor
 final class MCPTransportTests: XCTestCase {
     func testStdioHandshakeAndRealToolResultThroughUnixSocket() async throws {
-        let server = try MCPUnixServer { request in
+        let server = try MCPUnixServer { request, _ in
             XCTAssertEqual(request.name, "list_projects")
             XCTAssertEqual(request.arguments, Data("{}".utf8))
             return .init(body: Data(#"{"projects":[]}"#.utf8), isError: false)
         }
         defer { server.stop() }
 
-        var protocolSession = MCPStdioSession()
-        let initializedResponse = await protocolSession.receive(Data("""
+        let (output, write) = AsyncStream<Data>.makeStream()
+        let protocolSession = MCPStdioSession(call: server.client.call) { write.yield($0) }
+        var messages = output.makeAsyncIterator()
+        await protocolSession.receive(Data("""
             {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
-            """.utf8), call: server.client.call)
+            """.utf8))
+        let initializedResponse = await messages.next()
         let initialize = try XCTUnwrap(try object(initializedResponse))
         let capabilities = try XCTUnwrap(initialize["result"] as? [String: Any])
         XCTAssertEqual(capabilities["protocolVersion"] as? String, "2025-11-25")
 
-        let initialized = await protocolSession.receive(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8),
-                                                        call: server.client.call)
-        XCTAssertNil(initialized)
-
-        let listed = await protocolSession.receive(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8),
-                                                   call: server.client.call)
+        await protocolSession.receive(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+        await protocolSession.receive(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8))
+        let listed = await messages.next()
         let list = try XCTUnwrap(try object(listed)?["result"] as? [String: Any])
         XCTAssertTrue((list["tools"] as? [[String: Any]])?.contains { $0["name"] as? String == "read_range" } == true)
 
-        let called = await protocolSession.receive(Data("""
+        await protocolSession.receive(Data("""
             {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}
-            """.utf8), call: server.client.call)
+            """.utf8))
+        let called = await messages.next()
         let result = try XCTUnwrap(try object(called)?["result"] as? [String: Any])
         XCTAssertEqual((result["structuredContent"] as? [String: Any])?["projects"] as? [String], [])
         XCTAssertEqual(result["isError"] as? Bool, false)
@@ -46,6 +47,7 @@ final class MCPTransportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
         let stopped = await server.client.call(.init(name: "list_projects", arguments: Data("{}".utf8)))
         XCTAssertTrue(stopped.isError)
+        await protocolSession.close()
     }
 
     private func object(_ data: Data?) throws -> [String: Any]? {

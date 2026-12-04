@@ -92,7 +92,9 @@ extension Workspace {
             self?.project?.sessionHistory += history
             self?.addResult(run)
         }
-        let server = try MCPUnixServer { await access.call($0) }
+        let server = try MCPUnixServer { request, progress in
+            await access.call(request, progress: progress)
+        }
         revokeMCPAccess()
         mcpGrant = MCPWorkspaceGrant(access: access, server: server, sheetID: sheetID)
     }

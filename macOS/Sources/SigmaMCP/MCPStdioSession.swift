@@ -1,17 +1,75 @@
 import CoreFoundation
 import Foundation
 
-public struct MCPStdioSession: Sendable {
+public actor MCPStdioSession {
     private enum State: Sendable {
         case new, awaitingInitialized, ready
     }
 
+    private enum ID: Hashable {
+        case text(String)
+        case integer(Int64)
+
+        init?(_ input: Any?) {
+            if let value = input as? String {
+                self = .text(value)
+            } else if let value = input as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                      value.compare(NSNumber(value: value.int64Value)) == .orderedSame {
+                self = .integer(value.int64Value)
+            } else {
+                return nil
+            }
+        }
+
+        var value: Any {
+            switch self {
+            case .text(let value): value
+            case .integer(let value): value
+            }
+        }
+    }
+
+    private struct Pending {
+        let task: Task<Void, Never>
+        let progressToken: ID?
+        var cancelled = false
+        var lastProgress = 0
+    }
+
     private var state = State.new
+    private var pending: [ID: Pending] = [:]
+    private var closed = false
+    private let call: MCPToolHandler
+    private let write: @Sendable (Data) throws -> Void
     private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
-    public init() {}
+    public init(call: @escaping MCPToolHandler, write: @escaping @Sendable (Data) throws -> Void) {
+        self.call = call
+        self.write = write
+    }
 
-    public mutating func receive(_ data: Data, call: @Sendable (MCPToolCall) async -> MCPToolResult) async -> Data? {
+    public func receive(_ data: Data) {
+        guard !closed else { return }
+        emit(handleMessage(data))
+    }
+
+    public func close() async {
+        closed = true
+        let operations = pending.values.map(\.task)
+        for task in operations { task.cancel() }
+        for task in operations { await task.value }
+    }
+
+    private func emit(_ data: Data?) {
+        guard !closed, let data else { return }
+        do { try write(data) }
+        catch {
+            closed = true
+            for request in pending.values { request.task.cancel() }
+        }
+    }
+
+    private func handleMessage(_ data: Data) -> Data? {
         guard data.count <= 65_536, let object = try? JSONSerialization.jsonObject(with: data) else {
             return Self.error(-32700, "Parse error")
         }
@@ -19,58 +77,88 @@ public struct MCPStdioSession: Sendable {
               message["jsonrpc"] as? String == "2.0" else {
             return Self.error(-32600, "Invalid request")
         }
-        guard let id = message["id"] else {
+        guard let rawID = message["id"] else {
             if method == "notifications/initialized", state == .awaitingInitialized { state = .ready }
+            if method == "notifications/cancelled", let params = message["params"] as? [String: Any],
+               let id = ID(params["requestId"]), let request = pending[id] {
+                pending[id]?.cancelled = true
+                request.task.cancel()
+            }
             return nil
         }
-        if !(id is String) {
-            guard let number = id as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                  number.doubleValue.isFinite, number.doubleValue.rounded(.towardZero) == number.doubleValue else {
-                return Self.error(-32600, "Invalid request id")
-            }
-        }
-        if method == "ping" { return Self.response(id, [:]) }
+        guard let id = ID(rawID) else { return Self.error(-32600, "Invalid request id") }
+        guard pending[id] == nil else { return Self.error(-32600, "Request id is already in use") }
+        if method == "ping" { return Self.response(id.value, [:]) }
         let params = message["params"] as? [String: Any]
         if method == "initialize" {
             guard state == .new, let version = params?["protocolVersion"] as? String,
                   params?["capabilities"] is [String: Any],
                   let clientInfo = params?["clientInfo"] as? [String: Any],
                   clientInfo["name"] is String, clientInfo["version"] is String else {
-                return Self.error(-32602, "Invalid initialize request", id: id)
+                return Self.error(-32602, "Invalid initialize request", id: id.value)
             }
             state = .awaitingInitialized
-            return Self.response(id, [
+            return Self.response(id.value, [
                 "protocolVersion": Self.versions.contains(version) ? version : Self.versions[0],
                 "capabilities": ["tools": [:] as [String: Any]],
-                "serverInfo": ["name": "craft-sigmatab", "version": "0.2.0"]
+                "serverInfo": ["name": "craft-sigmatab", "version": "0.3.0"]
             ])
         }
-        guard state == .ready else { return Self.error(-32002, "Server not initialized", id: id) }
+        guard state == .ready else { return Self.error(-32002, "Server not initialized", id: id.value) }
         switch method {
         case "tools/list":
-            return Self.response(id, ["tools": Self.tools])
+            return Self.response(id.value, ["tools": Self.tools])
         case "tools/call":
             guard let name = params?["name"] as? String,
                   let tool = Self.tools.first(where: { $0["name"] as? String == name }),
                   params?["arguments"] == nil || params?["arguments"] is [String: Any] else {
-                return Self.error(-32602, "Unknown tool or invalid arguments", id: id)
+                return Self.error(-32602, "Unknown tool or invalid arguments", id: id.value)
             }
             let arguments = params?["arguments"] as? [String: Any] ?? [:]
             let schema = tool["inputSchema"] as? [String: Any]
             let supportedKeys = (schema?["properties"] as? [String: Any])?.keys.map { $0 } ?? []
             guard Set(arguments.keys).isSubset(of: supportedKeys),
                   let body = try? JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys]) else {
-                return Self.error(-32602, "Invalid arguments", id: id)
+                return Self.error(-32602, "Invalid arguments", id: id.value)
             }
-            let result = await call(MCPToolCall(name: name, arguments: body))
-            let structured = (try? JSONSerialization.jsonObject(with: result.body)) as? [String: Any] ?? [:]
-            return Self.response(id, [
-                "content": [["type": "text", "text": String(decoding: result.body, as: UTF8.self)]],
-                "structuredContent": structured, "isError": result.isError
-            ])
+            guard pending.count < 16 else { return Self.error(-32000, "Too many active requests", id: id.value) }
+            let metadata = params?["_meta"] as? [String: Any]
+            let token = ID(metadata?["progressToken"])
+            if let token, pending.values.contains(where: { $0.progressToken == token && !$0.cancelled }) {
+                return Self.error(-32602, "Progress token is already in use", id: id.value)
+            }
+            let request = MCPToolCall(name: name, arguments: body)
+            let task = Task {
+                let result = await call(request) { stage in
+                    try Task.checkCancellation()
+                    await self.report(stage, for: id)
+                }
+                finish(result, id: id)
+            }
+            pending[id] = Pending(task: task, progressToken: token)
+            return nil
         default:
-            return Self.error(-32601, "Method not found", id: id)
+            return Self.error(-32601, "Method not found", id: id.value)
         }
+    }
+
+    private func report(_ stage: MCPProgress, for id: ID) {
+        guard let current = pending[id], !current.cancelled, let token = current.progressToken,
+              stage.progress > current.lastProgress, stage.progress <= stage.total else { return }
+        pending[id]?.lastProgress = stage.progress
+        let packet: [String: Any] = ["jsonrpc": "2.0", "method": "notifications/progress",
+                                     "params": ["progressToken": token.value, "progress": stage.progress,
+                                                "total": stage.total, "message": stage.message]]
+        emit(try? JSONSerialization.data(withJSONObject: packet, options: [.sortedKeys]))
+    }
+
+    private func finish(_ result: MCPToolResult, id: ID) {
+        guard let request = pending.removeValue(forKey: id), !request.cancelled else { return }
+        let structured = (try? JSONSerialization.jsonObject(with: result.body)) as? [String: Any] ?? [:]
+        emit(Self.response(id.value, [
+            "content": [["type": "text", "text": String(decoding: result.body, as: UTF8.self)]],
+            "structuredContent": structured, "isError": result.isError
+        ]))
     }
 
     private static func response(_ id: Any, _ result: [String: Any]) -> Data? {

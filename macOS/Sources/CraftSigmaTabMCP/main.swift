@@ -12,11 +12,12 @@ enum CraftSigmaTabMCP {
             Foundation.exit(2)
         }
         let client = MCPUnixClient(path: CommandLine.arguments[1], token: token)
-        var session = MCPStdioSession()
-        while let line = readLine() {
-            let input = Data(line.utf8)
-            guard let response = await session.receive(input, call: client.call) else { continue }
+        let session = MCPStdioSession(call: client.call) { response in
             try FileHandle.standardOutput.write(contentsOf: response + Data([0x0A]))
         }
+        while let line = readLine() {
+            await session.receive(Data(line.utf8))
+        }
+        await session.close()
     }
 }

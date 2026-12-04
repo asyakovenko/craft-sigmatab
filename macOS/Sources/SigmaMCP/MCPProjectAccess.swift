@@ -168,8 +168,9 @@ public final class MCPProjectAccess {
         resultRequests.removeAll()
     }
 
-    public func call(_ request: MCPToolCall) async -> MCPToolResult {
+    public func call(_ request: MCPToolCall, progress: MCPProgressSink = { _ in }) async -> MCPToolResult {
         do {
+            try Task.checkCancellation()
             guard request.arguments.count <= 16_384 else {
                 throw MCPToolFailure("invalid_arguments", "The tool arguments are too large.")
             }
@@ -206,18 +207,18 @@ public final class MCPProjectAccess {
                 guard canRun else { throw MCPToolFailure.access }
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
                 let arguments = try JSONDecoder().decode(Analysis.self, from: request.arguments)
-                return try await run(arguments, project: current, sheet: sheet)
+                return try await run(arguments, project: current, sheet: sheet, progress: progress)
             case "update_cells":
                 guard canEdit, let commit else { throw MCPToolFailure.access }
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
                 let arguments = try JSONDecoder().decode(Update.self, from: request.arguments)
-                return try update(arguments, project: current, sheet: sheet, commit: commit)
+                return try await update(arguments, project: current, sheet: sheet, commit: commit, progress: progress)
             case "export_copy":
                 guard let exportDirectory, let commit else { throw MCPToolFailure.access }
                 guard scope.projectId != nil else { throw missingScope() }
                 let arguments = try JSONDecoder().decode(Export.self, from: request.arguments)
                 return try await export(arguments, project: current, sheet: sheet, directory: exportDirectory,
-                                        commit: commit)
+                                        commit: commit, progress: progress)
             case "get_result":
                 guard scope.projectId != nil else { throw missingScope() }
                 let resultID = try JSONDecoder().decode(ResultID.self, from: request.arguments).resultId
@@ -319,8 +320,21 @@ public final class MCPProjectAccess {
         completed[id] = Completed(operation: operation, result: result)
     }
 
+    private func checkpoint(_ step: Int, _ message: String, progress: MCPProgressSink) async throws {
+        try Task.checkCancellation()
+        try await progress(MCPProgress(progress: step, total: 2, message: message))
+        try Task.checkCancellation()
+    }
+
+    private func verifyRevision(_ expected: UUID) throws {
+        try Task.checkCancellation()
+        _ = try snapshot()
+        guard revision == expected else { throw MCPToolFailure.revision }
+    }
+
     private func update(_ arguments: Update, project: SigmaProject, sheet: Worksheet,
-                        commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void) throws -> MCPToolResult {
+                        commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void,
+                        progress: MCPProgressSink) async throws -> MCPToolResult {
         let operation = Operation.update(arguments)
         if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
             return prior
@@ -328,10 +342,14 @@ public final class MCPProjectAccess {
         guard (1...100).contains(arguments.cells.count) else {
             throw MCPToolFailure("invalid_arguments", "Specify 1–100 cells.")
         }
+        running = true
+        defer { running = false }
+        try await checkpoint(1, "Validating worksheet edits", progress: progress)
         let visible = Set(sheet.visibleColumns.map(\.id))
         var targets = Set<[String]>()
         var edited = sheet
         for cell in arguments.cells {
+            try Task.checkCancellation()
             guard cell.row > 0, cell.row <= sheet.rowCount, visible.contains(cell.column),
                   targets.insert([cell.column, String(cell.row)]).inserted else {
                 throw MCPToolFailure("invalid_cell", "Invalid, hidden or duplicate cell \(cell.column), row \(cell.row).")
@@ -343,9 +361,12 @@ public final class MCPProjectAccess {
             }
         }
         var workbook = project.workbook
-        do { try workbook.replaceSheet(edited) }
+        do { try workbook.replaceSheet(edited, cancellation: Task.checkCancellation) }
+        catch is CancellationError { throw CancellationError() }
         catch { throw MCPToolFailure("invalid_cell", error.localizedDescription) }
 
+        try await checkpoint(2, "Worksheet edits prepared", progress: progress)
+        try verifyRevision(arguments.expectedRevision)
         let origin = action("update_cells")
         let result = try MCPToolResult.success([
             "projectId": projectID.uuidString, "sheetId": sheetID, "applied": arguments.cells.count,
@@ -358,7 +379,8 @@ public final class MCPProjectAccess {
     }
 
     private func export(_ arguments: Export, project: SigmaProject, sheet: Worksheet, directory: URL,
-                        commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void) async throws -> MCPToolResult {
+                        commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void,
+                        progress: MCPProgressSink) async throws -> MCPToolResult {
         let operation = Operation.export(arguments)
         if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
             return prior
@@ -378,7 +400,9 @@ public final class MCPProjectAccess {
         let temporary = staging.appendingPathComponent("copy")
         running = true
         defer { running = false }
-        try await Task.detached {
+        try await checkpoint(1, "Encoding export copy", progress: progress)
+        let worker = Task.detached {
+            try Task.checkCancellation()
             let bytes: Data
             do {
                 switch arguments.format {
@@ -395,23 +419,32 @@ public final class MCPProjectAccess {
             } catch {
                 throw MCPToolFailure("export_blocked", error.localizedDescription)
             }
+            try Task.checkCancellation()
             do {
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
                                                         attributes: [.posixPermissions: 0o700])
-                do { try bytes.write(to: temporary) }
-                catch {
+                do {
+                    try bytes.write(to: temporary)
+                    try Task.checkCancellation()
+                } catch {
                     try? FileManager.default.removeItem(at: staging)
                     throw error
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 throw MCPToolFailure("export_failed", error.localizedDescription)
             }
-        }.value
+        }
+        try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
         defer { try? FileManager.default.removeItem(at: staging) }
 
-        try Task.checkCancellation()
-        _ = try snapshot()
-        guard revision == arguments.expectedRevision else { throw MCPToolFailure.revision }
+        try await checkpoint(2, "Export copy prepared", progress: progress)
+        try verifyRevision(arguments.expectedRevision)
         var warnings = project.workbook.unhandled
         if arguments.format == .mwx {
             warnings.append("MWX contains the shared worksheet and its supported models. Project history and other worksheets belong in a project copy.")
@@ -439,8 +472,8 @@ public final class MCPProjectAccess {
               resultRevision: UUID(), resultId: UUID())
     }
 
-    private func run(_ arguments: Analysis, project original: SigmaProject, sheet: Worksheet) async throws
-        -> MCPToolResult {
+    private func run(_ arguments: Analysis, project original: SigmaProject, sheet: Worksheet,
+                     progress: MCPProgressSink) async throws -> MCPToolResult {
         let operation = Operation.analysis(arguments)
         if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
             return prior
@@ -463,6 +496,7 @@ public final class MCPProjectAccess {
         }
         running = true
         defer { running = false }
+        try await checkpoint(1, "Computing one-sample t-test", progress: progress)
         let command = """
             ONET \(arguments.column);
             TEST \(arguments.nullMean);
@@ -471,11 +505,11 @@ public final class MCPProjectAccess {
             """
         let execution = try await SessionCommands.executeInBackground(command, workbook: original.workbook, sheetID: sheetID)
         try Task.checkCancellation()
-        _ = try snapshot()
-        guard arguments.expectedRevision == revision else { throw MCPToolFailure.revision }
         guard execution.issue == nil, execution.reports.count == 1, let report = execution.reports.first else {
             throw MCPToolFailure("analysis_failed", execution.issue ?? "The analysis did not produce a report.")
         }
+        try await checkpoint(2, "Analysis report prepared", progress: progress)
+        try verifyRevision(arguments.expectedRevision)
         let resultRevision = UUID()
         let metrics = report.metrics.filter { $0.value.isFinite }
         let values = Dictionary(metrics.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
