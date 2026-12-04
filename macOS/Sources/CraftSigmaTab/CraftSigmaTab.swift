@@ -143,6 +143,9 @@ struct CraftSigmaTabApp: App {
             }
             CommandMenu("Статистика") {
                 Menu("Основные статистики") {
+                    Button(StoredStatisticsDialog.displayTitle + "…") {
+                        if workspace.commitEditing() { openWindow(id: "display-statistics") }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                     Button(StoredStatisticsDialog.title + "…") {
                         if workspace.commitEditing() { openWindow(id: "store-statistics") }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -1088,6 +1091,11 @@ struct CraftSigmaTabApp: App {
         .defaultSize(width: 470, height: 510)
         Window(StoredStatisticsDialog.title, id: "store-statistics") {
             StoredStatisticsDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }
+        .defaultSize(width: 550, height: 490)
+        Window(StoredStatisticsDialog.displayTitle, id: "display-statistics") {
+            StoredStatisticsDialog(workspace: workspace, displaysResults: true)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }
         .defaultSize(width: 550, height: 490)

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct StoredStatisticsDialog: View {
     static let title = "Сохранить описательную статистику"
+    static let displayTitle = "Показать описательную статистику"
     private let choices = [("MEAN","Среднее"),("STDEV","Стандартное отклонение"),("N","Число наблюдений"),
         ("SEMEAN","Стандартная ошибка среднего"),("VARIANCE","Дисперсия"),("CVARIATION","Коэффициент вариации"),
         ("Q1","Первый квартиль"),("MEDIAN","Медиана"),("Q3","Третий квартиль"),("IQR","Межквартильный размах"),("TRMEAN","Усечённое среднее"),("SUMS","Сумма"),("MIN","Минимум"),("MAX","Максимум"),
@@ -10,14 +11,30 @@ struct StoredStatisticsDialog: View {
         ("MSSD","Половина среднего квадрата последовательных разностей"),("NMISS","Число пропусков"),
         ("COUNT","Всего наблюдений"),("CUMN","Накопленная частота"),("PERCENT","Процент"),("CUMPERCENT","Накопленный процент")]
     @Bindable var workspace: Workspace
+    var displaysResults = false
     @Environment(\.dismiss) private var dismiss
     @State private var variables = Set<String>()
     @State private var groups = Set<String>()
-    @State private var metrics: Set<String> = ["MEAN","N"]
+    @State private var metrics: Set<String>
+    @State private var graphs = Set<DescriptiveStatistics.Graph>()
     @State private var expand = false
     @State private var omitEmpty = false
     @State private var missing = false
     @State private var submitted = false
+
+    init(workspace: Workspace, displaysResults: Bool = false) {
+        self.workspace = workspace
+        self.displaysResults = displaysResults
+        _metrics = State(initialValue: displaysResults
+            ? Set(DescriptiveStatistics.defaults.map { metric in
+                switch metric {
+                case .lowerQuartile: "Q1"
+                case .upperQuartile: "Q3"
+                default: metric.rawValue
+                }
+            })
+            : ["MEAN", "N"])
+    }
 
     private func selected(_ id: String, _ set: Binding<Set<String>>) -> Binding<Bool> {
         Binding(get: { set.wrappedValue.contains(id) }, set: { enabled in
@@ -37,19 +54,30 @@ struct StoredStatisticsDialog: View {
                         DisclosureGroup("Группировка") {
                             ForEach(sheet.columns) { col in Toggle(col.name, isOn: selected(col.id, $groups)) }
                             Toggle("Включать группы с пропусками", isOn: $missing)
-                            Toggle("Пропускать пустые группы", isOn: $omitEmpty)
+                            if !displaysResults { Toggle("Пропускать пустые группы", isOn: $omitEmpty) }
                         }
                         DisclosureGroup("Показатели") {
                             ForEach(choices, id: \.0) { key, label in Toggle(label, isOn: selected(key, $metrics)) }
+                            if displaysResults { Toggle("Мода", isOn: selected("MODE", $metrics)) }
                         }
-                        Toggle("Записать результат для каждой исходной строки", isOn: $expand)
+                        if displaysResults {
+                            DisclosureGroup("Графики") {
+                                ForEach(DescriptiveStatistics.Graph.allCases, id: \.self) { graph in
+                                    Toggle(graph.label, isOn: Binding(get: { graphs.contains(graph) }, set: {
+                                        if $0 { graphs.insert(graph) } else { graphs.remove(graph) }
+                                    }))
+                                }
+                            }
+                        } else {
+                            Toggle("Записать результат для каждой исходной строки", isOn: $expand)
+                        }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if submitted, let issue = workspace.sessionIssue ?? workspace.error { Text(issue).foregroundStyle(.red) }
                 HStack {
                     Spacer()
                     Button("Отмена") { dismiss() }
-                    Button("Сохранить в лист") { run(sheet) }.keyboardShortcut(.defaultAction)
+                    Button(displaysResults ? "Показать" : "Сохранить в лист") { run(sheet) }.keyboardShortcut(.defaultAction)
                         .disabled(variables.isEmpty || metrics.isEmpty || workspace.sessionTask != nil || workspace.loading)
                 }
             }
@@ -62,6 +90,19 @@ struct StoredStatisticsDialog: View {
     private func run(_ sheet: Worksheet) {
         let vars = sheet.columns.filter { variables.contains($0.id) }.map(\.id)
         let by = sheet.columns.filter { groups.contains($0.id) }.map(\.id)
+        if displaysResults {
+            var lines = ["DESCRIBE " + vars.joined(separator: " ")]
+            if !by.isEmpty {
+                lines.append("BY " + by.joined(separator: " "))
+                if missing { lines.append("MISSING") }
+            }
+            lines += choices.map(\.0).filter(metrics.contains)
+            if metrics.contains("MODE") { lines.append("MODE") }
+            lines += DescriptiveStatistics.Graph.allCases.filter(graphs.contains).map(\.rawValue)
+            workspace.runSession(lines.joined(separator: ";\n") + ".", action: DescriptiveStatistics.title)
+            submitted = true
+            return
+        }
         var names = Set(sheet.displayVariables.map { $0.name.lowercased() })
         func destination(_ name: String) -> String {
             var suffix = 1

@@ -60,6 +60,7 @@ enum StoredStatistics {
                     return total + rows.filter { $0 < length && source.values[$0] != .missing }.count
                 } : 0
                 for group in keys {
+                    try cancellation()
                     let cell: Cell
                     if isGroup {
                         let level = group[j]
@@ -73,6 +74,10 @@ enum StoredStatistics {
                     } else {
                         let rows = members[group] ?? []
                         let sample = source.map { column in rows.filter { $0 < length }.map { column.values[$0] } }
+                        if key == "MODE" || key == "MODECOUNT" {
+                            values.append(mode(sample?.compactMap(\.number) ?? [], countsOnly: key == "MODECOUNT"))
+                            continue
+                        }
                         let n = sample?.filter { $0 != .missing }.count ?? rows.count
                         cumulative += n
                         let result: Double?
@@ -97,13 +102,22 @@ enum StoredStatistics {
                     }
                     values = expanded
                 }
-                let kind: Column.Kind = key == "GVALUES" ? groups[j].kind : (key == "GLABELS" ? .text : .numeric)
+                let kind: Column.Kind = key == "GVALUES" ? groups[j].kind : (["GLABELS", "MODE"].contains(key) ? .text : .numeric)
                 var column = Column(id: "", name: key, kind: kind, values: values)
                 if key == "GVALUES" { column.dateDisplay = groups[j].dateDisplay }
                 output.append(column)
             }
         }
         return output
+    }
+
+    private static func mode(_ values: [Double], countsOnly: Bool) -> Cell {
+        var counts: [Double: Int] = [:]
+        for value in values { counts[value, default: 0] += 1 }
+        guard let largest = counts.values.max(), largest > 1 else { return .missing }
+        if countsOnly { return .number(Double(largest)) }
+        let modes = counts.keys.filter { counts[$0] == largest }.sorted().prefix(4)
+        return .text(modes.map { Cell.number($0).text }.joined(separator: ", "))
     }
 
     private static func statistic(_ key: String, _ values: [Double]) throws -> Double? {

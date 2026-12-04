@@ -3,6 +3,33 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testDescribeDefaultsAndGroupedGraphs() throws {
+        let book = try DelimitedWorkbook.read(Data("Torque,Machine\n10,1\n14,1\n18,1\n22,1\n,1\n20,2\n24,2\n28,2\n32,2\n".utf8), name: "Torque")
+        let output = try execute("DESCRIBE C1;\nBY C2;\nGHISTOGRAM;\nGNHISTOGRAM;\nGINDPLOT;\nGBOXPLOT.", workbook: book)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.workbook, book)
+        let report = try XCTUnwrap(output.reports.first)
+        let table = try XCTUnwrap(report.minitabTables?.first)
+        XCTAssertEqual(table.headers, ["Переменная", "Machine", "N", "N*", "Mean", "SE Mean", "StDev", "Minimum", "Q1", "Median", "Q3", "Maximum"])
+        XCTAssertEqual(table.rows[0][1...4], [.number(1), .number(4), .number(1), .number(16)])
+        XCTAssertEqual(Array(table.rows[1].suffix(5)), [20, 21, 26, 31, 32].map { .number(Double($0)) })
+        let histograms = report.minitabGraphs?.flatMap { $0.histograms ?? [] } ?? []
+        XCTAssertEqual(histograms.map { $0.panels.count }, [2, 2])
+        XCTAssertTrue(histograms.last?.panels.allSatisfy { !$0.fit.isEmpty } == true)
+        XCTAssertEqual(report.minitabGraphs?.compactMap { $0.individualValuePlots?.first?.panels.first?.groups.count }, [2])
+        XCTAssertEqual(report.minitabGraphs?.compactMap { $0.boxplots?.first?.panels.first?.groups.count }, [2])
+    }
+
+    func testDescribeAliasesAndModeKeepMissingAndConstantGroups() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Group\n5,A\n5,A\n6,A\n6,A\n*,B\n*,B\n".utf8), name: "Modes")
+        let output = try execute("DESC C1;\nBY C2;\nMODE;\nNMissing;\nStDeviation;\nQOne.", workbook: book)
+        XCTAssertNil(output.issue)
+        let table = try XCTUnwrap(output.reports.first?.minitabTables?.first)
+        XCTAssertEqual(table.headers, ["Переменная", "Group", "N*", "StDev", "Q1", "Mode", "N for Mode"])
+        XCTAssertEqual(Array(table.rows[0].suffix(2)), [.text("5, 6"), .number(2)])
+        XCTAssertEqual(Array(table.rows[1].dropFirst(2)), [.number(2), .missing, .missing, .missing, .missing])
+    }
+
     func testExecReplaysNestedFilesWithSharedWorksheetAndHistory() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let subfolder = root.appending(path: "nested", directoryHint: .isDirectory)

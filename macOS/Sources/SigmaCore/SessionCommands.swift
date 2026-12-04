@@ -186,7 +186,7 @@ public enum SessionCommands {
         case parallelCoordinates = "PARPLOT"
         case acceptXR = "AXRCHART", acceptXS = "AXSCHART", acceptXbar = "AXBARCHART", acceptIMR = "AIMRCHART", acceptI = "AICHART"
         case variabilityChart = "NMVARCHART", multiVari = "MVARCHART", symmetry = "SYMPLOT", controlBoxCox = "BOXCOX", shortRun = "ZMRCHART", betweenWithinChart = "BWCHART"
-        case categoricalGoodness = "TCHISQUARE", storeStats = "STATS"
+        case categoricalGoodness = "TCHISQUARE", storeStats = "STATS", describe = "DESCRIBE"
         case poissonGoodness = "PGOODNESS"
         case graphicalSummary = "GSUMMARY"
         case table = "TABLE"
@@ -2267,6 +2267,29 @@ public enum SessionCommands {
         if verb == .correlogram {
             return ([try correlogram(command, arguments: arguments, sheet: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .describe {
+            let responses = try expandColumns(arguments).map { try column($0, in: sheet) }
+            var groups: [Column] = [], metrics = Set<DescriptiveStatistics.Metric>()
+            var graphs = Set<DescriptiveStatistics.Graph>(), flags = Set<String>()
+            for clause in command.subcommands where !clause.tokens.isEmpty {
+                let args = Array(clause.tokens.dropFirst())
+                let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для DESCRIBE.")
+                guard clause.tokens.first?.quoted == false else { throw error }
+                if clause.verb == "BY" {
+                    guard !args.isEmpty, groups.isEmpty else { throw error }
+                    groups = try expandColumns(args).map { try column($0, in: sheet) }
+                } else if args.isEmpty, let metric = DescriptiveStatistics.Metric(command: clause.verb) {
+                    guard metrics.insert(metric).inserted else { throw error }
+                } else if args.isEmpty, let graph = DescriptiveStatistics.Graph(command: clause.verb) {
+                    guard graphs.insert(graph).inserted else { throw error }
+                } else if args.isEmpty, ["MISSING", "MISSINGS", "MISS"].contains(clause.verb) {
+                    guard flags.insert("MISSING").inserted else { throw error }
+                } else { throw error }
+            }
+            return (try DescriptiveStatistics.reports(in: sheet, responses: responses, groups: groups,
+                        metrics: metrics.isEmpty ? DescriptiveStatistics.defaults : metrics, graphs: graphs,
+                        includeMissing: flags.contains("MISSING"), command: command.text, cancellation: cancellation), nil)
+        }
         if verb == .storeStats {
             let sources = try expandColumns(arguments).map { try column($0, in: sheet) }
             var groups: [Column] = [], seen = Set<String>()
@@ -2634,7 +2657,7 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .equivalenceTest, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .power, .equivalenceTest, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .describe, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
