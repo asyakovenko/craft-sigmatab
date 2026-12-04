@@ -533,6 +533,38 @@ extension Workbook {
         return try appendSheet(sheet)
     }
 
+    public mutating func appendImportedWorksheets(from source: SigmaProject) throws -> [AnalysisRun] {
+        var names = Set(sheets.map { $0.name.lowercased() })
+        let additions = source.workbook.sheets.map { original in
+            var copy = original
+            var number = 2
+            while !names.insert(copy.name.lowercased()).inserted {
+                copy.name = original.name + " (\(number))"
+                number += 1
+            }
+            copy.minitabIdentity = original.minitabIdentity.map { identity in
+                .init(uri: nil, id: nil, columns: [:], columnOrder: identity.columnOrder,
+                      createdDate: identity.createdDate, stockDesign: identity.stockDesign)
+            }
+            copy.matrixIdentities = original.matrixIdentities?.mapValues {
+                .init(name: $0.name, uuid: UUID().uuidString.lowercased())
+            }
+            return copy
+        }
+        try appendSheets(additions)
+        unhandled += source.workbook.unhandled
+        let imported = Dictionary(zip(additions.map(\.id), sheets.suffix(additions.count)), uniquingKeysWith: { first, _ in first })
+        return source.runs.compactMap { run in
+            guard let id = run.worksheetID, let sheet = imported[id] else { return nil }
+            var copy = run
+            copy.id = UUID()
+            copy.worksheet = sheet.name
+            copy.worksheetID = sheet.id
+            if !source.isOutdated(run) { copy.worksheetRevision = sheet.dataRevision }
+            return copy
+        }
+    }
+
     public mutating func duplicateSheet(id: Int) throws -> Int {
         var sheet = sheets[try sheetIndex(id)]
         let base = sheet.name + " — копия"

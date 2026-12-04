@@ -117,6 +117,11 @@ struct CraftSigmaTabApp: App {
                     }
                 }
                 .disabled(workspace.loading)
+                Menu("Открыть из хранилища") {
+                    Button("Проект…") { workspace.chooseRepositoryFile(.project) }
+                    Button("Лист…") { workspace.chooseRepositoryFile(.worksheet) }
+                }
+                .disabled(workspace.loading || workspace.sessionTask != nil)
                 Button("Открыть пример", action: workspace.openDemo)
                     .disabled(workspace.loading)
                 Button("Запрос к базе данных (ODBC)…") {
@@ -1380,7 +1385,7 @@ final class Workspace {
     private(set) var sessionIssue: String?
     var loading = false
     var excelImport: ExcelWorkbook?
-    private var excelImportURL: URL?
+    private var excelImportSource: (url: URL, fromRepository: Bool)?
     var showsFileSecurity = false
     var lockedProject: LockedProject?
     private(set) var fileProtection: ProjectFileProtection?
@@ -1389,11 +1394,13 @@ final class Workspace {
         let id = UUID()
         let url: URL
         let data: Data
+        let saveToSource: Bool
     }
 
     private enum ProjectRead: Sendable {
         case opened(SigmaProject)
         case locked(Data)
+        case excel(ExcelWorkbook)
     }
 
     private(set) var recentFiles = NSDocumentController.shared.recentDocumentURLs
@@ -1525,6 +1532,20 @@ final class Workspace {
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
 
+    func chooseRepositoryFile(_ kind: RepositoryFile) {
+        guard !loading, sessionTask == nil, excelImport == nil, lockedProject == nil, !showsFileSecurity else { return }
+        let panel = NSOpenPanel()
+        panel.title = kind.title
+        panel.message = "Выберите файл в подключённом хранилище на боковой панели."
+        panel.prompt = "Открыть"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = kind.extensions.compactMap { UTType(filenameExtension: $0) }
+        let cloudStorage = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/CloudStorage", isDirectory: true)
+        if FileManager.default.fileExists(atPath: cloudStorage.path) { panel.directoryURL = cloudStorage }
+        if panel.runModal() == .OK, let url = panel.url { open(url, from: kind) }
+    }
+
     func chooseExec() {
         guard !loading, sessionTask == nil, activeSheet != nil, commitEditing() else { return }
         let version = projectID
@@ -1563,51 +1584,71 @@ final class Workspace {
         } catch { self.error = error.localizedDescription }
     }
 
-    func open(_ url: URL) {
-        guard !loading, excelImport == nil, lockedProject == nil, !showsFileSecurity,
-              mayReplaceProject() else { return }
-        loading = true
+    func open(_ url: URL, from repository: RepositoryFile? = nil) {
+        guard !loading, excelImport == nil, lockedProject == nil, !showsFileSecurity else { return }
         let extensionName = url.pathExtension.lowercased()
+        if let repository, !repository.extensions.contains(extensionName) {
+            error = "Выберите файл указанного типа."
+            return
+        }
+        if repository == .worksheet {
+            guard sessionTask == nil, commitEditing() else { return }
+        } else {
+            guard mayReplaceProject() else { return }
+        }
+
+        loading = true
         let textImport = preferences.textImport
-        excelImportURL = nil
+        let name = url.deletingPathExtension().lastPathComponent
+        excelImportSource = nil
         Task {
+            defer { loading = false }
             do {
-                if extensionName == "xlsx" {
-                    excelImport = try await Task.detached(priority: .userInitiated) {
-                        try ExcelWorkbook(data: WorkbookReading.fileData(url), name: url.deletingPathExtension().lastPathComponent)
-                    }.value
-                    excelImportURL = url
-                } else if ["csv", "tsv", "txt", "dat"].contains(extensionName) {
-                    let opened = try await Task.detached(priority: .userInitiated) {
-                        let worksheet = try DelimitedWorkbook.read(WorkbookReading.fileData(url),
-                            name: url.deletingPathExtension().lastPathComponent,
-                            tabSeparated: extensionName == "tsv", options: textImport)
-                        return SigmaProject(workbook: worksheet)
-                    }.value
-                    load(opened, url: nil)
-                    rememberRecentFile(url)
-                } else {
-                    let read: ProjectRead = try await Self.readProjectInBackground {
-                        if extensionName == "sigmatab" {
-                            let data = try WorkbookReading.fileData(url)
+                let read: ProjectRead = try await Self.readProjectInBackground {
+                    try RepositoryFile.read(url, coordinated: repository != nil) { file in
+                        switch extensionName {
+                        case "xlsx":
+                            return .excel(try ExcelWorkbook(data: WorkbookReading.fileData(file), name: name))
+                        case "csv", "tsv", "txt", "dat":
+                            let book = try DelimitedWorkbook.read(WorkbookReading.fileData(file), name: name,
+                                                                  tabSeparated: extensionName == "tsv", options: textImport)
+                            return .opened(SigmaProject(workbook: book))
+                        case "sigmatab":
+                            let data = try WorkbookReading.fileData(file)
                             if ProjectFileProtection.isProtected(data) { return .locked(data) }
                             return .opened(try SigmaProject.decode(data))
+                        default:
+                            return .opened(try WorkbookReading.openProject(file))
                         }
-                        return .opened(try WorkbookReading.openProject(url))
                     }
-                    switch read {
-                    case .locked(let data):
-                        lockedProject = LockedProject(url: url, data: data)
-                    case .opened(let opened):
-                        load(opened, url: extensionName == "sigmatab" ? url : nil)
-                        rememberRecentFile(url)
+                }
+                switch read {
+                case .locked(let data):
+                    lockedProject = LockedProject(url: url, data: data, saveToSource: repository == nil)
+                case .excel(let workbook):
+                    excelImport = workbook
+                    excelImportSource = (url, repository != nil)
+                case .opened(let opened):
+                    if repository == .worksheet {
+                        try insertRepositoryWorksheets(opened)
+                    } else {
+                        load(opened, url: repository == nil && extensionName == "sigmatab" ? url : nil)
+                        if repository == nil { rememberRecentFile(url) }
                     }
                 }
             } catch {
                 self.error = "Не удалось открыть \(url.lastPathComponent). \(error.localizedDescription)"
             }
-            loading = false
         }
+    }
+
+    private func insertRepositoryWorksheets(_ opened: SigmaProject) throws {
+        guard var book = project?.workbook else {
+            load(opened, url: nil)
+            return
+        }
+        let runs = try book.appendImportedWorksheets(from: opened)
+        applyWorkbook(book, focus: book.sheets.last?.id, action: "Открытие листов из хранилища", addedRuns: runs)
     }
 
     private nonisolated static func readProjectInBackground<Value: Sendable>(
@@ -1631,8 +1672,8 @@ final class Workspace {
             try ProjectFileProtection.open(data, password: password)
         }
         guard lockedProject?.id == opening.id else { throw CancellationError() }
-        load(opened.project, url: opening.url, protection: opened.protection)
-        rememberRecentFile(opening.url)
+        load(opened.project, url: opening.saveToSource ? opening.url : nil, protection: opened.protection)
+        if opening.saveToSource { rememberRecentFile(opening.url) }
         lockedProject = nil
     }
 
@@ -1647,9 +1688,17 @@ final class Workspace {
 
     func finishExcelImport(_ workbook: Workbook) {
         excelImport = nil
-        load(SigmaProject(workbook: workbook), url: nil)
-        if let excelImportURL { rememberRecentFile(excelImportURL) }
-        excelImportURL = nil
+        let source = excelImportSource
+        excelImportSource = nil
+        let opened = SigmaProject(workbook: workbook)
+        do {
+            if source?.fromRepository == true {
+                try insertRepositoryWorksheets(opened)
+            } else {
+                load(opened, url: nil)
+                if let source { rememberRecentFile(source.url) }
+            }
+        } catch { self.error = error.localizedDescription }
     }
 
     func openDemo() {
@@ -2100,16 +2149,25 @@ final class Workspace {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String, keepSourceResult: Bool = false) {
+    private func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String, keepSourceResult: Bool = false,
+                               addedRuns: [AnalysisRun] = [], removedRuns: [AnalysisRun] = []) {
         guard let previous = project?.workbook else { return }
         let previousFocus = activeSheetID
         workbookUndo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.applyWorkbook(previous, focus: previousFocus, action: action, keepSourceResult: keepSourceResult) }
+            MainActor.assumeIsolated {
+                target.applyWorkbook(previous, focus: previousFocus, action: action, keepSourceResult: keepSourceResult,
+                                     addedRuns: removedRuns, removedRuns: addedRuns)
+            }
         }
         workbookUndo.setActionName(action)
         var next = snapshot
         next.preserveSheetIdentifiers(from: previous)
         project?.workbook = next
+        if !removedRuns.isEmpty {
+            let ids = Set(removedRuns.map(\.id))
+            project?.runs.removeAll { ids.contains($0.id) }
+        }
+        if !addedRuns.isEmpty { project?.runs += addedRuns }
         if let grant = mcpGrant, !next.sheets.contains(where: { $0.id == grant.sheetID }) {
             revokeMCPAccess()
         }
