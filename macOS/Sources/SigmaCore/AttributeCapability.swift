@@ -167,8 +167,9 @@ public enum AttributeCapability {
         func validate() throws {
             let error = SigmaError.invalid("Повреждён отчёт о пригодности по данным о дефектах.")
             let intervals = [rate, meanDefects].compactMap { $0 }
+            let chartKinds: Set<ControlChartKind> = model == .binomial ? [.p, .laneyP] : [.u, .laneyU]
             guard options.valid(for: model), !points.isEmpty, points.count <= chart.points.count,
-                  chart.points.count <= WorkbookReading.maxCells, chart.kind == (model == .binomial ? .p : .u),
+                  chart.points.count <= WorkbookReading.maxCells, chartKinds.contains(chart.kind),
                   totalDefects.isFinite, totalDefects >= 0, totalExposure.isFinite, totalExposure > 0,
                   intervals.allSatisfy({ interval in
                       interval.estimate.isFinite && interval.estimate >= 0 && interval.lower.isFinite
@@ -201,7 +202,7 @@ public enum AttributeCapability {
         }
     }
 
-    public static func fit(_ model: Model, series: Column, sizes: Sizes, options: Options = .init(),
+    public static func fit(_ model: Model, series: Column, sizes: Sizes, options: Options = .init(), laney: Bool = false,
                            cancellation: () throws -> Void = {}) throws -> Result {
         try cancellation()
         guard series.kind == .numeric, options.valid(for: model) else {
@@ -266,7 +267,8 @@ public enum AttributeCapability {
         guard intervals.allSatisfy({ $0.estimate.isFinite && $0.lower.isFinite && $0.upper.isFinite }) else {
             throw Statistics.rangeError
         }
-        let chart = try ControlCharts.attributes(binomial ? .p : .u, counts: counts, sizes: exposure,
+        let chartKind: ControlChartKind = binomial ? (laney ? .laneyP : .p) : (laney ? .laneyU : .u)
+        let chart = try ControlCharts.attributes(chartKind, counts: counts, sizes: exposure,
                                                  options: .init(tests: options.tests, historicalMean: options.historicalRate)).series
         let sameSize = points.allSatisfy { $0.exposure == points[0].exposure }
         let distribution = sameSize ? try expectedCounts(observed, model: model, size: points[0].exposure,

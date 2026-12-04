@@ -21,6 +21,36 @@ final class AssistantCapabilityTests: XCTestCase {
         XCTAssertEqual(snapshot.normalCapability?.overall, complete.normalCapability?.overall)
         let project = SigmaProject(workbook: Workbook(name: sheet.name, sheets: [sheet]), runs: [complete, snapshot])
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+
+        let replay = try SessionCommands.execute("""
+            XCapa;
+              Baseline;
+                OneColumn C1 5;
+              LSpec 73.95;
+              USpec 74.05;
+              Target 74.
+            XOCapa;
+              Response C1;
+              LSpec 73.95;
+              USpec 74.05;
+              Target 74.
+            """, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(replay.issue)
+        XCTAssertEqual(replay.workbook, project.workbook)
+        XCTAssertEqual(replay.reports.map(\.title), [AssistantCapability.completeTitle, AssistantCapability.snapshotTitle])
+        XCTAssertEqual(replay.reports.map(\.normalCapability), [complete.normalCapability, snapshot.normalCapability])
+        XCTAssertEqual(replay.reports.first?.minitabCommandLines?.first, "XCapa;")
+
+        let bad = try SessionCommands.execute("""
+            XCapa;
+              Baseline;
+              OneColumn C1 5;
+              RSubgroups C1;
+              USpec 74.05.
+            """, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNotNil(bad.issue)
+        XCTAssertTrue(bad.reports.isEmpty)
+        XCTAssertEqual(bad.workbook, project.workbook)
     }
 
     func testAttributeAssistantUsesExactRatesAndSupportsNoDefects() throws {
@@ -41,6 +71,59 @@ final class AssistantCapabilityTests: XCTestCase {
         XCTAssertEqual(zero.attributeCapability?.rate.estimate, 0)
         XCTAssertEqual(zero.attributeCapability?.rate.lower, 0)
         XCTAssertEqual(try XCTUnwrap(zero.attributeCapability?.rate.upper), -log(0.025) / 2500, accuracy: 1e-9)
+
+        let callsBook = Workbook(name: calls.name, sheets: [calls])
+        let replay = try SessionCommands.execute("""
+            XBCapa;
+              Baseline C2 C1;
+              Maximum 20.
+            """, workbook: callsBook, sheetID: calls.id)
+        XCTAssertNil(replay.issue)
+        XCTAssertEqual(replay.reports.first?.attributeCapability, binomial.attributeCapability)
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = """
+            XPCapa;
+              Baseline C1 C2;
+              Laney;
+              Maximum 0.03.
+            """
+        try script.write(to: directory.appending(path: "Capability.MTB"), atomically: true, encoding: .utf8)
+        let wireBook = Workbook(name: wire.name, sheets: [wire])
+        let result = try SessionCommands.execute("EXECUTE \"Capability.MTB\".", workbook: wireBook,
+                                                 sheetID: wire.id, execDirectory: directory)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, wireBook)
+        XCTAssertEqual(result.reports.first?.attributeCapability?.chart.kind, .laneyU)
+        XCTAssertEqual(result.reports.first?.attributeCapability?.rate, poisson.attributeCapability?.rate)
+        let project = SigmaProject(workbook: wireBook, runs: result.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testCompleteCommandReplaysRowSubgroupsAndSizeColumn() throws {
+        let columns: [Column] = [
+            .init(id: "C1", name: "M1", kind: .numeric, values: [2, 3, 3.5, 4].map(Cell.number)),
+            .init(id: "C2", name: "M2", kind: .numeric, values: [2.2, 2.9, 3.8, 4.1].map(Cell.number)),
+            .init(id: "C3", name: "Подгруппа", kind: .text, values: ["a", "a", "b", "b"].map(Cell.text))
+        ]
+        let sheet = Worksheet(id: 0, name: "Измерения", rowCount: 4, columns: columns)
+        let book = Workbook(name: "Пригодность", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            XCAP;
+              BASE;
+              RSUB C1-C2;
+              LSPE 1;
+              USPE 5.
+            XCapa;
+              Baseline;
+              OneColumn C1 C3;
+              USpec 5.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.compactMap { $0.normalCapability?.count }, [8, 4])
+        XCTAssertEqual(result.reports.compactMap { $0.normalCapability?.subgroups }, [4, 2])
     }
 
     private func sample(_ folder: String, _ name: String) throws -> Worksheet {

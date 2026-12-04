@@ -92,13 +92,13 @@ public enum AssistantCapability {
     }
 
     public static func attribute(_ model: AttributeCapability.Model, counts: Column, sizes: AttributeCapability.Sizes,
-                                 maximum: Double, in sheet: Worksheet,
+                                 maximum: Double, laney: Bool = false, in sheet: Worksheet,
                                  cancellation: () throws -> Void = {}) throws -> AnalysisRun {
         if case .column(let sizesColumn) = sizes, counts.id == sizesColumn.id {
             throw SigmaError.invalid("Укажите разные столбцы дефектов и объёмов подгрупп.")
         }
         let options = AttributeCapability.Options(target: maximum, tests: [1, 2])
-        let result = try AttributeCapability.fit(model, series: counts, sizes: sizes, options: options, cancellation: cancellation)
+        let result = try AttributeCapability.fit(model, series: counts, sizes: sizes, options: options, laney: laney, cancellation: cancellation)
         let estimate = result.rate.estimate
         let small = result.points.count { $0.exposure * estimate < 0.5 }
         var rows = [
@@ -121,7 +121,8 @@ public enum AssistantCapability {
             case .overdispersed: "Разброс выше ожидаемого. Рассмотрите карту Лейни."
             case .underdispersed: "Разброс ниже ожидаемого. Рассмотрите карту Лейни."
             }
-            rows.append([.text("Разброс"), .number(dispersion.ratio), .text(description)])
+            let detail = laney ? "Применена карта Лейни. " + description.replacingOccurrences(of: " Рассмотрите карту Лейни.", with: "") : description
+            rows.append([.text("Разброс"), .number(dispersion.ratio), .text(detail)])
         } else {
             rows.append([.text("Разброс"), .missing, .text("Диагностика разброса недоступна при этих данных.")])
         }

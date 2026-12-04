@@ -220,6 +220,8 @@ public enum SessionCommands {
         case dickeyFuller = "ADF"
         case boxCoxTimeSeries = "TBOXCOX"
         case binomialCapability = "BCAPA", poissonCapability = "PCAPA"
+        case assistantCapability = "XCAPA", assistantSnapshotCapability = "XOCAPA"
+        case assistantBinomialCapability = "XBCAPA", assistantPoissonCapability = "XPCAPA"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -955,6 +957,14 @@ public enum SessionCommands {
                 let (plots, export) = try contourPlots(command, sheet: sheet, cancellation: cancellation)
                 reports += plots
                 if let export { graphExports.append(export) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, [.assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability,
+                           .assistantPoissonCapability].contains(verb) {
+                var report = try assistantCapability(command, verb: verb, sheet: sheet, cancellation: cancellation)
+                report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                reports.append(report)
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2756,7 +2766,8 @@ public enum SessionCommands {
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .customDefinitiveScreening, .modifyDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
-             .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
+             .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability,
+             .assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability, .assistantPoissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -6287,6 +6298,83 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func assistantCapability(_ command: Command, verb: Verb, sheet: Worksheet,
+                                            cancellation: () throws -> Void) throws -> AnalysisRun {
+        let attribute = verb == .assistantBinomialCapability || verb == .assistantPoissonCapability
+        let snapshot = verb == .assistantSnapshotCapability
+        let inputs = snapshot ? ["RESPONSE"] : attribute ? ["BASELINE"] : ["BASELINE", "ONECOLUMN", "RSUBGROUPS"]
+        let settings = attribute ? ["MAXIMUM"] : ["LSPEC", "USPEC", "TARGET"]
+        let flag = attribute ? "LANEY" : "BOXCOX"
+        let missing = SigmaError.invalid("Для \(verb.rawValue) укажите данные и параметры подкомандами.")
+        guard command.main.tokens.count == 1 else { throw missing }
+        var sources: [String: [Token]] = [:]
+        var values: [String: Double] = [:]
+        var apply = false
+        var seen = Set<String>()
+        let keys = inputs + settings + [flag]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            if key == flag {
+                guard args.isEmpty else { throw error }
+                apply = true
+            } else if settings.contains(key) {
+                guard args.count == 1, let token = args.first, let value = try scalarArgument(token, sheet: sheet) else {
+                    throw error
+                }
+                values[key] = value
+            } else {
+                sources[key] = args
+            }
+        }
+        if attribute {
+            guard let baseline = sources["BASELINE"], baseline.count == 2, let maximum = values["MAXIMUM"] else {
+                throw SigmaError.invalid("Для \(verb.rawValue) укажите BASELINE со столбцом дефектов и размером подгрупп, затем MAXIMUM.")
+            }
+            let model: AttributeCapability.Model = verb == .assistantBinomialCapability ? .binomial : .poisson
+            let sizes: AttributeCapability.Sizes
+            if let value = try scalarArgument(baseline[1], sheet: sheet) { sizes = .constant(value) }
+            else { sizes = .column(try column(baseline[1], in: sheet)) }
+            return try AssistantCapability.attribute(model, counts: column(baseline[0], in: sheet), sizes: sizes,
+                                                     maximum: maximum, laney: apply, in: sheet, cancellation: cancellation)
+        }
+
+        let measurements: [Column]
+        let grouping: NormalCapability.Grouping
+        if snapshot, let response = sources["RESPONSE"], !response.isEmpty {
+            measurements = try expandColumns(response).map { try column($0, in: sheet) }
+            grouping = .size(1)
+        } else if !snapshot, sources["BASELINE"]?.isEmpty == true {
+            switch (sources["ONECOLUMN"], sources["RSUBGROUPS"]) {
+            case (let data?, nil) where data.count == 2:
+                measurements = [try column(data[0], in: sheet)]
+                if let number = try scalarArgument(data[1], sheet: sheet) {
+                    guard let size = Int(exactly: number), size > 0 else {
+                        throw SigmaError.invalid("Для ONECOLUMN укажите целое положительное число или столбец подгрупп.")
+                    }
+                    grouping = .size(size)
+                } else {
+                    grouping = .identifiers(try column(data[1], in: sheet))
+                }
+            case (nil, let data?) where !data.isEmpty:
+                measurements = try expandColumns(data).map { try column($0, in: sheet) }
+                grouping = .acrossRows
+            default:
+                throw SigmaError.invalid("Для XCAPA после BASELINE укажите ONECOLUMN или RSUBGROUPS.")
+            }
+        } else {
+            throw missing
+        }
+        var options = NormalCapability.Options(lower: values["LSPEC"], upper: values["USPEC"], target: values["TARGET"])
+        options.boxCox = apply
+        return try AssistantCapability.continuous(measurements, grouping: grouping, snapshot: snapshot,
+                                                   options: options, in: sheet, cancellation: cancellation)
     }
 
     private static func attributeCapability(_ command: Command, model: AttributeCapability.Model, sheet: inout Worksheet,

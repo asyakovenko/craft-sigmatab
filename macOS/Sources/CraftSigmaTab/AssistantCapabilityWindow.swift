@@ -33,6 +33,7 @@ struct AssistantCapabilityWindow: View {
     @State private var upper = ""
     @State private var target = ""
     @State private var maximum = ""
+    @State private var laney = false
     @State private var combine = false
     @State private var boxCox = false
     @State private var error: String?
@@ -87,6 +88,7 @@ struct AssistantCapabilityWindow: View {
                     if mode.measuresDefects {
                         numberField(mode == .binomial ? "Допустимый % дефектных изделий" : "Допустимые дефекты на единицу",
                                   text: $maximum)
+                        Toggle("Использовать карту Лейни", isOn: $laney)
                     } else {
                         numberField("Нижняя граница допуска", text: $lower)
                         numberField("Верхняя граница допуска", text: $upper)
@@ -200,7 +202,7 @@ struct AssistantCapabilityWindow: View {
                 }
                 exposure = .constant(value)
             }
-            return .attribute(model, try selected(response, label: "Число дефектов"), exposure, limit)
+            return .attribute(model, try selected(response, label: "Число дефектов"), exposure, limit, laney)
         }
         let measurements = usesMultiple ? numeric.filter { chosenColumns.contains($0.id) }
             : [try selected(response, label: "Измерения")]
@@ -238,15 +240,15 @@ struct AssistantCapabilityWindow: View {
 
     private enum Input: Sendable {
         case continuous([Column], NormalCapability.Grouping, Bool, NormalCapability.Options)
-        case attribute(AttributeCapability.Model, Column, AttributeCapability.Sizes, Double)
+        case attribute(AttributeCapability.Model, Column, AttributeCapability.Sizes, Double, Bool)
 
         func calculate(in sheet: Worksheet) throws -> AnalysisRun {
             switch self {
             case .continuous(let measurements, let grouping, let snapshot, let options):
                 try AssistantCapability.continuous(measurements, grouping: grouping, snapshot: snapshot,
                                                     options: options, in: sheet, cancellation: Task.checkCancellation)
-            case .attribute(let model, let counts, let sizes, let maximum):
-                try AssistantCapability.attribute(model, counts: counts, sizes: sizes, maximum: maximum,
+            case .attribute(let model, let counts, let sizes, let maximum, let laney):
+                try AssistantCapability.attribute(model, counts: counts, sizes: sizes, maximum: maximum, laney: laney,
                                                    in: sheet, cancellation: Task.checkCancellation)
             }
         }
