@@ -9,12 +9,13 @@ extension EnvironmentValues {
 }
 
 enum WorkspacePrintTarget: Hashable {
-    case worksheet, result, history
+    case worksheet, result, projectReport, history
 
     var title: String {
         switch self {
         case .worksheet: "Лист данных"
         case .result: "Активный результат"
+        case .projectReport: "Отчёт проекта"
         case .history: "История команд"
         }
     }
@@ -25,6 +26,7 @@ extension Workspace {
         var targets: [WorkspacePrintTarget] = []
         if activeSheet != nil { targets.append(.worksheet) }
         if activeOutput != nil { targets.append(.result) }
+        if activeReport != nil { targets.append(.projectReport) }
         if project != nil { targets.append(.history) }
         return targets
     }

@@ -2382,6 +2382,29 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(reopened.nextSheetID, 14)
     }
 
+    func testProjectReportPersistsOrderedTextAndLiveAnalysisReference() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n2\n4\n6\n".utf8), name: "Source")
+        let result = try SessionCommands.execute("DESCRIBE C1.", workbook: book, sheetID: book.sheets[0].id)
+        let run = try XCTUnwrap(result.reports.first)
+        let data = try SigmaProject(workbook: book, runs: [run]).encode()
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let items: [[String: Any]] = [
+            ["id": UUID().uuidString, "content": ["text": ["_0": "Контрольный вывод"]]],
+            ["id": UUID().uuidString, "content": ["analysis": ["runID": run.id.uuidString, "caption": "Выборка"]]]
+        ]
+        root["savedReports"] = [["id": UUID().uuidString, "title": "Отчёт об измерениях", "items": items]]
+        let reopened = try SigmaProject.decode(JSONSerialization.data(withJSONObject: root))
+        let resaved = try JSONSerialization.jsonObject(with: reopened.encode()) as? [String: Any]
+        let reports = resaved?["savedReports"] as? [[String: Any]]
+        XCTAssertEqual(reports?.first?["title"] as? String, "Отчёт об измерениях")
+        let resavedItems = try XCTUnwrap(reports?.first?["items"] as? [[String: Any]])
+        XCTAssertEqual(resavedItems as NSArray, items as NSArray)
+        XCTAssertEqual(reopened.runs.first?.id, run.id)
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(reopened)) {
+            XCTAssertTrue($0.localizedDescription.contains("Отчёт об измерениях"))
+        }
+    }
+
     func testMPXRoundTripPreservesRelatedFilesAndWebPages() throws {
         let links = [
             ["document_type": "FILE", "path": "C:\\Quality\\Procedure.pdf", "description": "Procedure"],

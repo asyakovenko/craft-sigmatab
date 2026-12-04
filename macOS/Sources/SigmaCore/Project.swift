@@ -323,11 +323,44 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct SigmaProject: Codable, Equatable, Sendable {
+    public struct Report: Codable, Equatable, Identifiable, Sendable {
+        public struct Item: Codable, Equatable, Identifiable, Sendable {
+            public enum Content: Codable, Equatable, Sendable {
+                case text(String)
+                case analysis(runID: UUID, caption: String)
+            }
+
+            public let id: UUID
+            public var content: Content
+
+            public init(_ content: Content) {
+                id = UUID()
+                self.content = content
+            }
+        }
+
+        public let id: UUID
+        public var title: String
+        public var items: [Item]
+
+        public init(title: String, items: [Item] = []) {
+            id = UUID()
+            self.title = title
+            self.items = items
+        }
+    }
+
     private var version = 1
     public var workbook: Workbook
     public var runs: [AnalysisRun]
     private var savedSessionHistory: [SessionCommands.Record]?
     private var savedAgentOperations: [SessionCommands.Record.AgentOrigin]?
+    private var savedReports: [Report]?
+
+    public var reports: [Report] {
+        get { savedReports ?? [] }
+        set { savedReports = newValue.isEmpty ? nil : newValue }
+    }
 
     public var agentOperations: [SessionCommands.Record.AgentOrigin] {
         get { savedAgentOperations ?? [] }

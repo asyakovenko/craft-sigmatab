@@ -43,6 +43,8 @@ struct CraftSigmaTabApp: App {
                 Button("Новый проект", action: workspace.newProject)
                     .keyboardShortcut("n")
                     .disabled(workspace.loading)
+                Button("Новый отчёт") { workspace.addReport() }
+                    .disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Открыть…", action: workspace.chooseFile)
                     .keyboardShortcut("o")
                     .disabled(workspace.loading)
@@ -1226,6 +1228,7 @@ final class TerminationDelegate: NSObject, NSApplicationDelegate {
 enum Destination: Hashable, Identifiable {
     case sheet(Int)
     case result(UUID)
+    case report(UUID)
 
     var id: Self { self }
 
@@ -1316,6 +1319,11 @@ final class Workspace {
         return project?.runs.last
     }
 
+    var activeReport: SigmaProject.Report? {
+        guard case .report(let id) = selection else { return nil }
+        return project?.reports.first(where: { $0.id == id })
+    }
+
     var comparedOutput: AnalysisRun? {
         guard let comparedOutputID, comparedOutputID != activeOutput?.id else { return nil }
         return project?.runs.first { $0.id == comparedOutputID }
@@ -1324,7 +1332,8 @@ final class Workspace {
     var activeDisplay: Destination? {
         let sheet = activeSheet.map { Destination.sheet($0.id) }
         let result = activeOutput.map { Destination.result($0.id) }
-        if paneMode == .outputOnly { return result }
+        let report = activeReport.map { Destination.report($0.id) }
+        if paneMode == .outputOnly { return report ?? result }
         if paneMode == .dataOnly { return sheet }
         var focused = NSApp?.keyWindow?.firstResponder as? NSView
         if let editor = focused as? NSTextView, let delegate = editor.delegate as? NSView {
@@ -1334,6 +1343,7 @@ final class Workspace {
             if view is WorksheetTableView { return sheet }
             focused = view.superview
         }
+        if let report { return report }
         if case .result = selection { return result ?? sheet }
         return sheet ?? result
     }
@@ -1667,6 +1677,45 @@ final class Workspace {
         project?.runs.append(run)
         dirty = true
         selection = .result(run.id)
+    }
+
+    func openReport(_ id: UUID) {
+        guard commitEditing() else { return }
+        if paneMode == .dataOnly { paneMode = .dataAndOutput }
+        selection = .report(id)
+    }
+
+    func addReport(with result: UUID? = nil) {
+        guard let project, !loading, commitEditing() else { return }
+        let items: [SigmaProject.Report.Item] = result.map { [.init(.analysis(runID: $0, caption: ""))] } ?? []
+        let report = SigmaProject.Report(title: "Отчёт без названия", items: items)
+        if paneMode == .dataOnly { paneMode = .dataAndOutput }
+        applyReports(project.reports + [report], selection: .report(report.id), action: "Создать отчёт")
+    }
+
+    func editReport(_ id: UUID, select: Bool = false, _ edit: (inout SigmaProject.Report) -> Void) {
+        guard var reports = project?.reports, let index = reports.firstIndex(where: { $0.id == id }), !loading else { return }
+        edit(&reports[index])
+        if select, paneMode == .dataOnly { paneMode = .dataAndOutput }
+        applyReports(reports, selection: select ? .report(id) : selection, action: "Изменить отчёт")
+    }
+
+    func deleteReport(_ id: UUID) {
+        guard let reports = project?.reports, !loading else { return }
+        let next = selection == .report(id) ? activeSheetID.map(Destination.sheet) : selection
+        applyReports(reports.filter { $0.id != id }, selection: next, action: "Удалить отчёт")
+    }
+
+    private func applyReports(_ reports: [SigmaProject.Report], selection next: Destination?, action: String) {
+        guard let previous = project?.reports, reports != previous else { return }
+        let previousSelection = selection
+        workbookUndo.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated { target.applyReports(previous, selection: previousSelection, action: action) }
+        }
+        workbookUndo.setActionName(action)
+        project?.reports = reports
+        selection = next
+        dirty = true
     }
 
     func editFishbone(_ run: AnalysisRun, commands: [String], source: Worksheet) throws {

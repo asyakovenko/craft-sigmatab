@@ -8,7 +8,7 @@ public enum MinitabProjectWriting {
     private static func savedCommandMetadata(_ project: SigmaProject) throws
         -> (commands: [String: [String: Any]], registry: (listing: [String: Any], nativeRuns: Set<UUID>)?) {
         let unsupported = project.workbook.unhandled.filter { $0 == Workbook.unsupportedModels || $0 == Workbook.unsupportedReports }
-        let losses = (project.workbook.mpxExportLosses ?? []) + unsupported
+        let losses = (project.workbook.mpxExportLosses ?? []) + unsupported + project.reports.map(\.title)
         if !losses.isEmpty {
             throw SigmaError.invalid("Экспорт MPX остановлен. При записи будут потеряны результаты: \(losses.joined(separator: ", ")).")
         }

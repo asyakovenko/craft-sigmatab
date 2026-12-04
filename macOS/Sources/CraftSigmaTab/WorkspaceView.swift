@@ -65,7 +65,8 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $workspace.showsPrint, onDismiss: printWorkspace) {
             WorkspacePrintDialog(targets: workspace.printTargets,
-                                 target: workspace.activeDisplay?.isResult == true ? .result : workspace.printTargets.first ?? .history,
+                                 target: workspace.activeReport != nil ? .projectReport :
+                                    workspace.activeDisplay?.isResult == true ? .result : workspace.printTargets.first ?? .history,
                                  options: .init(title: workspace.activeSheet?.name ?? "")) { target, options in
                 printRequest = (target, options)
             }
@@ -97,6 +98,10 @@ struct WorkspaceView: View {
                 guard let run = workspace.activeOutput else { return }
                 try WorkspacePrinting.run(WorkspacePrinting.report(makeResultView(run, project: project, isPrinting: true).reportContent),
                                           title: run.title, landscape: true)
+            case .projectReport:
+                guard let report = workspace.activeReport else { return }
+                try WorkspacePrinting.run(WorkspacePrinting.report(projectReport(report, project: project, isPrinting: true).reportContent),
+                                          title: report.title, landscape: true)
             case .history:
                 try WorkspacePrinting.run(WorkspacePrinting.history(project.sessionHistory), title: target.title)
             }
@@ -265,11 +270,38 @@ struct WorkspaceView: View {
                         }
                         .buttonStyle(.plain)
                         .tag(Destination.result(run.id))
+                        .draggable(ReportAnalysisReference(projectID: workspace.projectID, runID: run.id))
                         .contextMenu {
                             Button("Открыть рядом") {
                                 workspace.openBeside(run.id)
                             }
                             .disabled(project.runs.count < 2 || workspace.activeOutput?.id == run.id)
+                            Menu("Добавить в отчёт") {
+                                Button("Новый отчёт") { workspace.addReport(with: run.id) }
+                                ForEach(project.reports) { report in
+                                    Button(report.title) {
+                                        guard workspace.commitEditing() else { return }
+                                        workspace.editReport(report.id, select: true) {
+                                            $0.items.append(.init(.analysis(runID: run.id, caption: "")))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !project.reports.isEmpty {
+                    Section("Отчёты") {
+                        ForEach(project.reports) { report in
+                            Button { workspace.openReport(report.id) } label: {
+                                Label(report.title, systemImage: "doc.text")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .tag(Destination.report(report.id))
+                            .contextMenu {
+                                Button("Удалить отчёт", role: .destructive) { workspace.deleteReport(report.id) }
+                            }
                         }
                     }
                 }
@@ -287,7 +319,18 @@ struct WorkspaceView: View {
     private func mainPane(_ project: SigmaProject) -> some View {
         let hasOutputSelection = if case .result = workspace.selection { true } else { false }
         let showsOutput = workspace.paneMode == .outputOnly || hasOutputSelection || workspace.comparedOutput != nil
-        if workspace.paneMode != .dataOnly, showsOutput {
+        if workspace.paneMode != .dataOnly, let report = workspace.activeReport {
+            if workspace.paneMode == .dataAndOutput, let sheet = workspace.activeSheet {
+                VSplitView {
+                    projectReport(report, project: project)
+                        .frame(minHeight: 175, maxHeight: .infinity)
+                    dataPane(sheet, project: project)
+                        .frame(minHeight: 175, idealHeight: 250, maxHeight: .infinity)
+                }
+            } else {
+                projectReport(report, project: project)
+            }
+        } else if workspace.paneMode != .dataOnly, showsOutput {
             if let run = workspace.activeOutput {
                 let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
                 if workspace.paneMode == .dataAndOutput, let sheet = workspace.activeSheet ?? source {
@@ -324,6 +367,13 @@ struct WorkspaceView: View {
     private func dataPane(_ sheet: Worksheet, project: SigmaProject) -> some View {
         WorksheetEditor(workspace: workspace, sheet: sheet, unhandled: project.workbook.unhandled)
             .id("\(workspace.projectID)-\(sheet.id)")
+    }
+
+    private func projectReport(_ report: SigmaProject.Report, project: SigmaProject, isPrinting: Bool = false)
+        -> ProjectReportView<AnyView> {
+        ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: isPrinting) { run in
+            AnyView(makeResultView(run, project: project, isPrinting: true).reportContent)
+        }
     }
 
     @ViewBuilder
