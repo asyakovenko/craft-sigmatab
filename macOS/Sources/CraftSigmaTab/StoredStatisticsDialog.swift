@@ -13,19 +13,22 @@ struct StoredStatisticsDialog: View {
     @Bindable var workspace: Workspace
     var displaysResults = false
     @Environment(\.dismiss) private var dismiss
-    @State private var variables = Set<String>()
-    @State private var groups = Set<String>()
-    @State private var metrics: Set<String>
-    @State private var graphs = Set<DescriptiveStatistics.Graph>()
-    @State private var expand = false
-    @State private var omitEmpty = false
-    @State private var missing = false
+    private struct Form: Codable, Equatable {
+        var variables = Set<String>()
+        var groups = Set<String>()
+        var metrics: Set<String>
+        var graphs = Set<DescriptiveStatistics.Graph>()
+        var expand = false
+        var omitEmpty = false
+        var missing = false
+    }
+    @State private var form: Form
     @State private var submitted = false
 
     init(workspace: Workspace, displaysResults: Bool = false) {
         self.workspace = workspace
         self.displaysResults = displaysResults
-        _metrics = State(initialValue: displaysResults
+        let metrics: Set<String> = displaysResults
             ? Set(DescriptiveStatistics.defaults.map { metric in
                 switch metric {
                 case .lowerQuartile: "Q1"
@@ -33,7 +36,8 @@ struct StoredStatisticsDialog: View {
                 default: metric.rawValue
                 }
             })
-            : ["MEAN", "N"])
+            : ["MEAN", "N"]
+        _form = State(initialValue: .init(metrics: metrics))
     }
 
     private func selected(_ id: String, _ set: Binding<Set<String>>) -> Binding<Bool> {
@@ -49,27 +53,27 @@ struct StoredStatisticsDialog: View {
                     VStack(alignment: .leading) {
                         Text("Переменные").font(.headline)
                         ForEach(sheet.columns.filter { $0.kind == .numeric }) { col in
-                            Toggle(col.name, isOn: selected(col.id, $variables))
+                            Toggle(col.name, isOn: selected(col.id, $form.variables))
                         }
                         DisclosureGroup("Группировка") {
-                            ForEach(sheet.columns) { col in Toggle(col.name, isOn: selected(col.id, $groups)) }
-                            Toggle("Включать группы с пропусками", isOn: $missing)
-                            if !displaysResults { Toggle("Пропускать пустые группы", isOn: $omitEmpty) }
+                            ForEach(sheet.columns) { col in Toggle(col.name, isOn: selected(col.id, $form.groups)) }
+                            Toggle("Включать группы с пропусками", isOn: $form.missing)
+                            if !displaysResults { Toggle("Пропускать пустые группы", isOn: $form.omitEmpty) }
                         }
                         DisclosureGroup("Показатели") {
-                            ForEach(choices, id: \.0) { key, label in Toggle(label, isOn: selected(key, $metrics)) }
-                            if displaysResults { Toggle("Мода", isOn: selected("MODE", $metrics)) }
+                            ForEach(choices, id: \.0) { key, label in Toggle(label, isOn: selected(key, $form.metrics)) }
+                            if displaysResults { Toggle("Мода", isOn: selected("MODE", $form.metrics)) }
                         }
                         if displaysResults {
                             DisclosureGroup("Графики") {
                                 ForEach(DescriptiveStatistics.Graph.allCases, id: \.self) { graph in
-                                    Toggle(graph.label, isOn: Binding(get: { graphs.contains(graph) }, set: {
-                                        if $0 { graphs.insert(graph) } else { graphs.remove(graph) }
+                                    Toggle(graph.label, isOn: Binding(get: { form.graphs.contains(graph) }, set: {
+                                        if $0 { form.graphs.insert(graph) } else { form.graphs.remove(graph) }
                                     }))
                                 }
                             }
                         } else {
-                            Toggle("Записать результат для каждой исходной строки", isOn: $expand)
+                            Toggle("Записать результат для каждой исходной строки", isOn: $form.expand)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -78,27 +82,31 @@ struct StoredStatisticsDialog: View {
                     Spacer()
                     Button("Отмена") { dismiss() }
                     Button(displaysResults ? "Показать" : "Сохранить в лист") { run(sheet) }.keyboardShortcut(.defaultAction)
-                        .disabled(variables.isEmpty || metrics.isEmpty || workspace.sessionTask != nil || workspace.loading)
+                        .disabled(form.variables.isEmpty || form.metrics.isEmpty || workspace.sessionTask != nil || workspace.loading)
                 }
             }
         }.padding(18)
+        .rememberDialog(displaysResults ? "display-statistics" : "store-statistics", workspace: workspace, form: $form) { form, sheet in
+            form.variables.formIntersection(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            form.groups.formIntersection(sheet.columns.map(\.id))
+        }
         .onChange(of: workspace.sessionTask == nil) { _, finished in
             if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
         }
     }
 
     private func run(_ sheet: Worksheet) {
-        let vars = sheet.columns.filter { variables.contains($0.id) }.map(\.id)
-        let by = sheet.columns.filter { groups.contains($0.id) }.map(\.id)
+        let vars = sheet.columns.filter { form.variables.contains($0.id) }.map(\.id)
+        let by = sheet.columns.filter { form.groups.contains($0.id) }.map(\.id)
         if displaysResults {
             var lines = ["DESCRIBE " + vars.joined(separator: " ")]
             if !by.isEmpty {
                 lines.append("BY " + by.joined(separator: " "))
-                if missing { lines.append("MISSING") }
+                if form.missing { lines.append("MISSING") }
             }
-            lines += choices.map(\.0).filter(metrics.contains)
-            if metrics.contains("MODE") { lines.append("MODE") }
-            lines += DescriptiveStatistics.Graph.allCases.filter(graphs.contains).map(\.rawValue)
+            lines += choices.map(\.0).filter(form.metrics.contains)
+            if form.metrics.contains("MODE") { lines.append("MODE") }
+            lines += DescriptiveStatistics.Graph.allCases.filter(form.graphs.contains).map(\.rawValue)
             workspace.runSession(lines.joined(separator: ";\n") + ".", action: DescriptiveStatistics.title)
             submitted = true
             return
@@ -114,11 +122,11 @@ struct StoredStatisticsDialog: View {
         if !by.isEmpty {
             lines.append("BY " + by.joined(separator: " "))
             lines.append("GVALUES " + by.map { _ in destination("ByVar") }.joined(separator: " "))
-            if omitEmpty { lines.append("NOEMPTY") }
-            if missing { lines.append("MISSINGS") }
+            if form.omitEmpty { lines.append("NOEMPTY") }
+            if form.missing { lines.append("MISSINGS") }
         }
-        if expand { lines.append("EXPAND") }
-        for (key, _) in choices where metrics.contains(key) {
+        if form.expand { lines.append("EXPAND") }
+        for (key, _) in choices where form.metrics.contains(key) {
             let names = ["STDEV":"StDev","SEMEAN":"SEMean","CVARIATION":"CoefVar","TRMEAN":"TrMean","SUMS":"Sum",
                          "NMISS":"NMiss","CUMN":"CumN","CUMPERCENT":"CumPct","IQR":"IQR","MSSD":"MSSD","SSQ":"SSQ"]
             let prefix = names[key] ?? key.capitalized

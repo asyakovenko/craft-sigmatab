@@ -83,9 +83,12 @@ struct GraphicalSummaryView: View {
 struct GraphicalSummaryDialog: View {
     @Bindable var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
-    @State private var variables = Set<String>()
-    @State private var groups = Set<String>()
-    @State private var confidence = 95.0
+    private struct Form: Codable, Equatable {
+        var variables = Set<String>()
+        var groups = Set<String>()
+        var confidence = 95.0
+    }
+    @State private var form = Form()
     @State private var submitted = false
 
     var body: some View {
@@ -96,16 +99,16 @@ struct GraphicalSummaryDialog: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Переменные").font(.headline)
                         ForEach(sheet.columns.filter { $0.kind == .numeric }) { col in
-                            Toggle(col.name, isOn: selection(col.id, in: $variables)).disabled(groups.contains(col.id))
+                            Toggle(col.name, isOn: selection(col.id, in: $form.variables)).disabled(form.groups.contains(col.id))
                         }
                         DisclosureGroup("Группировка") {
                             ForEach(sheet.columns) { col in
-                                Toggle(col.name, isOn: selection(col.id, in: $groups)).disabled(variables.contains(col.id))
+                                Toggle(col.name, isOn: selection(col.id, in: $form.groups)).disabled(form.variables.contains(col.id))
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                TextField("Уровень доверия, %", value: $confidence, format: .number)
+                TextField("Уровень доверия, %", value: $form.confidence, format: .number)
                 if submitted, let issue = workspace.sessionIssue ?? workspace.error {
                     Text(issue).foregroundStyle(.red)
                 }
@@ -116,18 +119,22 @@ struct GraphicalSummaryDialog: View {
                         func ids(_ selected: Set<String>) -> String {
                             sheet.columns.filter { selected.contains($0.id) }.map(\.id).joined(separator: " ")
                         }
-                        var lines = ["GSUMMARY " + ids(variables)]
-                        if !groups.isEmpty { lines.append("BY " + ids(groups)) }
-                        lines.append("CONFIDENCE " + String(confidence))
+                        var lines = ["GSUMMARY " + ids(form.variables)]
+                        if !form.groups.isEmpty { lines.append("BY " + ids(form.groups)) }
+                        lines.append("CONFIDENCE " + String(form.confidence))
                         workspace.runSession(lines.joined(separator: ";\n") + ".", action: GraphicalSummary.title)
                         submitted = true
                     }.keyboardShortcut(.defaultAction)
-                    .disabled(variables.isEmpty || confidence <= 0 || confidence >= 100 || workspace.sessionTask != nil || workspace.loading)
+                    .disabled(form.variables.isEmpty || form.confidence <= 0 || form.confidence >= 100 || workspace.sessionTask != nil || workspace.loading)
                 }
             }
         }
         .padding(18)
         .frame(minWidth: 370, minHeight: 320)
+        .rememberDialog("graphical-summary", workspace: workspace, form: $form) { form, sheet in
+            form.variables.formIntersection(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            form.groups.formIntersection(sheet.columns.map(\.id))
+        }
         .onChange(of: workspace.sessionTask == nil) { _, finished in
             if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
         }

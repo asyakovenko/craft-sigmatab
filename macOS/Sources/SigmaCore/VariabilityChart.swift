@@ -5,7 +5,7 @@ public struct VariabilityChart {
     public static let multiVariTitle = "Многофакторная диаграмма вариации"
     static let factorMeanCommands = ["MUAON", "MUBON", "MUCON", "MUDON", "MUEON", "MUFON", "MUGON"]
 
-    public enum Spread: String, Hashable, CaseIterable, Sendable {
+    public enum Spread: String, Hashable, CaseIterable, Codable, Sendable {
         case none = "", range = "RANGE", box = "BOXPLOT"
 
         public var label: String {
@@ -17,7 +17,7 @@ public struct VariabilityChart {
         }
     }
 
-    public struct Settings: Hashable, Sendable {
+    public struct Settings: Codable, Hashable, Sendable {
         public var multiVari = false
         public var points = true
         public var jitter = false

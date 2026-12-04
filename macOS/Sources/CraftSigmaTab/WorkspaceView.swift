@@ -18,6 +18,7 @@ extension Color {
 struct WorkspaceView: View {
     @State private var screeningRequest: Int?
     @State private var printRequest: (WorkspacePrintTarget, WorkspacePrintOptions)?
+    @Environment(\.openWindow) private var presentWindow
     @Bindable var workspace: Workspace
 
     var body: some View {
@@ -44,6 +45,13 @@ struct WorkspaceView: View {
                 Button { _ = workspace.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
                     .help("Сохранить проект")
                     .disabled(workspace.project == nil || workspace.loading)
+                Button {
+                    WorkspaceDialogLauncher(action: presentWindow, workspace: workspace).reopen()
+                } label: {
+                    Label("Изменить последний диалог", systemImage: "rectangle.and.pencil.and.ellipsis")
+                }
+                .help("Изменить последний диалог")
+                .disabled(!workspace.canReopenDialog)
                 Button { workspace.analysisVisible.toggle() } label: {
                     Label("Анализ", systemImage: "sidebar.right")
                 }

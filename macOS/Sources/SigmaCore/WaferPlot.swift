@@ -3,7 +3,7 @@ import Foundation
 public struct WaferPlot {
     public static let title = "Карта полупроводниковой пластины"
 
-    public enum Statistic: String, CaseIterable, Sendable {
+    public enum Statistic: String, CaseIterable, Codable, Sendable {
         case mean = "FMEAN", sum = "SUM", median = "FMEDIAN", percentile = "PERCENTILE", deviation = "STDEV"
         case minimum = "FMINIMUM", maximum = "FMAXIMUM", between = "PBETWEEN", equal = "PEQUAL", count = "N", missing = "NMISSING"
 
@@ -33,7 +33,7 @@ public struct WaferPlot {
         }
     }
 
-    public enum Gradient: String, CaseIterable, Sendable {
+    public enum Gradient: String, CaseIterable, Codable, Sendable {
         case diverging = "DIVERGING", ascending = "ASCENDING", descending = "DESCENDING"
         case turbo = "TURBO", inferno = "INFERNO", plasma = "PLASMA", magma = "MAGMA", viridis = "VIRIDIS"
 
@@ -47,11 +47,11 @@ public struct WaferPlot {
         }
     }
 
-    public enum AxisSide: Int, Sendable {
+    public enum AxisSide: Int, Codable, Sendable {
         case hidden, low, high
     }
 
-    public struct Options: Hashable, Sendable {
+    public struct Options: Codable, Hashable, Sendable {
         public var statistic = Statistic.mean
         public var percentile = 50.0
         public var first = 0.0

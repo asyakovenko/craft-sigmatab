@@ -6,7 +6,7 @@ struct WorksheetEditor: View {
     let sheet: Worksheet
     let unhandled: [String]
 
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openWindow) private var presentWindow
     @State private var showsDestination = false
     @State private var destinationRow = ""
     @State private var destinationColumn = ""
@@ -408,8 +408,9 @@ struct WorksheetEditor: View {
 
     private func manageFormatting(_ columnID: String?) {
         guard workspace.commitEditing(), workspace.sessionTask == nil else { return }
-        openWindow(id: "conditional-format-manage",
-                   value: ManageConditionalFormatsDialog.Request(projectID: workspace.projectID, sheetID: sheet.id, columnID: columnID))
+        WorkspaceDialogLauncher(action: presentWindow, workspace: workspace)(
+            id: "conditional-format-manage",
+            value: ManageConditionalFormatsDialog.Request(projectID: workspace.projectID, sheetID: sheet.id, columnID: columnID))
     }
 
     private func clearFormatting(_ columnID: String?) {

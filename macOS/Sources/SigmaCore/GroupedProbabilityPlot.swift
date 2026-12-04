@@ -1,7 +1,7 @@
 import Foundation
 
 public struct GroupedProbabilityPlot {
-    public enum Distribution: String, CaseIterable, Sendable {
+    public enum Distribution: String, CaseIterable, Codable, Sendable {
         case normal = "NORMAL", lognormal = "LNORMAL", weibull = "WEIBULL", exponential = "EXPONENTIAL"
         case smallestExtreme = "SEXTREMEVALUE", largestExtreme = "LEXTREMEVALUE"
         case logistic = "LOGISTIC", loglogistic = "LLOGISTIC"

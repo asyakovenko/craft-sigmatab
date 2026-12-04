@@ -323,6 +323,18 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct SigmaProject: Codable, Equatable, Sendable {
+    public struct Dialog: Codable, Equatable, Sendable {
+        public let identifier: String
+        public let worksheetID: Int
+        public let parameters: Data?
+
+        public init(identifier: String, worksheetID: Int, parameters: Data? = nil) {
+            self.identifier = identifier
+            self.worksheetID = worksheetID
+            self.parameters = parameters
+        }
+    }
+
     public struct Report: Codable, Equatable, Identifiable, Sendable {
         public struct Item: Codable, Equatable, Identifiable, Sendable {
             public enum Output: Codable, Hashable, Sendable {
@@ -366,6 +378,8 @@ public struct SigmaProject: Codable, Equatable, Sendable {
     private var version = 1
     public var workbook: Workbook
     public var runs: [AnalysisRun]
+    public var lastDialog: Dialog?
+    public var dialogSettings: [String: Data]?
     private var savedSessionHistory: [SessionCommands.Record]?
     private var savedAgentOperations: [SessionCommands.Record.AgentOrigin]?
     private var savedReports: [Report]?

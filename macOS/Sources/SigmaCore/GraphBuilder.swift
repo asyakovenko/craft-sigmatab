@@ -1,14 +1,14 @@
 import Foundation
 
 public enum GraphBuilder {
-    public enum Filter: String, CaseIterable, Sendable {
+    public enum Filter: String, CaseIterable, Codable, Sendable {
         case all = "Все"
         case distribution = "Распределения"
         case relationship = "Связи"
         case time = "Во времени"
     }
 
-    public enum Field: String, CaseIterable, Sendable {
+    public enum Field: String, CaseIterable, Codable, Sendable {
         case measurements = "Измерения"
         case response = "Ось Y"
         case x = "Ось X"
@@ -30,7 +30,7 @@ public enum GraphBuilder {
         }
     }
 
-    public enum Kind: String, CaseIterable, Hashable, Sendable {
+    public enum Kind: String, CaseIterable, Codable, Hashable, Sendable {
         case histogram = "Гистограмма"
         case probability = "Вероятностный график"
         case box = "Диаграмма размаха"
@@ -104,7 +104,7 @@ public enum GraphBuilder {
         public var showsStatistic: Bool { [.bar, .line, .heatmap].contains(self) }
     }
 
-    public struct Input: Hashable, Sendable {
+    public struct Input: Codable, Hashable, Sendable {
         public var columns: [Field: [String]] = [:]
         public var statistic = HeatmapAnalysis.Statistic.mean
         public var distribution = GroupedProbabilityPlot.Distribution.normal

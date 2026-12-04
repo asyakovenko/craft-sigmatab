@@ -72,7 +72,7 @@ public enum DescriptiveStatistics {
         public var label: String { headers[0] }
     }
 
-    public enum Graph: String, CaseIterable, Sendable {
+    public enum Graph: String, CaseIterable, Codable, Sendable {
         case histogram = "GHISTOGRAM", normalHistogram = "GNHISTOGRAM"
         case individual = "GINDPLOT", boxplot = "GBOXPLOT", summary = "GSUMMARY"
 

@@ -7,8 +7,9 @@ import UniformTypeIdentifiers
 @main
 struct CraftSigmaTabApp: App {
     @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var delegate
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openWindow) private var presentWindow
     @State private var workspace = Workspace.shared
+    private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
 
     var body: some Scene {
         Window("Craft SigmaTab", id: "workspace") {
@@ -109,6 +110,9 @@ struct CraftSigmaTabApp: App {
                 Button("Очистить ячейки") {
                     NSApp.sendAction(#selector(WorksheetTableView.clearCells(_:)), to: nil, from: nil)
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Изменить последний диалог", action: openWindow.reopen)
+                    .keyboardShortcut("e", modifiers: .control)
+                    .disabled(!workspace.canReopenDialog)
             }
             CommandGroup(after: .sidebar) {
                 Button("Команды сессии") { workspace.sessionVisible.toggle() }

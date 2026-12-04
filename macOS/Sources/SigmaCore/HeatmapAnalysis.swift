@@ -1,7 +1,7 @@
 import Foundation
 
 public enum HeatmapAnalysis {
-    public enum Statistic: String, CaseIterable, Sendable {
+    public enum Statistic: String, CaseIterable, Codable, Sendable {
         case count = "N", missing = "NMISSING", sum = "SUM", mean = "MEAN"
         case median = "MEDIAN", deviation = "STDEV", minimum = "MINIMUM", maximum = "MAXIMUM"
 

@@ -43,55 +43,62 @@ struct PoissonGoodnessView: View {
 struct PoissonGoodnessDialog: View {
     @Bindable var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
-    @State private var variable = ""
-    @State private var frequency = ""
-    @State private var fixedMean = false
-    @State private var mean = 1.0
-    @State private var showCounts = true
-    @State private var showContributions = true
-    @State private var ordered = true
+    private struct Form: Codable, Equatable {
+        var variable = ""
+        var frequency = ""
+        var fixedMean = false
+        var mean = 1.0
+        var showCounts = true
+        var showContributions = true
+        var ordered = true
+    }
+    @State private var form = Form()
     @State private var submitted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let sheet = workspace.activeSheet {
                 let numbers = sheet.columns.filter { $0.kind == .numeric }
-                Picker("Переменная", selection: $variable) {
+                Picker("Переменная", selection: $form.variable) {
                     Text("Выберите столбец").tag("")
                     ForEach(numbers) { Text($0.name).tag($0.id) }
                 }
-                Picker("Столбец частот", selection: $frequency) {
+                Picker("Столбец частот", selection: $form.frequency) {
                     Text("Каждая строка — одно наблюдение").tag("")
                     ForEach(numbers) { Text($0.name).tag($0.id) }
                 }
-                Toggle("Задать среднее распределения", isOn: $fixedMean)
-                if fixedMean { TextField("Среднее", value: $mean, format: .number) }
-                Toggle("График наблюдаемых и ожидаемых частот", isOn: $showCounts)
-                Toggle("График вкладов в χ²", isOn: $showContributions)
-                if showContributions { Toggle("По убыванию вклада", isOn: $ordered) }
+                Toggle("Задать среднее распределения", isOn: $form.fixedMean)
+                if form.fixedMean { TextField("Среднее", value: $form.mean, format: .number) }
+                Toggle("График наблюдаемых и ожидаемых частот", isOn: $form.showCounts)
+                Toggle("График вкладов в χ²", isOn: $form.showContributions)
+                if form.showContributions { Toggle("По убыванию вклада", isOn: $form.ordered) }
                 if submitted, let issue = workspace.sessionIssue ?? workspace.error { Text(issue).foregroundStyle(.red) }
                 HStack {
                     Spacer()
                     Button("Отмена") { dismiss() }
                     Button("Рассчитать") {
-                        var lines = ["PGOODNESS " + variable, "RTABLE"]
-                        if !frequency.isEmpty { lines.append("FREQUENCY " + frequency) }
-                        if fixedMean { lines.append("MEAN " + String(mean)) }
-                        if showCounts { lines.append("GBAR") }
-                        if showContributions {
+                        var lines = ["PGOODNESS " + form.variable, "RTABLE"]
+                        if !form.frequency.isEmpty { lines.append("FREQUENCY " + form.frequency) }
+                        if form.fixedMean { lines.append("MEAN " + String(form.mean)) }
+                        if form.showCounts { lines.append("GBAR") }
+                        if form.showContributions {
                             lines.append("GCHISQ")
-                            if ordered { lines.append("PARETO") }
+                            if form.ordered { lines.append("PARETO") }
                         }
                         workspace.runSession(lines.joined(separator: ";\n") + ".", action: PoissonGoodness.title)
                         submitted = true
                     }.keyboardShortcut(.defaultAction)
-                    .disabled(variable.isEmpty || (fixedMean && mean <= 0) || workspace.loading || workspace.sessionTask != nil)
+                    .disabled(form.variable.isEmpty || (form.fixedMean && form.mean <= 0) || workspace.loading || workspace.sessionTask != nil)
                 }
-                .onAppear { if variable.isEmpty { variable = numbers.first?.id ?? "" } }
             }
         }
         .padding(18)
         .frame(minWidth: 420)
+        .rememberDialog("poisson-goodness", workspace: workspace, form: $form) { form, sheet in
+            let numbers = sheet.columns.filter { $0.kind == .numeric }.map(\.id)
+            if !numbers.contains(form.variable) { form.variable = numbers.first ?? "" }
+            if !numbers.contains(form.frequency) { form.frequency = "" }
+        }
         .onChange(of: workspace.sessionTask == nil) { _, finished in
             if submitted && finished && workspace.sessionIssue == nil && workspace.error == nil { dismiss() }
         }

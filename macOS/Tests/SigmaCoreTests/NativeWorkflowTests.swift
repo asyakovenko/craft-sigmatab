@@ -3,6 +3,21 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testProjectRetainsLastDialogAndSeparateWorksheetSettings() throws {
+        let book = try DelimitedWorkbook.read(Data("Measure\n2\n4\n".utf8), name: "Source")
+        let id = book.sheets[0].id
+        let data = try SigmaProject(workbook: book).encode()
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let last: [String: Any] = ["identifier": "display-statistics", "worksheetID": id]
+        let settings = ["display-statistics/\(id)": Data("[\"C1\",\"MEAN\"]".utf8).base64EncodedString()]
+        root["lastDialog"] = last
+        root["dialogSettings"] = settings
+        let reopened = try SigmaProject.decode(JSONSerialization.data(withJSONObject: root))
+        let resaved = try XCTUnwrap(JSONSerialization.jsonObject(with: reopened.encode()) as? [String: Any])
+        XCTAssertEqual(resaved["lastDialog"] as? NSDictionary, last as NSDictionary)
+        XCTAssertEqual(resaved["dialogSettings"] as? [String: String], settings)
+    }
+
     func testFittedHistogramOverlaysGroupDensitiesAndReopensMPX() throws {
         let sheet = Worksheet(id: 1, name: "Samples", rowCount: 6, columns: [
             Column(id: "C1", name: "Value", kind: .numeric, values: [2, 1, 4, 2, 6, 3].map(Cell.number)),

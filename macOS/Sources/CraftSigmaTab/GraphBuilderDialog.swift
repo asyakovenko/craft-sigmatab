@@ -15,6 +15,14 @@ struct GraphBuilderDialog: View {
         let jobs: [Job]
     }
 
+    private struct Form: Codable, Equatable {
+        var chosenColumns: [String]
+        var kind: Kind?
+        var filter: GraphBuilder.Filter
+        var input: GraphBuilder.Input
+        var savedIndex: Int
+    }
+
     @Environment(\.dismiss) private var dismiss
     let workspace: Workspace
     let sheet: Worksheet
@@ -32,6 +40,18 @@ struct GraphBuilderDialog: View {
     @State private var editedField: Field?
     @State private var fieldText = ""
     @State private var fieldIssue: String?
+
+    private var rememberedForm: Binding<Form> {
+        Binding(get: {
+            .init(chosenColumns: chosenColumns, kind: kind, filter: filter, input: input, savedIndex: savedIndex)
+        }, set: { form in
+            chosenColumns = form.chosenColumns
+            kind = form.kind
+            filter = form.filter
+            input = form.input
+            savedIndex = form.savedIndex
+        })
+    }
 
     private var candidates: [Kind: GraphBuilder.Input] {
         let byID = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
@@ -64,7 +84,7 @@ struct GraphBuilderDialog: View {
                 }
                 Spacer()
                 if !tablesOnly {
-                Picker("Тип графика", selection: $kind) {
+                Picker("Тип графика", selection: Binding(get: { kind }, set: { value in chooseKind(value) })) {
                     Text("Галерея").tag(nil as Kind?)
                     ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }
@@ -94,8 +114,21 @@ struct GraphBuilderDialog: View {
             .padding(15)
         }
         .frame(minWidth: 830, idealWidth: 1_030, minHeight: 580, idealHeight: 710)
-        .onAppear { if tablesOnly { kind = .tabulated } }
-        .onChange(of: kind) { _, newKind in configure(newKind) }
+        .onAppear { if tablesOnly && kind == nil { chooseKind(.tabulated) } }
+        .rememberDialog(tablesOnly ? "tabulated-statistics" : "graph-builder", workspace: workspace, form: rememberedForm) { form, sheet in
+            let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+            let kind = form.kind
+            form.chosenColumns = form.chosenColumns.filter { columns[$0] != nil }
+            form.input.columns = form.input.columns.mapValues { $0.filter { columns[$0] != nil } }
+            for field in form.input.columns.keys {
+                form.input.columns[field]?.removeAll { id in
+                    guard let column = columns[id] else { return true }
+                    return !(kind?.accepts(column, for: field) ?? true)
+                }
+            }
+            form.input.tableLayers = form.input.tableLayers.filter { columns[$0] != nil }
+            if let id = form.input.tableFrequency, columns[id]?.kind != .numeric { form.input.tableFrequency = nil }
+        }
         .task(id: request) { await prepare(request) }
         .tint(.workspaceAccent)
     }
@@ -166,7 +199,7 @@ struct GraphBuilderDialog: View {
     }
 
     private func galleryTile(_ job: Job) -> some View {
-        Button { kind = job.kind } label: {
+        Button { chooseKind(job.kind) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(job.kind.rawValue).font(.subheadline.weight(.medium)).lineLimit(2)
                 ZStack {
@@ -361,7 +394,9 @@ struct GraphBuilderDialog: View {
         }
     }
 
-    private func configure(_ newKind: Kind?) {
+    private func chooseKind(_ newKind: Kind?) {
+        guard kind != newKind else { return }
+        kind = newKind
         input = newKind.flatMap { candidates[$0] } ?? GraphBuilder.Input()
         if tablesOnly { input.tableDisplayMissing = true }
         savedIndex = 0
