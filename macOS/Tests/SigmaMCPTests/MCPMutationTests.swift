@@ -127,6 +127,43 @@ final class MCPMutationTests: XCTestCase {
                        ["Allowed.mpx", "Allowed.mwx", "Snapshot.sigmatab"])
     }
 
+    func testExportKeepsProtectionOnNativeCopy() async throws {
+        let workspace = try demo()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer {
+            workspace.revokeMCPAccess()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let password = "FixtureCase"
+        let projectID = workspace.projectID.uuidString
+        let sheetID = try XCTUnwrap(workspace.activeSheet?.id)
+        try workspace.setFileProtection(ProjectFileProtection(password: password), for: workspace.projectID)
+        try workspace.shareMCPAccess(sheetID: sheetID, canRun: false, exportDirectory: directory)
+        let client = try XCTUnwrap(workspace.mcpGrant?.server.client)
+        let info = try await call(client, "describe_project", ["projectId": projectID])
+        let revision = try XCTUnwrap(info.body["revision"] as? String)
+
+        let blocked = try await call(client, "export_copy", [
+            "projectId": projectID, "expectedRevision": revision, "requestId": "plain",
+            "format": "mpx", "name": "Plain"
+        ])
+        XCTAssertEqual(blocked.body["code"] as? String, "export_blocked")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("Plain.mpx").path))
+
+        let exported = try await call(client, "export_copy", [
+            "projectId": projectID, "expectedRevision": revision, "requestId": "encrypted",
+            "format": "sigmatab", "name": "Protected"
+        ])
+        XCTAssertFalse(exported.wire.isError, "\(exported.body)")
+        let copy = directory.appendingPathComponent("Protected.sigmatab")
+        XCTAssertThrowsError(try WorkbookReading.openProject(copy))
+        XCTAssertEqual(try WorkbookReading.openProject(copy, password: password).workbook, workspace.project?.workbook)
+
+        try workspace.setFileProtection(nil, for: workspace.projectID)
+        XCTAssertNil(workspace.mcpGrant)
+    }
+
     private func demo() throws -> Workspace {
         _ = NSApplication.shared
         let workspace = Workspace()

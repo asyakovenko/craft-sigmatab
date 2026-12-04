@@ -74,7 +74,8 @@ extension Workspace {
         }
         let grantedProject = projectID
         let access = MCPProjectAccess(projectID: grantedProject, sheetID: sheetID, canRun: canRun,
-                                      canEdit: canEdit, exportDirectory: exportDirectory, commit: { [weak self] book, origin in
+                                      canEdit: canEdit, exportDirectory: exportDirectory, fileProtection: fileProtection,
+                                      commit: { [weak self] book, origin in
             guard let self else { return }
             if let book {
                 changeWorkbook("Правка ячеек через MCP", keepSourceResult: true) { destination in

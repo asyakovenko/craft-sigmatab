@@ -56,6 +56,7 @@ public final class MCPProjectAccess {
     private let canRun: Bool
     private let canEdit: Bool
     private let exportDirectory: URL?
+    private let fileProtection: ProjectFileProtection?
     private let commit: ((Workbook?, SessionCommands.Record.AgentOrigin) -> Void)?
     private let project: () -> (UUID, SigmaProject)?
     private let publish: (AnalysisRun, [SessionCommands.Record]) -> Void
@@ -148,6 +149,7 @@ public final class MCPProjectAccess {
     }
 
     public init(projectID: UUID, sheetID: Int, canRun: Bool, canEdit: Bool = false, exportDirectory: URL? = nil,
+                fileProtection: ProjectFileProtection? = nil,
                 commit: ((Workbook?, SessionCommands.Record.AgentOrigin) -> Void)? = nil,
                 project: @escaping () -> (UUID, SigmaProject)?,
                 publish: @escaping (AnalysisRun, [SessionCommands.Record]) -> Void) {
@@ -156,6 +158,7 @@ public final class MCPProjectAccess {
         self.canRun = canRun
         self.canEdit = canEdit
         self.exportDirectory = exportDirectory?.resolvingSymlinksInPath()
+        self.fileProtection = fileProtection
         self.commit = commit
         self.project = project
         self.publish = publish
@@ -381,6 +384,10 @@ public final class MCPProjectAccess {
     private func export(_ arguments: Export, project: SigmaProject, sheet: Worksheet, directory: URL,
                         commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void,
                         progress: MCPProgressSink) async throws -> MCPToolResult {
+        let protection = fileProtection
+        if protection != nil, arguments.format != .sigmatab {
+            throw MCPToolFailure("export_blocked", "Export this protected project as a password-protected SigmaTab copy.")
+        }
         let operation = Operation.export(arguments)
         if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
             return prior
@@ -409,7 +416,7 @@ public final class MCPProjectAccess {
                 case .sigmatab:
                     var copy = project
                     copy.agentOperations.append(origin)
-                    bytes = try copy.encode()
+                    bytes = try protection?.encode(copy) ?? copy.encode()
                 case .mpx:
                     bytes = try MinitabProjectWriting.encode(project)
                 case .mwx:

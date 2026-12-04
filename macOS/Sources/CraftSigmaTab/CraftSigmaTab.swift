@@ -41,6 +41,13 @@ struct CraftSigmaTabApp: App {
                         workspace.finishExcelImport($0)
                     }
                 }
+                .sheet(item: $workspace.lockedProject) { lockedProject in
+                    UnlockProjectView(workspace: workspace, lockedProject: lockedProject)
+                }
+                .sheet(isPresented: $workspace.showsFileSecurity) {
+                    ProjectSecurityView(workspace: workspace, projectID: workspace.projectID,
+                                        protection: workspace.fileProtection)
+                }
                 .sheet(item: $preferencesDialog) { dialog in
                     switch dialog {
                     case .options:
@@ -132,6 +139,9 @@ struct CraftSigmaTabApp: App {
                 }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Связанные документы…") {
                     if workspace.commitEditing() { workspace.showsRelatedDocuments = true }
+                }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Защита файла…") {
+                    if workspace.commitEditing() { workspace.showsFileSecurity = true }
                 }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Параметры…") { preferencesDialog = .options }
                     .keyboardShortcut(",", modifiers: .command)
@@ -1371,6 +1381,21 @@ final class Workspace {
     var loading = false
     var excelImport: ExcelWorkbook?
     private var excelImportURL: URL?
+    var showsFileSecurity = false
+    var lockedProject: LockedProject?
+    private(set) var fileProtection: ProjectFileProtection?
+
+    struct LockedProject: Identifiable {
+        let id = UUID()
+        let url: URL
+        let data: Data
+    }
+
+    private enum ProjectRead: Sendable {
+        case opened(SigmaProject)
+        case locked(Data)
+    }
+
     private(set) var recentFiles = NSDocumentController.shared.recentDocumentURLs
     var dirty = false
     private var randomState: MinitabRandomState?
@@ -1539,7 +1564,8 @@ final class Workspace {
     }
 
     func open(_ url: URL) {
-        guard !loading, excelImport == nil, mayReplaceProject() else { return }
+        guard !loading, excelImport == nil, lockedProject == nil, !showsFileSecurity,
+              mayReplaceProject() else { return }
         loading = true
         let extensionName = url.pathExtension.lowercased()
         let textImport = preferences.textImport
@@ -1561,23 +1587,62 @@ final class Workspace {
                     load(opened, url: nil)
                     rememberRecentFile(url)
                 } else {
-                    let opened: SigmaProject = try await withCheckedThrowingContinuation { continuation in
-                        let worker = Thread {
-                            continuation.resume(with: Result { try WorkbookReading.openProject(url) })
+                    let read: ProjectRead = try await Self.readProjectInBackground {
+                        if extensionName == "sigmatab" {
+                            let data = try WorkbookReading.fileData(url)
+                            if ProjectFileProtection.isProtected(data) { return .locked(data) }
+                            return .opened(try SigmaProject.decode(data))
                         }
-                        // Restoring Minitab models needs a larger stack than a cooperative Swift worker.
-                        worker.stackSize = 4 * 1024 * 1024
-                        worker.qualityOfService = .userInitiated
-                        worker.start()
+                        return .opened(try WorkbookReading.openProject(url))
                     }
-                    load(opened, url: extensionName == "sigmatab" ? url : nil)
-                    rememberRecentFile(url)
+                    switch read {
+                    case .locked(let data):
+                        lockedProject = LockedProject(url: url, data: data)
+                    case .opened(let opened):
+                        load(opened, url: extensionName == "sigmatab" ? url : nil)
+                        rememberRecentFile(url)
+                    }
                 }
             } catch {
                 self.error = "Не удалось открыть \(url.lastPathComponent). \(error.localizedDescription)"
             }
             loading = false
         }
+    }
+
+    private nonisolated static func readProjectInBackground<Value: Sendable>(
+        _ read: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            let worker = Thread { continuation.resume(with: Result(catching: read)) }
+            // Restoring saved models needs a larger stack than a cooperative Swift worker.
+            worker.stackSize = 4 * 1024 * 1024
+            worker.qualityOfService = .userInitiated
+            worker.start()
+        }
+    }
+
+    func unlock(_ opening: LockedProject, password: String) async throws {
+        guard lockedProject?.id == opening.id, !loading else { throw CancellationError() }
+        loading = true
+        defer { loading = false }
+        let data = opening.data
+        let opened = try await Self.readProjectInBackground {
+            try ProjectFileProtection.open(data, password: password)
+        }
+        guard lockedProject?.id == opening.id else { throw CancellationError() }
+        load(opened.project, url: opening.url, protection: opened.protection)
+        rememberRecentFile(opening.url)
+        lockedProject = nil
+    }
+
+    func setFileProtection(_ protection: ProjectFileProtection?, for version: UUID) throws {
+        guard projectID == version, project != nil, !loading, sessionTask == nil else {
+            throw SigmaError.invalid("Проект изменился. Откройте защиту файла снова.")
+        }
+        revokeMCPAccess()
+        fileProtection = protection
+        dirty = true
     }
 
     func finishExcelImport(_ workbook: Workbook) {
@@ -1619,7 +1684,8 @@ final class Workspace {
             return false
         }
         do {
-            try project.encode().write(to: target, options: .atomic)
+            let data = try fileProtection?.encode(project) ?? project.encode()
+            try data.write(to: target, options: .atomic)
             projectURL = target
             dirty = false
             rememberRecentFile(target)
@@ -1635,7 +1701,7 @@ final class Workspace {
         guard dirty else { return true }
         let alert = NSAlert()
         alert.messageText = "Сохранить изменения в проекте?"
-        alert.informativeText = "Изменения листов или результатов ещё не записаны на диск."
+        alert.informativeText = "Изменения проекта ещё не записаны на диск."
         alert.addButton(withTitle: "Сохранить")
         alert.addButton(withTitle: "Отменить")
         alert.addButton(withTitle: "Продолжить без сохранения")
@@ -1722,7 +1788,9 @@ final class Workspace {
         panel.directoryURL = configuredDirectory(preferences.fileDirectory)
         panel.allowedContentTypes = [UTType(filenameExtension: suffix) ?? .data]
         panel.nameFieldStringValue = name + "." + suffix
-        panel.message = details.joined(separator: " ")
+        var notices = details
+        if fileProtection != nil { notices.append("Экспортированный файл открывается без пароля.") }
+        panel.message = notices.joined(separator: " ")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let target = url.pathExtension.lowercased() == suffix ? url : url.appendingPathExtension(suffix)
         loading = true
@@ -2053,7 +2121,7 @@ final class Workspace {
         selection = activeSheetID.map(Destination.sheet)
     }
 
-    private func load(_ project: SigmaProject, url: URL?) {
+    private func load(_ project: SigmaProject, url: URL?, protection: ProjectFileProtection? = nil) {
         revokeMCPAccess()
         workbookUndo.removeAllActions()
         sessionTask?.cancel()
@@ -2066,6 +2134,7 @@ final class Workspace {
         self.project = project
         columnToReveal = nil
         projectURL = url
+        fileProtection = protection
         activeSheetID = project.workbook.sheets.first?.id
         activeOutputID = nil
         comparedOutputID = nil

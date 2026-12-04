@@ -470,11 +470,11 @@ public enum WorkbookReading {
         }
     }
 
-    public static func openProject(_ url: URL) throws -> SigmaProject {
+    public static func openProject(_ url: URL, password: String? = nil) throws -> SigmaProject {
         let ext = url.pathExtension.lowercased()
         switch ext {
         case "sigmatab":
-            return try SigmaProject.decode(fileData(url))
+            return try ProjectFileProtection.open(fileData(url), password: password).project
         case "mwx", "mpx":
             return try parseMinitab(fileData(url), isProject: ext == "mpx",
                                     name: url.deletingPathExtension().lastPathComponent, restoreModels: true)
