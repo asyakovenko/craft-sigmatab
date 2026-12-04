@@ -406,6 +406,12 @@ public enum MinitabProjectWriting {
             index += 1
         }
         let history = (project.workbook.minitabHistory ?? []) + project.sessionHistory.map(\.text)
+        var extraInformation: [String: Any] = [:]
+        if let links = project.workbook.relatedDocuments, !links.isEmpty {
+            extraInformation["related_documents"] = links.map {
+                ["document_type": $0.kind.rawValue, "path": $0.path, "description": $0.description]
+            }
+        }
         let root: [String: Any] = [
             "Version": MinitabWorksheetWriting.version,
             "Worksheets": ["Items": links, "ExtraInformation": [:]],
@@ -413,7 +419,7 @@ public enum MinitabProjectWriting {
             "History": history, "Creator": project.workbook.projectDescription?.creator ?? "",
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
             "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
-            "ExtraInformation": [:], "Models": listing,
+            "ExtraInformation": extraInformation, "Models": listing,
             "Reports": ["Items": []], "Class_Version": [3]
         ]
         members += modelMembers.keys.sorted().compactMap { path in modelMembers[path].map { ("/" + path, $0) } }

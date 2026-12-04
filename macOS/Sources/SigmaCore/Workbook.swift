@@ -371,6 +371,43 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct Workbook: Codable, Equatable, Sendable {
+    public struct RelatedDocument: Codable, Equatable, Sendable {
+        public enum Kind: String, Codable, Sendable {
+            case file = "FILE"
+            case address = "ADDRESS"
+        }
+
+        public var kind: Kind
+        public var path: String
+        public var description: String
+
+        public init(kind: Kind, path: String, description: String) {
+            self.kind = kind
+            self.path = path
+            self.description = description
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case kind = "document_type", path, description
+        }
+
+        public func destination(relativeTo project: URL?) -> URL? {
+            switch kind {
+            case .file:
+                let expanded = (path as NSString).expandingTildeInPath
+                guard !expanded.isEmpty, !expanded.contains("\0") else { return nil }
+                if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded) }
+                guard !expanded.contains("\\"), !expanded.contains(":"), let project else { return nil }
+                return project.deletingLastPathComponent().appendingPathComponent(expanded).standardizedFileURL
+            case .address:
+                guard let parts = URLComponents(string: path),
+                      ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+                      let host = parts.host, !host.isEmpty else { return nil }
+                return parts.url
+            }
+        }
+    }
+
     public var name: String
     public var sheets: [Worksheet]
     public var savedCommands: Int
@@ -380,6 +417,7 @@ public struct Workbook: Codable, Equatable, Sendable {
     static let unsupportedModels = "Сохранённые модели Minitab"
     static let unsupportedReports = "Отчёты Minitab"
     public var projectDescription: Worksheet.Description?
+    public var relatedDocuments: [RelatedDocument]?
     public var minitabHistory: [String]?
     public internal(set) var mpxExportLosses: [String]?
     public var unhandled: [String]
@@ -908,6 +946,9 @@ public enum WorkbookReading {
             workbook.minitabDOEModelRegistry = registry
             let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
             if description != .init() { workbook.projectDescription = description }
+            if let documents = meta.ExtraInformation?.relatedDocuments, !documents.isEmpty {
+                workbook.relatedDocuments = documents
+            }
         }
         if !mpxExportLosses.isEmpty { workbook.mpxExportLosses = Array(Set(mpxExportLosses)).sorted() }
         if isProject, history > 0 {
@@ -1065,6 +1106,17 @@ public enum WorkbookReading {
 }
 
 private struct Metadata: Decodable {
+    struct ProjectProperties: Decodable {
+        let relatedDocuments: [Workbook.RelatedDocument]?
+
+        init(from decoder: any Decoder) throws {
+            let fields = try? decoder.container(keyedBy: CodingKeys.self)
+            relatedDocuments = try? fields?.decode([Workbook.RelatedDocument].self, forKey: .relatedDocuments)
+        }
+
+        private enum CodingKeys: String, CodingKey { case relatedDocuments = "related_documents" }
+    }
+
     struct Link: Decodable {
         let Name: String
         let Uri: String
@@ -1085,6 +1137,7 @@ private struct Metadata: Decodable {
     let History: [String]?
     let Models: Items<Items<IgnoredObject>>?
     let Reports: Items<IgnoredObject>?
+    let ExtraInformation: ProjectProperties?
 }
 
 private struct IgnoredObject: Decodable {

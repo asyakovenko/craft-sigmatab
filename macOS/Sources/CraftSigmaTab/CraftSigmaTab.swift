@@ -25,6 +25,15 @@ struct CraftSigmaTabApp: App {
                 .sheet(item: $workspace.excelImport) { workbook in
                     ExcelImportDialog(workbook: workbook) { workspace.finishExcelImport($0) }
                 }
+                .sheet(isPresented: $workspace.showsRelatedDocuments) {
+                    RelatedDocumentsView(documents: workspace.project?.workbook.relatedDocuments ?? [],
+                                         projectURL: workspace.projectURL) { documents in
+                        workspace.changeWorkbook("Связанные документы", keepSourceResult: true) { workbook in
+                            workbook.relatedDocuments = documents.isEmpty ? nil : documents
+                            return workspace.activeSheetID
+                        }
+                    }
+                }
                 .onOpenURL { workspace.open($0) }
                 .onDisappear { workspace.revokeMCPAccess() }
         }
@@ -63,6 +72,9 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.project == nil || workspace.loading)
                 Button("Описание проекта…") {
                     if workspace.commitEditing() { workspace.showsProjectDescription = true }
+                }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Связанные документы…") {
+                    if workspace.commitEditing() { workspace.showsRelatedDocuments = true }
                 }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Экспортировать значения листа") {
                     Button("CSV…") { workspace.exportDelimited(tabSeparated: false) }
@@ -1264,6 +1276,7 @@ final class Workspace {
     var columnToReveal: (sheetID: Int, columnID: String)?
     var analysisVisible = true
     var showsProjectDescription = false
+    var showsRelatedDocuments = false
     var sessionVisible = false
     var sessionInput = ""
     private(set) var sessionTask: Task<Void, Never>?
@@ -1276,7 +1289,7 @@ final class Workspace {
     var dirty = false
     private var randomState: MinitabRandomState?
     var error: String?
-    private var projectURL: URL?
+    private(set) var projectURL: URL?
     private let workbookUndo: UndoManager = {
         let manager = UndoManager()
         manager.levelsOfUndo = 12

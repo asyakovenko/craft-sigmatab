@@ -2382,6 +2382,29 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(reopened.nextSheetID, 14)
     }
 
+    func testMPXRoundTripPreservesRelatedFilesAndWebPages() throws {
+        let links = [
+            ["document_type": "FILE", "path": "C:\\Quality\\Procedure.pdf", "description": "Procedure"],
+            ["document_type": "ADDRESS", "path": "https://example.org/results", "description": "Результаты"]
+        ]
+        let root: [String: Any] = [
+            "Worksheets": ["Items": [["Name": "Data", "Uri": "/sheets/0/sheet"]]],
+            "ExtraInformation": ["related_documents": links]
+        ]
+        let sheet: [String: Any] = ["MaxRows_DEP": 0, "Data": ["Columns": []]]
+        let input = try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root), ("/sheets/0/sheet.json", sheet)])
+        let imported = try WorkbookReading.readMinitab(input, isProject: true)
+        let project = try SigmaProject.decode(SigmaProject(workbook: imported).encode())
+        let output = try MinitabProjectWriting.encode(project)
+        let archive = try Archive(data: output, accessMode: .read)
+        let entry = try XCTUnwrap(archive["/project_metadata_20.json"])
+        var metadata = Data()
+        _ = try archive.extract(entry) { metadata.append($0) }
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: metadata) as? [String: Any])
+        let extra = try XCTUnwrap(exported["ExtraInformation"] as? [String: Any])
+        XCTAssertEqual(extra["related_documents"] as? [[String: String]], links)
+    }
+
     func testMPXExportProtectsProjectReportsAndModelCollections() throws {
         let link = ["Name": "Data", "Uri": "/sheets/0/sheet"]
         for (key, items, warning) in [
