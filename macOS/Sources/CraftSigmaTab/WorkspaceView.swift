@@ -496,6 +496,13 @@ struct GraphBuilderPreview: View {
 }
 
 private struct ResultView: View {
+    // Defer each section's view builder so the parent does not build the whole
+    // report as one large value on the main thread's stack.
+    private struct Section<Content: View>: View {
+        let content: () -> Content
+        var body: some View { content() }
+    }
+
     @State private var showsExperimentChecklist = false
     private struct FishboneEdit: Identifiable {
         let id = UUID()
@@ -552,17 +559,17 @@ private struct ResultView: View {
         let isFishbone = verb.count >= 4 && "FISHBONE".hasPrefix(verb)
         let isGraphicalSummary = run.minitabTables?.contains { $0.section == GraphicalSummary.boxTitle } == true
         return VStack(alignment: .leading, spacing: 20) {
-                if !isGraphPreview { header }
-                capabilityAndGageResults
-                reliabilityAndExperimentResults
-                distributionAndComparisonResults
-                timeSeriesResults
-                multivariateResults
-                regressionResults
-                experimentActions
-                storedGraphsAndTables
-                if !isGraphPreview { metrics }
-            }
+            if !isGraphPreview { Section { header } }
+            Section { capabilityAndGageResults }
+            Section { reliabilityAndExperimentResults }
+            Section { distributionAndComparisonResults }
+            Section { timeSeriesResults }
+            Section { multivariateResults }
+            Section { regressionResults }
+            Section { experimentActions }
+            Section { storedGraphsAndTables }
+            if !isGraphPreview { Section { metrics } }
+        }
             .frame(maxWidth: (isFishbone || isGraphicalSummary) ? .infinity : (run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
                    run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
                    run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840), alignment: .leading)
