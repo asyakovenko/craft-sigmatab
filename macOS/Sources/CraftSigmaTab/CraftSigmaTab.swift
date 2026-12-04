@@ -39,16 +39,7 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.loading)
                 Button("Открыть пример", action: workspace.openDemo)
                     .disabled(workspace.loading)
-            }
-            CommandGroup(replacing: .undoRedo) {
-                Button("Отменить правку листа", action: workspace.undo)
-                    .keyboardShortcut("z")
-                    .disabled(!workspace.canUndo)
-                Button("Повторить правку листа", action: workspace.redo)
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-                    .disabled(!workspace.canRedo)
-            }
-            CommandGroup(replacing: .saveItem) {
+                Divider()
                 Button("Сохранить") { _ = workspace.save() }
                     .keyboardShortcut("s")
                     .disabled(workspace.project == nil || workspace.loading)
@@ -66,6 +57,14 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading)
                 Button("Экспортировать проект Minitab…", action: workspace.exportMinitabProject)
                     .disabled(workspace.project == nil || workspace.loading)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Отменить правку листа", action: workspace.undo)
+                    .keyboardShortcut("z")
+                    .disabled(!workspace.canUndo)
+                Button("Повторить правку листа", action: workspace.redo)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!workspace.canRedo)
             }
             CommandGroup(after: .sidebar) {
                 Button("Команды сессии") { workspace.sessionVisible.toggle() }
