@@ -11,6 +11,7 @@ struct CraftSigmaTabApp: App {
     @State private var workspace = Workspace.shared
     @State private var databaseImport: WorksheetDestination?
     @State private var externalDataImport: WorksheetDestination?
+    @State private var worksheetLinks: WorksheetDestination?
     @State private var preferencesDialog: PreferencesDialog?
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
 
@@ -82,6 +83,10 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                 }
+                .sheet(item: $worksheetLinks) { destination in
+                    WorksheetLinksView(workspace: workspace, projectID: destination.id, sheetID: destination.sheetID,
+                                       title: destination.title)
+                }
                 .sheet(item: $externalDataImport) { destination in
                     ExternalDataImportView(worksheet: destination.title, options: workspace.preferences.textImport) { columns, anchor, mode in
                         try workspace.transferExternalData(columns, anchor: anchor, mode: mode,
@@ -98,7 +103,10 @@ struct CraftSigmaTabApp: App {
                     }
                 }
                 .onOpenURL { workspace.open($0) }
-                .onDisappear { workspace.revokeMCPAccess() }
+                .onDisappear {
+                    workspace.revokeMCPAccess()
+                    workspace.stopWorksheetLinks()
+                }
         }
         .defaultSize(width: 1_200, height: 750)
         .commands {
@@ -187,6 +195,11 @@ struct CraftSigmaTabApp: App {
             }
             CommandGroup(after: .pasteboard) {
                 Menu("Связи листа") {
+                    Button("Управление связями…") {
+                        if let sheet = workspace.activeSheet, workspace.commitEditing() {
+                            worksheetLinks = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                        }
+                    }
                     Button("Получить внешние данные…") {
                         if let sheet = workspace.activeSheet, workspace.commitEditing() {
                             externalDataImport = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
@@ -1370,6 +1383,8 @@ final class Workspace {
     var project: SigmaProject?
     var projectID = UUID()
     var mcpGrant: MCPWorkspaceGrant?
+    var worksheetLinkStates: [WorksheetLinkAddress: WorksheetLinkState] = [:]
+    var worksheetLinkTask: Task<Void, Never>?
     var selection: Destination? {
         didSet {
             guard case .result(let id) = selection, id != activeOutputID else { return }
@@ -2177,7 +2192,7 @@ final class Workspace {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String, keepSourceResult: Bool = false,
+    func applyWorkbook(_ snapshot: Workbook, focus: Int?, action: String, keepSourceResult: Bool = false,
                                addedRuns: [AnalysisRun] = [], removedRuns: [AnalysisRun] = []) {
         guard let previous = project?.workbook else { return }
         let previousFocus = activeSheetID
@@ -2209,6 +2224,7 @@ final class Workspace {
 
     private func load(_ project: SigmaProject, url: URL?, protection: ProjectFileProtection? = nil) {
         revokeMCPAccess()
+        stopWorksheetLinks()
         workbookUndo.removeAllActions()
         sessionTask?.cancel()
         sessionTask = nil

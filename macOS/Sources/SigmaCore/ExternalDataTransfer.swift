@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ExternalDataTransfer {
-    public enum Mode: Hashable, Sendable {
+    public enum Mode: String, Codable, Sendable {
         case append
         case replace
     }

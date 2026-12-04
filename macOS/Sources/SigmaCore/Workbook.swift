@@ -300,6 +300,11 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var mixturePlan: MixtureDesign.Layout?
     public internal(set) var taguchiPlan: TaguchiDesign.Layout?
     var storedReliabilityDefinitions: [ReliabilityDataDefinition.Named]?
+    private var savedExternalLinks: [WorksheetDataLink]?
+    public var externalLinks: [WorksheetDataLink] {
+        get { savedExternalLinks ?? [] }
+        set { savedExternalLinks = newValue.isEmpty ? nil : newValue }
+    }
     public struct Description: Codable, Equatable, Sendable {
         public var creator = ""
         public var date = ""
@@ -344,7 +349,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
-        case mixturePlan, taguchiPlan, storedReliabilityDefinitions
+        case mixturePlan, taguchiPlan, storedReliabilityDefinitions, savedExternalLinks
         case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
     }

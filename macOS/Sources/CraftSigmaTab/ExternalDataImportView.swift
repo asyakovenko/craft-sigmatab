@@ -1,44 +1,13 @@
-import AppKit
 import SigmaCore
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ExternalDataImportView: View {
     let worksheet: String
     let options: DelimitedWorkbook.Options
     let transfer: ([Column], Int, ExternalDataTransfer.Mode) throws -> Void
 
-    private struct Sheet: Identifiable {
-        let id: Int
-        let name: String
-    }
-
-    private enum Source: Sendable {
-        case excel(ExcelWorkbook)
-        case workbook(Workbook)
-
-        var sheets: [Sheet] {
-            switch self {
-            case .excel(let file): file.sheets.map { Sheet(id: $0.id, name: $0.name) }
-            case .workbook(let file): file.sheets.map { Sheet(id: $0.id, name: $0.name) }
-            }
-        }
-
-        func columns(sheetID: Int, item: String) throws -> [Column] {
-            switch self {
-            case .excel(let file):
-                return try ExternalDataTransfer.columns(in: file, sheetID: sheetID, item: item)
-            case .workbook(let file):
-                guard let sheet = file.sheets.first(where: { $0.id == sheetID }) else {
-                    throw SigmaError.invalid("Лист источника отсутствует.")
-                }
-                return try ExternalDataTransfer.columns(in: sheet, item: item)
-            }
-        }
-    }
-
     @Environment(\.dismiss) private var dismiss
-    @State private var source: Source?
+    @State private var source: ExternalDataSource?
     @State private var fileName = ""
     @State private var sheetID = 0
     @State private var item = ""
@@ -46,9 +15,6 @@ struct ExternalDataImportView: View {
     @State private var mode = ExternalDataTransfer.Mode.replace
     @State private var busy = false
     @State private var issue: String?
-
-    private static let types = ["xlsx", "mwx", "mtw", "mpx", "mpj", "sigmatab", "csv", "tsv", "txt", "dat"]
-        .compactMap { UTType(filenameExtension: $0) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -93,12 +59,7 @@ struct ExternalDataImportView: View {
     }
 
     private func chooseSource() {
-        let panel = NSOpenPanel()
-        panel.title = "Выбрать источник внешних данных"
-        panel.allowedContentTypes = Self.types
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url { load(url) }
+        if let url = ExternalDataSource.chooseFile() { load(url) }
     }
 
     private func load(_ url: URL) {
@@ -110,26 +71,8 @@ struct ExternalDataImportView: View {
         Task {
             defer { busy = false }
             do {
-                let selected: Source = try await Workspace.readProjectInBackground {
-                    try RepositoryFile.read(url, coordinated: true) { file in
-                        let name = file.deletingPathExtension().lastPathComponent
-                        let suffix = file.pathExtension.lowercased()
-                        switch suffix {
-                        case "xlsx":
-                            return .excel(try ExcelWorkbook(data: WorkbookReading.fileData(file), name: name))
-                        case "csv", "tsv", "txt", "dat":
-                            var text = options
-                            text.hasHeaders = false
-                            text.skipBlankRows = false
-                            text.padShortRows = true
-                            return .workbook(try DelimitedWorkbook.read(WorkbookReading.fileData(file), name: name,
-                                                                        tabSeparated: suffix == "tsv", options: text))
-                        case "sigmatab":
-                            return .workbook(try WorkbookReading.openProject(file).workbook)
-                        default:
-                            return .workbook(try WorkbookReading.read(file))
-                        }
-                    }
+                let selected = try await Workspace.readProjectInBackground {
+                    try ExternalDataSource.read(url, options: options)
                 }
                 guard let first = selected.sheets.first else { throw SigmaError.invalid("В источнике нет листов.") }
                 sheetID = first.id
