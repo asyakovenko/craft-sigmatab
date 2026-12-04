@@ -176,14 +176,14 @@ public enum ParetoAnalysis {
         return (try? plot.validate()) == nil ? nil : plot
     }
 
-    private static func ranked(_ keys: Dictionary<Cell, Double>.Keys, using values: [Cell: Double]) -> [Cell] {
+    static func ranked(_ keys: Dictionary<Cell, Double>.Keys, using values: [Cell: Double]) -> [Cell] {
         keys.sorted {
             let first = values[$0, default: 0], second = values[$1, default: 0]
             return first == second ? Cell.levelPrecedes($0, $1) : first > second
         }
     }
 
-    private static func displayedCount(_ order: [Cell], using values: [Cell: Double], cutoff: Double?) -> Int {
+    static func displayedCount(_ order: [Cell], using values: [Cell: Double], cutoff: Double?) -> Int {
         guard let cutoff, cutoff < 100 else { return order.count }
         let total = values.values.reduce(0, +)
         var running = 0.0

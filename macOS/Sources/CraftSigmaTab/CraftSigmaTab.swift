@@ -372,6 +372,12 @@ struct CraftSigmaTabApp: App {
                     }
                 }.disabled(workspace.loading || workspace.sessionTask != nil)
                 Menu("Перекодировать") {
+                    ForEach(WorksheetRecodeDialog.Output.allCases) { output in
+                        Button(output.rawValue + "…") {
+                            if workspace.commitEditing() { openWindow(id: "worksheet-recode", value: output) }
+                        }
+                    }
+                    Divider()
                     Button("По таблице соответствий…") {
                         if workspace.commitEditing() { openWindow(id: "worksheet-conversion") }
                     }
@@ -755,6 +761,12 @@ struct CraftSigmaTabApp: App {
         Window("Таблица соответствий", id: "worksheet-conversion") {
             WorksheetConversionDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        WindowGroup("Перекодирование", id: "worksheet-recode", for: WorksheetRecodeDialog.Output.self) { $output in
+            if let output {
+                WorksheetRecodeDialog(workspace: workspace, output: output)
+                    .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(output.id)")
+            }
         }.windowResizability(.contentSize)
         Window(ModifyDesign.title, id: "modify-design") {
             ModifyDesignDialog(workspace: workspace, display: false)

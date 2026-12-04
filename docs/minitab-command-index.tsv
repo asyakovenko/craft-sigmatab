@@ -82,7 +82,7 @@ CLUOBS	command	915	13	session_command_subset
 CLUVARS	command	919	13	session_command_subset
 CMEAN	subcommand	1083	13	unverified
 CMEDIAN	subcommand	1084	13	unverified
-CODE	command	120	13	unverified
+CODE	command	120	13	session_command_subset
 COFFSET	subcommand	1101	13	unverified
 COFFSET	subcommand	1101	16	unverified
 COMPARE	command	242	13	session_command_subset

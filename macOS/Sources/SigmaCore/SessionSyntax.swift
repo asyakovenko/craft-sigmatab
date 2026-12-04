@@ -46,10 +46,12 @@ enum SessionSyntax {
         }
         let wordLength = input.prefix { !$0.isWhitespace }.count
         let command = input.prefix(wordLength).uppercased()
-        let takesCommas = ["OPTDES", "OPTD", "SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO", "INTERACTIONS", "INTE"].contains(command)
+        let recode = command == "CODE"
+        let takesCommas = recode || ["OPTDES", "OPTD", "SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO", "INTERACTIONS", "INTE"].contains(command)
         let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP", "ANOVA", "ANOV"].contains(command)
         let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM", "MIXMODEL", "MIXM", "FACMODEL", "FACM", "RESMODEL", "RESM"].contains(command) ? "*"
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
+            : recode ? "():"
             : command == "TEST" ? "*/"
             : ["ROBUST", "ROBU", "OAPREDICT", "OAPR", "MIXREG", "MIXR", "LREGRESSION", "LREG", "PLS", "OLOGISTIC", "OLOG", "NLOGISTIC", "NLOG"].contains(command) ? "=*"
             : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "WAFERPLOT", "WAFE", "WAFER", "LPLOT", "LPLO", "CONTOURPLOT", "CONT", "PLTX", "SURFACEPLOT", "SURF", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
@@ -114,7 +116,8 @@ enum SessionSyntax {
                 if position < input.endIndex, !input[position].isWhitespace, !allowed.contains(input[position]) {
                     throw SigmaError.invalid("После имени в кавычках нужен пробел или знак окончания команды.")
                 }
-                tokens.append(Token(value: name, quoted: true, quotedTextValue: ["PCATEGORICAL", "PCAT", "VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB", "WHERE", "AXLABEL", "AXLA"].contains(command) && char == "\""))
+                let textLiteral = recode || ["LFVALUE", "LFVA", "LFPERCENT", "LFPE", "PCATEGORICAL", "PCAT", "VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB", "WHERE", "AXLABEL", "AXLA"].contains(command)
+                tokens.append(Token(value: name, quoted: true, quotedTextValue: textLiteral && char == "\""))
                 continue
             }
             word.append(char)

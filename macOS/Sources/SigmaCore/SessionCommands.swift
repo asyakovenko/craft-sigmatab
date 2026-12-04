@@ -535,6 +535,15 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if command.main.verb == "CODE", command.main.tokens.first?.quoted == false {
+                let outcome = try recodeWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
+                updatesFormulaModeOrAllSheets = updatesFormulaModeOrAllSheets || outcome.sheetID != sheetID
+                lastColumnID = outcome.sheetID == sheetID ? outcome.columnID : nil
+                sheet = working.sheets.first(where: { $0.id == sheetID }) ?? sheet
+                if let report = outcome.report { reports.append(report) }
+                history.append(Record(text: outcome.replay, worksheet: sheet.name))
+                return
+            }
             if verb == .copy {
                 let arguments = command.main.tokens.dropFirst()
                 let matrixCopy = try arguments.first.map { try matrixNumber($0, in: sheet) != nil } == true
@@ -21396,6 +21405,168 @@ public enum SessionCommands {
         guard (1...2_048).contains(number) else {
             throw SigmaError.invalid("Номер столбца должен быть от C1 до C2048.")
         }
+    }
+
+    private static func recodeWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                        cancellation: () throws -> Void)
+        throws -> (sheetID: Int, columnID: String?, report: AnalysisRun?, replay: String) {
+        let invalid = SigmaError.invalid("Проверьте правила, столбцы и подкоманды CODE.")
+        var tokens = command.main.tokens.dropFirst()
+        var pairs = try WorksheetRecode.extractRules(&tokens)
+        let references = try expandColumns(Array(tokens))
+        var endpoints = 3
+        var showSummary: Bool?
+        var frequency: (WorksheetRecode.Frequency, Token)?
+        var storage: SessionSyntax.Line?
+        var resultKind: Column.Kind?
+        var seen = Set<String>()
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let verb = String(line.verb.prefix(4))
+            let args = Array(line.tokens.dropFirst())
+            guard line.tokens.first?.quoted == false, seen.insert(verb).inserted else { throw invalid }
+            switch verb {
+            case "ENDP":
+                guard args.count == 1, let number = try scalarArgument(args[0], sheet: source),
+                      let index = Int(exactly: number), (1...4).contains(index) else { throw invalid }
+                endpoints = index
+            case "TSUM", "NODE":
+                guard args.isEmpty, showSummary == nil else { throw invalid }
+                showSummary = verb == "TSUM"
+            case "LFVA", "LFPE":
+                guard args.count == 2, pairs.isEmpty, frequency == nil,
+                      let limit = try scalarArgument(args[0], sheet: source) else { throw invalid }
+                if verb == "LFVA" {
+                    guard limit > 0, limit.rounded() == limit else { throw invalid }
+                    frequency = (.count(limit), args[1])
+                } else {
+                    guard (0...100).contains(limit) else { throw invalid }
+                    frequency = (.percent(limit), args[1])
+                }
+            case "ORIG", "AFTE", "NEWW":
+                guard storage == nil, args.count <= (verb == "ORIG" ? 0 : 1) else { throw invalid }
+                storage = line
+            case "DTYP":
+                guard args.count == 1 else { throw invalid }
+                switch args[0].value.uppercased() {
+                case "NUMERIC": resultKind = .numeric
+                case "TEXT": resultKind = .text
+                case "DATE": resultKind = .dateSerial
+                default: throw invalid
+                }
+            default:
+                throw SigmaError.invalid("Подкоманда CODE \(line.verb) пока недоступна.")
+            }
+        }
+        guard !references.isEmpty, !pairs.isEmpty || frequency != nil else { throw invalid }
+
+        let location = storage.map { String($0.verb.prefix(4)) }
+        let nameToken = storage?.tokens.dropFirst().first
+        let name: String? = try nameToken.map { token in
+            if token.quoted { return token.value }
+            if let id = try SessionCalculator.constantID(token), let value = source.resolvedConstant(id)?.text { return value }
+            throw invalid
+        }
+        let inputs: [Column]
+        var destinations: [Token] = []
+        if location == "ORIG" || location == "NEWW" {
+            inputs = try references.map { try column($0, in: source) }
+        } else if location == "AFTE", try references.allSatisfy({ try (find($0, in: source)?.dataRowCount ?? 0) > 0 }) {
+            inputs = try references.map { try column($0, in: source) }
+        } else {
+            guard references.count.isMultiple(of: 2) else { throw invalid }
+            let count = references.count / 2
+            inputs = try references.prefix(count).map { try column($0, in: source) }
+            if location == nil { destinations = Array(references.suffix(count)) }
+        }
+        guard let first = inputs.first, inputs.allSatisfy({ $0.kind == first.kind }),
+              Set(inputs.map(\.id)).count == inputs.count else {
+            throw SigmaError.invalid("Для CODE выберите неповторяющиеся исходные столбцы одного типа.")
+        }
+
+        if let first = pairs.first, let last = pairs.last, pairs.count > 1,
+           last.0 == first.0, last.1.quotedTextValue, last.1.value == "/",
+           try WorksheetRecode.defaultKind(pairs.dropLast().map(\.1), source: inputs[0].kind, sheet: source) == .dateSerial {
+            pairs.removeLast()
+            if resultKind == nil { resultKind = .text }
+        }
+        let replacements = pairs.map(\.1) + (frequency.map { [$0.1] } ?? [])
+        let inferredKind = try WorksheetRecode.defaultKind(replacements, source: first.kind, sheet: source)
+        let kind = resultKind ?? inferredKind
+        let replay: String
+        if kind == inferredKind, seen.contains("DTYP") {
+            let lines = [command.main] + command.subcommands.filter { $0.verb.prefix(4) != "DTYP" && !$0.tokens.isEmpty }
+            replay = lines.map { String($0.text.dropLast($0.ending.rawValue.count)) }.joined(separator: ";\n  ") + "."
+        } else { replay = command.text }
+        let rules = try pairs.map { keys, value in
+            try WorksheetRecode.Rule(matches: WorksheetRecode.matches(keys, kind: first.kind, sheet: source),
+                                     replacement: WorksheetRecode.value(value, kind: kind, sheet: source))
+        }
+        let rare = try frequency.map { ($0.0, try WorksheetRecode.value($0.1, kind: kind, sheet: source)) }
+
+        var next = workbook
+        var target = source
+        if location == "NEWW" {
+            var title = name ?? ""
+            if title.isEmpty {
+                let used = Set(workbook.sheets.map { $0.name.lowercased() })
+                var index = workbook.sheets.count + 1
+                repeat { title = "Лист \(index)"; index += 1 } while used.contains(title.lowercased())
+            }
+            let id = try next.addSheet(name: title, columns: [])
+            guard let sheet = next.sheets.first(where: { $0.id == id }) else { throw invalid }
+            target = sheet
+        } else if location == "AFTE", let name {
+            let sheets = next.sheets.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            guard sheets.count == 1, let sheet = sheets.first else {
+                throw SigmaError.invalid("Лист «\(name)» отсутствует или указан неоднозначно.")
+            }
+            target = sheet
+        }
+
+        var output: [Column] = []
+        var summary: [MinitabProjectTable] = []
+        let rows = inputs.map(\.dataRowCount).max() ?? 0
+        var usedNames = Set(target.columns.map { $0.name.lowercased() })
+        for input in inputs {
+            var (result, table) = try WorksheetRecode.apply(input, kind: kind, rules: rules, endpoints: endpoints,
+                                                           frequency: rare, withSummary: showSummary == true, cancellation: cancellation)
+            result.values += Array(repeating: .missing, count: rows - result.values.count)
+            if location == "AFTE" || location == "NEWW" {
+                let label = "Код " + input.name
+                var name = label
+                var index = 2
+                while !usedNames.insert(name.lowercased()).inserted { name = label + " " + String(index); index += 1 }
+                result.name = name
+            }
+            output.append(result)
+            if let table { summary.append(table) }
+        }
+        let ids: [String]
+        if location == "ORIG" { ids = inputs.map(\.id) }
+        else if destinations.isEmpty {
+            let end = target.columns.compactMap { columnNumber($0.id) }.max() ?? 0
+            guard end <= 2048 - output.count else { throw invalid }
+            ids = try output.enumerated().map { index, result in
+                let id = "C\(end + index + 1)"
+                try target.addColumn(id: id, name: result.name, kind: kind)
+                return id
+            }
+        } else { ids = try destinations.map { try destination($0, in: &target) } }
+        try target.storeAnalysisColumns(output, replacing: ids)
+        try next.replaceSheet(target, preservingRevisionWhenAppending: true, cancellation: cancellation)
+        workbook = next
+
+        guard showSummary == true else { return (target.id, ids.last, nil, replay) }
+        let savedSource = workbook.sheets.first { $0.id == source.id } ?? source
+        let names = ids.map { id in target.columns.first { $0.id == id }?.name ?? id }
+        summary.append(.init(section: nil, title: target.name, headers: ["Исходный столбец", "Перекодированный столбец"],
+                             rows: zip(inputs, names).map { [.text($0.0.name), .text($0.1)] }))
+        var report = AnalysisRun(title: "Перекодирование", worksheet: source.name, worksheetID: source.id,
+                                 worksheetRevision: savedSource.dataRevision, inputs: inputs.map(\.name), parameters: [], metrics: [])
+        report.minitabTables = summary
+        report.minitabSourceColumns = inputs.map(\.id)
+        report.minitabCommandLines = replay.components(separatedBy: .newlines)
+        return (target.id, ids.last, report, replay)
     }
 
     private static func convert(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
