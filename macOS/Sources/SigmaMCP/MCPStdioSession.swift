@@ -42,7 +42,7 @@ public struct MCPStdioSession: Sendable {
             return Self.response(id, [
                 "protocolVersion": Self.versions.contains(version) ? version : Self.versions[0],
                 "capabilities": ["tools": [:] as [String: Any]],
-                "serverInfo": ["name": "craft-sigmatab", "version": "0.1.0"]
+                "serverInfo": ["name": "craft-sigmatab", "version": "0.2.0"]
             ])
         }
         guard state == .ready else { return Self.error(-32002, "Server not initialized", id: id) }
@@ -86,6 +86,12 @@ public struct MCPStdioSession: Sendable {
         let uuid: [String: Any] = ["type": "string", "format": "uuid"]
         let sheet: [String: Any] = ["type": "integer"]
         let text: [String: Any] = ["type": "string"]
+        let request: [String: Any] = ["type": "string", "minLength": 1, "maxLength": 100]
+        let cell: [String: Any] = [
+            "type": "object", "properties": ["row": ["type": "integer", "minimum": 1],
+                                             "column": text, "value": ["type": ["number", "string", "null"]]],
+            "required": ["row", "column", "value"], "additionalProperties": false
+        ]
         return [
             tool("list_projects", "List the open project shared by the user.", [:], []),
             tool("describe_project", "Describe the authorized worksheet, its columns and the current revision.",
@@ -98,19 +104,27 @@ public struct MCPStdioSession: Sendable {
             tool("run_analysis", "Run a one-sample t-test and add a report to the open project. Reuse requestId only for an identical retry.",
                  ["projectId": uuid, "sheetId": sheet, "method": ["type": "string", "enum": ["one_sample_t"]],
                   "column": text, "nullMean": ["type": "number"], "expectedRevision": uuid,
-                  "requestId": ["type": "string", "minLength": 1, "maxLength": 100],
+                  "requestId": request,
                   "confidence": ["type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "default": 0.95],
                   "alternative": ["type": "string", "enum": ["two_sided", "less", "greater"], "default": "two_sided"]],
                  ["projectId", "sheetId", "method", "column", "nullMean", "expectedRevision", "requestId"], writes: true),
             tool("get_result", "Read a report generated through this grant by its resultId.",
-                 ["projectId": uuid, "resultId": uuid], ["projectId", "resultId"])
+                 ["projectId": uuid, "resultId": uuid], ["projectId", "resultId"]),
+            tool("update_cells", "Apply up to 100 edits as one undoable operation. Rows start at 1. Null clears a cell.",
+                 ["projectId": uuid, "sheetId": sheet, "expectedRevision": uuid, "requestId": request,
+                  "cells": ["type": "array", "minItems": 1, "maxItems": 100, "items": cell]],
+                 ["projectId", "sheetId", "expectedRevision", "requestId", "cells"], writes: true, replaces: true),
+            tool("export_copy", "Save a new copy in the folder chosen by the owner. Supply a file name without an extension.",
+                 ["projectId": uuid, "expectedRevision": uuid, "requestId": request,
+                  "format": ["type": "string", "enum": ["sigmatab", "mpx", "mwx"]],
+                  "name": text], ["projectId", "expectedRevision", "requestId", "format", "name"], writes: true)
         ]
     }
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any],
-                             _ required: [String], writes: Bool = false) -> [String: Any] {
+                             _ required: [String], writes: Bool = false, replaces: Bool = false) -> [String: Any] {
         ["name": name, "description": description,
          "inputSchema": ["type": "object", "properties": properties, "required": required, "additionalProperties": false],
-         "annotations": ["readOnlyHint": !writes, "destructiveHint": false, "openWorldHint": false]]
+         "annotations": ["readOnlyHint": !writes, "destructiveHint": replaces, "openWorldHint": false]]
     }
 }

@@ -327,6 +327,12 @@ public struct SigmaProject: Codable, Equatable, Sendable {
     public var workbook: Workbook
     public var runs: [AnalysisRun]
     private var savedSessionHistory: [SessionCommands.Record]?
+    private var savedAgentOperations: [SessionCommands.Record.AgentOrigin]?
+
+    public var agentOperations: [SessionCommands.Record.AgentOrigin] {
+        get { savedAgentOperations ?? [] }
+        set { savedAgentOperations = newValue.isEmpty ? nil : newValue }
+    }
 
     public var sessionHistory: [SessionCommands.Record] {
         get { savedSessionHistory ?? [] }

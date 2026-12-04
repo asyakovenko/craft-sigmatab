@@ -35,28 +35,56 @@ extension Workspace {
         let checkedProject = projectID
         let alert = NSAlert()
         alert.messageText = "Доступ к листу «\(sheet.name)»"
-        alert.informativeText = "Поделитесь видимыми столбцами этого листа с локальным агентом. При выборе t-теста агент также сможет добавлять отчёты в проект. Настройки с ключом доступа будут скопированы в буфер обмена."
-        alert.addButton(withTitle: "Только чтение")
-        alert.addButton(withTitle: "Чтение и t-тест")
+        alert.informativeText = "Агент сможет читать видимые столбцы этого листа. Дополнительные разрешения можно выдать отдельно."
+        let analysis = NSButton(checkboxWithTitle: "Запускать t-тесты", target: nil, action: nil)
+        let write = NSButton(checkboxWithTitle: "Изменять видимые ячейки", target: nil, action: nil)
+        let export = NSButton(checkboxWithTitle: "Экспортировать весь проект в выбранную папку", target: nil, action: nil)
+        let permissions = NSStackView(views: [analysis, write, export])
+        permissions.orientation = .vertical
+        permissions.alignment = .leading
+        alert.accessoryView = permissions
+        alert.addButton(withTitle: "Предоставить доступ")
         alert.addButton(withTitle: "Отмена")
-        let choice = alert.runModal()
-        guard choice == .alertFirstButtonReturn || choice == .alertSecondButtonReturn,
-              projectID == checkedProject else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, projectID == checkedProject else { return }
+        var exportDirectory: URL?
+        if export.state == .on {
+            let panel = NSOpenPanel()
+            panel.title = "Папка для копий проекта"
+            panel.message = "Разрешение на экспорт включает другие листы и скрытые столбцы проекта."
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.allowsMultipleSelection = false
+            guard panel.runModal() == .OK, let directory = panel.url, projectID == checkedProject else { return }
+            exportDirectory = directory
+        }
         do {
-            try shareMCPAccess(sheetID: sheet.id, canRun: choice == .alertSecondButtonReturn)
+            try shareMCPAccess(sheetID: sheet.id, canRun: analysis.state == .on, canEdit: write.state == .on,
+                               exportDirectory: exportDirectory)
             copyMCPConfiguration()
         } catch {
             self.error = "Не удалось выдать доступ через MCP. \(error.localizedDescription)"
         }
     }
 
-    func shareMCPAccess(sheetID: Int, canRun: Bool) throws {
+    func shareMCPAccess(sheetID: Int, canRun: Bool, canEdit: Bool = false, exportDirectory: URL? = nil) throws {
         guard let project, project.workbook.sheets.contains(where: { $0.id == sheetID }),
               !loading, sessionTask == nil, commitEditing() else {
             throw SigmaError.invalid("Откройте лист и завершите его редактирование.")
         }
         let grantedProject = projectID
-        let access = MCPProjectAccess(projectID: grantedProject, sheetID: sheetID, canRun: canRun) { [weak self] in
+        let access = MCPProjectAccess(projectID: grantedProject, sheetID: sheetID, canRun: canRun,
+                                      canEdit: canEdit, exportDirectory: exportDirectory, commit: { [weak self] book, origin in
+            guard let self else { return }
+            if let book {
+                changeWorkbook("Правка ячеек через MCP", keepSourceResult: true) { destination in
+                    destination = book
+                    return sheetID
+                }
+            }
+            self.project?.agentOperations.append(origin)
+            dirty = true
+        }) { [weak self] in
             guard let self, projectID == grantedProject, !loading, sessionTask == nil, commitEditing(),
                   let project = self.project else { return nil }
             return (projectID, project)

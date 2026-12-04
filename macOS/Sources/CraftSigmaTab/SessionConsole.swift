@@ -79,6 +79,14 @@ struct SessionConsole: View {
                         .help("Добавить команду в редактор")
                         .disabled(workspace.sessionTask != nil)
                     }
+                    if let actions = workspace.project?.agentOperations, !actions.isEmpty {
+                        Text("Действия агентов").font(.subheadline.weight(.semibold)).padding(.top, 5)
+                        ForEach(actions.reversed(), id: \.resultId) { action in
+                            Text(action.method == "update_cells" ? "Правка ячеек" : "Экспорт копии").font(.callout)
+                            Text(action.completedAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if let imported = workspace.project?.workbook.minitabHistory, !imported.isEmpty {
                         Text("История Minitab").font(.subheadline.weight(.semibold)).padding(.top, 5)
                         ForEach(imported.indices, id: \.self) { index in

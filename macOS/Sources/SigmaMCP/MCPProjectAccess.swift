@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SigmaCore
 
@@ -53,6 +54,9 @@ public final class MCPProjectAccess {
     private let sheetID: Int
     private let grantID = UUID()
     private let canRun: Bool
+    private let canEdit: Bool
+    private let exportDirectory: URL?
+    private let commit: ((Workbook?, SessionCommands.Record.AgentOrigin) -> Void)?
     private let project: () -> (UUID, SigmaProject)?
     private let publish: (AnalysisRun, [SessionCommands.Record]) -> Void
     private var previous: SigmaProject?
@@ -87,17 +91,72 @@ public final class MCPProjectAccess {
         let resultId: UUID
     }
 
+    private struct CellEdit: Decodable, Equatable {
+        let row: Int
+        let column: String
+        let value: Value
+
+        private enum Key: String, CodingKey { case row, column, value }
+
+        enum Value: Equatable {
+            case blank
+            case number(Double)
+            case text(String)
+
+            var editingText: String {
+                switch self {
+                case .blank: ""
+                case .number(let number): String(number)
+                case .text(let text): text
+                }
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            row = try fields.decode(Int.self, forKey: .row)
+            column = try fields.decode(String.self, forKey: .column)
+            if try fields.decodeNil(forKey: .value) { value = .blank }
+            else if let number = try? fields.decode(Double.self, forKey: .value), number.isFinite { value = .number(number) }
+            else { value = .text(try fields.decode(String.self, forKey: .value)) }
+        }
+    }
+
+    private struct Update: Decodable, Equatable {
+        let cells: [CellEdit]
+        let expectedRevision: UUID
+        let requestId: String
+    }
+
+    private struct Export: Decodable, Equatable {
+        enum Format: String, Decodable { case sigmatab, mpx, mwx }
+        let format: Format
+        let name: String
+        let expectedRevision: UUID
+        let requestId: String
+    }
+
+    private enum Operation: Equatable {
+        case analysis(Analysis)
+        case update(Update)
+        case export(Export)
+    }
+
     private struct Completed {
-        let arguments: Analysis
+        let operation: Operation
         let result: MCPToolResult
     }
 
-    public init(projectID: UUID, sheetID: Int, canRun: Bool,
+    public init(projectID: UUID, sheetID: Int, canRun: Bool, canEdit: Bool = false, exportDirectory: URL? = nil,
+                commit: ((Workbook?, SessionCommands.Record.AgentOrigin) -> Void)? = nil,
                 project: @escaping () -> (UUID, SigmaProject)?,
                 publish: @escaping (AnalysisRun, [SessionCommands.Record]) -> Void) {
         self.projectID = projectID
         self.sheetID = sheetID
         self.canRun = canRun
+        self.canEdit = canEdit
+        self.exportDirectory = exportDirectory?.resolvingSymlinksInPath()
+        self.commit = commit
         self.project = project
         self.publish = publish
     }
@@ -130,7 +189,8 @@ public final class MCPProjectAccess {
                                                "columns": columns]
                 return try .success(["projectId": projectID.uuidString, "name": current.workbook.name,
                                      "revision": revision.uuidString, "sheets": [summary],
-                                     "canRunAnalysis": canRun])
+                                     "canRunAnalysis": canRun, "canEditCells": canEdit && commit != nil,
+                                     "canExport": exportDirectory != nil && commit != nil])
             case "list_analyses":
                 guard scope.projectId != nil else { throw missingScope() }
                 let methods: [[String: Any]] = canRun ? [[
@@ -147,6 +207,17 @@ public final class MCPProjectAccess {
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
                 let arguments = try JSONDecoder().decode(Analysis.self, from: request.arguments)
                 return try await run(arguments, project: current, sheet: sheet)
+            case "update_cells":
+                guard canEdit, let commit else { throw MCPToolFailure.access }
+                guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
+                let arguments = try JSONDecoder().decode(Update.self, from: request.arguments)
+                return try update(arguments, project: current, sheet: sheet, commit: commit)
+            case "export_copy":
+                guard let exportDirectory, let commit else { throw MCPToolFailure.access }
+                guard scope.projectId != nil else { throw missingScope() }
+                let arguments = try JSONDecoder().decode(Export.self, from: request.arguments)
+                return try await export(arguments, project: current, sheet: sheet, directory: exportDirectory,
+                                        commit: commit)
             case "get_result":
                 guard scope.projectId != nil else { throw missingScope() }
                 let resultID = try JSONDecoder().decode(ResultID.self, from: request.arguments).resultId
@@ -223,20 +294,157 @@ public final class MCPProjectAccess {
         }
     }
 
-    private func run(_ arguments: Analysis, project original: SigmaProject, sheet: Worksheet) async throws
-        -> MCPToolResult {
-        if let saved = completed[arguments.requestId] {
-            guard saved.arguments == arguments else {
+    private func replay(_ id: String, operation: Operation, expected: UUID) throws -> MCPToolResult? {
+        if let saved = completed[id] {
+            guard saved.operation == operation else {
                 throw MCPToolFailure("request_id_conflict", "Use a different requestId for changed arguments.")
             }
             return saved.result
         }
-        guard !running else { throw MCPToolFailure("busy", "Another analysis is in progress.") }
+        guard (1...100).contains(id.utf8.count) else {
+            throw MCPToolFailure("invalid_arguments", "requestId must contain 1–100 bytes.")
+        }
+        guard !running else { throw MCPToolFailure("busy", "Another operation is in progress.") }
         // shortcut: one in-memory replay history per grant, persist it before supporting replay across grants.
         guard completed.count < 256 else {
-            throw MCPToolFailure("grant_limit", "The grant has reached its analysis limit. Create a new grant.")
+            throw MCPToolFailure("grant_limit", "The grant has reached its operation limit. Create a new grant.")
         }
-        guard arguments.expectedRevision == revision else { throw MCPToolFailure.revision }
+        guard expected == revision else { throw MCPToolFailure.revision }
+        return nil
+    }
+
+    private func complete(_ id: String, operation: Operation, revision: UUID, result: MCPToolResult) {
+        previous = project()?.1
+        self.revision = revision
+        completed[id] = Completed(operation: operation, result: result)
+    }
+
+    private func update(_ arguments: Update, project: SigmaProject, sheet: Worksheet,
+                        commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void) throws -> MCPToolResult {
+        let operation = Operation.update(arguments)
+        if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
+            return prior
+        }
+        guard (1...100).contains(arguments.cells.count) else {
+            throw MCPToolFailure("invalid_arguments", "Specify 1–100 cells.")
+        }
+        let visible = Set(sheet.visibleColumns.map(\.id))
+        var targets = Set<[String]>()
+        var edited = sheet
+        for cell in arguments.cells {
+            guard cell.row > 0, cell.row <= sheet.rowCount, visible.contains(cell.column),
+                  targets.insert([cell.column, String(cell.row)]).inserted else {
+                throw MCPToolFailure("invalid_cell", "Invalid, hidden or duplicate cell \(cell.column), row \(cell.row).")
+            }
+            do {
+                try edited.editCell(row: cell.row - 1, columnID: cell.column, text: cell.value.editingText)
+            } catch {
+                throw MCPToolFailure("invalid_cell", "\(cell.column), row \(cell.row): \(error.localizedDescription)")
+            }
+        }
+        var workbook = project.workbook
+        do { try workbook.replaceSheet(edited) }
+        catch { throw MCPToolFailure("invalid_cell", error.localizedDescription) }
+
+        let origin = action("update_cells")
+        let result = try MCPToolResult.success([
+            "projectId": projectID.uuidString, "sheetId": sheetID, "applied": arguments.cells.count,
+            "operationId": origin.resultId.uuidString, "inputRevision": origin.inputRevision.uuidString,
+            "revision": origin.resultRevision.uuidString
+        ])
+        commit(workbook, origin)
+        complete(arguments.requestId, operation: operation, revision: origin.resultRevision, result: result)
+        return result
+    }
+
+    private func export(_ arguments: Export, project: SigmaProject, sheet: Worksheet, directory: URL,
+                        commit: (Workbook?, SessionCommands.Record.AgentOrigin) -> Void) async throws -> MCPToolResult {
+        let operation = Operation.export(arguments)
+        if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
+            return prior
+        }
+        guard (1...180).contains(arguments.name.utf8.count),
+              arguments.name == arguments.name.trimmingCharacters(in: .whitespaces),
+              arguments.name.allSatisfy({ $0.isLetter || $0.isNumber || " -_".contains($0) }) else {
+            throw MCPToolFailure("invalid_arguments", "Use a file name without an extension or path components.")
+        }
+
+        let target = directory.appendingPathComponent(arguments.name + "." + arguments.format.rawValue)
+        if FileManager.default.fileExists(atPath: target.path) {
+            throw MCPToolFailure("file_exists", "A file of this name already exists in the selected folder.")
+        }
+        let origin = action("export_copy")
+        let staging = directory.appendingPathComponent("." + UUID().uuidString, isDirectory: true)
+        let temporary = staging.appendingPathComponent("copy")
+        running = true
+        defer { running = false }
+        try await Task.detached {
+            let bytes: Data
+            do {
+                switch arguments.format {
+                case .sigmatab:
+                    var copy = project
+                    copy.agentOperations.append(origin)
+                    bytes = try copy.encode()
+                case .mpx:
+                    bytes = try MinitabProjectWriting.encode(project)
+                case .mwx:
+                    bytes = try MinitabWorksheetWriting.encode(sheet, runs: project.runs,
+                                                              manualFormulas: project.workbook.usesManualFormulas)
+                }
+            } catch {
+                throw MCPToolFailure("export_blocked", error.localizedDescription)
+            }
+            do {
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                do { try bytes.write(to: temporary) }
+                catch {
+                    try? FileManager.default.removeItem(at: staging)
+                    throw error
+                }
+            } catch {
+                throw MCPToolFailure("export_failed", error.localizedDescription)
+            }
+        }.value
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        try Task.checkCancellation()
+        _ = try snapshot()
+        guard revision == arguments.expectedRevision else { throw MCPToolFailure.revision }
+        var warnings = project.workbook.unhandled
+        if arguments.format == .mwx {
+            warnings.append("MWX contains the shared worksheet and its supported models. Project history and other worksheets belong in a project copy.")
+        }
+        let result = try MCPToolResult.success([
+            "projectId": projectID.uuidString, "format": arguments.format.rawValue,
+            "path": target.path, "warnings": warnings, "operationId": origin.resultId.uuidString,
+            "inputRevision": origin.inputRevision.uuidString, "revision": origin.resultRevision.uuidString
+        ])
+
+        guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+            let failure = errno
+            if failure == EEXIST {
+                throw MCPToolFailure("file_exists", "A file of this name already exists in the selected folder.")
+            }
+            throw MCPToolFailure("export_failed", POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO).localizedDescription)
+        }
+        commit(nil, origin)
+        complete(arguments.requestId, operation: operation, revision: origin.resultRevision, result: result)
+        return result
+    }
+
+    private func action(_ method: String) -> SessionCommands.Record.AgentOrigin {
+        .init(grantId: grantID, completedAt: Date(), method: method, inputRevision: revision,
+              resultRevision: UUID(), resultId: UUID())
+    }
+
+    private func run(_ arguments: Analysis, project original: SigmaProject, sheet: Worksheet) async throws
+        -> MCPToolResult {
+        let operation = Operation.analysis(arguments)
+        if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
+            return prior
+        }
         guard arguments.method == "one_sample_t" else {
             throw MCPToolFailure("unsupported_analysis", "Use a method returned by list_analyses.")
         }
@@ -249,7 +457,6 @@ public final class MCPProjectAccess {
         default: throw MCPToolFailure("invalid_arguments", "Use two_sided, less or greater.")
         }
         guard arguments.nullMean.isFinite, confidence > 0, confidence < 1,
-              (1...100).contains(arguments.requestId.utf8.count),
               arguments.column.range(of: #"\AC[1-9][0-9]*\z"#, options: .regularExpression) != nil,
               sheet.visibleColumns.contains(where: { $0.kind == .numeric && $0.id == arguments.column }) else {
             throw MCPToolFailure("invalid_arguments", "Use a visible numeric column, finite nullMean and valid confidence.")
@@ -299,9 +506,7 @@ public final class MCPProjectAccess {
             return record
         }
         publish(report, history)
-        previous = project()?.1
-        revision = resultRevision
-        completed[arguments.requestId] = Completed(arguments: arguments, result: result)
+        complete(arguments.requestId, operation: operation, revision: resultRevision, result: result)
         resultRequests[report.id] = arguments.requestId
         return result
     }

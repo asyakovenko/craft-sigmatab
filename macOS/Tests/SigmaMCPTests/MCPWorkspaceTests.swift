@@ -12,8 +12,13 @@ final class MCPWorkspaceTests: XCTestCase {
         let workspace = Workspace()
         workspace.openDemo()
         let sheet = try XCTUnwrap(workspace.activeSheet)
-        try workspace.shareMCPAccess(sheetID: sheet.id, canRun: true)
-        defer { workspace.revokeMCPAccess() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try workspace.shareMCPAccess(sheetID: sheet.id, canRun: true, canEdit: true, exportDirectory: directory)
+        defer {
+            workspace.revokeMCPAccess()
+            try? FileManager.default.removeItem(at: directory)
+        }
 
         let projectID = workspace.projectID.uuidString
         let grant = try XCTUnwrap(workspace.mcpGrant)
@@ -31,6 +36,12 @@ final class MCPWorkspaceTests: XCTestCase {
         XCTAssertEqual(workspace.selection, .result(resultID))
         XCTAssertTrue(workspace.dirty)
         XCTAssertEqual(workspace.project?.sessionHistory.first?.agentOrigin?.resultId, resultID)
+        XCTAssertEqual(workspace.activeSheet?.columns[1].values[0], .text("Edited by MCP"))
+        let copy = try WorkbookReading.openProject(directory.appendingPathComponent("AgentCopy.sigmatab"))
+        XCTAssertEqual(copy.runs.first?.id, resultID)
+        XCTAssertEqual(copy.sessionHistory.first?.agentOrigin?.resultId, resultID)
+        XCTAssertEqual(copy.workbook.sheets[0].columns[1].values[0], .text("Edited by MCP"))
+        XCTAssertEqual(copy.agentOperations.map(\.method), ["update_cells", "export_copy"])
 
         workspace.dirty = false
         workspace.openDemo()
@@ -95,6 +106,18 @@ final class MCPWorkspaceTests: XCTestCase {
         let run = try tool(3, "run_analysis", arguments)
         let id = try XCTUnwrap(run["resultId"] as? String)
         XCTAssertEqual(try tool(4, "run_analysis", arguments)["resultId"] as? String, id)
+        let updated = try tool(5, "update_cells", [
+            "projectId": projectID, "sheetId": sheetID, "requestId": "workspace-update",
+            "expectedRevision": try XCTUnwrap(run["revision"] as? String),
+            "cells": [["row": 1, "column": "C2", "value": "Edited by MCP"]]
+        ])
+        XCTAssertEqual(updated["applied"] as? Int, 1)
+        let exported = try tool(6, "export_copy", [
+            "projectId": projectID, "requestId": "workspace-export",
+            "expectedRevision": try XCTUnwrap(updated["revision"] as? String), "name": "AgentCopy",
+            "format": "sigmatab"
+        ])
+        XCTAssertEqual(exported["format"] as? String, "sigmatab")
         return try XCTUnwrap(UUID(uuidString: id))
     }
 }
