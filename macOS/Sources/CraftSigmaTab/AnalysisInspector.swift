@@ -2,7 +2,7 @@ import AppKit
 import SigmaCore
 import SwiftUI
 
-private enum Method: String, CaseIterable, Identifiable {
+enum WorkspaceAnalysisMethod: String, CaseIterable, Identifiable {
     case autocorrelation = "Автокорреляция"
     case partialAutocorrelation = "Частичная автокорреляция"
     case crossCorrelation = "Взаимная корреляция рядов"
@@ -526,7 +526,7 @@ struct AnalysisInspector: View {
     }
 
     let sheet: Worksheet
-    @Binding var screeningRequest: Int?
+    @Binding var analysisRequest: WorkspaceAnalysisRequest?
     let onRun: (AnalysisRun) -> Void
     let onWorksheetCommand: (String, String) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
@@ -536,7 +536,7 @@ struct AnalysisInspector: View {
     let onCreateGeneralFactorial: (GeneralFactorialDesignFields.Form) -> Void
     let onCreateResponseSurface: (ResponseSurfaceDesignFields.Form) -> Void
 
-    @State private var method: Method = .describe
+    @State private var method: WorkspaceAnalysisMethod = .describe
     @State private var firstID: String?
     @State private var secondID: String?
     @State private var oneProportion = OneProportionInputs()
@@ -1145,7 +1145,7 @@ struct AnalysisInspector: View {
     private var methodPicker: some View {
         Picker("Метод", selection: $method) {
             Section("Статистика") {
-                methodItems(Method.allCases.filter {
+                methodItems(WorkspaceAnalysisMethod.allCases.filter {
                     $0 != .matrixPlot && $0 != .empiricalCDF && $0 != .probabilityPlot && $0 != .distributionPlot && $0 != .marginalPlot && $0 != .scatterPlot && $0 != .binnedScatterPlot && $0 != .bubblePlot && $0 != .linePlot && $0 != .areaGraph && $0 != .contourPlot && $0 != .scatter3D && $0 != .surfacePlot3D && $0 != .parallelCoordinates && $0 != .correlogram && $0 != .pieChart && $0 != .dotPlot && !$0.isRankTest && $0.pairwise == nil && !$0.isMeasurementChart && $0.timeWeighted == nil &&
                         !$0.usesAttributeInputs && !$0.isRareEventChart && !$0.isMultipleCapability
                         && !$0.isGageStudy && !$0.isFactorial && $0.multivariateControlChart == nil
@@ -1166,10 +1166,10 @@ struct AnalysisInspector: View {
                 methodItems([.timeSeriesPlot, .seriesLag, .seriesDifferences, .movingAverage, .singleExponential, .doubleExponential, .holtWinters, .arima, .automaticARIMA, .dickeyFuller, .boxCoxTimeSeries, .trendAnalysis, .decomposition, .autocorrelation, .partialAutocorrelation, .crossCorrelation])
             }
             Section("Непараметрические тесты") {
-                methodItems(Method.allCases.filter(\.isRankTest))
+                methodItems(WorkspaceAnalysisMethod.allCases.filter(\.isRankTest))
             }
             Section("Преобразования данных") {
-                methodItems(Method.allCases.filter { $0.pairwise != nil })
+                methodItems(WorkspaceAnalysisMethod.allCases.filter { $0.pairwise != nil })
                 methodItems([.johnson])
             }
             Section("Пригодность процесса") {
@@ -1198,13 +1198,13 @@ struct AnalysisInspector: View {
                              .attributeAgreement])
             }
             Section("Карты измерений") {
-                methodItems(Method.allCases.filter { $0.isMeasurementChart || $0.timeWeighted != nil || $0.multivariateControlChart != nil })
+                methodItems(WorkspaceAnalysisMethod.allCases.filter { $0.isMeasurementChart || $0.timeWeighted != nil || $0.multivariateControlChart != nil })
             }
             Section("Карты дефектов") {
-                methodItems(Method.allCases.filter { $0.usesAttributeInputs && $0.capabilityModel == nil })
+                methodItems(WorkspaceAnalysisMethod.allCases.filter { $0.usesAttributeInputs && $0.capabilityModel == nil })
             }
             Section("Карты редких событий") {
-                methodItems(Method.allCases.filter(\.isRareEventChart))
+                methodItems(WorkspaceAnalysisMethod.allCases.filter(\.isRareEventChart))
             }
         }
         .labelsHidden()
@@ -1308,7 +1308,7 @@ struct AnalysisInspector: View {
         }
     }
 
-    private func applyDesignDefaults(for method: Method) {
+    private func applyDesignDefaults(for method: WorkspaceAnalysisMethod) {
         switch method {
         case .responseSurface: responseSurfaceForm.applyDefaults(sheet)
         case .definitiveScreening: screeningForm.applyDefaults(sheet)
@@ -2038,11 +2038,10 @@ struct AnalysisInspector: View {
             updateColumns()
             applyDesignDefaults(for: method)
         }
-        .onChange(of: screeningRequest, initial: true) { _, requested in
-            if requested == sheet.id {
-                method = .definitiveScreening
-                screeningRequest = nil
-            }
+        .onChange(of: analysisRequest, initial: true) { _, requested in
+            guard let requested, requested.sheetID == sheet.id else { return }
+            method = requested.method
+            analysisRequest = nil
         }
         .onDisappear { analysisTask?.cancel() }
         .onChange(of: sheet.dataRevision) { _, _ in updateColumns() }
@@ -2161,7 +2160,7 @@ struct AnalysisInspector: View {
         }
     }
 
-    private func methodItems(_ methods: [Method]) -> some View {
+    private func methodItems(_ methods: [WorkspaceAnalysisMethod]) -> some View {
         ForEach(methods) { item in Text(item.rawValue).tag(item) }
     }
 
@@ -6727,7 +6726,7 @@ struct AnalysisInspector: View {
                 let result = try FullyNestedANOVA.fit(response: response, factors: factors, cancellation: { try Task.checkCancellation() })
                 let metrics = [AnalysisMetric("Использовано наблюдений", Double(result.observations)),
                                AnalysisMetric("Пропущено наблюдений", Double(result.missing))]
-                return AnalysisRun(title: Method.fullyNested.rawValue, worksheet: source.name, worksheetID: source.id,
+                return AnalysisRun(title: WorkspaceAnalysisMethod.fullyNested.rawValue, worksheet: source.name, worksheetID: source.id,
                                    worksheetRevision: source.dataRevision, inputs: ["\(response.name) ~ \(hierarchy)"], metrics: metrics,
                                    fullyNestedANOVA: result)
             }

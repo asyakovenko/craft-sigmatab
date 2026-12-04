@@ -16,13 +16,15 @@ extension Color {
 }
 
 struct WorkspaceView: View {
-    @State private var screeningRequest: Int?
+    @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
+    @State private var analysisRequest: WorkspaceAnalysisRequest?
     @State private var printRequest: (WorkspacePrintTarget, WorkspacePrintOptions)?
     @Environment(\.openWindow) private var presentWindow
     @Bindable var workspace: Workspace
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            analysisToolbars
             if let project = workspace.project {
                 VSplitView {
                     worksheetPanes(project)
@@ -39,28 +41,30 @@ struct WorkspaceView: View {
         .tint(accent)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button(action: workspace.chooseFile) { Label("Открыть…", systemImage: "folder") }
-                    .help("Открыть данные")
-                    .disabled(workspace.loading)
-                Button { _ = workspace.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
-                    .help("Сохранить проект")
-                    .disabled(workspace.project == nil || workspace.loading)
-                Button {
-                    WorkspaceDialogLauncher(action: presentWindow, workspace: workspace).reopen()
-                } label: {
-                    Label("Изменить последний диалог", systemImage: "rectangle.and.pencil.and.ellipsis")
+                if WorkspaceToolbar.standard.isVisible(in: toolbarVisibility) {
+                    Button(action: workspace.chooseFile) { Label("Открыть…", systemImage: "folder") }
+                        .help("Открыть данные")
+                        .disabled(workspace.loading)
+                    Button { _ = workspace.save() } label: { Label("Сохранить", systemImage: "square.and.arrow.down") }
+                        .help("Сохранить проект")
+                        .disabled(workspace.project == nil || workspace.loading)
+                    Button {
+                        WorkspaceDialogLauncher(action: presentWindow, workspace: workspace).reopen()
+                    } label: {
+                        Label("Изменить последний диалог", systemImage: "rectangle.and.pencil.and.ellipsis")
+                    }
+                    .help("Изменить последний диалог")
+                    .disabled(!workspace.canReopenDialog)
+                    Button { workspace.analysisVisible.toggle() } label: {
+                        Label("Анализ", systemImage: "sidebar.right")
+                    }
+                    .help(workspace.analysisVisible ? "Скрыть настройки анализа" : "Показать настройки анализа")
+                    .disabled(workspace.activeSheet == nil)
+                    Button { workspace.sessionVisible.toggle() } label: {
+                        Label("Команды сессии", systemImage: "terminal")
+                    }
+                    .disabled(workspace.activeSheet == nil)
                 }
-                .help("Изменить последний диалог")
-                .disabled(!workspace.canReopenDialog)
-                Button { workspace.analysisVisible.toggle() } label: {
-                    Label("Анализ", systemImage: "sidebar.right")
-                }
-                .help(workspace.analysisVisible ? "Скрыть настройки анализа" : "Показать настройки анализа")
-                .disabled(workspace.activeSheet == nil)
-                Button { workspace.sessionVisible.toggle() } label: {
-                    Label("Команды сессии", systemImage: "terminal")
-                }
-                .disabled(workspace.activeSheet == nil)
             }
         }
         .onChange(of: workspace.selection) { _, selected in
@@ -90,6 +94,44 @@ struct WorkspaceView: View {
             Button("Закрыть", role: .cancel) { workspace.error = nil }
         } message: {
             Text(workspace.error ?? "")
+        }
+    }
+
+    @ViewBuilder private var analysisToolbars: some View {
+        let panels = WorkspaceToolbar.analysisPanels.filter { $0.isVisible(in: toolbarVisibility) }
+        if !panels.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 16) {
+                    ForEach(panels) { panel in
+                        HStack(spacing: 8) {
+                            Text(panel.title).foregroundStyle(.secondary)
+                            ForEach(panel.actions) { action in
+                                Button(action.title) { launchToolbarAction(action) }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .controlSize(.small)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Панели анализа")
+            .background(.bar)
+            .overlay(alignment: .bottom) { Divider() }
+            .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+        }
+    }
+
+    private func launchToolbarAction(_ action: WorkspaceToolbar.Action) {
+        guard let sheetID = workspace.activeSheetID, !workspace.loading, workspace.sessionTask == nil,
+              workspace.commitEditing() else { return }
+        switch action {
+        case .analysis(let method):
+            analysisRequest = WorkspaceAnalysisRequest(sheetID: sheetID, method: method)
+            workspace.analysisVisible = true
+        case .dialog(let identifier, _):
+            WorkspaceDialogLauncher(action: presentWindow, workspace: workspace)(id: identifier)
         }
     }
 
@@ -126,7 +168,7 @@ struct WorkspaceView: View {
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             if workspace.analysisVisible, let sheet = workspace.activeSheet {
                 let projectID = workspace.projectID
-                AnalysisInspector(sheet: sheet, screeningRequest: $screeningRequest) { run in
+                AnalysisInspector(sheet: sheet, analysisRequest: $analysisRequest) { run in
                     guard workspace.projectID == projectID else { return }
                     workspace.addResult(run)
                 } onWorksheetCommand: { command, action in
@@ -452,7 +494,7 @@ struct WorkspaceView: View {
                        guard let source, workspace.commitEditing() else { return }
                        workspace.activeSheetID = source.id
                        workspace.selection = .sheet(source.id)
-                       screeningRequest = source.id
+                       analysisRequest = WorkspaceAnalysisRequest(sheetID: source.id, method: .definitiveScreening)
                        workspace.analysisVisible = true
                    }, backToSheet: {
             guard let source, workspace.commitEditing() else { return }

@@ -8,6 +8,7 @@ struct WorksheetEditor: View {
     let unhandled: [String]
 
     @Environment(\.openWindow) private var presentWindow
+    @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
     @State private var showsDestination = false
     @State private var destinationRow = ""
     @State private var destinationColumn = ""
@@ -84,6 +85,9 @@ struct WorksheetEditor: View {
             }
             .padding(.horizontal, 23)
             .padding(.vertical, 16)
+            if WorkspaceToolbar.worksheet.isVisible(in: toolbarVisibility) {
+                worksheetToolbar
+            }
             Divider()
             SheetTable(sheet: sheet, models: workspace.project?.runs ?? [],
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
@@ -210,6 +214,52 @@ struct WorksheetEditor: View {
         showsDestination = true
     }
 
+    private var worksheetToolbar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                Button("Перейти к ячейке…", action: showDestination)
+                    .disabled(sheet.rowCount == 0 || sheet.visibleColumns.isEmpty)
+                Button("Добавить строку", action: appendRow)
+                Button("Вставить строки", action: insertSelectedRows)
+                    .disabled(validSelection.isEmpty)
+                Button("Удалить строки", role: .destructive, action: deleteSelectedRows)
+                    .disabled(validSelection.isEmpty)
+                Button("Добавить столбец…") { show(.addColumn, name: "") }
+                Button("Калькулятор…") {
+                    if workspace.commitEditing() {
+                        WorkspaceDialogLauncher(action: presentWindow, workspace: workspace)(id: "calculator")
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .controlSize(.small)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityLabel("Панель листа")
+        .background(.bar)
+        .disabled(workspace.loading || workspace.sessionTask != nil)
+    }
+
+    private func appendRow() {
+        workspace.editSheet(sheet.id, action: "Добавить строку") {
+            try $0.insertRows(count: 1, at: $0.rowCount)
+        }
+    }
+
+    private func insertSelectedRows() {
+        guard let first = validSelection.first else { return }
+        let count = validSelection.count
+        workspace.editSheet(sheet.id, action: "Вставить строки") {
+            try $0.insertRows(count: count, at: first)
+        }
+    }
+
+    private func deleteSelectedRows() {
+        let selection = validSelection
+        workspace.editSheet(sheet.id, action: "Удалить строки") { try $0.deleteRows(selection) }
+    }
+
     private var sheetMenu: some View {
         Menu {
             Button("Перейти к ячейке…", action: showDestination)
@@ -219,23 +269,10 @@ struct WorksheetEditor: View {
             Button("К последней заполненной ячейке") { revealCell = SheetTable.Boundary.lastUsed.destination(in: sheet) }
                 .disabled(sheet.rowCount == 0 || sheet.visibleColumns.isEmpty)
             Divider()
-            Button("Добавить строку в конец") {
-                workspace.editSheet(sheet.id, action: "Добавить строку") {
-                    try $0.insertRows(count: 1, at: $0.rowCount)
-                }
-            }
-            Button("Вставить строки перед выделением") {
-                guard let first = validSelection.first else { return }
-                let count = validSelection.count
-                workspace.editSheet(sheet.id, action: "Вставить строки") {
-                    try $0.insertRows(count: count, at: first)
-                }
-            }
+            Button("Добавить строку в конец", action: appendRow)
+            Button("Вставить строки перед выделением", action: insertSelectedRows)
             .disabled(validSelection.isEmpty)
-            Button("Удалить выделенные строки", role: .destructive) {
-                let selection = validSelection
-                workspace.editSheet(sheet.id, action: "Удалить строки") { try $0.deleteRows(selection) }
-            }
+            Button("Удалить выделенные строки", role: .destructive, action: deleteSelectedRows)
             .disabled(validSelection.isEmpty)
 
             Menu("Удалить ячейки со сдвигом вверх") {

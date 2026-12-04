@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct CraftSigmaTabApp: App {
     @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var delegate
     @Environment(\.openWindow) private var presentWindow
+    @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
     @State private var workspace = Workspace.shared
     @State private var databaseImport: WorksheetDestination?
     @State private var externalDataImport: WorksheetDestination?
@@ -247,6 +248,14 @@ struct CraftSigmaTabApp: App {
                 Button("Показать один результат", action: workspace.unsplitOutputs)
                     .disabled(workspace.paneMode == .dataOnly || workspace.comparedOutput == nil)
                 Divider()
+                Menu("Панели инструментов") {
+                    ForEach(WorkspaceToolbar.allCases) { toolbar in
+                        Toggle(toolbar.title, isOn: Binding(
+                            get: { toolbar.isVisible(in: toolbarVisibility) },
+                            set: { toolbar.setVisible($0, in: &toolbarVisibility) }
+                        ))
+                    }
+                }
                 Button("Масштаб…") {
                     let target = workspace.activeDisplay
                     if workspace.commitEditing() { workspace.zoomTarget = target }

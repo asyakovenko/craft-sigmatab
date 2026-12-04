@@ -5,6 +5,18 @@ import XCTest
 
 @MainActor
 final class WorkspaceNavigationTests: XCTestCase {
+    func testWorkspaceToolbarsShowAndHideIndependently() {
+        XCTAssertEqual(WorkspaceToolbar.allCases.count, 13)
+        var visibility = WorkspaceToolbar.defaultVisibility
+        XCTAssertEqual(WorkspaceToolbar.allCases.filter { $0.isVisible(in: visibility) }, [.standard, .worksheet])
+        WorkspaceToolbar.factorial.setVisible(true, in: &visibility)
+        WorkspaceToolbar.standard.setVisible(false, in: &visibility)
+        XCTAssertEqual(WorkspaceToolbar.allCases.filter { $0.isVisible(in: visibility) }, [.worksheet, .factorial])
+        WorkspaceToolbar.factorial.setVisible(true, in: &visibility)
+        XCTAssertTrue(WorkspaceToolbar.factorial.isVisible(in: visibility))
+        XCTAssertTrue(WorkspaceToolbar.analysisPanels.allSatisfy { !$0.actions.isEmpty })
+    }
+
     func testZoomKeepsSeparateScalesAndRejectsValuesOutsideRange() async throws {
         let workspace = Workspace()
         workspace.openDemo()
