@@ -606,6 +606,7 @@ XHIST	command			session_command_subset
 XIMRCHART	command			session_command_subset
 XINDPLOT	command			session_command_subset
 XMATRIXPLOT	command			session_command_subset
+XMREGRESSION	command			session_command_subset
 XOCAPA	command			session_command_subset
 XONEWAY	command			session_command_subset
 XPAIR	command			session_command_subset
@@ -619,6 +620,7 @@ XPONE	command			session_command_subset
 XPPOINT	command	54	28	unverified
 XPTWO	command			session_command_subset
 XRCHART	command	435	28	session_command_subset
+XREGRESSION	command			session_command_subset
 XSCHART	command	442	28	session_command_subset
 XTABS	command	975	28	session_command_subset
 XTCHISQUARE	command			session_command_subset

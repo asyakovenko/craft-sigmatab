@@ -233,6 +233,7 @@ public enum SessionCommands {
         case assistantOneSD = "XVONE", assistantTwoSD = "XVTWO", assistantManySD = "XVARTEST"
         case assistantOneProportion = "XPONE", assistantTwoProportions = "XPTWO", assistantManyProportions = "XPCS"
         case assistantGoodness = "XTCHISQUARE", assistantAssociation = "XACHISQUARE", assistantANOVA = "XONEWAY"
+        case assistantRegression = "XREGRESSION", assistantMultipleRegression = "XMREGRESSION"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -876,6 +877,12 @@ public enum SessionCommands {
             }
             if let verb, let kind = AssistantHypothesis.Kind(rawValue: verb.rawValue) {
                 reports.append(try assistantHypothesis(command, kind: kind, sheet: sheet, cancellation: cancellation))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if verb == .assistantRegression || verb == .assistantMultipleRegression {
+                reports.append(try assistantRegression(command, multiple: verb == .assistantMultipleRegression,
+                                                       sheet: sheet, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2806,6 +2813,7 @@ public enum SessionCommands {
              .assistantMonitorIMR, .assistantMonitorXR, .assistantMonitorXS, .assistantMonitorP, .assistantMonitorU,
              .assistantHistogram, .assistantBoxplot, .assistantIndividuals, .assistantBars, .assistantPie, .assistantPareto, .assistantTimePlot, .assistantScatter, .assistantScreener,
              .assistantOneT, .assistantTwoT, .assistantPairedT, .assistantOneSD, .assistantTwoSD, .assistantManySD,
+             .assistantRegression, .assistantMultipleRegression,
              .assistantOneProportion, .assistantTwoProportions, .assistantManyProportions, .assistantGoodness, .assistantAssociation, .assistantANOVA, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -6337,6 +6345,61 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func assistantRegression(_ command: Command, multiple: Bool, sheet: Worksheet,
+                                            cancellation: () throws -> Void) throws -> AnalysisRun {
+        let name = multiple ? "XMREGRESSION" : "XREGRESSION"
+        let syntax = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для \(name).")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let keys = ["RESPONSE", "CONTINUOUS", "TIMEORDER"] + (multiple
+            ? ["CATEGORICAL", "ORDER"] : ["ALPHA", "LINEAR", "QUADRATIC"])
+        var seen = Set<String>()
+        var response: Column?, continuous: [Column] = [], factor: Column?
+        var timeOrder = false, order = 1, alpha = 0.05
+        var choice = AssistantRegression.Choice.automatic
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(name).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw invalid }
+            let args = Array(clause.tokens.dropFirst())
+            switch key {
+            case "RESPONSE", "CATEGORICAL":
+                guard args.count == 1 else { throw invalid }
+                if key == "RESPONSE" { response = try column(args[0], in: sheet) }
+                else { factor = try column(args[0], in: sheet) }
+            case "CONTINUOUS":
+                continuous = try expandColumns(args).map { try column($0, in: sheet) }
+            case "ALPHA", "ORDER":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw invalid }
+                if key == "ALPHA" {
+                    guard value > 0, value < 1 else { throw invalid }
+                    alpha = value
+                } else {
+                    guard value == 1 || value == 2 else { throw invalid }
+                    order = Int(value)
+                }
+            case "TIMEORDER", "LINEAR", "QUADRATIC":
+                guard args.isEmpty else { throw invalid }
+                if key == "TIMEORDER" { timeOrder = true }
+                else {
+                    guard choice == .automatic else { throw invalid }
+                    choice = key == "LINEAR" ? .linear : .quadratic
+                }
+            default: throw invalid
+            }
+        }
+        guard let response, response.kind == .numeric, continuous.allSatisfy({ $0.kind == .numeric }) else { throw syntax }
+        let lines = command.text.components(separatedBy: .newlines)
+        if multiple {
+            return try AssistantRegression.multiple(response: response, continuous: continuous, factor: factor, order: order,
+                                                    timeOrder: timeOrder, sheet: sheet, lines: lines, cancellation: cancellation)
+        }
+        guard continuous.count == 1, let predictor = continuous.first else { throw syntax }
+        return try AssistantRegression.simple(response: response, predictor: predictor, choice: choice, alpha: alpha,
+                                              timeOrder: timeOrder, sheet: sheet, lines: lines, cancellation: cancellation)
     }
 
     private static func assistantHypothesis(_ command: Command, kind: AssistantHypothesis.Kind, sheet: Worksheet,
