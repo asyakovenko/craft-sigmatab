@@ -361,20 +361,14 @@ struct CraftSigmaTabApp: App {
             }
             CommandMenu("Данные") {
                 Menu("Условное форматирование") {
-                    Menu("Выделить ячейки") {
-                        ForEach(ConditionalFormatDialog.Operation.allCases.prefix(9)) { rule in
-                            Button(rule.title + "…") {
-                                if workspace.commitEditing() { openWindow(id: "conditional-format", value: rule) }
+                    ForEach(ConditionalFormatDialog.Group.allCases, id: \.self) { group in
+                        Menu(group.rawValue) {
+                            ForEach(group.operations) { rule in
+                                Button(rule.title + "…") {
+                                    if workspace.commitEditing() { openWindow(id: "conditional-format", value: rule) }
+                                }
+                                .disabled(workspace.activeSheet?.columns.contains(where: rule.accepts) != true)
                             }
-                            .disabled(workspace.activeSheet?.columns.contains(where: rule.accepts) != true)
-                        }
-                    }
-                    Menu("Наибольшие и наименьшие") {
-                        ForEach(ConditionalFormatDialog.Operation.allCases.suffix(4)) { rule in
-                            Button(rule.title + "…") {
-                                if workspace.commitEditing() { openWindow(id: "conditional-format", value: rule) }
-                            }
-                            .disabled(workspace.activeSheet?.columns.contains(where: rule.accepts) != true)
                         }
                     }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)

@@ -2,9 +2,22 @@ import SigmaCore
 import SwiftUI
 
 struct ConditionalFormatDialog: View {
-    enum Operation: String, CaseIterable, Codable, Hashable, Identifiable {
+    enum Group: String, CaseIterable {
+        case cells = "Выделить ячейки", ranks = "Наибольшие и наименьшие", pareto = "Парето"
+
+        var operations: [Operation] {
+            switch self {
+            case .cells: [.missing, .greater, .less, .between, .outside, .equal, .list, .contains, .date]
+            case .ranks: [.highest, .highestPercent, .lowest, .lowestPercent]
+            case .pareto: [.mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent]
+            }
+        }
+    }
+
+    enum Operation: String, Codable, Hashable, Identifiable {
         case missing, greater, less, between, outside, equal, list, contains, date
         case highest, highestPercent, lowest, lowestPercent
+        case mostFrequent, mostFrequentPercent, leastFrequent, leastFrequentPercent
 
         var id: Self { self }
 
@@ -23,6 +36,10 @@ struct ConditionalFormatDialog: View {
             case .highestPercent: .highestPercent
             case .lowest: .lowest
             case .lowestPercent: .lowestPercent
+            case .mostFrequent: .mostFrequent
+            case .mostFrequentPercent: .mostFrequentPercent
+            case .leastFrequent: .leastFrequent
+            case .leastFrequentPercent: .leastFrequentPercent
             }
         }
 
@@ -40,6 +57,23 @@ struct ConditionalFormatDialog: View {
             case .date: column.kind == .dateSerial
             case .highest, .highestPercent, .lowest, .lowestPercent: column.kind != .text
             default: true
+            }
+        }
+
+        var initialNumber: String {
+            switch self {
+            case .mostFrequent, .leastFrequent: "10"
+            case .mostFrequentPercent: "80"
+            case .leastFrequentPercent: "20"
+            default: ""
+            }
+        }
+
+        var maximum: Int {
+            switch self {
+            case .highestPercent, .lowestPercent, .mostFrequentPercent, .leastFrequentPercent: 100
+            case .mostFrequent, .leastFrequent: 1000
+            default: Int.max
             }
         }
     }
@@ -114,7 +148,10 @@ struct ConditionalFormatDialog: View {
         }
         .padding(20)
         .frame(width: 460)
-        .onAppear { source = candidates.first?.id ?? "" }
+        .onAppear {
+            source = candidates.first?.id ?? ""
+            if number.isEmpty { number = operation.initialNumber }
+        }
         .onChange(of: workspace.sessionTask == nil) {
             if submitting, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismiss() }
         }
@@ -154,6 +191,10 @@ struct ConditionalFormatDialog: View {
             TextField("Количество значений", text: $number)
         case .highestPercent, .lowestPercent:
             TextField("Процент", text: $number)
+        case .mostFrequent, .leastFrequent:
+            TextField("Количество уникальных значений", text: $number)
+        case .mostFrequentPercent, .leastFrequentPercent:
+            TextField("Процент ячеек для выделения", text: $number)
         }
     }
 
@@ -202,9 +243,10 @@ struct ConditionalFormatDialog: View {
                 args = values
             }
         case .date where dateRange != .lastDays: args = []
-        case .date, .highest, .highestPercent, .lowest, .lowestPercent:
+        case .date, .highest, .highestPercent, .lowest, .lowestPercent,
+             .mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent:
             guard let value = Int(number.trimmingCharacters(in: .whitespaces)), value > 0,
-                  operation != .highestPercent && operation != .lowestPercent || value <= 100 else { return nil }
+                  value <= operation.maximum else { return nil }
             args = [String(value)]
         }
         let back: Int?

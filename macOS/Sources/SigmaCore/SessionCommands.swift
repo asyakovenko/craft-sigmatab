@@ -19501,7 +19501,7 @@ public enum SessionCommands {
             } else {
                 values = try args.map { token in
                     let kind: Column.Kind
-                    if criterion == .lastDays || criterion.isRanked { kind = .numeric }
+                    if criterion == .lastDays || criterion.isRanked || criterion.isFrequency { kind = .numeric }
                     else { kind = input.kind }
                     return try WorksheetRecode.value(token, kind: kind, sheet: sheet)
                 }

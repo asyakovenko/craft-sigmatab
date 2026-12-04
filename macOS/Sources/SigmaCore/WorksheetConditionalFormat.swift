@@ -7,6 +7,8 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         case yesterday = "YESTERDAY", today = "TODAY", lastDays = "LAST", lastWeek = "LWEEK", thisWeek = "TWEEK"
         case lastMonth = "LMONTH", thisMonth = "TMONTH"
         case highest = "HVALUE", highestPercent = "HPERCENT", lowest = "LVALUE", lowestPercent = "LPERCENT"
+        case mostFrequent = "MFREQUENT", mostFrequentPercent = "MPERCENT"
+        case leastFrequent = "BFREQUENT", leastFrequentPercent = "BPERCENT"
 
         public var title: String {
             switch self {
@@ -30,6 +32,10 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             case .highestPercent: "Процент наибольших"
             case .lowest: "Наименьшие значения"
             case .lowestPercent: "Процент наименьших"
+            case .mostFrequent: "Наиболее частые значения"
+            case .mostFrequentPercent: "Процент наиболее частых"
+            case .leastFrequent: "Наименее частые значения"
+            case .leastFrequentPercent: "Процент наименее частых"
             }
         }
 
@@ -39,9 +45,11 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
 
         var isRanked: Bool { [.highest, .highestPercent, .lowest, .lowestPercent].contains(self) }
 
-        var isPercentage: Bool { self == .highestPercent || self == .lowestPercent }
+        var isFrequency: Bool { [.mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent].contains(self) }
 
-        var isUpperRank: Bool { self == .highest || self == .highestPercent }
+        var isPercentage: Bool { [.highestPercent, .lowestPercent, .mostFrequentPercent, .leastFrequentPercent].contains(self) }
+
+        var isUpperRank: Bool { [.highest, .highestPercent, .mostFrequent, .mostFrequentPercent].contains(self) }
     }
 
     public struct Style: Equatable, Sendable {
@@ -144,6 +152,13 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             value["Value"] = count
             value["Operator"] = criterion.isUpperRank ? 1 : 2
             value["Percent"] = criterion.isPercentage ? 1 : 0
+        case .mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent:
+            guard values.count == 1, let count = values.first?.number.flatMap(Int.init(exactly:)),
+                  (1...(criterion.isPercentage ? 100 : WorkbookReading.maxCells)).contains(count) else { throw error }
+            key = 12
+            value["Value"] = count
+            value["Percent"] = criterion.isPercentage ? 1 : 0
+            value["Top"] = criterion.isUpperRank ? 1 : 0
         }
         style.write(into: &value)
         return ["Key": key, "Valid_DEP": 1, "Value": value]
@@ -181,6 +196,12 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             guard let value = cell(raw["Value"]), let operation = raw["Operator"] as? Int,
                   (1...2).contains(operation), let percent = raw["Percent"] as? Int else { return nil }
             criterion = operation == 1 ? (percent == 0 ? .highest : .highestPercent) : (percent == 0 ? .lowest : .lowestPercent)
+            values = [value]
+        case 12:
+            guard let value = cell(raw["Value"]), let percent = raw["Percent"] as? Int,
+                  let top = raw["Top"] as? Int else { return nil }
+            criterion = top == 0 ? (percent == 0 ? .leastFrequent : .leastFrequentPercent)
+                                 : (percent == 0 ? .mostFrequent : .mostFrequentPercent)
             values = [value]
         default: return nil
         }
@@ -278,8 +299,38 @@ extension Column {
         let end = dataRowCount
         var result: [Int: WorksheetConditionalFormat] = [:]
         let numeric = rules.contains { $0.criterion.isRanked } ? values.prefix(end).compactMap(\.number).sorted() : []
+        var frequencies: [Cell: Int] = [:]
+        var observations = 0
+        if rules.contains(where: { $0.criterion.isFrequency }) {
+            for row in 0..<end {
+                if row.isMultiple(of: 1024) { try cancellation() }
+                guard values[row] != .missing else { continue }
+                frequencies[values[row], default: 0] += 1
+                observations += 1
+            }
+        }
+        let orderedFrequencies = frequencies.values.sorted()
         for rule in rules {
             let criterion = rule.criterion
+            if criterion.isFrequency {
+                guard let argument = rule.values.first?.number.flatMap(Int.init(exactly:)),
+                      (1...(criterion.isPercentage ? 100 : WorkbookReading.maxCells)).contains(argument) else { continue }
+                var cumulative = 0
+                var cutoff = 0
+                for position in orderedFrequencies.indices {
+                    if position.isMultiple(of: 1024) { try cancellation() }
+                    let index = criterion.isUpperRank ? orderedFrequencies.count - 1 - position : position
+                    cutoff = orderedFrequencies[index]
+                    cumulative += cutoff
+                    if criterion.isPercentage ? cumulative * 100 >= observations * argument : position + 1 >= argument { break }
+                }
+                for row in 0..<end {
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    guard let frequency = frequencies[values[row]] else { continue }
+                    if criterion.isUpperRank ? frequency >= cutoff : frequency <= cutoff { result[row] = rule }
+                }
+                continue
+            }
             let allowed = Set(rule.values)
             let limits = rule.dateLimits(now: now, calendar: .current)
             var threshold: Double?

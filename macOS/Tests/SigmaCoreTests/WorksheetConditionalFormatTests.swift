@@ -96,6 +96,70 @@ final class WorksheetConditionalFormatTests: XCTestCase {
         XCTAssertEqual(styled[2]?.style.bold, true)
     }
 
+    func testParetoThresholdUsesObservedFrequenciesAndIncludesTies() throws {
+        let labels = ["a", "b", "a", "c", "b", "d", "a", "b", "e"].map(Cell.text) + [.missing, .missing]
+        let values = [4, 2, 4, 8, 2, 9, 4, 2, 3].map { Cell.number(Double($0)) } + [.missing, .missing]
+        let sheet = Worksheet(id: 0, name: "Frequencies", rowCount: 11, columns: [
+            Column(id: "C1", name: "Labels", kind: .text, values: labels, storedRowCount: 10),
+            Column(id: "C2", name: "Values", kind: .numeric, values: values, storedRowCount: 10),
+            Column(id: "C3", name: "Dates", kind: .dateSerial, values: values, storedRowCount: 10)
+        ])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let rules: [(String, String, Set<Int>)] = [
+            ("C1", "MFREQUENT 1", [0, 1, 2, 4, 6, 7]),
+            ("C2", "MPERCENT 66", [0, 1, 2, 4, 6, 7]),
+            ("C3", "MPERCENT 67", Set(0..<9)),
+            ("C1", "BFREQUENT 2", [3, 5, 8]),
+            ("C3", "BPERCENT 20", [3, 5, 8]),
+            ("C2", "BFREQUENT 10", Set(0..<9))
+        ]
+        for (id, rule, expected) in rules {
+            let result = try SessionCommands.execute("CFORMAT \(id);\n  \(rule);\n  COLOR 121.",
+                                                     workbook: book, sheetID: sheet.id)
+            XCTAssertNil(result.issue, rule)
+            let column = try XCTUnwrap(result.worksheet.columns.first { $0.id == id })
+            XCTAssertEqual(Set(column.conditionalFormatting(cancellation: {}).keys), expected, rule)
+        }
+        let invalid = try SessionCommands.execute("CFORMAT C1;\n  BPERCENT 101.", workbook: book, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.worksheet.columns[0], sheet.columns[0])
+    }
+
+    func testPaintFlawsParetoCommandUsesNativeArchiveFields() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("Set MINITAB_SAMPLES to verify PaintFlaws.MWX")
+        }
+        let sample = URL(fileURLWithPath: directory).appendingPathComponent(
+            "20261125-analysis-components/conditional-format-pareto/PaintFlaws.MWX")
+        guard FileManager.default.fileExists(atPath: sample.path) else { throw XCTSkip("PaintFlaws.MWX unavailable") }
+        let book = try WorkbookReading.readMinitab(Data(contentsOf: sample), isProject: false)
+        let result = try SessionCommands.execute("""
+        CFORMAT 'Flaws';
+          BPERCENT 20;
+          COLOR 115.
+        SUBSET;
+          INCLUDE;
+          CFORMAT 'Flaws';
+          NAME 'Rare'.
+        """, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let file = try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook))
+        let reopened = try WorkbookReading.readMinitab(file, isProject: true)
+        let column = reopened.sheets[0].columns[0]
+        let matchingRows = column.conditionalFormatting(cancellation: {}).keys.sorted()
+        XCTAssertEqual(matchingRows.count, 12)
+        XCTAssertEqual(Set(matchingRows.map { column.values[$0] }), [.text("Other"), .text("Smudge")])
+        XCTAssertEqual(reopened.sheets.last?.columns[0].values, matchingRows.map { column.values[$0] })
+        let data = try XCTUnwrap(column.minitabConditionalFormat)
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let format = try XCTUnwrap((envelope["ConditionalFormats"] as? [[String: Any]])?.first)
+        let fields = try XCTUnwrap(format["Value"] as? [String: Any])
+        XCTAssertEqual(format["Key"] as? Int, 12)
+        XCTAssertEqual(fields["Value"] as? Double, 20)
+        XCTAssertEqual(fields["Percent"] as? Int, 1)
+        XCTAssertEqual(fields["Top"] as? Int, 0)
+    }
+
     private func fixture() -> Workbook {
         let sheet = Worksheet(id: 0, name: "Data", rowCount: 6, columns: [
             Column(id: "C1", name: "Numbers", kind: .numeric, values: [
