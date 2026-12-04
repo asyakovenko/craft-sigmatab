@@ -49,6 +49,9 @@ struct SheetTable: NSViewRepresentable {
     let revealColumnID: String?
     var destination: Destination? = nil
     var onGoTo: (() -> Void)? = nil
+    var zoom = 100
+    var onZoom: ((Int) -> Void)? = nil
+    private var scale: CGFloat { CGFloat(zoom) / 100 }
     var canEdit = true
     let onBlockEdit: (BlockEdit) -> Void
     let onEdit: (Int, String, String) -> Void
@@ -84,8 +87,9 @@ struct SheetTable: NSViewRepresentable {
             input.onRename(column)
         }
         header.didResize = { [weak coordinator = context.coordinator] column in
-            let characters = (column.width - 16) / WorksheetTableHeader.digitWidth
-            coordinator?.input.onResize(column.identifier.rawValue, min(80, max(1, characters)))
+            guard let coordinator else { return }
+            let characters = (column.width / coordinator.input.scale - 16) / WorksheetTableHeader.digitWidth
+            coordinator.input.onResize(column.identifier.rawValue, min(80, max(1, characters)))
         }
         table.headerView = header
         table.dataSource = context.coordinator
@@ -94,7 +98,7 @@ struct SheetTable: NSViewRepresentable {
         table.menu?.delegate = context.coordinator
         table.selectionHighlightStyle = .none
         table.usesAlternatingRowBackgroundColors = true
-        table.rowHeight = 24
+        table.rowHeight = 24 * scale
         table.allowsColumnReordering = false
         table.allowsColumnResizing = true
         table.allowsMultipleSelection = true
@@ -113,6 +117,11 @@ struct SheetTable: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.documentView = table
+        scroll.onZoom = { [weak coordinator = context.coordinator] factor in
+            guard let input = coordinator?.input else { return }
+            let percent = Int(min(400, max(50, CGFloat(input.zoom) * factor)).rounded())
+            if percent != input.zoom { input.onZoom?(percent) }
+        }
         return scroll
     }
 
@@ -121,13 +130,17 @@ struct SheetTable: NSViewRepresentable {
         let previous = coordinator.input
         coordinator.input = self
         guard let table = scroll.documentView as? WorksheetTableView else { return }
-        if previous.sheet != sheet || previous.models != models {
-            coordinator.refreshColumnDisplay()
+        let zoomChanged = previous.zoom != zoom
+        if zoomChanged {
+            table.rowHeight = 24 * scale
+        }
+        if zoomChanged || previous.sheet != sheet || previous.models != models {
+            if previous.sheet != sheet || previous.models != models { coordinator.refreshColumnDisplay() }
             let oldColumns = previous.sheet.columns
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
                 .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.isHidden != next.isHidden || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
             coordinator.isReloading = true
-            if headerChanged { coordinator.installColumns(in: table) }
+            if zoomChanged || headerChanged { coordinator.installColumns(in: table) }
             else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
                 .contains(where: { $0.dateDisplay != $1.dateDisplay || $0.columnDescription != $1.columnDescription }) {
                 for (item, column) in zip(table.tableColumns.dropFirst(), sheet.columns) {
@@ -304,22 +317,23 @@ struct SheetTable: NSViewRepresentable {
             let index = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
             index.headerCell = DescriptionHeaderCell(textCell: "")
             updateRowHeader(index)
-            index.width = 54
-            index.minWidth = 44
+            index.minWidth = 44 * input.scale
+            index.maxWidth = 60 * input.scale
+            index.width = 54 * input.scale
             table.addTableColumn(index)
             let digitWidth = WorksheetTableHeader.digitWidth
             for column in input.sheet.columns {
                 let item = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.id))
                 item.headerCell = DescriptionHeaderCell(textCell: "")
                 updateHeader(item, for: column)
-                item.minWidth = ceil(digitWidth) + 16
-                item.maxWidth = ceil(80 * digitWidth) + 16
+                item.minWidth = (ceil(digitWidth) + 16) * input.scale
+                item.maxWidth = (ceil(80 * digitWidth) + 16) * input.scale
                 if let characters = column.displayedWidthInCharacters {
                     let width = ceil(characters * digitWidth) + 16
-                    item.width = width
+                    item.width = width * input.scale
                 } else {
                     let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
-                    item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18))
+                    item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18)) * input.scale
                 }
                 item.isHidden = column.isHidden
                 table.addTableColumn(item)
@@ -331,6 +345,7 @@ struct SheetTable: NSViewRepresentable {
             let description = input.sheet.sheetDescription
             let details = [description.creator, description.date, description.comments].filter { !$0.isEmpty }
             item.title = "№"
+            item.headerCell.font = .systemFont(ofSize: 11 * min(1, input.scale))
             item.headerToolTip = details.isEmpty ? nil : details.joined(separator: "\n")
             (item.headerCell as? DescriptionHeaderCell)?.hasDescription = !details.isEmpty
             item.tableView?.headerView?.needsDisplay = true
@@ -347,6 +362,7 @@ struct SheetTable: NSViewRepresentable {
             let marker = formula.map { $0.stale == true ? "  ƒ ◷" : "  ƒ" } ?? ""
             let identifier = column.id + suffix + marker
             item.title = identifier + "\n" + (column.name == column.id ? " " : column.name)
+            item.headerCell.font = .systemFont(ofSize: 11 * min(1, input.scale))
             item.headerCell.usesSingleLineMode = false
             item.headerCell.wraps = true
             var detail = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -389,7 +405,7 @@ struct SheetTable: NSViewRepresentable {
             if id == "row" {
                 let label = NSTextField(labelWithString: String(row + 1))
                 label.alignment = .right
-                label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+                label.font = .monospacedDigitSystemFont(ofSize: 11 * input.scale, weight: .regular)
                 label.textColor = .secondaryLabelColor
                 return makeCell(with: label)
             }
@@ -406,7 +422,7 @@ struct SheetTable: NSViewRepresentable {
             field.cell?.wraps = false
             field.setAccessibilityLabel("\(column.name), строка \(row + 1)")
             field.alignment = column.kind == .text ? .left : .right
-            field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            field.font = .monospacedDigitSystemFont(ofSize: 12 * input.scale, weight: .regular)
             field.textColor = value == .missing ? .tertiaryLabelColor : .labelColor
             field.stringValue = field.displayValue
             field.toolTip = field.displayValue
@@ -426,7 +442,7 @@ struct SheetTable: NSViewRepresentable {
                     cell.layer?.backgroundColor = fill.cgColor
                 }
                 if let text = color(rule.style.text) { field.textColor = text }
-                let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: rule.style.bold == true ? .bold : .regular)
+                let font = NSFont.monospacedDigitSystemFont(ofSize: 12 * input.scale, weight: rule.style.bold == true ? .bold : .regular)
                 field.font = rule.style.italic == true ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font
                 if rule.style.underline == true {
                     let paragraph = NSMutableParagraphStyle()
@@ -729,6 +745,19 @@ private final class WorksheetTableHeader: NSTableHeaderView {
 
 private final class WorksheetScrollView: NSScrollView {
     var onBoundary: ((SheetTable.Boundary, SheetTable.CellField?) -> Bool)?
+    var onZoom: ((CGFloat) -> Void)?
+
+    override func magnify(with event: NSEvent) {
+        onZoom?(1 + event.magnification)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard event.modifierFlags.contains(.control), event.scrollingDeltaY != 0 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        onZoom?(pow(1.03, event.scrollingDeltaY))
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.control, .command, .option, .shift])

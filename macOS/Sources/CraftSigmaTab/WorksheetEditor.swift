@@ -87,6 +87,10 @@ struct WorksheetEditor: View {
             SheetTable(sheet: sheet, models: workspace.project?.runs ?? [],
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
+                       zoom: workspace.zoom(for: .sheet(sheet.id)),
+                       onZoom: { percent in
+                           if workspace.commitEditing() { workspace.setZoom(percent, for: .sheet(sheet.id)) }
+                       },
                        canEdit: !workspace.loading && workspace.sessionTask == nil, onBlockEdit: editBlock,
                        onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },

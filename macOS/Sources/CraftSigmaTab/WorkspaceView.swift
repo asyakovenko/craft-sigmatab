@@ -17,6 +17,7 @@ extension Color {
 
 struct WorkspaceView: View {
     @State private var screeningRequest: Int?
+    @State private var printRequest: (WorkspacePrintTarget, WorkspacePrintOptions)?
     @Bindable var workspace: Workspace
 
     var body: some View {
@@ -62,12 +63,45 @@ struct WorkspaceView: View {
                 workspace.activeSheetID = sheetID
             }
         }
+        .sheet(isPresented: $workspace.showsPrint, onDismiss: printWorkspace) {
+            WorkspacePrintDialog(targets: workspace.printTargets,
+                                 target: workspace.activeDisplay?.isResult == true ? .result : workspace.printTargets.first ?? .history,
+                                 options: .init(title: workspace.activeSheet?.name ?? "")) { target, options in
+                printRequest = (target, options)
+            }
+        }
+        .sheet(item: $workspace.zoomTarget) { destination in
+            WorkspaceZoomDialog(percent: workspace.zoom(for: destination)) { percent in
+                workspace.setZoom(percent, for: destination)
+            }
+        }
         .alert("Данные проекта", isPresented: Binding(get: { workspace.error != nil }, set: {
             if !$0 { workspace.error = nil }
         })) {
             Button("Закрыть", role: .cancel) { workspace.error = nil }
         } message: {
             Text(workspace.error ?? "")
+        }
+    }
+
+    private func printWorkspace() {
+        guard let (target, options) = printRequest, let project = workspace.project else { return }
+        printRequest = nil
+        do {
+            switch target {
+            case .worksheet:
+                guard let sheet = workspace.activeSheet else { return }
+                try WorkspacePrinting.run(WorkspacePrinting.worksheet(sheet, options: options),
+                                          title: options.title.isEmpty ? sheet.name : options.title, landscape: true)
+            case .result:
+                guard let run = workspace.activeOutput else { return }
+                try WorkspacePrinting.run(WorkspacePrinting.report(makeResultView(run, project: project).reportContent),
+                                          title: run.title, landscape: true)
+            case .history:
+                try WorkspacePrinting.run(WorkspacePrinting.history(project.sessionHistory), title: target.title)
+            }
+        } catch {
+            workspace.error = error.localizedDescription
         }
     }
 
@@ -329,6 +363,11 @@ struct WorkspaceView: View {
     }
 
     private func resultPane(_ run: AnalysisRun, project: SigmaProject) -> some View {
+        makeResultView(run, project: project)
+            .id(run.id)
+    }
+
+    private func makeResultView(_ run: AnalysisRun, project: SigmaProject) -> ResultView {
         let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
         let optimizerModels = project.runs.reversed().filter {
             $0.worksheetID == run.worksheetID && !project.isOutdated($0)
@@ -357,12 +396,11 @@ struct WorkspaceView: View {
                        workspace.selection = .sheet(source.id)
                        screeningRequest = source.id
                        workspace.analysisVisible = true
-                   }) {
+                   }, backToSheet: {
             guard let source, workspace.commitEditing() else { return }
             if workspace.paneMode == .outputOnly { workspace.paneMode = .dataAndOutput }
             workspace.selection = .sheet(source.id)
-        }
-        .id(run.id)
+        }, zoom: workspace.zoom(for: .result(run.id)))
     }
 
     private func storeAnalysisColumns(_ columns: [Column], run: AnalysisRun, matrixID: Int? = nil) {
@@ -469,6 +507,7 @@ private struct ResultView: View {
     @State private var fishboneEdit: FishboneEdit?
     @State private var fishboneIssue: String?
     @State private var printError: String?
+    @State private var reportHeight: CGFloat = 0
     let run: AnalysisRun
     let source: Worksheet?
     let outdated: Bool
@@ -485,13 +524,34 @@ private struct ResultView: View {
     let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
     var isGraphPreview = false
+    var zoom = 100
 
     var body: some View {
+        Group {
+            if zoom == 100 {
+                ScrollView { reportContent }
+            } else {
+                let scale = CGFloat(zoom) / 100
+                GeometryReader { viewport in
+                    ScrollView([.horizontal, .vertical]) {
+                        reportContent
+                            .frame(width: viewport.size.width)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { reportHeight = $0 }
+                            .scaleEffect(scale, anchor: .topLeading)
+                            .frame(width: viewport.size.width * scale, height: reportHeight * scale, alignment: .topLeading)
+                    }
+                }
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    var reportContent: some View {
         let verb = run.minitabCommandLines?.first?.prefix(while: \.isLetter).uppercased() ?? ""
         let isFishbone = verb.count >= 4 && "FISHBONE".hasPrefix(verb)
         let isGraphicalSummary = run.minitabTables?.contains { $0.section == GraphicalSummary.boxTitle } == true
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+        return VStack(alignment: .leading, spacing: 20) {
                 if !isGraphPreview { header }
                 capabilityAndGageResults
                 reliabilityAndExperimentResults
@@ -508,8 +568,6 @@ private struct ResultView: View {
                    run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840), alignment: .leading)
             .padding(26)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func openFishboneOptions(in sheet: Worksheet) {

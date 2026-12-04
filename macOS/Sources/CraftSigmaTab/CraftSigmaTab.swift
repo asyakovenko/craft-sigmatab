@@ -74,6 +74,13 @@ struct CraftSigmaTabApp: App {
                 Button("Выйти из Craft SigmaTab") { NSApp.terminate(nil) }
                     .disabled(workspace.loading)
             }
+            CommandGroup(replacing: .printItem) {
+                Button("Печать…") {
+                    if workspace.commitEditing() { workspace.showsPrint = true }
+                }
+                .keyboardShortcut("p")
+                .disabled(workspace.printTargets.isEmpty || workspace.loading || workspace.sessionTask != nil)
+            }
             CommandGroup(replacing: .undoRedo) {
                 Button("Отменить правку листа", action: workspace.undo)
                     .keyboardShortcut("z")
@@ -117,6 +124,12 @@ struct CraftSigmaTabApp: App {
                     .disabled(!workspace.canMoveActiveOutput(toRight: false))
                 Button("Показать один результат", action: workspace.unsplitOutputs)
                     .disabled(workspace.paneMode == .dataOnly || workspace.comparedOutput == nil)
+                Divider()
+                Button("Масштаб…") {
+                    let target = workspace.activeDisplay
+                    if workspace.commitEditing() { workspace.zoomTarget = target }
+                }
+                    .disabled(workspace.activeDisplay == nil)
             }
             CommandMenu("Агенты") {
                 Button("Поделиться листом…", action: workspace.chooseMCPAccess)
@@ -1188,9 +1201,16 @@ final class TerminationDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-enum Destination: Hashable {
+enum Destination: Hashable, Identifiable {
     case sheet(Int)
     case result(UUID)
+
+    var id: Self { self }
+
+    var isResult: Bool {
+        if case .result = self { return true }
+        return false
+    }
 }
 
 enum WorkspacePaneMode: CaseIterable, Hashable {
@@ -1224,6 +1244,9 @@ final class Workspace {
         }
     }
     var paneMode = WorkspacePaneMode.dataAndOutput
+    var showsPrint = false
+    var zoomTarget: Destination?
+    private var zoomLevels: [Destination: Int] = [:]
     private var activeOutputID: UUID?
     private var comparedOutputID: UUID?
     private(set) var activeOutputOnRight = false
@@ -1273,6 +1296,32 @@ final class Workspace {
     var comparedOutput: AnalysisRun? {
         guard let comparedOutputID, comparedOutputID != activeOutput?.id else { return nil }
         return project?.runs.first { $0.id == comparedOutputID }
+    }
+
+    var activeDisplay: Destination? {
+        let sheet = activeSheet.map { Destination.sheet($0.id) }
+        let result = activeOutput.map { Destination.result($0.id) }
+        if paneMode == .outputOnly { return result }
+        if paneMode == .dataOnly { return sheet }
+        var focused = NSApp?.keyWindow?.firstResponder as? NSView
+        if let editor = focused as? NSTextView, let delegate = editor.delegate as? NSView {
+            focused = delegate
+        }
+        while let view = focused {
+            if view is WorksheetTableView { return sheet }
+            focused = view.superview
+        }
+        if case .result = selection { return result ?? sheet }
+        return sheet ?? result
+    }
+
+    func zoom(for destination: Destination) -> Int {
+        zoomLevels[destination] ?? 100
+    }
+
+    func setZoom(_ percent: Int, for destination: Destination) {
+        guard (50...400).contains(percent) else { return }
+        zoomLevels[destination] = percent == 100 ? nil : percent
     }
 
     func changePaneMode(_ mode: WorkspacePaneMode) {
@@ -1813,6 +1862,7 @@ final class Workspace {
         sessionSummary = nil
         sessionIssue = nil
         projectID = UUID()
+        zoomLevels.removeAll()
         self.project = project
         columnToReveal = nil
         projectURL = url

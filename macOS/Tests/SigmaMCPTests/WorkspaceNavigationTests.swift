@@ -5,6 +5,33 @@ import XCTest
 
 @MainActor
 final class WorkspaceNavigationTests: XCTestCase {
+    func testZoomKeepsSeparateScalesAndRejectsValuesOutsideRange() async throws {
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let report = AnalysisRun(title: "Report", worksheet: sheet.name, worksheetID: sheet.id,
+                                 inputs: [], parameters: [], metrics: [])
+        workspace.addResult(report)
+        workspace.setZoom(175, for: .sheet(sheet.id))
+        workspace.setZoom(50, for: .result(report.id))
+        workspace.setZoom(401, for: .result(report.id))
+        XCTAssertEqual(workspace.zoom(for: .sheet(sheet.id)), 175)
+        XCTAssertEqual(workspace.zoom(for: .result(report.id)), 50)
+    }
+
+    func testPrintWorksheetIncludesLastRowAndSeparatesHiddenColumns() async throws {
+        var sheet = Worksheet(id: 1, name: "Printed worksheet", rowCount: 130, columns: [
+            Column(id: "C1", name: "Measurement", kind: .numeric, values: (1...130).map { .number(Double($0)) }),
+            Column(id: "C2", name: "Private notes", kind: .text, values: [.text("Hidden value")])
+        ])
+        sheet.columns[1].isHidden = true
+        let pdf = try WorkspacePrinting.worksheet(sheet, options: .init())
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        XCTAssertTrue(pdf.page(at: 0)?.string?.contains("Measurement") == true)
+        XCTAssertTrue(pdf.page(at: pdf.pageCount - 1)?.string?.contains("130") == true)
+        XCTAssertFalse(pdf.string?.contains("Hidden value") == true)
+    }
+
     func testSplitMovesActiveOutputAndKeepsItWhenReturningToOnePane() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()
