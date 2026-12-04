@@ -6,6 +6,7 @@ struct WorksheetEditor: View {
     let sheet: Worksheet
     let unhandled: [String]
 
+    @Environment(\.openWindow) private var openWindow
     @State private var showsDestination = false
     @State private var destinationRow = ""
     @State private var destinationColumn = ""
@@ -88,7 +89,8 @@ struct WorksheetEditor: View {
                        destination: revealCell, onGoTo: showDestination,
                        onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
-                       onClearConditionalFormatting: { clearFormatting($0) })
+                       onClearConditionalFormatting: { clearFormatting($0) },
+                       onManageConditionalFormatting: { manageFormatting($0) })
             Divider()
             worksheetTabs
         }
@@ -273,6 +275,8 @@ struct WorksheetEditor: View {
                     }.disabled(column.hasConditionalFormatting && column.lightGreenHighlightThreshold == nil)
                 }
             }.disabled(!sheet.columns.contains { $0.kind == .numeric })
+            Button("Управление правилами подсветки…") { manageFormatting(nil) }
+                .disabled(!sheet.columns.contains(where: \.hasConditionalFormatting))
             Menu("Удалить правила условного форматирования") {
                 ForEach(sheet.columns.filter(\.hasConditionalFormatting)) { column in
                     Button(columnTitle(column)) { clearFormatting(column.id) }
@@ -395,6 +399,12 @@ struct WorksheetEditor: View {
         let text = highlightText.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
         guard let value = Double(text), value.isFinite else { return nil }
         return value
+    }
+
+    private func manageFormatting(_ columnID: String?) {
+        guard workspace.commitEditing(), workspace.sessionTask == nil else { return }
+        openWindow(id: "conditional-format-manage",
+                   value: ManageConditionalFormatsDialog.Request(projectID: workspace.projectID, sheetID: sheet.id, columnID: columnID))
     }
 
     private func clearFormatting(_ columnID: String?) {

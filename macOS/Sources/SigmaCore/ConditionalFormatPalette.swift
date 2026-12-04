@@ -8,6 +8,8 @@ public enum ConditionalFormatPalette {
         pickerToRGB.indices.contains(pickerIndex) ? pickerToRGB[pickerIndex] : nil
     }
 
+    public static var pickerIndices: Range<Int> { pickerToRGB.indices }
+
     private static let sessionToPicker = [
         25, 16, 27, 61, 88, 81, 103, 50, 26, 69, 86, 72,
         97, 56, 19, 21, 16, 17, 18, 19, 20, 21, 23, 25,

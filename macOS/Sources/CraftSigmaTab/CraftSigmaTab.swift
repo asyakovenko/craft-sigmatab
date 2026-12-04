@@ -373,6 +373,14 @@ struct CraftSigmaTabApp: App {
                             }
                         }
                     }
+                    Divider()
+                    Button("Управление правилами…") {
+                        if workspace.commitEditing(), let sheet = workspace.activeSheet {
+                            openWindow(id: "conditional-format-manage",
+                                       value: ManageConditionalFormatsDialog.Request(projectID: workspace.projectID, sheetID: sheet.id))
+                        }
+                    }
+                    .disabled(workspace.activeSheet?.columns.contains(where: \.hasConditionalFormatting) != true)
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Копировать данные") {
                     ForEach(WorksheetCopyDialog.Operation.allCases) { operation in
@@ -779,6 +787,12 @@ struct CraftSigmaTabApp: App {
             if let rule {
                 ConditionalFormatDialog(workspace: workspace, operation: rule)
                     .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(rule.id)")
+            }
+        }.windowResizability(.contentSize)
+        WindowGroup("Управление правилами", id: "conditional-format-manage", for: ManageConditionalFormatsDialog.Request.self) { $request in
+            if let request, workspace.projectID == request.projectID,
+               let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == request.sheetID }) {
+                ManageConditionalFormatsDialog(workspace: workspace, request: request, sheet: sheet)
             }
         }.windowResizability(.contentSize)
         WindowGroup("Перекодирование", id: "worksheet-recode", for: WorksheetRecodeDialog.Output.self) { $output in

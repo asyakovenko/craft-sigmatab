@@ -100,6 +100,12 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         }
     }
 
+    public struct ManagedRule: Equatable, Identifiable, Sendable {
+        public let id: Int
+        public let title: String
+        public var style: Style?
+    }
+
     public let criterion: Criterion
     public let values: [Cell]
     public var style: Style
@@ -459,6 +465,53 @@ extension Column {
 
     public var conditionalFormats: [WorksheetConditionalFormat] {
         (nativeFormat?["ConditionalFormats"] as? [[String: Any]] ?? []).compactMap(WorksheetConditionalFormat.init(native:))
+    }
+
+    public var managedConditionalFormats: [WorksheetConditionalFormat.ManagedRule] {
+        let records = nativeFormat?["ConditionalFormats"] as? [[String: Any]] ?? []
+        return records.enumerated().reversed().map { index, record in
+            let value = record["Value"] as? [String: Any]
+            let title: String
+            if let rule = WorksheetConditionalFormat(native: record) {
+                let arguments = rule.values.prefix(4).map { String($0.text.prefix(64)) }.joined(separator: ", ")
+                let suffix = rule.values.count > 4 ? ", …" : ""
+                title = arguments.isEmpty ? rule.criterion.title : "\(rule.criterion.title) (\(arguments)\(suffix))"
+            } else if let key = record["Key"] as? Int {
+                title = "Правило Minitab (тип \(key))"
+            } else {
+                title = "Правило Minitab"
+            }
+            return .init(id: index, title: title, style: value.map(WorksheetConditionalFormat.Style.init))
+        }
+    }
+
+    public mutating func replaceConditionalFormatRules(_ ordered: [WorksheetConditionalFormat.ManagedRule], basedOn original: Column) throws {
+        guard id == original.id, kind == original.kind, minitabConditionalFormat == original.minitabConditionalFormat else {
+            throw SigmaError.invalid("Правила столбца «\(name)» изменились. Откройте управление правилами заново.")
+        }
+        guard ordered != original.managedConditionalFormats else { return }
+        guard var object = nativeFormat, let records = object["ConditionalFormats"] as? [[String: Any]],
+              Set(ordered.map(\.id)).count == ordered.count, ordered.allSatisfy({ records.indices.contains($0.id) }) else {
+            throw WorkbookReading.archiveError
+        }
+        let validity = object["Valid"] as? [Bool] ?? Array(repeating: true, count: records.count)
+        guard validity.count == records.count else { throw WorkbookReading.archiveError }
+        guard !ordered.isEmpty else {
+            minitabConditionalFormat = nil
+            return
+        }
+        // Native records use creation order. The manager shows the highest priority first.
+        object["ConditionalFormats"] = ordered.reversed().map { rule in
+            var record = records[rule.id]
+            if let style = rule.style, var value = record["Value"] as? [String: Any],
+               style != WorksheetConditionalFormat.Style(value) {
+                style.write(into: &value)
+                record["Value"] = value
+            }
+            return record
+        }
+        object["Valid"] = ordered.reversed().map { validity[$0.id] }
+        minitabConditionalFormat = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
     }
 
     public mutating func addConditionalFormat(_ rule: WorksheetConditionalFormat) throws {

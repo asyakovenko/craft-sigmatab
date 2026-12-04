@@ -140,8 +140,8 @@ struct ConditionalFormatDialog: View {
                     ForEach(Preset.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 if preset == .custom {
-                    palette("Заливка", selected: $fill)
-                    palette("Цвет текста", selected: $textColor)
+                    ConditionalFormatColorPicker(label: "Заливка", selected: $fill)
+                    ConditionalFormatColorPicker(label: "Цвет текста", selected: $textColor)
                     HStack {
                         Toggle("Полужирный", isOn: $bold)
                         Toggle("Курсив", isOn: $italic)
@@ -233,25 +233,6 @@ struct ConditionalFormatDialog: View {
         }
     }
 
-    private func palette(_ label: String, selected: Binding<Int>) -> some View {
-        Picker(label, selection: selected) {
-            Text("По умолчанию").tag(-1)
-            ForEach(Array(16...129), id: \.self) { number in
-                if let index = ConditionalFormatPalette.pickerIndex(for: number),
-                   let rgb = ConditionalFormatPalette.rgb(for: index) {
-                    Label {
-                        Text(String(format: "#%06X", rgb))
-                    } icon: {
-                        Image(systemName: "square.fill").foregroundStyle(Color(
-                            red: Double((rgb >> 16) & 255) / 255,
-                            green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255
-                        ))
-                    }.tag(number)
-                }
-            }
-        }
-    }
-
     private func makeCommand(_ column: Column) -> String? {
         let criterion = switch operation {
         case .date: dateRange
@@ -332,5 +313,41 @@ struct ConditionalFormatDialog: View {
 
     private func label(_ column: Column) -> String {
         column.name == column.id ? column.id : "\(column.id) · \(column.name)"
+    }
+}
+
+struct ConditionalFormatColorPicker: View {
+    let label: String
+    @Binding var selected: Int
+    var sessionNumbers = true
+
+    var body: some View {
+        Picker(label, selection: $selected) {
+            Text("По умолчанию").tag(-1)
+            ForEach(options, id: \.self) { number in
+                if let index = sessionNumbers ? ConditionalFormatPalette.pickerIndex(for: number) : number,
+                   let rgb = ConditionalFormatPalette.rgb(for: index), let color = Self.color(index) {
+                    Label {
+                        Text(String(format: "#%06X", rgb))
+                    } icon: {
+                        Image(systemName: "square.fill").foregroundStyle(color)
+                    }.tag(number)
+                } else {
+                    Text("Цвет \(number)").tag(number)
+                }
+            }
+        }
+    }
+
+    private var options: [Int] {
+        if sessionNumbers { return Array(16...129) }
+        let indices = Array(ConditionalFormatPalette.pickerIndices)
+        return selected >= 0 && !indices.contains(selected) ? indices + [selected] : indices
+    }
+
+    static func color(_ index: Int) -> Color? {
+        guard let rgb = ConditionalFormatPalette.rgb(for: index) else { return nil }
+        return Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
     }
 }

@@ -395,6 +395,63 @@ final class WorksheetConditionalFormatTests: XCTestCase {
         }
     }
 
+    func testManageRulesPreservesOpaqueRecordsAndUpdatesPrecedenceAndStyle() throws {
+        let book = fixture()
+        let result = try SessionCommands.execute("""
+        CFORMAT C1;
+          GT 0;
+          COLOR 121.
+        CFORMAT C1;
+          LT 5;
+          COLOR 115.
+        """, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        var source = result.worksheet.columns[0]
+        let data = try XCTUnwrap(source.minitabConditionalFormat)
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var saved = try XCTUnwrap(raw["ConditionalFormats"] as? [[String: Any]])
+        let opaque: [String: Any] = ["Key": 900, "Valid_DEP": 1, "Value": ["FutureField": "retained", "Class_Version": [5]]]
+        saved.insert(opaque, at: 1)
+        raw["ConditionalFormats"] = saved
+        raw["Valid"] = [false, false, true]
+        source.minitabConditionalFormat = try JSONSerialization.data(withJSONObject: raw)
+        let entries = source.managedConditionalFormats
+        XCTAssertEqual(entries.map(\.id), [2, 1, 0])
+        XCTAssertEqual(source.conditionalFormatting(cancellation: {})[3]?.criterion, .less)
+
+        var reordered = entries.reversed().map { $0 }
+        reordered[0].style = .init(fill: 52, text: 16, bold: true, italic: true, underline: true)
+        var column = source
+        try column.replaceConditionalFormatRules(reordered, basedOn: source)
+        let matching = try XCTUnwrap(column.conditionalFormatting(cancellation: {})[3])
+        XCTAssertEqual(matching.criterion, .greater)
+        XCTAssertEqual(matching.style, reordered[0].style)
+        let editedRaw = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(column.minitabConditionalFormat)) as? [String: Any])
+        let editedRules = try XCTUnwrap(editedRaw["ConditionalFormats"] as? [[String: Any]])
+        XCTAssertEqual(editedRules.compactMap { $0["Key"] as? Int }, [1, 900, 1])
+        XCTAssertTrue(NSDictionary(dictionary: opaque).isEqual(to: editedRules[1]))
+        XCTAssertEqual(editedRaw["Valid"] as? [Bool], [true, false, false])
+        var sheet = result.worksheet
+        sheet.columns[0] = column
+        let dataAfterEditing = try MinitabWorksheetWriting.encode(sheet)
+        let reopened = try XCTUnwrap(WorkbookReading.readMinitab(dataAfterEditing, isProject: false).sheets.first?.columns.first)
+        XCTAssertEqual(reopened.managedConditionalFormats, column.managedConditionalFormats)
+        XCTAssertEqual(reopened.minitabConditionalFormat, column.minitabConditionalFormat)
+
+        let committed = column
+        XCTAssertThrowsError(try column.replaceConditionalFormatRules([], basedOn: source))
+        XCTAssertEqual(column, committed)
+        XCTAssertThrowsError(try column.replaceConditionalFormatRules(
+            [committed.managedConditionalFormats[0], committed.managedConditionalFormats[0]], basedOn: committed
+        ))
+
+        try column.replaceConditionalFormatRules(Array(committed.managedConditionalFormats.dropFirst()), basedOn: committed)
+        XCTAssertEqual(column.conditionalFormatting(cancellation: {})[3]?.criterion, .less)
+        let remaining = column
+        try column.replaceConditionalFormatRules([], basedOn: remaining)
+        XCTAssertFalse(column.hasConditionalFormatting)
+    }
+
     private func fixture() -> Workbook {
         let sheet = Worksheet(id: 0, name: "Data", rowCount: 6, columns: [
             Column(id: "C1", name: "Numbers", kind: .numeric, values: [

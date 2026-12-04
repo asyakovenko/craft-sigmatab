@@ -51,6 +51,7 @@ struct SheetTable: NSViewRepresentable {
     let onDescription: (Column) -> Void
     let onSheetDescription: () -> Void
     let onClearConditionalFormatting: (String) -> Void
+    let onManageConditionalFormatting: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -195,6 +196,20 @@ struct SheetTable: NSViewRepresentable {
             }
             properties.submenu = submenu
             menu.addItem(properties)
+            if column.hasConditionalFormatting {
+                let formatting = NSMenuItem(title: "Условное форматирование", action: nil, keyEquivalent: "")
+                let rules = NSMenu()
+                let manage = rules.addItem(withTitle: "Управление правилами…",
+                                           action: #selector(manageFormatting(_:)), keyEquivalent: "")
+                manage.target = self
+                manage.representedObject = column.id
+                formatting.submenu = rules
+                menu.addItem(formatting)
+            }
+        }
+
+        @MainActor @objc private func manageFormatting(_ item: NSMenuItem) {
+            if let id = item.representedObject as? String { input.onManageConditionalFormatting(id) }
         }
 
         @MainActor @objc private func clearFormatting(_ item: NSMenuItem) {
