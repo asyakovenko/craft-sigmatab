@@ -145,6 +145,7 @@ MINITAB_MTW_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components
 MINITAB_LEGACY_OBJECT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-worksheet-objects" \
 MINITAB_LEGACY_DOE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-factorial-designs/samples" \
 MINITAB_EXERCISES="$HOME/Downloads/Lean 6 Sigma/Упражнения GB" \
+MINITAB_RDD_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/distribution-analysis-routing" \
 MINITAB_CONTROL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/control-charts" \
 MINITAB_ATTRIBUTE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-charts" \
 MINITAB_RARE_EVENT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/rare-event-charts" \
@@ -237,7 +238,7 @@ MINITAB_ONE_Z_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-componen
   swift test --package-path macOS
 ```
 
-[Архитектура, оценка интерфейса и границы проверки](docs/craft-sigmatab-macos.md) · [Индекс команд Minitab](docs/minitab-command-index.tsv)
+[Архитектура, оценка интерфейса и границы проверки](docs/craft-sigmatab-macos.md) · [Подключение локального MCP](docs/craft-sigmatab-macos.md#локальный-mcp) · [Индекс команд Minitab](docs/minitab-command-index.tsv)
 
 ## Эталон на Python
 

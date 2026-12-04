@@ -68,6 +68,10 @@ struct SessionConsole: View {
                                 Text(record.text).font(.system(.callout, design: .monospaced))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(record.worksheet).font(.caption).foregroundStyle(.secondary)
+                                if let origin = record.agentOrigin {
+                                    Text("MCP · " + origin.completedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             .padding(6)
                         }

@@ -26,6 +26,7 @@ struct CraftSigmaTabApp: App {
                     ExcelImportDialog(workbook: workbook) { workspace.finishExcelImport($0) }
                 }
                 .onOpenURL { workspace.open($0) }
+                .onDisappear { workspace.revokeMCPAccess() }
         }
         .defaultSize(width: 1_200, height: 750)
         .commands {
@@ -70,6 +71,14 @@ struct CraftSigmaTabApp: App {
                 Button("Команды сессии") { workspace.sessionVisible.toggle() }
                     .keyboardShortcut("k", modifiers: .control)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
+            }
+            CommandMenu("Агенты") {
+                Button("Поделиться листом…", action: workspace.chooseMCPAccess)
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Копировать настройки MCP", action: workspace.copyMCPConfiguration)
+                    .disabled(workspace.mcpGrant == nil)
+                Button("Отозвать доступ", action: workspace.revokeMCPAccess)
+                    .disabled(workspace.mcpGrant == nil)
             }
             CommandMenu("Статистика") {
                 Menu("Основные статистики") {
@@ -1012,6 +1021,10 @@ final class TerminationDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Workspace.shared.mayReplaceProject() ? .terminateNow : .terminateCancel
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        Workspace.shared.revokeMCPAccess()
+    }
 }
 
 enum Destination: Hashable {
@@ -1026,6 +1039,7 @@ final class Workspace {
     private static let projectType = UTType(exportedAs: "app.craft.sigmatab.project", conformingTo: .json)
     var project: SigmaProject?
     var projectID = UUID()
+    var mcpGrant: MCPWorkspaceGrant?
     var selection: Destination?
     var activeSheetID: Int?
     var columnToReveal: (sheetID: Int, columnID: String)?
@@ -1527,6 +1541,9 @@ final class Workspace {
         var next = snapshot
         next.preserveSheetIdentifiers(from: previous)
         project?.workbook = next
+        if let grant = mcpGrant, !next.sheets.contains(where: { $0.id == grant.sheetID }) {
+            revokeMCPAccess()
+        }
         columnToReveal = nil
         activeSheetID = focus.flatMap { id in next.sheets.first(where: { $0.id == id })?.id } ?? next.sheets.first?.id
         dirty = true
@@ -1536,6 +1553,7 @@ final class Workspace {
     }
 
     private func load(_ project: SigmaProject, url: URL?) {
+        revokeMCPAccess()
         workbookUndo.removeAllActions()
         sessionTask?.cancel()
         sessionTask = nil

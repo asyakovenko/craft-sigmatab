@@ -40,6 +40,26 @@ public enum SessionCommands {
         public var id = UUID()
         public let text: String
         public let worksheet: String
+        public var agentOrigin: AgentOrigin?
+
+        public struct AgentOrigin: Codable, Equatable, Sendable {
+            public let grantId: UUID
+            public let completedAt: Date
+            public let method: String
+            public let inputRevision: UUID
+            public let resultRevision: UUID
+            public let resultId: UUID
+
+            public init(grantId: UUID, completedAt: Date, method: String,
+                        inputRevision: UUID, resultRevision: UUID, resultId: UUID) {
+                self.grantId = grantId
+                self.completedAt = completedAt
+                self.method = method
+                self.inputRevision = inputRevision
+                self.resultRevision = resultRevision
+                self.resultId = resultId
+            }
+        }
     }
 
     public struct GraphExport: Sendable {
