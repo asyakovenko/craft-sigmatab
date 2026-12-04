@@ -312,6 +312,8 @@ public enum SessionCommands {
         case attributeGage = "LONGMETHOD"
         case attributeAgreement = "ATGAGE"
         case nestedGageRR = "NTGAGE"
+        case assistantGageRR = "XGAGERR"
+        case assistantAttributeAgreement = "XATGAGE"
 
         var seriesMethod: SeriesCorrelations.Method? {
             switch self {
@@ -1030,6 +1032,13 @@ public enum SessionCommands {
                 }
                 reports.append(result.report(in: source))
                 history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let verb, verb == .assistantGageRR || verb == .assistantAttributeAgreement {
+                var report = try assistantMeasurement(command, verb: verb, sheet: sheet, cancellation: cancellation)
+                report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
             if verb == .attributeAgreement {
@@ -2747,7 +2756,7 @@ public enum SessionCommands {
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .customDefinitiveScreening, .modifyDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
-             .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR:
+             .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -2895,6 +2904,9 @@ public enum SessionCommands {
                     sheet.constants?[constant]?.name = name.isEmpty ? nil : name
                 } else if let target {
                     try sheet.renameColumn(id: target.id, name: name.isEmpty ? target.id : name)
+                } else if !variable.quoted, columnNumber(variable.value) != nil {
+                    let id = try destination(variable, in: &sheet)
+                    try sheet.renameColumn(id: id, name: name.isEmpty ? id : name)
                 } else {
                     throw SigmaError.invalid("Переменная \(variable.text) отсутствует на листе.")
                 }
@@ -13874,7 +13886,7 @@ public enum SessionCommands {
         options.replicateCount = counts[2]
         options.order = .standard
         let keys = ["PARTS", "OPERATORS", "NSTANDARD", "TSTANDARD", "REFERENCE", "RANDOMIZE",
-                    "WRANDOMIZE", "RSOPERATOR", "SORDER", "RORDER", "XMATRIX", "RTABLE"]
+                    "WRANDOMIZE", "RSOPERATOR", "SORDER", "RORDER", "XMATRIX", "TRIAL", "RTABLE"]
         var seen = Set<String>()
         var writes: [(GageWorksheet.Field, Token)] = []
         var prior: String?
@@ -13928,6 +13940,9 @@ public enum SessionCommands {
             case "SORDER", "RORDER":
                 guard args.count == 1 else { throw failure }
                 writes.append((key == "SORDER" ? .standardOrder : .run, args[0]))
+            case "TRIAL":
+                guard args.count == 1 else { throw failure }
+                writes.append((.trial, args[0]))
             case "XMATRIX":
                 guard (2...3).contains(args.count) else { throw failure }
                 writes += Array(zip([.part, .appraiser, .reference], args))
@@ -14125,6 +14140,52 @@ public enum SessionCommands {
         let ids = try outputs.map { try destination($0.1, in: &sheet) }
         if !values.isEmpty { try sheet.storeNumericColumns(values, replacing: ids) }
         return (result, ids.last)
+    }
+
+    private static func assistantMeasurement(_ command: Command, verb: Verb, sheet: Worksheet,
+                                             cancellation: () throws -> Void) throws -> AnalysisRun {
+        let crossed = verb == .assistantGageRR
+        let roles = crossed ? ["PARTS", "OPERATORS", "RESPONSE"] : ["SAMPLES", "APPRAISERS", "TRIALS", "RESPONSE", "ATTRIBUTE"]
+        let settings = crossed ? ["SIGMA", "LSPEC", "USPEC", "TOLERANCE"] : []
+        let keys = roles + settings
+        let missing = SigmaError.invalid("Для \(verb.rawValue) укажите \(roles.joined(separator: ", ")) подкомандами.")
+        guard command.main.tokens.count == 1 else { throw missing }
+        var columns: [String: Column] = [:]
+        var values: [String: Double] = [:]
+        var good: Cell?
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb }) ?? keys.first(where: { $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted,
+                  args.count == (key == "ATTRIBUTE" ? 2 : 1), let first = args.first else { throw error }
+            if settings.contains(key) {
+                guard let value = try scalarArgument(first, sheet: sheet) else { throw error }
+                values[key] = value
+            } else {
+                columns[key] = try column(first, in: sheet)
+                if key == "ATTRIBUTE", let token = args.last {
+                    if token.quoted { good = .text(token.value) }
+                    else if let id = try SessionCalculator.constantID(token) { good = sheet.resolvedConstant(id)?.cell }
+                    else if let value = try scalarArgument(token, sheet: sheet) { good = .number(value) }
+                    guard good != nil, good != .missing else { throw error }
+                }
+            }
+        }
+        guard let response = columns["RESPONSE"] else { throw missing }
+        if crossed {
+            guard let parts = columns["PARTS"], let operators = columns["OPERATORS"] else { throw missing }
+            return try AssistantMSA.crossed(parts: parts, operators: operators, measurements: response,
+                                            tolerance: values["TOLERANCE"], lowerSpec: values["LSPEC"], upperSpec: values["USPEC"],
+                                            historicalSigma: values["SIGMA"], in: sheet, cancellation: cancellation)
+        }
+        guard let samples = columns["SAMPLES"], let experts = columns["APPRAISERS"], let trials = columns["TRIALS"],
+              let standard = columns["ATTRIBUTE"], let good else { throw missing }
+        return try AssistantMSA.attribute(samples: samples, appraisers: experts, trials: trials, ratings: response,
+                                          standard: standard, good: good, in: sheet, cancellation: cancellation)
     }
 
     private static func gageStudy(_ command: Command, verb: Verb, sheet: inout Worksheet, cancellation: () throws -> Void)
