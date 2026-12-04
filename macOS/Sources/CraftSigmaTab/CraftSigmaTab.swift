@@ -9,7 +9,14 @@ struct CraftSigmaTabApp: App {
     @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var delegate
     @Environment(\.openWindow) private var presentWindow
     @State private var workspace = Workspace.shared
+    @State private var databaseImport: DatabaseDestination?
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
+
+    private struct DatabaseDestination: Identifiable {
+        let id: UUID
+        let sheetID: Int
+        let title: String
+    }
 
     var body: some Scene {
         Window("Craft SigmaTab", id: "workspace") {
@@ -25,6 +32,25 @@ struct CraftSigmaTabApp: App {
                 }
                 .sheet(item: $workspace.excelImport) { workbook in
                     ExcelImportDialog(workbook: workbook) { workspace.finishExcelImport($0) }
+                }
+                .sheet(item: $databaseImport) { destination in
+                    DatabaseImportView(worksheet: destination.title) { columns in
+                        guard workspace.projectID == destination.id else { return }
+                        var firstImportedID: String?
+                        workspace.changeWorkbook("Импорт из ODBC", keepSourceResult: true) { workbook in
+                            guard var sheet = workbook.sheets.first(where: { $0.id == destination.sheetID }) else {
+                                return nil
+                            }
+                            try ODBCImport.append(columns, to: &sheet)
+                            try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true,
+                                                      preservingRevisionWhenPadding: true)
+                            firstImportedID = sheet.columns.suffix(columns.count).first?.id
+                            return sheet.id
+                        }
+                        if let firstImportedID {
+                            workspace.columnToReveal = (destination.sheetID, firstImportedID)
+                        }
+                    }
                 }
                 .sheet(isPresented: $workspace.showsRelatedDocuments) {
                     RelatedDocumentsView(documents: workspace.project?.workbook.relatedDocuments ?? [],
@@ -64,6 +90,12 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.loading)
                 Button("Открыть пример", action: workspace.openDemo)
                     .disabled(workspace.loading)
+                Button("Запрос к базе данных (ODBC)…") {
+                    if let sheet = workspace.activeSheet, workspace.commitEditing() {
+                        databaseImport = DatabaseDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                    }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Выполнить сценарий Exec…", action: workspace.chooseExec)
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Divider()
