@@ -33,6 +33,7 @@ public enum AssistantGraphicalAnalysis {
         public var categorical: Bool { self == .bars || self == .pie || self == .pareto }
         public var relationship: Bool { self == .scatterplot || self == .screener }
         public var groupLimit: Int { self == .boxplot || self == .individual || self == .scatterplot ? 2 : 1 }
+        var reportTitle: String { "Помощник · " + title }
     }
 
     struct Options {
@@ -62,7 +63,7 @@ public enum AssistantGraphicalAnalysis {
               kind.categorical || columns.allSatisfy({ $0.kind == .numeric }) else {
             throw SigmaError.invalid("Проверьте столбцы данных и группировки графического анализа.")
         }
-        let title = "Помощник · " + kind.title
+        let title = kind.reportTitle
         let sources = columns + extra
         var results: [AnalysisRun]
         switch kind {
