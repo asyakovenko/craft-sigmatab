@@ -40,6 +40,37 @@ final class ExcelWorkbookTests: XCTestCase {
         XCTAssertThrowsError(try WorkbookReading.openProject(file))
     }
 
+    func testExternalDataTransfersRawExcelRangeWithAppendAndReplace() throws {
+        let source = try ExcelWorkbook(data: fixture(), name: "Transfer")
+        let worksheet = try XCTUnwrap(source.sheets.first)
+        let columns = try ExternalDataTransfer.columns(in: source, sheetID: worksheet.id, item: "R2C2:R3C3")
+        XCTAssertEqual(columns.map(\.kind), [.dateSerial, .numeric])
+        XCTAssertEqual(columns.map(\.values), [[.number(1463), .missing], [.number(12.5), .missing]])
+        XCTAssertThrowsError(try ExternalDataTransfer.columns(in: source, sheetID: worksheet.id, item: "R3C2:R1C2"))
+
+        let keep = Column(id: "C1", name: "Keep", kind: .numeric, values: [.number(9), .missing, .missing])
+        let dates = Column(id: "C2", name: "Date", kind: .dateSerial, values: [.number(1462), .missing, .missing],
+                           dateDisplay: .date)
+        let values = Column(id: "C3", name: "Value", kind: .numeric, values: [.number(1), .number(2), .missing])
+        var target = Worksheet(id: 0, name: "Target", rowCount: 3, columns: [keep, dates, values])
+        try ExternalDataTransfer.apply(columns, anchor: 2, mode: .append, to: &target)
+        XCTAssertEqual(target.columns.map(\.values), [
+            [.number(9), .missing, .missing, .missing],
+            [.number(1462), .number(1463), .missing, .missing],
+            [.number(1), .number(2), .number(12.5), .missing]
+        ])
+        XCTAssertEqual(target.columns.map(\.dataRowCount), [1, 3, 4])
+
+        let snapshot = target
+        XCTAssertThrowsError(try ExternalDataTransfer.apply(columns, anchor: 2048, mode: .replace, to: &target))
+        XCTAssertEqual(target, snapshot)
+
+        try ExternalDataTransfer.apply(columns, anchor: 2, mode: .replace, to: &target)
+        XCTAssertEqual(target.columns.map(\.name), ["Keep", "Date", "Value"])
+        XCTAssertEqual(target.columns.map(\.dataRowCount), [1, 2, 2])
+        XCTAssertEqual(target.columns[2].values, [.number(12.5), .missing, .missing, .missing])
+    }
+
     private func fixture(target: String = "worksheets/measurements.xml") throws -> Data {
         let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         let package = "http://schemas.openxmlformats.org/package/2006/relationships"

@@ -9,11 +9,12 @@ struct CraftSigmaTabApp: App {
     @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var delegate
     @Environment(\.openWindow) private var presentWindow
     @State private var workspace = Workspace.shared
-    @State private var databaseImport: DatabaseDestination?
+    @State private var databaseImport: WorksheetDestination?
+    @State private var externalDataImport: WorksheetDestination?
     @State private var preferencesDialog: PreferencesDialog?
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
 
-    private struct DatabaseDestination: Identifiable {
+    private struct WorksheetDestination: Identifiable {
         let id: UUID
         let sheetID: Int
         let title: String
@@ -81,6 +82,12 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                 }
+                .sheet(item: $externalDataImport) { destination in
+                    ExternalDataImportView(worksheet: destination.title, options: workspace.preferences.textImport) { columns, anchor, mode in
+                        try workspace.transferExternalData(columns, anchor: anchor, mode: mode,
+                                                           sheetID: destination.sheetID, projectID: destination.id)
+                    }
+                }
                 .sheet(isPresented: $workspace.showsRelatedDocuments) {
                     RelatedDocumentsView(documents: workspace.project?.workbook.relatedDocuments ?? [],
                                          projectURL: workspace.projectURL) { documents in
@@ -126,7 +133,7 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.loading)
                 Button("Запрос к базе данных (ODBC)…") {
                     if let sheet = workspace.activeSheet, workspace.commitEditing() {
-                        databaseImport = DatabaseDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                        databaseImport = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
                     }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -179,6 +186,13 @@ struct CraftSigmaTabApp: App {
                     .disabled(!workspace.canRedo)
             }
             CommandGroup(after: .pasteboard) {
+                Menu("Связи листа") {
+                    Button("Получить внешние данные…") {
+                        if let sheet = workspace.activeSheet, workspace.commitEditing() {
+                            externalDataImport = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                        }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Очистить ячейки") {
                     NSApp.sendAction(#selector(WorksheetTableView.clearCells(_:)), to: nil, from: nil)
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -1651,7 +1665,7 @@ final class Workspace {
         applyWorkbook(book, focus: book.sheets.last?.id, action: "Открытие листов из хранилища", addedRuns: runs)
     }
 
-    private nonisolated static func readProjectInBackground<Value: Sendable>(
+    nonisolated static func readProjectInBackground<Value: Sendable>(
         _ read: @escaping @Sendable () throws -> Value
     ) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
@@ -1675,6 +1689,20 @@ final class Workspace {
         load(opened.project, url: opening.saveToSource ? opening.url : nil, protection: opened.protection)
         if opening.saveToSource { rememberRecentFile(opening.url) }
         lockedProject = nil
+    }
+
+    func transferExternalData(_ columns: [Column], anchor: Int, mode: ExternalDataTransfer.Mode,
+                              sheetID: Int, projectID: UUID) throws {
+        guard self.projectID == projectID, !loading, sessionTask == nil,
+              commitEditing(), var book = project?.workbook,
+              var sheet = book.sheets.first(where: { $0.id == sheetID }) else {
+            throw SigmaError.invalid("Лист назначения изменился. Откройте перенос заново.")
+        }
+        try ExternalDataTransfer.apply(columns, anchor: anchor, mode: mode, to: &sheet)
+        try book.replaceSheet(sheet)
+        guard book != project?.workbook else { return }
+        applyWorkbook(book, focus: sheetID, action: "Получение внешних данных")
+        columnToReveal = (sheetID, "C\(anchor)")
     }
 
     func setFileProtection(_ protection: ProjectFileProtection?, for version: UUID) throws {

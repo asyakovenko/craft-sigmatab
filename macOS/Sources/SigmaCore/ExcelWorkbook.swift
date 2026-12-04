@@ -12,7 +12,7 @@ public struct ExcelWorkbook: Identifiable, Sendable {
     public struct Selection: Identifiable, Sendable {
         public let id: Int
         public let name: String
-        public let lastRow: Int
+        public var lastRow: Int
         public let columnCount: Int
         public var imported = true
         public var firstRow = 1
@@ -132,11 +132,13 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         var warnings = packageWarnings, imported: [Worksheet] = []
         for source in sources {
             guard let option = kept[source.sheet.id] else { continue }
-            guard (1...max(1, source.sheet.lastRow)).contains(option.firstRow) else {
-                throw SigmaError.invalid("Проверьте первую строку листа «\(source.sheet.name)».")
+            let dataEnd = option.lastRow
+            guard (0...source.sheet.lastRow).contains(dataEnd),
+                  (1...max(1, dataEnd)).contains(option.firstRow) else {
+                throw SigmaError.invalid("Проверьте границы строк листа «\(source.sheet.name)».")
             }
             let dataStart = option.firstRow + (option.hasHeaders ? 1 : 0)
-            let rows = max(0, source.sheet.lastRow + 1 - dataStart)
+            let rows = max(0, dataEnd + 1 - dataStart)
             let sourceWidth = max(1, source.sheet.columnCount)
             guard option.omittedColumns.allSatisfy({ (1...sourceWidth).contains($0) }),
                   option.columnTypes.keys.allSatisfy({ (1...sourceWidth).contains($0) }) else { throw Self.malformed }
@@ -155,7 +157,7 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                 let values = source.columns[index] ?? [:]
                 let header = option.hasHeaders ? values[option.firstRow]?.text : nil
                 let name = header.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? id
-                let active = values.filter { $0.key >= dataStart }
+                let active = values.filter { $0.key >= dataStart && $0.key <= dataEnd }
                 let formats: [Format] = active.values.compactMap {
                     if case .number(_, let style) = $0 { style } else { nil }
                 }
@@ -192,7 +194,7 @@ public struct ExcelWorkbook: Identifiable, Sendable {
             }
             let selected = Set(included)
             func count(_ addresses: [Address]) -> Int {
-                addresses.reduce(0) { $0 + ($1.row >= dataStart && selected.contains($1.column) ? 1 : 0) }
+                addresses.reduce(0) { $0 + ($1.row >= dataStart && $1.row <= dataEnd && selected.contains($1.column) ? 1 : 0) }
             }
             let formulas = count(source.formulas), uncached = count(source.uncached), errors = count(source.errors)
             if formulas > 0 {
