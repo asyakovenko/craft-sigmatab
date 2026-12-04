@@ -90,6 +90,13 @@ struct ProjectReportView<AnalysisContent: View>: View {
                         }
                     }
                     .disabled(project.runs.isEmpty)
+                    Menu("Таблица или график") {
+                        ForEach(project.runs.filter { $0.minitabTables?.isEmpty == false || $0.minitabGraphs?.isEmpty == false }) { run in
+                            Menu(run.title) { outputMenu(run) }
+                        }
+                    }
+                    .accessibilityLabel("Добавить таблицу или график")
+                    .disabled(!project.runs.contains { $0.minitabTables?.isEmpty == false || $0.minitabGraphs?.isEmpty == false })
                 }
             }
             if report.items.isEmpty && !isPrinting {
@@ -113,8 +120,10 @@ struct ProjectReportView<AnalysisContent: View>: View {
                         switch item.content {
                         case .text(let text):
                             Button("Изменить текст") { draft = .init(field: .text(item.id), text: text) }
-                        case .analysis(_, let caption):
+                        case .analysis(let runID, let caption), .output(let runID, _, let caption):
                             Button("Изменить подпись") { draft = .init(field: .caption(item.id), text: caption) }
+                            Button("К исходному результату") { workspace.selection = .result(runID) }
+                                .disabled(!project.runs.contains { $0.id == runID })
                         }
                         Button("Переместить выше") { moveItem(item.id, offset: -1) }.disabled(index == 0)
                         Button("Переместить ниже") { moveItem(item.id, offset: 1) }.disabled(index == report.items.count - 1)
@@ -139,6 +148,9 @@ struct ProjectReportView<AnalysisContent: View>: View {
                         .foregroundStyle(.secondary)
                 }
                 if !caption.isEmpty { Text(caption).font(.callout).foregroundStyle(.secondary) }
+            case .output(let id, let selection, let caption):
+                outputContent(selection, run: project.runs.first(where: { $0.id == id }))
+                if !caption.isEmpty { Text(caption).font(.callout).foregroundStyle(.secondary) }
             }
             if index < report.items.count - 1 { Divider() }
         }
@@ -146,6 +158,56 @@ struct ProjectReportView<AnalysisContent: View>: View {
 
     private func appendResult(_ id: UUID) {
         workspace.editReport(report.id) { $0.items.append(.init(.analysis(runID: id, caption: ""))) }
+    }
+
+    @ViewBuilder
+    private func outputMenu(_ run: AnalysisRun) -> some View {
+        if let tables = run.minitabTables, !tables.isEmpty {
+            Section("Таблицы") {
+                ForEach(tables.indices, id: \.self) { index in
+                    Button(tables[index].title ?? tables[index].section ?? "Таблица \(index + 1)") {
+                        appendOutput(.table(index), runID: run.id)
+                    }
+                }
+            }
+        }
+        if let graphs = run.minitabGraphs, !graphs.isEmpty {
+            Section("Графики") {
+                ForEach(graphs.indices, id: \.self) { index in
+                    Button(graphs[index].title.isEmpty ? "График \(index + 1)" : graphs[index].title) {
+                        appendOutput(.graph(index), runID: run.id)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func outputContent(_ selection: Item.Output, run: AnalysisRun?) -> some View {
+        switch selection {
+        case .table(let index):
+            if let tables = run?.minitabTables, tables.indices.contains(index) {
+                let table = tables[index]
+                if let title = table.title ?? table.section { Text(title).font(.headline) }
+                DisplayedDataTable(table: table)
+            } else {
+                missingOutput
+            }
+        case .graph(let index):
+            if let graphs = run?.minitabGraphs, graphs.indices.contains(index) {
+                MinitabImportedGraphView(graph: graphs[index])
+            } else {
+                missingOutput
+            }
+        }
+    }
+
+    private var missingOutput: some View {
+        Label("Исходный результат недоступен", systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+    }
+
+    private func appendOutput(_ selection: Item.Output, runID: UUID) {
+        workspace.editReport(report.id) { $0.items.append(.init(.output(runID: runID, selection: selection, caption: ""))) }
     }
 
     private func moveItem(_ id: UUID, offset: Int) {
@@ -171,9 +233,14 @@ struct ProjectReportView<AnalysisContent: View>: View {
                     report.items.append(.init(.text(text)))
                 }
             case .caption(let id):
-                guard let index = report.items.firstIndex(where: { $0.id == id }),
-                      case .analysis(let runID, _) = report.items[index].content else { return }
-                report.items[index].content = .analysis(runID: runID, caption: text)
+                guard let index = report.items.firstIndex(where: { $0.id == id }) else { return }
+                switch report.items[index].content {
+                case .text: return
+                case .analysis(let runID, _):
+                    report.items[index].content = .analysis(runID: runID, caption: text)
+                case .output(let runID, let selection, _):
+                    report.items[index].content = .output(runID: runID, selection: selection, caption: text)
+                }
             }
         }
     }

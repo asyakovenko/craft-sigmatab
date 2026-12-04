@@ -851,6 +851,15 @@ final class MinitabProjectOutput: Decodable {
         }
     }
 
+    struct ReportObject {
+        enum Content {
+            case table(MinitabProjectTable)
+            case graph(MinitabProjectGraph)
+        }
+        let id: String
+        let content: Content
+    }
+
     private struct Node: Decodable {
         private struct Identity: Decodable { let GUID: String? }
 
@@ -860,6 +869,7 @@ final class MinitabProjectOutput: Decodable {
         let GraphDoc: String?
         let guid: String?
         let inlineGraph: InlineGraph?
+        var reportGUID: String? { guid.flatMap(UUID.init(uuidString:)).map { $0.uuidString.lowercased() } }
 
         enum CodingKeys: String, CodingKey { case Data, Outputs, Visible, GraphDoc }
 
@@ -882,7 +892,8 @@ final class MinitabProjectOutput: Decodable {
         }
 
         func collect(section: String?, listSeparator: String, tables: inout [MinitabProjectTable], graphs: inout [MinitabProjectGraph],
-                     text: inout [String], complete: inout Bool, recode: inout Bool, budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
+                     text: inout [String], reportObjects: inout [ReportObject]?, complete: inout Bool, recode: inout Bool,
+                     budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?) {
             guard Visible != false else { return }
             let heading = Data?.ClassId == 1365 ? Data?.Title?.Base ?? section : section
             if let summary = Data?.recodeTables(section: heading, budget: &budget) {
@@ -890,6 +901,7 @@ final class MinitabProjectOutput: Decodable {
                 recode = true
             } else if let table = Data?.table(section: heading, budget: &budget) {
                 tables.append(table)
+                if let id = reportGUID { reportObjects?.append(.init(id: id, content: .table(table))) }
             } else if Data?.ClassId == 403, let strings = Data?.Strings, !strings.isEmpty,
                       strings.allSatisfy({ $0.Value.Base != nil }) {
                 text += strings.compactMap { $0.Value.Base }
@@ -897,15 +909,19 @@ final class MinitabProjectOutput: Decodable {
                 text.append(sentence)
             } else if let path = GraphDoc, !path.isEmpty, let graph = linkedGraph(path) {
                 graphs.append(graph)
+                if let id = reportGUID { reportObjects?.append(.init(id: id, content: .graph(graph))) }
             } else if let inlineGraph {
-                graphs.append(.init(title: inlineGraph.Title ?? "", bars: inlineGraph.bars, heatmap: inlineGraph.heatmap))
+                let graph = MinitabProjectGraph(title: inlineGraph.Title ?? "", bars: inlineGraph.bars, heatmap: inlineGraph.heatmap)
+                graphs.append(graph)
+                if let id = reportGUID { reportObjects?.append(.init(id: id, content: .graph(graph))) }
             } else if Outputs.isEmpty {
                 complete = false
             } else if Data?.ClassId != 1365 {
                 complete = false
             }
             for child in Outputs {
-                child.collect(section: heading, listSeparator: listSeparator, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
+                child.collect(section: heading, listSeparator: listSeparator, tables: &tables, graphs: &graphs, text: &text,
+                              reportObjects: &reportObjects, complete: &complete,
                               recode: &recode, budget: &budget, linkedGraph: linkedGraph)
             }
         }
@@ -916,7 +932,7 @@ final class MinitabProjectOutput: Decodable {
         func eligible(_ node: Node) -> [String] {
             guard node.Visible != false else { return [] }
             let reportable = node.Data?.ClassId == 406 || node.inlineGraph != nil || node.GraphDoc?.isEmpty == false
-            let id = reportable ? node.guid.flatMap(UUID.init(uuidString:)).map { $0.uuidString.lowercased() } : nil
+            let id = reportable ? node.reportGUID : nil
             return [id].compactMap { $0 } + node.Outputs.flatMap(eligible)
         }
         return Outputs.flatMap(eligible)
@@ -1062,17 +1078,20 @@ final class MinitabProjectOutput: Decodable {
         return try decoder.decode(Self.self, from: Data((repaired as String).utf8))
     }
 
-    func results(budget: inout Int, linkedGraph: (String) -> MinitabProjectGraph?)
-        -> (tables: [MinitabProjectTable], graphs: [MinitabProjectGraph], text: [String], complete: Bool, recode: Bool) {
+    func results(budget: inout Int, collectReportObjects: Bool = false, linkedGraph: (String) -> MinitabProjectGraph?)
+        -> (tables: [MinitabProjectTable], graphs: [MinitabProjectGraph], text: [String],
+            complete: Bool, recode: Bool, reportObjects: [ReportObject]) {
         var tables: [MinitabProjectTable] = []
         var graphs: [MinitabProjectGraph] = []
         var text: [String] = []
+        var reportObjects: [ReportObject]? = collectReportObjects ? [] : nil
         var complete = (!Outputs.isEmpty || hasSnapshot) && !damagedSnapshot
         var recode = false
         for node in Outputs {
-            node.collect(section: nil, listSeparator: listSeparator, tables: &tables, graphs: &graphs, text: &text, complete: &complete,
+            node.collect(section: nil, listSeparator: listSeparator, tables: &tables, graphs: &graphs, text: &text,
+                         reportObjects: &reportObjects, complete: &complete,
                          recode: &recode, budget: &budget, linkedGraph: linkedGraph)
         }
-        return (tables, graphs, text, complete, recode)
+        return (tables, graphs, text, complete, recode, reportObjects ?? [])
     }
 }

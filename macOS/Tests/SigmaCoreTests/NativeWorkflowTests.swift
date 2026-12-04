@@ -2390,7 +2390,11 @@ final class NativeWorkflowTests: XCTestCase {
         var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let items: [[String: Any]] = [
             ["id": UUID().uuidString, "content": ["text": ["_0": "Контрольный вывод\nA < B & C > D"]]],
-            ["id": UUID().uuidString, "content": ["analysis": ["runID": run.id.uuidString, "caption": "Выборка"]]]
+            ["id": UUID().uuidString, "content": ["analysis": ["runID": run.id.uuidString, "caption": "Выборка"]]],
+            ["id": UUID().uuidString, "content": ["output": ["runID": run.id.uuidString,
+                                                             "selection": ["graph": ["_0": 0]], "caption": "Только график"]]],
+            ["id": UUID().uuidString, "content": ["output": ["runID": run.id.uuidString,
+                                                             "selection": ["table": ["_0": 0]], "caption": ""]]]
         ]
         root["savedReports"] = [["id": UUID().uuidString, "title": "Отчёт об измерениях", "items": items]]
         let reopened = try SigmaProject.decode(JSONSerialization.data(withJSONObject: root))
@@ -2404,12 +2408,21 @@ final class NativeWorkflowTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         let mpx = try MinitabProjectWriting.encode(reopened)
         let archive = try Archive(data: mpx, accessMode: .read)
-        let item = try XCTUnwrap(archive["/reports/1/reportitems/2/item.json"])
-        var row = Data()
-        _ = try archive.extract(item) { row.append($0) }
-        let nativeRow = try XCTUnwrap(JSONSerialization.jsonObject(with: row) as? [String: Any])
-        let children = try XCTUnwrap(nativeRow["Items"] as? [[String: Any]])
-        XCTAssertEqual(children.compactMap { $0["ItemType"] as? Int }, [1, 1, 2])
+        func children(of row: Int) throws -> [[String: Any]] {
+            let entry = try XCTUnwrap(archive["/reports/1/reportitems/\(row)/item.json"])
+            var data = Data()
+            _ = try archive.extract(entry) { data.append($0) }
+            let nativeRow = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try XCTUnwrap(nativeRow["Items"] as? [[String: Any]])
+        }
+        let analysis = try children(of: 2)
+        XCTAssertEqual(analysis.compactMap { $0["ItemType"] as? Int }, [1, 1, 2])
+        let graph = try children(of: 3)
+        let table = try children(of: 4)
+        XCTAssertEqual(graph.compactMap { $0["ItemType"] as? Int }, [1, 2])
+        XCTAssertEqual(table.compactMap { $0["ItemType"] as? Int }, [1])
+        XCTAssertEqual(graph[0]["PropertyBag"] as? [String: String], analysis[1]["PropertyBag"] as? [String: String])
+        XCTAssertEqual(table[0]["PropertyBag"] as? [String: String], analysis[0]["PropertyBag"] as? [String: String])
         try mpx.write(to: file)
         let imported = try WorkbookReading.openProject(file)
         XCTAssertEqual(imported.reports, reopened.reports)

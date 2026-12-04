@@ -325,9 +325,22 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
 public struct SigmaProject: Codable, Equatable, Sendable {
     public struct Report: Codable, Equatable, Identifiable, Sendable {
         public struct Item: Codable, Equatable, Identifiable, Sendable {
+            public enum Output: Codable, Hashable, Sendable {
+                case table(Int)
+                case graph(Int)
+            }
+
             public enum Content: Codable, Equatable, Sendable {
                 case text(String)
                 case analysis(runID: UUID, caption: String)
+                case output(runID: UUID, selection: Output, caption: String)
+
+                var analysisID: UUID? {
+                    switch self {
+                    case .text: nil
+                    case .analysis(let id, _), .output(let id, _, _): id
+                    }
+                }
             }
 
             public let id: UUID

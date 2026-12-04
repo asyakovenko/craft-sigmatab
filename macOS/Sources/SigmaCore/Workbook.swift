@@ -533,6 +533,7 @@ public enum WorkbookReading {
         var worksheetList: [Worksheet] = []
         var runs: [AnalysisRun] = []
         var reportOutputIDs: [UUID: [String]] = [:]
+        var reportObjects: [UUID: [MinitabProjectOutput.ReportObject]] = [:]
         var modelBudget = 128
         var unhandled: [String] = []
         var formulaModes = Set<Bool>()
@@ -760,13 +761,15 @@ public enum WorkbookReading {
                         unpreservedGroups.append(group.Title ?? group.Uri ?? "Результат Minitab")
                         continue
                     }
-                    let selection = content.results(budget: &tableBudget) { uri in
+                    let hasReports = meta.Reports?.Items.isEmpty == false
+                    let selection = content.results(budget: &tableBudget, collectReportObjects: hasReports) { uri in
                         let graph = MinitabProjectOutput.linkedGraph(uri, in: base) { try? contents(at: $0) }
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
-                    if selection.complete, meta.Reports?.Items.isEmpty == false, let identifier = command.Id.flatMap(UUID.init(uuidString:)) {
+                    if selection.complete, hasReports, let identifier = command.Id.flatMap(UUID.init(uuidString:)) {
                         reportOutputIDs[identifier, default: []] += content.reportOutputIDs
+                        reportObjects[identifier, default: []] += selection.reportObjects
                     }
                     if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty || content.hasSnapshot {
                         let line = content.fittedLine?.result
@@ -941,11 +944,14 @@ public enum WorkbookReading {
         }
         var reports: [SigmaProject.Report] = []
         if isProject, let links = meta.Reports?.Items, !links.isEmpty {
-            let runIDs = Set(runs.map(\.id))
-            reportOutputIDs = reportOutputIDs.filter { runIDs.contains($0.key) }
+            var outputs: [UUID: MinitabReportArchive.Outputs] = [:]
+            for run in runs {
+                guard let ids = reportOutputIDs[run.id], outputs[run.id] == nil else { continue }
+                outputs[run.id] = .init(all: ids, objects: reportObjects[run.id] ?? [], run: run)
+            }
             var seen = Set<UUID>()
             for link in links {
-                guard let report = try? MinitabReportArchive.read(link, outputs: reportOutputIDs, read: { path in
+                guard let report = try? MinitabReportArchive.read(link, outputs: outputs, read: { path in
                     guard !used.contains(path) else { throw archiveError }
                     return try contents(at: path)
                 }),

@@ -414,11 +414,14 @@ public enum MinitabProjectWriting {
         }
         var reportLinks: [[String: Any]] = []
         if !project.reports.isEmpty {
-            let sourceRuns = Set(project.reports.flatMap(\.items).compactMap { item -> UUID? in
-                guard case .analysis(let id, _) = item.content else { return nil }
+            let items = project.reports.flatMap(\.items)
+            let sourceRuns = Set(items.compactMap { $0.content.analysisID })
+            let selections = Set(items.compactMap { item -> UUID? in
+                guard case .output(let id, _, _) = item.content else { return nil }
                 return id
             })
-            let outputIDs = try reportOutputs(sourceRuns, commands: commands, documents: documents, members: members)
+            let outputIDs = try reportOutputs(project.runs.filter { sourceRuns.contains($0.id) }, selections: selections,
+                                              commands: commands, documents: documents, members: members)
             let reports = try MinitabReportArchive.write(project.reports, outputs: outputIDs)
             reportLinks = reports.links
             documents += reports.documents
@@ -437,25 +440,38 @@ public enum MinitabProjectWriting {
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
     }
 
-    private static func reportOutputs(_ sourceRuns: Set<UUID>, commands: [[String: Any]], documents: [(String, [String: Any])],
-                                      members: [(String, Data)]) throws -> [UUID: [String]] {
+    private static func reportOutputs(_ sourceRuns: [AnalysisRun], selections: Set<UUID>, commands: [[String: Any]],
+                                      documents: [(String, [String: Any])], members: [(String, Data)])
+        throws -> [UUID: MinitabReportArchive.Outputs] {
+        let runs = Dictionary(sourceRuns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let objects = Dictionary(documents, uniquingKeysWith: { existing, _ in existing })
         let data = Dictionary(members, uniquingKeysWith: { existing, _ in existing })
-        var result: [UUID: [String]] = [:]
+        func bytes(at path: String) throws -> Data? {
+            let key = "/" + (try WorkbookReading.archiveKey(path))
+            if let bytes = data[key] { return bytes }
+            return try objects[key].map { try JSONSerialization.data(withJSONObject: $0) }
+        }
+        var result: [UUID: MinitabReportArchive.Outputs] = [:]
         for command in commands {
-            guard let id = (command["Id"] as? String).flatMap(UUID.init(uuidString:)), sourceRuns.contains(id),
+            guard let id = (command["Id"] as? String).flatMap(UUID.init(uuidString:)), let run = runs[id],
+                  let uri = command["Uri"] as? String, uri.hasSuffix("/command"),
                   let groups = command["OutputGroups"] as? [[String: Any]] else { continue }
-            let ids = try groups.flatMap { group -> [String] in
-                guard let uri = group["Uri"] as? String else { return [] }
-                let path = "/" + (try WorkbookReading.archiveKey(uri + ".json"))
-                if let bytes = data[path] { return try MinitabProjectOutput.decode(bytes).reportOutputIDs }
-                if let document = objects[path] {
-                    let bytes = try JSONSerialization.data(withJSONObject: document)
-                    return try MinitabProjectOutput.decode(bytes).reportOutputIDs
+            let base = try WorkbookReading.archiveKey(String(uri.dropLast("/command".count)))
+            var ids: [String] = []
+            var reportObjects: [MinitabProjectOutput.ReportObject] = []
+            var budget = WorkbookReading.maxCells
+            for group in groups {
+                guard let uri = group["Uri"] as? String, let archiveData = try bytes(at: uri + ".json") else { continue }
+                let output = try MinitabProjectOutput.decode(archiveData)
+                ids += output.reportOutputIDs
+                if selections.contains(id) {
+                    reportObjects += output.results(budget: &budget, collectReportObjects: true) { uri in
+                        MinitabProjectOutput.linkedGraph(uri, in: base) { try? bytes(at: $0) }
+                    }.reportObjects
                 }
-                return []
             }
-            guard result.updateValue(ids, forKey: id) == nil else { throw WorkbookReading.archiveError }
+            let outputs = MinitabReportArchive.Outputs(all: ids, objects: reportObjects, run: run)
+            guard result.updateValue(outputs, forKey: id) == nil else { throw WorkbookReading.archiveError }
         }
         return result
     }
