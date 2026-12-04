@@ -19462,32 +19462,52 @@ public enum SessionCommands {
 
     private static func applyConditionalFormat(_ command: Command, sheet: inout Worksheet) throws {
         let arguments = try expandColumns(Array(command.main.tokens.dropFirst()))
-        guard !arguments.isEmpty else { throw SigmaError.invalid("Для CFORMAT укажите числовой столбец.") }
-        var threshold: Double?
+        guard !arguments.isEmpty else { throw SigmaError.invalid("Для CFORMAT укажите столбцы.") }
+        var rule: (WorksheetConditionalFormat.Criterion, [Token])?
+        var style = WorksheetConditionalFormat.Style(bold: false, italic: false, underline: false)
         var seen = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
-            let error = AtLine(number: clause.number, detail: "Для CFORMAT поддерживаются GT, COLOR 121, TCOLOR 9, NOBOLD, NOITALIC и NOUNDERLINE.")
-            guard seen.insert(clause.verb).inserted else { throw error }
-            let args = clause.tokens.dropFirst()
+            let error = AtLine(number: clause.number, detail: "Проверьте правило и параметры стиля CFORMAT.")
+            guard clause.tokens.first?.quoted == false, seen.insert(clause.verb).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
             switch clause.verb {
-            case "GT", "COLOR", "TCOLOR":
-                guard args.count == 1, let token = args.first, let value = try scalarArgument(token, sheet: sheet) else { throw error }
-                if clause.verb == "GT" { threshold = value }
-                else if value != (clause.verb == "COLOR" ? 121 : 9) { throw error }
-            case "NOBOLD", "NOITALIC", "NOUNDERLINE":
+            case "COLOR", "TCOLOR":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      let number = Int(exactly: value), let picker = ConditionalFormatPalette.pickerIndex(for: number) else { throw error }
+                if clause.verb == "COLOR" { style.fill = picker }
+                else { style.text = picker }
+            case "BOLD", "ITALIC", "UNDERLINE", "NOBOLD", "NOITALIC", "NOUNDERLINE":
                 guard args.isEmpty else { throw error }
-            default: throw error
+                let enabled = !clause.verb.hasPrefix("NO")
+                if clause.verb.hasSuffix("BOLD") { style.bold = enabled }
+                else if clause.verb.hasSuffix("ITALIC") { style.italic = enabled }
+                else { style.underline = enabled }
+            default:
+                guard rule == nil, let criterion = WorksheetConditionalFormat.Criterion(rawValue: clause.verb) else { throw error }
+                rule = (criterion, args)
             }
         }
-        guard let threshold, seen.contains("COLOR"), seen.contains("TCOLOR") else {
-            throw SigmaError.invalid("Для светло-зелёной подсветки укажите GT, COLOR 121 и TCOLOR 9.")
-        }
-        let ids = Set(try arguments.map { try column($0, in: sheet).id })
-        for index in sheet.columns.indices where ids.contains(sheet.columns[index].id) {
-            guard !sheet.columns[index].hasConditionalFormatting else {
-                throw SigmaError.invalid("На столбце «" + sheet.columns[index].name + "» уже есть правило. Совмещение правил CFORMAT пока недоступно.")
+        guard let (criterion, args) = rule else { throw SigmaError.invalid("Для CFORMAT укажите правило.") }
+        if !seen.contains("COLOR"), !seen.contains("TCOLOR"), seen.count == 1 { style = .green }
+        let columns = try arguments.map { try column($0, in: sheet) }
+        guard Set(columns.map(\.id)).count == columns.count else { throw SigmaError.invalid("Укажите каждый столбец один раз.") }
+        for input in columns {
+            let values: [Cell]
+            if (criterion == .matches || criterion == .doesNotMatch), args.count == 1,
+               !args[0].quotedTextValue, let source = try find(args[0], in: sheet) {
+                guard source.kind == input.kind else { throw SigmaError.invalid("Столбец со списком должен иметь тот же тип данных.") }
+                var seen = Set<Cell>()
+                values = source.values.prefix(source.dataRowCount).filter { $0 != .missing && seen.insert($0).inserted }
+            } else {
+                values = try args.map { token in
+                    let kind: Column.Kind
+                    if criterion == .lastDays || criterion.isRanked { kind = .numeric }
+                    else { kind = input.kind }
+                    return try WorksheetRecode.value(token, kind: kind, sheet: sheet)
+                }
             }
-            try sheet.columns[index].setLightGreenHighlightThreshold(threshold)
+            guard let index = sheet.columns.firstIndex(where: { $0.id == input.id }) else { continue }
+            try sheet.columns[index].addConditionalFormat(.init(criterion, values: values, style: style))
         }
     }
 
@@ -20324,14 +20344,11 @@ public enum SessionCommands {
             case "CFORMAT":
                 guard args.count == 1 else { throw invalid }
                 let input = try column(args[0], in: source)
-                guard let threshold = input.lightGreenHighlightThreshold else {
-                    throw SigmaError.invalid("Для отбора по форматированию выберите столбец с поддерживаемым правилом светло-зелёной подсветки.")
+                guard !input.conditionalFormats.isEmpty else {
+                    throw SigmaError.invalid("Для отбора по форматированию выберите столбец с поддерживаемым правилом подсветки.")
                 }
                 conditionColumn = input
-                for (row, cell) in input.values.prefix(count).enumerated() {
-                    if row.isMultiple(of: 1024) { try cancellation() }
-                    if let value = cell.number, value > threshold { rows.insert(row) }
-                }
+                return IndexSet(try input.conditionalFormatting(cancellation: cancellation).keys.filter { $0 < count })
             default:
                 let interval = ["LELE", "LELT", "LTLE", "LTLT"].contains(line.verb)
                 let any = line.verb == "ANY"

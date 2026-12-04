@@ -21,7 +21,7 @@ struct SubsetDialog: View {
 
     var body: some View {
         let columns = (workspace.activeSheet?.columns ?? []).filter {
-            mode == .formatting ? $0.lightGreenHighlightThreshold != nil : $0.kind == .text
+            mode == .formatting ? !$0.conditionalFormats.isEmpty : $0.kind == .text
         }
         let column = columns.first { $0.id == columnID }
         let levels = Set(column?.values.compactMap { cell -> String? in

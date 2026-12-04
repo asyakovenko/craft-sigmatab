@@ -240,7 +240,7 @@ struct SheetTable: NSViewRepresentable {
         var isReloading = false
 
         private var storedEnds: [String: Int] = [:]
-        private var highlightThresholds: [String: Double] = [:]
+        private var conditionalStyles: [String: [Int: WorksheetConditionalFormat]] = [:]
 
         init(_ input: SheetTable) {
             self.input = input
@@ -250,10 +250,10 @@ struct SheetTable: NSViewRepresentable {
 
         func refreshColumnDisplay() {
             storedEnds.removeAll(keepingCapacity: true)
-            highlightThresholds.removeAll(keepingCapacity: true)
+            conditionalStyles.removeAll(keepingCapacity: true)
             for column in input.sheet.columns {
                 if column.kind != .text { storedEnds[column.id] = column.dataRowCount }
-                highlightThresholds[column.id] = column.lightGreenHighlightThreshold
+                if column.hasConditionalFormatting { conditionalStyles[column.id] = column.conditionalFormatting(cancellation: {}) }
             }
         }
 
@@ -371,11 +371,30 @@ struct SheetTable: NSViewRepresentable {
             field.stringValue = field.displayValue
             field.toolTip = field.displayValue
             let cell = makeCell(with: field)
-            if let threshold = highlightThresholds[id], let number = value.number, number > threshold {
-                cell.wantsLayer = true
-                cell.layer?.backgroundColor = NSColor(srgbRed: 240/255, green: 1, blue: 240/255, alpha: 1).cgColor
-                field.textColor = .black
-                let hint = "Значение больше " + String(threshold)
+            if let rule = conditionalStyles[id]?[row] {
+                func color(_ index: Int?) -> NSColor? {
+                    guard let index, let rgb = ConditionalFormatPalette.rgb(for: index) else { return nil }
+                    return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                                   blue: CGFloat(rgb & 255) / 255, alpha: 1)
+                }
+                if let fill = color(rule.style.fill) {
+                    cell.wantsLayer = true
+                    cell.layer?.backgroundColor = fill.cgColor
+                }
+                if let text = color(rule.style.text) { field.textColor = text }
+                let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: rule.style.bold == true ? .bold : .regular)
+                field.font = rule.style.italic == true ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font
+                if rule.style.underline == true {
+                    let paragraph = NSMutableParagraphStyle()
+                    paragraph.alignment = field.alignment
+                    field.attributedStringValue = NSAttributedString(string: display, attributes: [
+                        .underlineStyle: NSUnderlineStyle.single.rawValue, .font: field.font ?? font,
+                        .foregroundColor: field.textColor ?? NSColor.labelColor, .paragraphStyle: paragraph
+                    ])
+                }
+                let hint: String
+                if rule.criterion == .greater, let threshold = rule.values.first?.number { hint = "Значение больше " + String(threshold) }
+                else { hint = rule.criterion.title }
                 field.toolTip = field.displayValue + " · " + hint
                 field.setAccessibilityHelp(hint)
             }

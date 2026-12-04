@@ -361,6 +361,24 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.activeSheet == nil || workspace.loading)
             }
             CommandMenu("Данные") {
+                Menu("Условное форматирование") {
+                    Menu("Выделить ячейки") {
+                        ForEach(ConditionalFormatDialog.Operation.allCases.prefix(9)) { rule in
+                            Button(rule.title + "…") {
+                                if workspace.commitEditing() { openWindow(id: "conditional-format", value: rule) }
+                            }
+                            .disabled(workspace.activeSheet?.columns.contains(where: rule.accepts) != true)
+                        }
+                    }
+                    Menu("Наибольшие и наименьшие") {
+                        ForEach(ConditionalFormatDialog.Operation.allCases.suffix(4)) { rule in
+                            Button(rule.title + "…") {
+                                if workspace.commitEditing() { openWindow(id: "conditional-format", value: rule) }
+                            }
+                            .disabled(workspace.activeSheet?.columns.contains(where: rule.accepts) != true)
+                        }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Копировать данные") {
                     ForEach(WorksheetCopyDialog.Operation.allCases) { operation in
                         Button(operation.rawValue + "…") {
@@ -761,6 +779,12 @@ struct CraftSigmaTabApp: App {
         Window("Таблица соответствий", id: "worksheet-conversion") {
             WorksheetConversionDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        WindowGroup("Условное форматирование", id: "conditional-format", for: ConditionalFormatDialog.Operation.self) { $rule in
+            if let rule {
+                ConditionalFormatDialog(workspace: workspace, operation: rule)
+                    .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(rule.id)")
+            }
         }.windowResizability(.contentSize)
         WindowGroup("Перекодирование", id: "worksheet-recode", for: WorksheetRecodeDialog.Output.self) { $output in
             if let output {

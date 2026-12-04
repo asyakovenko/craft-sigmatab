@@ -1,0 +1,239 @@
+import SigmaCore
+import SwiftUI
+
+struct ConditionalFormatDialog: View {
+    enum Operation: String, CaseIterable, Codable, Hashable, Identifiable {
+        case missing, greater, less, between, outside, equal, list, contains, date
+        case highest, highestPercent, lowest, lowestPercent
+
+        var id: Self { self }
+
+        var criterion: WorksheetConditionalFormat.Criterion {
+            switch self {
+            case .missing: .missing
+            case .greater: .greater
+            case .less: .less
+            case .between: .between
+            case .outside: .outside
+            case .equal: .equal
+            case .list: .matches
+            case .contains: .contains
+            case .date: .today
+            case .highest: .highest
+            case .highestPercent: .highestPercent
+            case .lowest: .lowest
+            case .lowestPercent: .lowestPercent
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .date: "Дата в периоде"
+            case .list: "Совпадение со списком"
+            default: criterion.title
+            }
+        }
+
+        func accepts(_ column: Column) -> Bool {
+            switch self {
+            case .contains: column.kind == .text
+            case .date: column.kind == .dateSerial
+            case .highest, .highestPercent, .lowest, .lowestPercent: column.kind != .text
+            default: true
+            }
+        }
+    }
+
+    private enum Preset: String, CaseIterable {
+        case red = "Красная подсветка"
+        case green = "Зелёная подсветка"
+        case yellow = "Жёлтая подсветка"
+        case redText = "Красный текст"
+        case custom = "Вручную"
+    }
+
+    let workspace: Workspace
+    let operation: Operation
+    @Environment(\.dismiss) private var dismiss
+    @State private var source = ""
+    @State private var lower = ""
+    @State private var upper = ""
+    @State private var number = ""
+    @State private var dateRange = WorksheetConditionalFormat.Criterion.today
+    @State private var fromColumn = true
+    @State private var invert = false
+    @State private var listSource = ""
+    @State private var list = ""
+    @State private var preset = Preset.red
+    @State private var fill = 115
+    @State private var textColor = 16
+    @State private var bold = false
+    @State private var italic = false
+    @State private var underline = false
+    @State private var submitting = false
+
+    private var columns: [Column] { workspace.activeSheet?.columns.filter { !$0.isHidden } ?? [] }
+
+    var body: some View {
+        let candidates = columns.filter(operation.accepts)
+        let active = candidates.first { $0.id == source }
+        let command = active.flatMap(makeCommand)
+        VStack(alignment: .leading, spacing: 14) {
+            Text(operation.title).font(.headline)
+            Form {
+                Picker("Столбец", selection: $source) {
+                    Text("Выберите столбец").tag("")
+                    ForEach(candidates) { Text(label($0)).tag($0.id) }
+                }
+                inputs(kind: active?.kind)
+                Picker("Стиль", selection: $preset) {
+                    ForEach(Preset.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if preset == .custom {
+                    palette("Заливка", selected: $fill)
+                    palette("Цвет текста", selected: $textColor)
+                    HStack {
+                        Toggle("Полужирный", isOn: $bold)
+                        Toggle("Курсив", isOn: $italic)
+                        Toggle("Подчёркнутый", isOn: $underline)
+                    }
+                }
+            }
+            if submitting, let issue = workspace.sessionIssue { Text(issue).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Закрыть", role: .cancel) { dismiss() }
+                Button("Применить") {
+                    guard let command, workspace.sessionTask == nil else { return }
+                    submitting = true
+                    workspace.runSession(command, action: "Условное форматирование")
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(command == nil || workspace.loading || workspace.sessionTask != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onAppear { source = candidates.first?.id ?? "" }
+        .onChange(of: workspace.sessionTask == nil) {
+            if submitting, workspace.sessionTask == nil, workspace.sessionIssue == nil { dismiss() }
+        }
+    }
+
+    @ViewBuilder private func inputs(kind: Column.Kind?) -> some View {
+        switch operation {
+        case .missing:
+            EmptyView()
+        case .greater, .less, .equal, .contains:
+            TextField(operation == .contains ? "Текст" : "Значение", text: $lower)
+        case .between, .outside:
+            TextField("Нижняя граница", text: $lower)
+            TextField("Верхняя граница", text: $upper)
+        case .list:
+            Toggle("Выделить несовпадающие ячейки", isOn: $invert)
+            Picker("Источник списка", selection: $fromColumn) {
+                Text("Столбец").tag(true)
+                Text("Введённые значения").tag(false)
+            }
+            if fromColumn {
+                Picker("Столбец списка", selection: $listSource) {
+                    Text("Выберите столбец").tag("")
+                    ForEach(columns.filter { $0.kind == kind }) { Text(label($0)).tag($0.id) }
+                }
+            } else {
+                Text("По одному значению в строке").foregroundStyle(.secondary)
+                TextEditor(text: $list).font(.body.monospaced()).frame(height: 67)
+                    .accessibilityLabel("Список значений")
+            }
+        case .date:
+            Picker("Период", selection: $dateRange) {
+                ForEach(WorksheetConditionalFormat.Criterion.dateCriteria, id: \.self) { Text($0.title).tag($0) }
+            }
+            if dateRange == .lastDays { TextField("Количество дней", text: $number) }
+        case .highest, .lowest:
+            TextField("Количество значений", text: $number)
+        case .highestPercent, .lowestPercent:
+            TextField("Процент", text: $number)
+        }
+    }
+
+    private func palette(_ label: String, selected: Binding<Int>) -> some View {
+        Picker(label, selection: selected) {
+            Text("По умолчанию").tag(-1)
+            ForEach(Array(16...129), id: \.self) { number in
+                if let index = ConditionalFormatPalette.pickerIndex(for: number),
+                   let rgb = ConditionalFormatPalette.rgb(for: index) {
+                    Label {
+                        Text(String(format: "#%06X", rgb))
+                    } icon: {
+                        Image(systemName: "square.fill").foregroundStyle(Color(
+                            red: Double((rgb >> 16) & 255) / 255,
+                            green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255
+                        ))
+                    }.tag(number)
+                }
+            }
+        }
+    }
+
+    private func makeCommand(_ column: Column) -> String? {
+        let criterion = switch operation {
+        case .date: dateRange
+        case .list: invert ? WorksheetConditionalFormat.Criterion.doesNotMatch : .matches
+        default: operation.criterion
+        }
+        let args: [String]
+        switch operation {
+        case .missing: args = []
+        case .greater, .less, .equal, .contains:
+            guard let value = literal(lower, as: column.kind) else { return nil }
+            args = [value]
+        case .between, .outside:
+            guard let low = literal(lower, as: column.kind), let high = literal(upper, as: column.kind) else { return nil }
+            args = [low, high]
+        case .list:
+            if fromColumn {
+                guard columns.contains(where: { $0.id == listSource && $0.kind == column.kind }) else { return nil }
+                args = [listSource]
+            } else {
+                let rows = list.split(whereSeparator: \.isNewline)
+                let values = rows.compactMap { literal(String($0), as: column.kind) }
+                guard !values.isEmpty, values.count == rows.count else { return nil }
+                args = values
+            }
+        case .date where dateRange != .lastDays: args = []
+        case .date, .highest, .highestPercent, .lowest, .lowestPercent:
+            guard let value = Int(number.trimmingCharacters(in: .whitespaces)), value > 0,
+                  operation != .highestPercent && operation != .lowestPercent || value <= 100 else { return nil }
+            args = [String(value)]
+        }
+        let back: Int?
+        let front: Int?
+        switch preset {
+        case .red: (back, front) = (115, 25)
+        case .green: (back, front) = (121, 9)
+        case .yellow: (back, front) = (119, 48)
+        case .redText: (back, front) = (nil, 25)
+        case .custom: (back, front) = (fill < 0 ? nil : fill, textColor < 0 ? nil : textColor)
+        }
+        var lines = ["CFORMAT " + column.id, ([criterion.rawValue] + args).joined(separator: " ")]
+        if let back { lines.append("COLOR \(back)") }
+        if let front { lines.append("TCOLOR \(front)") }
+        lines.append(preset == .custom && bold ? "BOLD" : "NOBOLD")
+        lines.append(preset == .custom && italic ? "ITALIC" : "NOITALIC")
+        lines.append(preset == .custom && underline ? "UNDERLINE" : "NOUNDERLINE")
+        return lines.joined(separator: ";\n  ") + "."
+    }
+
+    private func literal(_ raw: String, as kind: Column.Kind) -> String? {
+        guard !raw.trimmingCharacters(in: .whitespaces).isEmpty, !raw.contains(where: \.isNewline) else { return nil }
+        if kind != .numeric { return "\"" + raw.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+        guard let number = Double(raw.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")),
+              number.isFinite else { return nil }
+        return String(number)
+    }
+
+    private func label(_ column: Column) -> String {
+        column.name == column.id ? column.id : "\(column.id) · \(column.name)"
+    }
+}

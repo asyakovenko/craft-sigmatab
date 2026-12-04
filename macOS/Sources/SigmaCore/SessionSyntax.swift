@@ -116,7 +116,7 @@ enum SessionSyntax {
                 if position < input.endIndex, !input[position].isWhitespace, !allowed.contains(input[position]) {
                     throw SigmaError.invalid("После имени в кавычках нужен пробел или знак окончания команды.")
                 }
-                let textLiteral = recode || ["LFVALUE", "LFVA", "LFPERCENT", "LFPE", "PCATEGORICAL", "PCAT", "VALUES", "VALU", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB", "WHERE", "AXLABEL", "AXLA"].contains(command)
+                let textLiteral = recode || ["LFVALUE", "LFVA", "LFPERCENT", "LFPE", "PCATEGORICAL", "PCAT", "VALUES", "VALU", "NOVALUES", "SYMBOL", "SYMB", "BRANCH", "BRAN", "SUBBRANCH", "SUBB", "WHERE", "AXLABEL", "AXLA"].contains(command)
                 tokens.append(Token(value: name, quoted: true, quotedTextValue: textLiteral && char == "\""))
                 continue
             }

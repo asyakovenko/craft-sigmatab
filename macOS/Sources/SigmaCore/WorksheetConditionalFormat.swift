@@ -1,0 +1,298 @@
+import Foundation
+
+public struct WorksheetConditionalFormat: Equatable, Sendable {
+    public enum Criterion: String, CaseIterable, Codable, Sendable {
+        case missing = "MISSING", greater = "GT", less = "LT", between = "BETWEEN", outside = "NOTBETWEEN"
+        case equal = "EQUALS", matches = "VALUES", doesNotMatch = "NOVALUES", contains = "TEXT"
+        case yesterday = "YESTERDAY", today = "TODAY", lastDays = "LAST", lastWeek = "LWEEK", thisWeek = "TWEEK"
+        case lastMonth = "LMONTH", thisMonth = "TMONTH"
+        case highest = "HVALUE", highestPercent = "HPERCENT", lowest = "LVALUE", lowestPercent = "LPERCENT"
+
+        public var title: String {
+            switch self {
+            case .missing: "Пропущенные значения"
+            case .greater: "Больше"
+            case .less: "Меньше"
+            case .between: "Между"
+            case .outside: "Вне диапазона"
+            case .equal: "Равно"
+            case .matches: "Совпадает со списком"
+            case .doesNotMatch: "Вне списка"
+            case .contains: "Текст содержит"
+            case .yesterday: "Вчера"
+            case .today: "Сегодня"
+            case .lastDays: "За последние дни"
+            case .lastWeek: "Прошлая неделя"
+            case .thisWeek: "Эта неделя"
+            case .lastMonth: "Прошлый месяц"
+            case .thisMonth: "Этот месяц"
+            case .highest: "Наибольшие значения"
+            case .highestPercent: "Процент наибольших"
+            case .lowest: "Наименьшие значения"
+            case .lowestPercent: "Процент наименьших"
+            }
+        }
+
+        public static var dateCriteria: [Self] {
+            [.yesterday, .today, .lastDays, .lastWeek, .thisWeek, .lastMonth, .thisMonth]
+        }
+
+        var isRanked: Bool { [.highest, .highestPercent, .lowest, .lowestPercent].contains(self) }
+
+        var isPercentage: Bool { self == .highestPercent || self == .lowestPercent }
+
+        var isUpperRank: Bool { self == .highest || self == .highestPercent }
+    }
+
+    public struct Style: Equatable, Sendable {
+        public var fill: Int?
+        public var text: Int?
+        public var bold: Bool?
+        public var italic: Bool?
+        public var underline: Bool?
+
+        public init(fill: Int? = nil, text: Int? = nil, bold: Bool? = nil, italic: Bool? = nil, underline: Bool? = nil) {
+            self.fill = fill
+            self.text = text
+            self.bold = bold
+            self.italic = italic
+            self.underline = underline
+        }
+
+        public static let green = Style(fill: 64, text: 69, bold: false, italic: false, underline: false)
+
+        init(_ value: [String: Any]) {
+            func flag(_ key: String) -> Bool? {
+                value[key + "Set"] as? Int == 1 ? (value[key] as? Int ?? 0) != 0 : nil
+            }
+            fill = value["FillColorSet"] as? Int == 1 ? value["FillColor"] as? Int : nil
+            text = value["TextColorSet"] as? Int == 1 ? value["TextColor"] as? Int : nil
+            bold = flag("Bold")
+            italic = flag("Italic")
+            underline = flag("Underline")
+        }
+
+        func write(into raw: inout [String: Any]) {
+            for (key, value) in [("FillColor", fill), ("TextColor", text),
+                                 ("Bold", bold.map { $0 ? 1 : 0 }),
+                                 ("Italic", italic.map { $0 ? 1 : 0 }),
+                                 ("Underline", underline.map { $0 ? 1 : 0 })] {
+                raw[key + "Set"] = value == nil ? 0 : 1
+                raw[key] = value ?? 0
+            }
+        }
+    }
+
+    public let criterion: Criterion
+    public let values: [Cell]
+    public var style: Style
+
+    public init(_ criterion: Criterion, values: [Cell] = [], style: Style = .green) {
+        self.criterion = criterion
+        self.values = values
+        self.style = style
+    }
+
+    func native(for kind: Column.Kind) throws -> [String: Any] {
+        func encoded(_ cell: Cell) -> Any? {
+            switch cell {
+            case .number(let value): return kind != .text && value.isFinite ? value : nil
+            case .text(let value): return kind == .text ? value : nil
+            case .missing: return nil
+            }
+        }
+        let error = SigmaError.invalid("Параметры правила «\(criterion.title)» не соответствуют типу столбца.")
+        let encodedValues = values.compactMap(encoded)
+        var value: [String: Any] = ["ClassId": 0, "Class_Version": [1, 1, 1]]
+        let key: Int
+        switch criterion {
+        case .missing:
+            guard values.isEmpty else { throw error }
+            key = 0
+        case .greater, .less, .equal:
+            guard values.count == 1, let first = encodedValues.first else { throw error }
+            key = kind == .text ? 2 : 1
+            value["Value"] = first
+            value["Operator"] = criterion == .greater ? 1 : criterion == .less ? 2 : 0
+        case .between, .outside:
+            guard values.count == 2, encodedValues.count == 2, !Cell.levelPrecedes(values[1], values[0]) else { throw error }
+            key = (criterion == .between ? 5 : 16) + (kind == .text ? 1 : 0)
+            value["Lo"] = encodedValues[0]
+            value["Up"] = encodedValues[1]
+        case .contains:
+            guard kind == .text, values.count == 1, let first = encodedValues.first as? String, !first.isEmpty else { throw error }
+            key = 7
+            value["Value"] = first
+        case .matches, .doesNotMatch:
+            guard !values.isEmpty, encodedValues.count == values.count else { throw error }
+            key = kind == .text ? 10 : 9
+            value["Values"] = encodedValues
+            value["Equals"] = criterion == .matches ? 1 : 0
+            if kind != .text { value["DateTime"] = kind == .dateSerial ? 1 : 0 }
+        case .yesterday, .today, .lastDays, .lastWeek, .thisWeek, .lastMonth, .thisMonth:
+            guard kind == .dateSerial, values.count == (criterion == .lastDays ? 1 : 0),
+                  let range = Criterion.dateCriteria.firstIndex(of: criterion) else { throw error }
+            let count = values.first?.number.flatMap(Int.init(exactly:)) ?? 0
+            guard criterion != .lastDays || (1...1_000_000).contains(count) else { throw error }
+            key = 8
+            value["DateRange"] = range
+            value["X"] = count
+        case .highest, .highestPercent, .lowest, .lowestPercent:
+            guard kind != .text, values.count == 1, let count = values.first?.number.flatMap(Int.init(exactly:)),
+                  (1...(criterion.isPercentage ? 100 : WorkbookReading.maxCells)).contains(count) else { throw error }
+            key = 11
+            value["Value"] = count
+            value["Operator"] = criterion.isUpperRank ? 1 : 2
+            value["Percent"] = criterion.isPercentage ? 1 : 0
+        }
+        style.write(into: &value)
+        return ["Key": key, "Valid_DEP": 1, "Value": value]
+    }
+
+    init?(native rule: [String: Any]) {
+        guard let key = rule["Key"] as? Int, let raw = rule["Value"] as? [String: Any] else { return nil }
+        func cell(_ item: Any?) -> Cell? {
+            if let text = item as? String { return .text(text) }
+            if let number = item as? Double, number.isFinite { return .number(number) }
+            return nil
+        }
+        let criterion: Criterion
+        let values: [Cell]
+        switch key {
+        case 0: (criterion, values) = (.missing, [])
+        case 1, 2:
+            guard let value = cell(raw["Value"]), let operation = raw["Operator"] as? Int, (0...2).contains(operation) else { return nil }
+            criterion = [.equal, .greater, .less][operation]
+            values = [value]
+        case 5, 6, 16, 17:
+            guard let low = cell(raw["Lo"]), let high = cell(raw["Up"]) else { return nil }
+            (criterion, values) = (key < 16 ? .between : .outside, [low, high])
+        case 7:
+            guard let value = cell(raw["Value"]) else { return nil }
+            (criterion, values) = (.contains, [value])
+        case 8:
+            guard let range = raw["DateRange"] as? Int, Criterion.dateCriteria.indices.contains(range) else { return nil }
+            criterion = Criterion.dateCriteria[range]
+            values = criterion == .lastDays ? [cell(raw["X"])].compactMap { $0 } : []
+        case 9, 10:
+            guard let list = raw["Values"] as? [Any], !list.isEmpty, let equals = raw["Equals"] as? Int else { return nil }
+            (criterion, values) = (equals == 0 ? .doesNotMatch : .matches, list.compactMap(cell))
+        case 11:
+            guard let value = cell(raw["Value"]), let operation = raw["Operator"] as? Int,
+                  (1...2).contains(operation), let percent = raw["Percent"] as? Int else { return nil }
+            criterion = operation == 1 ? (percent == 0 ? .highest : .highestPercent) : (percent == 0 ? .lowest : .lowestPercent)
+            values = [value]
+        default: return nil
+        }
+        self.init(criterion, values: values, style: Style(raw))
+    }
+
+    func matches(in column: Column, at row: Int, allowed: Set<Cell>, limits: ClosedRange<Double>?, threshold: Double?) -> Bool {
+        let cell = column.values[row]
+        if criterion == .missing { return cell == .missing }
+        guard cell != .missing else { return false }
+        if criterion.isRanked {
+            guard let value = cell.number, let threshold else { return false }
+            return criterion.isUpperRank ? value >= threshold : value <= threshold
+        }
+        if Criterion.dateCriteria.contains(criterion) {
+            guard column.kind == .dateSerial, let value = cell.number, let limits else { return false }
+            return limits.contains(floor(value))
+        }
+        guard let first = values.first else { return false }
+        switch criterion {
+        case .greater: return Cell.levelPrecedes(first, cell)
+        case .less: return Cell.levelPrecedes(cell, first)
+        case .equal:
+            if let left = cell.number, let right = first.number {
+                return abs(left - right) <= max(abs(left), abs(right)) * 1e-12
+            }
+            return cell == first
+        case .between, .outside:
+            guard values.count == 2 else { return false }
+            let inside = !Cell.levelPrecedes(cell, first) && !Cell.levelPrecedes(values[1], cell)
+            return criterion == .between ? inside : !inside
+        case .matches: return allowed.contains(cell)
+        case .doesNotMatch: return !allowed.contains(cell)
+        case .contains:
+            guard case .text(let text) = cell, case .text(let part) = first else { return false }
+            return text.range(of: part, options: .literal) != nil
+        default: return false
+        }
+    }
+
+    func dateLimits(now: Date, calendar: Calendar) -> ClosedRange<Double>? {
+        let today = calendar.startOfDay(for: now)
+        func days(_ amount: Int, from date: Date = today) -> Date? { calendar.date(byAdding: .day, value: amount, to: date) }
+        let start: Date?
+        let end: Date?
+        switch criterion {
+        case .yesterday: start = days(-1); end = start
+        case .today: start = today; end = today
+        case .lastDays:
+            guard let count = values.first?.number.flatMap(Int.init(exactly:)), (1...1_000_000).contains(count) else { return nil }
+            start = days(1 - count); end = today
+        case .lastWeek, .thisWeek:
+            let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start
+            start = criterion == .thisWeek ? thisWeek : thisWeek.flatMap { days(-7, from: $0) }
+            end = start.flatMap { days(6, from: $0) }
+        case .lastMonth, .thisMonth:
+            let thisMonth = calendar.dateInterval(of: .month, for: today)?.start
+            start = criterion == .thisMonth ? thisMonth : thisMonth.flatMap { calendar.date(byAdding: .month, value: -1, to: $0) }
+            end = start.flatMap { calendar.dateInterval(of: .month, for: $0)?.end }.flatMap { days(-1, from: $0) }
+        default: return nil
+        }
+        guard let start, let end else { return nil }
+        return floor(WorksheetDates.serial(local: start))...floor(WorksheetDates.serial(local: end))
+    }
+}
+
+extension Column {
+    private var nativeFormat: [String: Any]? {
+        minitabConditionalFormat.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    public var conditionalFormats: [WorksheetConditionalFormat] {
+        (nativeFormat?["ConditionalFormats"] as? [[String: Any]] ?? []).compactMap(WorksheetConditionalFormat.init(native:))
+    }
+
+    public mutating func addConditionalFormat(_ rule: WorksheetConditionalFormat) throws {
+        guard id.first == "C", let number = Int(id.dropFirst()), (1...2048).contains(number) else {
+            throw SigmaError.invalid("Выберите столбец для условного форматирования.")
+        }
+        var object = nativeFormat ?? ["ClassId": 0, "Class_Version": [1, 2], "ColumnId": number]
+        var rules = object["ConditionalFormats"] as? [[String: Any]] ?? []
+        var valid = object["Valid"] as? [Bool] ?? Array(repeating: true, count: rules.count)
+        guard valid.count == rules.count else { throw WorkbookReading.archiveError }
+        rules.append(try rule.native(for: kind))
+        valid.append(true)
+        object["ConditionalFormats"] = rules
+        object["Valid"] = valid
+        minitabConditionalFormat = try JSONSerialization.data(withJSONObject: object, options: .sortedKeys)
+    }
+
+    public func conditionalFormatting(now: Date = Date(), cancellation: () throws -> Void = {}) rethrows
+        -> [Int: WorksheetConditionalFormat] {
+        let rules = conditionalFormats
+        guard !rules.isEmpty else { return [:] }
+        let end = dataRowCount
+        var result: [Int: WorksheetConditionalFormat] = [:]
+        let numeric = rules.contains { $0.criterion.isRanked } ? values.prefix(end).compactMap(\.number).sorted() : []
+        for rule in rules {
+            let criterion = rule.criterion
+            let allowed = Set(rule.values)
+            let limits = rule.dateLimits(now: now, calendar: .current)
+            var threshold: Double?
+            if criterion.isRanked, let argument = rule.values.first?.number.flatMap(Int.init(exactly:)),
+               (1...WorkbookReading.maxCells).contains(argument) {
+                let count = criterion.isPercentage ? numeric.count * argument / 100 : min(argument, numeric.count)
+                if count > 0, count <= numeric.count { threshold = criterion.isUpperRank ? numeric[numeric.count - count] : numeric[count - 1] }
+            }
+            for row in 0..<end {
+                if row.isMultiple(of: 1024) { try cancellation() }
+                if rule.matches(in: self, at: row, allowed: allowed, limits: limits, threshold: threshold) { result[row] = rule }
+            }
+        }
+        return result
+    }
+}
