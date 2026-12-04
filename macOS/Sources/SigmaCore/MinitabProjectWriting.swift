@@ -195,9 +195,10 @@ public enum MinitabProjectWriting {
                 guard map.isValid else { throw WorkbookReading.archiveError }
                 return heatmapNode(map, title: graph.title)
             }
-            let authoredGraphs = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
-                                  CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title].contains(run.title)
-                ? run.minitabGraphs ?? [] : []
+            let authoredGraphTitles = [TwoVariances.title, EqualVariances.title, IntervalPlot.title,
+                                       CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title]
+                + ResamplingMethod.allCases.map(\.title)
+            let authoredGraphs = authoredGraphTitles.contains(run.title) ? run.minitabGraphs ?? [] : []
             let binary = run.binaryFactorialAnalysis
             let binarySnapshotKey: MinitabProjectOutput.ExtraKey? = binary?.responseSurface == true ? .binaryResponseSurface
                 : binary?.isDefinitiveScreening == true ? .binaryDefinitiveScreening : nil

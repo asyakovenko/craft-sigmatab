@@ -547,6 +547,22 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if command.main.tokens.first?.quoted == false,
+               let method = ResamplingMethod(rawValue: command.main.verb == "BTPR" ? "BTFT" : command.main.verb) {
+                var next = randomState ?? MinitabRandomState.starting()
+                var draft = sheet
+                let (report, written) = try resampling(method, command: command, sheet: &draft, state: &next, cancellation: cancellation)
+                if let written {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    sheet = working.sheets.first(where: { $0.id == sheetID }) ?? draft
+                    lastColumnID = written
+                }
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                randomState = next
+                return
+            }
             if command.main.verb == "INFO", command.main.tokens.first?.quoted == false {
                 reports.append(try worksheetInfo(command, sheet: sheet, manual: working.usesManualFormulas, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
@@ -1782,6 +1798,159 @@ public enum SessionCommands {
         }
         try sheet.storeAnalysisColumns(output, replacing: ids)
         return ids.last
+    }
+
+    private static func resampling(_ method: ResamplingMethod, command: Command, sheet: inout Worksheet,
+                                   state: inout MinitabRandomState, cancellation: () throws -> Void) throws -> (AnalysisRun, String?) {
+        let verb = command.main.verb
+        let proportion = verb == "BTPR" || method == .randomProportion
+        let args = Array(command.main.tokens.dropFirst())
+        let hasNull = method == .randomMean || method == .randomProportion
+        let summarized = proportion && args.count == (hasNull ? 4 : 3)
+        let offset = method.usesTwoSamples || summarized ? 2 : 1
+        let invalid = SigmaError.invalid("Проверьте выборки, число повторов и параметры \(verb).")
+        guard args.count == offset + 1 + (hasNull ? 1 : 0),
+              let rawCount = try scalarArgument(args[offset], sheet: sheet), let count = Int(exactly: rawCount),
+              (1...10_000).contains(count) else { throw invalid }
+        var options = Resampling.Options(count: count)
+        if hasNull {
+            guard let value = try scalarArgument(args[offset + 1], sheet: sheet),
+                  !proportion || (0...1).contains(value) else { throw invalid }
+            options.null = value
+        } else if method == .randomDifference {
+            options.null = 0
+        }
+        let storeWord = method.usesTwoSamples ? "SDIFFERENCES" : method == .randomMean ? "SMEAN"
+            : method == .randomProportion ? "SPROPORTION" : "SSAMPLE"
+        let observedWord = method == .bootstrapFunction ? "TSTATISTICS" : "TOBSERVED"
+        let resultsWord = method.isBootstrap ? "TBOOTSTRAP" : "TRANDOMIZATION"
+        let singleGraph = proportion ? "GBARCHART" : "GINDIVIDUAL"
+        var choices = ["BASE", storeWord, observedWord, resultsWord, "GHISTOGRAM", singleGraph]
+        choices += method.isBootstrap ? ["CONFIDENCE", "ITYPE"] : ["ALTERNATIVE"]
+        if method.usesTwoSamples { choices += ["UNSTACKED", "TDIFFERENCES"] }
+        if proportion && !summarized { choices.append("EVENT") }
+        let stats = ResamplingMethod.Statistic.allCases.filter { $0 != .proportion }
+        if verb == "BTFT" { choices += stats.map(\.rawValue) }
+        var used: Set<String> = []
+        var event: Token?, storage: Token?, selectedStatistic: ResamplingMethod.Statistic?
+        var seed: Double?
+        for line in command.subcommands {
+            let values = line.tokens.dropFirst()
+            let bad = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для \(verb).")
+            guard line.tokens.first?.quoted == false,
+                  let key = choices.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
+                  used.insert(key).inserted else { throw bad }
+            switch key {
+            case "BASE", "CONFIDENCE", "ITYPE", "ALTERNATIVE":
+                guard values.count == 1, let token = values.first,
+                      let value = try scalarArgument(token, sheet: sheet) else { throw bad }
+                switch key {
+                case "BASE":
+                    guard value.rounded(.towardZero) == value else { throw bad }
+                    seed = value
+                case "CONFIDENCE":
+                    let level = confidence(value)
+                    guard level > 0, level < 1 else { throw bad }
+                    options.confidence = level
+                default:
+                    guard let direction = Int(exactly: value), (-1...1).contains(direction) else { throw bad }
+                    options.direction = direction
+                }
+            case "EVENT", storeWord:
+                guard values.count == 1 else { throw bad }
+                if key == "EVENT" { event = values.first } else { storage = values.first }
+            case "GHISTOGRAM", singleGraph:
+                guard values.isEmpty, key == (count == 1 ? singleGraph : "GHISTOGRAM") else { throw bad }
+            default:
+                guard values.isEmpty else { throw bad }
+                if let statistic = ResamplingMethod.Statistic(rawValue: key) {
+                    guard selectedStatistic == nil else { throw bad }
+                    selectedStatistic = statistic
+                }
+            }
+        }
+        options.statistic = selectedStatistic ?? .mean
+        if !used.isDisjoint(with: [observedWord, resultsWord, "TDIFFERENCES", "GHISTOGRAM", singleGraph]) {
+            options.observed = used.contains(observedWord)
+            options.results = used.contains(resultsWord)
+            options.difference = used.contains("TDIFFERENCES")
+            options.graph = used.contains(count == 1 ? singleGraph : "GHISTOGRAM")
+        }
+
+        let input: Resampling.Input
+        var sources: [String] = []
+        if summarized {
+            guard let rawEvents = try scalarArgument(args[0], sheet: sheet), let events = Int(exactly: rawEvents),
+                  let rawTrials = try scalarArgument(args[1], sheet: sheet), let trials = Int(exactly: rawTrials),
+                  events >= 1, events < trials, trials < (method.isBootstrap ? 100_000 : 1_000_000) else { throw invalid }
+            input = .events(name: "Сводные данные", count: events, trials: trials)
+        } else {
+            let first = try column(args[0], in: sheet)
+            sources.append(first.id)
+            if proportion {
+                let actual = first.values.filter { $0 != .missing }
+                let distinct = Set(actual)
+                guard (1...2).contains(distinct.count) else { throw invalid }
+                let target: Cell
+                if let event {
+                    if first.kind == .text {
+                        target = .text(event.value)
+                    } else {
+                        guard let value = try scalarArgument(event, sheet: sheet) else { throw invalid }
+                        target = .number(value)
+                    }
+                    guard distinct.contains(target) else { throw invalid }
+                } else {
+                    target = distinct.count == 1 ? actual[0] : distinct.sorted(by: Cell.levelPrecedes)[1]
+                }
+                input = .events(name: first.name, count: actual.filter { $0 == target }.count, trials: actual.count)
+            } else {
+                guard first.kind == .numeric else { throw invalid }
+                if method.usesTwoSamples {
+                    let second = try column(args[1], in: sheet)
+                    guard second.id != first.id else { throw invalid }
+                    sources.append(second.id)
+                    if used.contains("UNSTACKED") {
+                        guard second.kind == .numeric else { throw invalid }
+                        let left = try Statistics.observations(first.sampleNumbers)
+                        let right = try Statistics.observations(second.sampleNumbers)
+                        guard !left.isEmpty, !right.isEmpty else { throw invalid }
+                        input = .samples([(first.name, left), (second.name, right)])
+                    } else {
+                        var groups: [Cell: [Double]] = [:]
+                        for (index, row) in zip(first.values, second.values).enumerated() {
+                            if index.isMultiple(of: 1024) { try cancellation() }
+                            if let number = row.0.number, row.1 != .missing { groups[row.1, default: []].append(number) }
+                            guard groups.count <= 2 else { throw invalid }
+                        }
+                        guard groups.count == 2 else { throw invalid }
+                        let order = second.levelOrder ?? []
+                        let levels = groups.keys.sorted { a, b in
+                            let i = order.firstIndex(of: a) ?? order.count
+                            let j = order.firstIndex(of: b) ?? order.count
+                            return i == j ? Cell.levelPrecedes(a, b) : i < j
+                        }
+                        input = .samples(levels.map { (second.displayText(for: $0), groups[$0] ?? []) })
+                    }
+                } else {
+                    let values = try Statistics.observations(first.sampleNumbers)
+                    guard !values.isEmpty else { throw invalid }
+                    input = .samples([(first.name, values)])
+                }
+            }
+        }
+        if let seed { state = MinitabRandomState(base: seed) }
+        var (report, values) = try Resampling.run(method, input: input, options: options, sheet: sheet, state: &state, cancellation: cancellation)
+        report.minitabSourceColumns = sources
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        var written: String?
+        if let storage {
+            let id = try destination(storage, in: &sheet)
+            let output = Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number), storedRowCount: values.count)
+            try sheet.storeAnalysisColumns([output], replacing: [id])
+            written = id
+        }
+        return (report, written)
     }
 
     private static func probabilityDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {

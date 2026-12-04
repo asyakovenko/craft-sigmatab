@@ -509,6 +509,14 @@ struct CraftSigmaTabApp: App {
                 }
                 .disabled(workspace.activeSheet?.visibleColumns.contains { $0.dataRowCount > 0 } != true
                           || workspace.loading || workspace.sessionTask != nil)
+                Menu("Повторные выборки") {
+                    ForEach(ResamplingMethod.allCases, id: \.self) { method in
+                        Button(method.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "resampling", value: method) }
+                        }
+                    }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Распределения вероятностей") {
                     ForEach(ContinuousDistribution.allCases, id: \.self) { distribution in
                         Button(distribution.title + "…") {
@@ -817,6 +825,12 @@ struct CraftSigmaTabApp: App {
             if let mode {
                 RandomDataDialog(workspace: workspace, mode: mode)
                     .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(mode)")
+            }
+        }.windowResizability(.contentSize)
+        WindowGroup("Повторные выборки", id: "resampling", for: ResamplingMethod.self) { $method in
+            if let method {
+                ResamplingDialog(workspace: workspace, method: method)
+                    .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(method)")
             }
         }.windowResizability(.contentSize)
         WindowGroup("Управление правилами", id: "conditional-format-manage", for: ManageConditionalFormatsDialog.Request.self) { $request in
