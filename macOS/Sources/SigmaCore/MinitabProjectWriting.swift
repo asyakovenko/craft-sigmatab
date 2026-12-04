@@ -288,13 +288,10 @@ public enum MinitabProjectWriting {
             }
             for graph in authoredGraphs {
                 for histogram in graph.histograms ?? [] {
-                    for panel in histogram.panels {
-                        graphDocuments.append(try MinitabHistogramWriting.frequency(
-                            bins: panel.bins, title: graph.title + " · " + panel.label, xAxis: histogram.xAxis,
-                            base: base, index: index + graphDocuments.count, worksheetID: source,
-                            worksheetName: run.worksheet, archivedSource: nil
-                        ))
-                    }
+                    graphDocuments.append(try MinitabHistogramWriting.document(
+                        histogram, title: graph.title, base: base, index: index + graphDocuments.count,
+                        worksheetID: source, worksheetName: run.worksheet
+                    ))
                 }
                 for plot in graph.individualValuePlots ?? [] {
                     if plot.showsIndividualSymbols == false {

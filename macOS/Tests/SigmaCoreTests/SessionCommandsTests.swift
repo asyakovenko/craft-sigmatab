@@ -18,6 +18,17 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertTrue(histograms.last?.panels.allSatisfy { !$0.fit.isEmpty } == true)
         XCTAssertEqual(report.minitabGraphs?.compactMap { $0.individualValuePlots?.first?.panels.first?.groups.count }, [2])
         XCTAssertEqual(report.minitabGraphs?.compactMap { $0.boxplots?.first?.panels.first?.groups.count }, [2])
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: output.workbook, runs: output.reports)).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let restored = reopened.runs.flatMap { $0.minitabGraphs ?? [] }.flatMap { $0.histograms ?? [] }
+        XCTAssertEqual(restored.map { $0.panels.map(\.label) }, histograms.map { $0.panels.map(\.label) })
+        XCTAssertEqual(restored.map(\.sharedY), histograms.map(\.sharedY))
+        for (actual, expected) in zip(restored, histograms) {
+            XCTAssertTrue(actual == expected, "MPX must preserve bin counts and curve coordinates")
+        }
     }
 
     func testDescribeAliasesAndModeKeepMissingAndConstantGroups() throws {
