@@ -137,6 +137,26 @@ final class WorksheetEditingTests: XCTestCase {
         XCTAssertThrowsError(try sheet.insertRows(count: Int.max, at: 0))
     }
 
+    func testClipboardBlockEditingPreservesSelectionShapeAndAtomicity() throws {
+        var sheet = makeSheet()
+        sheet.columns[0].storedRowCount = 4
+        try sheet.clearCells(rows: IndexSet([1, 3]), columns: ["C1"])
+        XCTAssertEqual(sheet.columns[0].values, [.number(2), .missing, .missing, .missing])
+        XCTAssertEqual(sheet.columns[0].dataRowCount, 3)
+        XCTAssertEqual(sheet.columns[1].values, makeSheet().columns[1].values)
+        try sheet.pasteCells("4,5\t\"literal\ttext\"\r\n8\t\"a \"\"quote\"\"\"", rows: IndexSet(integer: 1), columns: ["C1"])
+        XCTAssertEqual(sheet.columns[0].numbers, [2, 4.5, 8, nil])
+        XCTAssertEqual(sheet.columns[1].values, [.text("a"), .text("literal\ttext"), .text("a \"quote\""), .text("d")])
+        try sheet.pasteCells("9", rows: IndexSet(integersIn: 1..<4), columns: ["C1"])
+        XCTAssertEqual(sheet.columns[0].numbers, [2, 9, 9, 9])
+        let snapshot = sheet
+        XCTAssertThrowsError(try sheet.pasteCells("7\ninvalid", rows: IndexSet(integer: 3), columns: ["C1"]))
+        XCTAssertEqual(sheet, snapshot)
+        try sheet.deleteRows(IndexSet(integer: 1), in: ["C2"])
+        XCTAssertEqual(sheet.columns[1].values, [.text("a"), .text("a \"quote\""), .text("d"), .missing])
+        XCTAssertEqual(sheet.columns[0].numbers, [2, 9, 9, 9])
+    }
+
     private func makeSheet() -> Worksheet {
         Worksheet(id: 5, name: "Measurements", rowCount: 4, columns: [
             Column(id: "C1", name: "Measure", kind: .numeric, values: [.number(2), .number(3), .missing, .number(2)]),

@@ -85,6 +85,15 @@ public enum DelimitedWorkbook {
         return token.isEmpty || token == "*"
     }
 
+    static func clipboardRows(_ text: String) throws -> [[String]] {
+        guard text.utf8.count <= WorkbookReading.maxFile else { throw SigmaError.invalid("Буфер обмена превышает 32 МиБ.") }
+        return try parse(text, delimiter: "\t")
+    }
+
+    static func clipboardKind(_ fields: [String]) -> Column.Kind {
+        fields.allSatisfy { isMissingNumber($0) || inferredNumber($0) != nil } ? .numeric : .text
+    }
+
     private static func inferredNumber(_ text: String) -> Double? {
         let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let unsigned = token.drop(while: { $0 == "-" || $0 == "+" })

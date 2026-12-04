@@ -87,6 +87,7 @@ struct WorksheetEditor: View {
             SheetTable(sheet: sheet, models: workspace.project?.runs ?? [],
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
+                       canEdit: !workspace.loading && workspace.sessionTask == nil, onBlockEdit: editBlock,
                        onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) },
@@ -417,6 +418,20 @@ struct WorksheetEditor: View {
         workspace.editSheet(sheet.id, action: "Ширина столбца") { draft in
             guard let index = draft.columns.firstIndex(where: { $0.id == id }) else { return }
             try draft.columns[index].setDisplayWidth(characters: characters)
+        }
+    }
+
+    private func editBlock(_ change: SheetTable.BlockEdit) {
+        guard workspace.sessionTask == nil else { return }
+        switch change {
+        case let .clear(rows, columns):
+            workspace.editSheet(sheet.id, action: "Очистить ячейки") { try $0.clearCells(rows: rows, columns: columns) }
+        case let .cut(rows, columns):
+            workspace.editSheet(sheet.id, action: "Вырезать ячейки") { try $0.deleteRows(rows, in: columns) }
+        case let .paste(text, rows, columns, kinds):
+            workspace.editSheet(sheet.id, action: "Вставить ячейки") {
+                try $0.pasteCells(text, rows: rows, columns: columns, sourceKinds: kinds)
+            }
         }
     }
 

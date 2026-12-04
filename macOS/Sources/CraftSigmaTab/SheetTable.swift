@@ -38,11 +38,19 @@ struct SheetTable: NSViewRepresentable {
         }
     }
 
+    enum BlockEdit {
+        case clear(IndexSet, [String])
+        case cut(IndexSet, [String])
+        case paste(String, IndexSet, [String], [Column.Kind]?)
+    }
+
     let sheet: Worksheet
     var models: [AnalysisRun] = []
     let revealColumnID: String?
     var destination: Destination? = nil
     var onGoTo: (() -> Void)? = nil
+    var canEdit = true
+    let onBlockEdit: (BlockEdit) -> Void
     let onEdit: (Int, String, String) -> Void
     let onRename: (Column) -> Void
     let onResize: (String, Double) -> Void
@@ -57,8 +65,18 @@ struct SheetTable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let table = WorksheetTableView()
-        table.selectionText = { [weak coordinator = context.coordinator] rows in
-            coordinator?.selectionText(rows)
+        table.selectionText = { [weak coordinator = context.coordinator] rows, ids in
+            coordinator?.selectionText(rows, ids: ids)
+        }
+        table.applyEdit = { [weak coordinator = context.coordinator] edit in
+            coordinator?.input.onBlockEdit(edit)
+        }
+        table.canChange = { [weak coordinator = context.coordinator] ids in
+            guard let input = coordinator?.input, input.canEdit else { return false }
+            return ids.allSatisfy { input.sheet.formulas?[$0] == nil }
+        }
+        table.editCell = { [weak coordinator = context.coordinator] position in
+            coordinator?.beginEditing(row: position.row, column: position.column)
         }
         let header = WorksheetTableHeader(frame: NSRect(x: 0, y: 0, width: 0, height: 42))
         header.renameColumn = { [weak coordinator = context.coordinator] id in
@@ -74,8 +92,7 @@ struct SheetTable: NSViewRepresentable {
         table.delegate = context.coordinator
         table.menu = NSMenu()
         table.menu?.delegate = context.coordinator
-        table.target = context.coordinator
-        table.doubleAction = #selector(Coordinator.beginEditing(_:))
+        table.selectionHighlightStyle = .none
         table.usesAlternatingRowBackgroundColors = true
         table.rowHeight = 24
         table.allowsColumnReordering = false
@@ -103,7 +120,7 @@ struct SheetTable: NSViewRepresentable {
         let coordinator = context.coordinator
         let previous = coordinator.input
         coordinator.input = self
-        guard let table = scroll.documentView as? NSTableView else { return }
+        guard let table = scroll.documentView as? WorksheetTableView else { return }
         if previous.sheet != sheet || previous.models != models {
             coordinator.refreshColumnDisplay()
             let oldColumns = previous.sheet.columns
@@ -137,10 +154,10 @@ struct SheetTable: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
-        weak var table: NSTableView?
+        weak var table: WorksheetTableView?
         var input: SheetTable
-        func selectionText(_ rows: IndexSet) -> String? {
-            let columns = input.sheet.visibleColumns
+        func selectionText(_ rows: IndexSet, ids: [String]) -> (String, [String])? {
+            let columns = input.sheet.visibleColumns.filter { ids.contains($0.id) }
             guard !columns.isEmpty, !rows.isEmpty else { return nil }
             var result = ""
             for row in rows {
@@ -149,21 +166,26 @@ struct SheetTable: NSViewRepresentable {
                 for (index, column) in columns.enumerated() {
                     if index > 0 { result += "\t" }
                     let cell = column.values[row]
-                    let value = cell == .missing ? (row < (storedEnds[column.id] ?? 0) ? "*" : "") : column.editingText(for: cell)
-                    if value.contains(where: { $0 == "\"" || $0 == "\t" || $0.isNewline }) {
+                    let value = cell == .missing ? "" : column.editingText(for: cell)
+                    if value.isEmpty || value.contains(where: { $0 == "\"" || $0 == "\t" || $0.isNewline }) {
                         result += "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
                     } else {
                         result += value
                     }
                 }
             }
-            return result
+            return (result, columns.map(\.kind.rawValue))
         }
 
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
             menu.removeAllItems()
-            if let table, !table.selectedRowIndexes.isEmpty, !input.sheet.visibleColumns.isEmpty {
-                menu.addItem(withTitle: "Скопировать выделенные строки", action: #selector(WorksheetTableView.copy(_:)), keyEquivalent: "").target = table
+            if let table {
+                menu.addItem(withTitle: "Скопировать ячейки", action: #selector(WorksheetTableView.copy(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Вырезать ячейки", action: #selector(WorksheetTableView.cut(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Вставить ячейки", action: #selector(WorksheetTableView.paste(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Очистить ячейки", action: #selector(WorksheetTableView.clearCells(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Выделить все ячейки", action: #selector(WorksheetTableView.selectAll(_:)), keyEquivalent: "").target = table
+                menu.addItem(.separator())
             }
             if input.onGoTo != nil && input.sheet.rowCount > 0 && !input.sheet.visibleColumns.isEmpty {
                 menu.addItem(withTitle: "Перейти к ячейке…", action: #selector(chooseDestination), keyEquivalent: "").target = self
@@ -232,7 +254,7 @@ struct SheetTable: NSViewRepresentable {
                   let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == destination.columnID && !$0.isHidden }) else { return }
             table.scrollRowToVisible(destination.row)
             table.scrollColumnToVisible(column)
-            table.selectRowIndexes(IndexSet(integer: destination.row), byExtendingSelection: false)
+            table.selectCell(row: destination.row, column: column)
             if let cell = table.view(atColumn: column, row: destination.row, makeIfNecessary: true) as? NSTableCellView,
                let field = cell.textField, table.window?.makeFirstResponder(field) == true {
                 field.currentEditor()?.selectAll(nil)
@@ -352,13 +374,12 @@ struct SheetTable: NSViewRepresentable {
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isReloading, let table = notification.object as? NSTableView else { return }
             input.onSelection(table.selectedRowIndexes)
+            (table as? WorksheetTableView)?.refreshSelection()
         }
 
         @MainActor
-        @objc func beginEditing(_ table: NSTableView) {
-            guard table.clickedRow >= 0, table.clickedColumn > 0,
-                  let cell = table.view(atColumn: table.clickedColumn, row: table.clickedRow,
-                                        makeIfNecessary: true) as? NSTableCellView,
+        func beginEditing(row: Int, column: Int) {
+            guard let table, let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView,
                   let field = cell.textField as? CellField, field.isEditable else { return }
             if table.window?.makeFirstResponder(field) == true { field.currentEditor()?.selectAll(nil) }
         }
@@ -390,6 +411,10 @@ struct SheetTable: NSViewRepresentable {
             field.stringValue = field.displayValue
             field.toolTip = field.displayValue
             let cell = makeCell(with: field)
+            if let grid = tableView as? WorksheetTableView,
+               let index = tableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == id }) {
+                cell.highlight(grid.containsCell(row: row, column: index))
+            }
             if let rule = conditionalStyles[id]?[row] {
                 func color(_ index: Int?) -> NSColor? {
                     guard let index, let rgb = ConditionalFormatPalette.rgb(for: index) else { return nil }
@@ -431,8 +456,8 @@ struct SheetTable: NSViewRepresentable {
         }
 
         @MainActor
-        private func makeCell(with field: NSTextField) -> NSTableCellView {
-            let cell = NSTableCellView()
+        private func makeCell(with field: NSTextField) -> WorksheetCellView {
+            let cell = WorksheetCellView()
             field.translatesAutoresizingMaskIntoConstraints = false
             field.lineBreakMode = .byTruncatingTail
             cell.addSubview(field)
@@ -473,29 +498,204 @@ struct SheetTable: NSViewRepresentable {
 }
 
 final class WorksheetTableView: NSTableView {
-    var selectionText: ((IndexSet) -> String?)?
+    struct Position: Equatable {
+        let row: Int
+        let column: Int
+    }
+
+    var selectionText: ((IndexSet, [String]) -> (String, [String])?)?
+    var applyEdit: ((SheetTable.BlockEdit) -> Void)?
+    var canChange: (([String]) -> Bool)?
+    var editCell: ((Position) -> Void)?
+    private var anchor: Position?
+    private var end: Position?
+
+    private static let kindsType = NSPasteboard.PasteboardType("com.craft.sigmatab.column-kinds")
+
+    private var visibleIndexes: [Int] {
+        tableColumns.indices.filter { $0 > 0 && !tableColumns[$0].isHidden }
+    }
+
+    private var targetColumns: [String] {
+        let range = selectedColumns
+        return visibleIndexes.filter { range?.contains($0) != false }.map { tableColumns[$0].identifier.rawValue }
+    }
+
+    private var selectedColumns: ClosedRange<Int>? {
+        guard let anchor, let end else { return nil }
+        return min(anchor.column, end.column)...max(anchor.column, end.column)
+    }
+
+    var hasSelection: Bool { !selectedRowIndexes.isEmpty && !targetColumns.isEmpty }
+
+    func containsCell(row: Int, column: Int) -> Bool {
+        selectedRowIndexes.contains(row) && selectedColumns?.contains(column) != false
+    }
+
+    func selectCell(row: Int, column: Int) {
+        let position = Position(row: row, column: column)
+        setSelection(from: position, to: position)
+    }
+
+    func selectColumn(_ column: Int, extending: Bool) {
+        guard numberOfRows > 0, visibleIndexes.contains(column), window?.makeFirstResponder(self) == true else { return }
+        let start = Position(row: 0, column: extending ? anchor?.column ?? column : column)
+        setSelection(from: start, to: Position(row: numberOfRows - 1, column: column))
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard numberOfRows > 0, let first = visibleIndexes.first, let last = visibleIndexes.last else { return }
+        setSelection(from: Position(row: 0, column: first), to: Position(row: numberOfRows - 1, column: last))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point), column = self.column(at: point)
+        guard row >= 0, column > 0 else {
+            anchor = nil
+            end = nil
+            super.mouseDown(with: event)
+            refreshSelection()
+            return
+        }
+        guard let window, window.makeFirstResponder(self) else { return }
+        let active = Position(row: row, column: column)
+        let start = event.modifierFlags.contains(.shift) ? anchor ?? active : active
+        setSelection(from: start, to: active)
+        if event.clickCount == 2 {
+            editCell?(active)
+            return
+        }
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture,
+                                          inMode: .eventTracking, dequeue: true), next.type == .leftMouseDragged {
+            _ = autoscroll(with: next)
+            let location = convert(next.locationInWindow, from: nil)
+            let nextRow = self.row(at: location), nextColumn = self.column(at: location)
+            if nextRow >= 0, nextColumn > 0 {
+                setSelection(from: start, to: Position(row: nextRow, column: nextColumn))
+            }
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.specialKey == .delete || event.charactersIgnoringModifiers == "\u{f728}" {
+            clearCells(nil)
+            return
+        }
+        if let end {
+            switch event.specialKey {
+            case .f2, .enter, .carriageReturn:
+                editCell?(end)
+                return
+            case .upArrow, .downArrow, .leftArrow, .rightArrow:
+                let visible = visibleIndexes
+                if let offset = visible.firstIndex(of: end.column), numberOfRows > 0 {
+                    let row = end.row + (event.specialKey == .upArrow ? -1 : event.specialKey == .downArrow ? 1 : 0)
+                    let column = offset + (event.specialKey == .leftArrow ? -1 : event.specialKey == .rightArrow ? 1 : 0)
+                    let next = Position(row: min(numberOfRows - 1, max(0, row)),
+                                        column: visible[min(visible.count - 1, max(0, column))])
+                    setSelection(from: event.modifierFlags.contains(.shift) ? anchor ?? next : next, to: next)
+                    scrollRowToVisible(next.row)
+                    scrollColumnToVisible(next.column)
+                    return
+                }
+            default: break
+            }
+        }
+        super.keyDown(with: event)
+        refreshSelection()
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self,
-           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
-           event.charactersIgnoringModifiers == "c" {
-            copy(nil)
-            return true
+           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
+            switch event.charactersIgnoringModifiers {
+            case "a": selectAll(nil); return true
+            case "c": copy(nil); return true
+            case "x": cut(nil); return true
+            case "v": paste(nil); return true
+            default: break
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
 
-    @objc func copy(_ sender: Any?) {
-        copySelection(to: .general)
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(cut(_:)), #selector(clearCells(_:)):
+            return hasSelection && canChange?(targetColumns) == true
+        case #selector(copy(_:)): return hasSelection
+        case #selector(paste(_:)):
+            return canChange?([]) == true && (NSPasteboard.general.availableType(from: [.tabularText, .string]) != nil)
+        case #selector(selectAll(_:)): return numberOfRows > 0 && !visibleIndexes.isEmpty
+        default: return super.validateUserInterfaceItem(item)
+        }
     }
 
-    func copySelection(to pasteboard: NSPasteboard) {
-        guard let text = selectionText?(selectedRowIndexes) else { return }
+    @objc func copy(_ sender: Any?) { _ = copySelection(to: .general) }
+
+    @objc func cut(_ sender: Any?) {
+        let ids = targetColumns
+        guard hasSelection, canChange?(ids) == true, copySelection(to: .general) else { return }
+        applyEdit?(.cut(selectedRowIndexes, ids))
+    }
+
+    @objc func clearCells(_ sender: Any?) {
+        let ids = targetColumns
+        guard hasSelection, canChange?(ids) == true else { return }
+        applyEdit?(.clear(selectedRowIndexes, ids))
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard canChange?([]) == true else { return }
+        let pasteboard = NSPasteboard.general
+        guard let text = pasteboard.string(forType: .tabularText) ?? pasteboard.string(forType: .string) else { return }
+        let kinds = (pasteboard.propertyList(forType: Self.kindsType) as? [String])?.compactMap(Column.Kind.init(rawValue:))
+        let ids = selectedRowIndexes.isEmpty ? [] : targetColumns
+        applyEdit?(.paste(text, selectedRowIndexes, ids, kinds))
+    }
+
+    private func copySelection(to pasteboard: NSPasteboard) -> Bool {
+        guard let (text, kinds) = selectionText?(selectedRowIndexes, targetColumns) else { return false }
         let item = NSPasteboardItem()
         item.setString(text, forType: .tabularText)
         item.setString(text, forType: .string)
+        item.setPropertyList(kinds, forType: Self.kindsType)
         pasteboard.clearContents()
-        pasteboard.writeObjects([item])
+        return pasteboard.writeObjects([item])
+    }
+
+    private func setSelection(from anchor: Position, to end: Position) {
+        guard self.anchor != anchor || self.end != end
+                || selectedRowIndexes != IndexSet(integersIn: min(anchor.row, end.row)...max(anchor.row, end.row)) else { return }
+        self.anchor = anchor
+        self.end = end
+        selectRowIndexes(IndexSet(integersIn: min(anchor.row, end.row)...max(anchor.row, end.row)), byExtendingSelection: false)
+        refreshSelection()
+    }
+
+    func refreshSelection() {
+        let indexes = columnIndexes(in: visibleRect)
+        enumerateAvailableRowViews { _, row in
+            for column in indexes where column > 0 {
+                if let cell = self.view(atColumn: column, row: row, makeIfNecessary: false) as? WorksheetCellView {
+                    cell.highlight(self.containsCell(row: row, column: column))
+                }
+            }
+        }
+    }
+}
+
+private final class WorksheetCellView: NSTableCellView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Start editing only through the worksheet's double-click or keyboard action.
+        textField?.currentEditor() == nil ? nil : super.hitTest(point)
+    }
+
+    func highlight(_ selected: Bool) {
+        wantsLayer = true
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        layer?.borderWidth = selected ? 1.25 : 0
     }
 }
 
@@ -510,6 +710,11 @@ private final class WorksheetTableHeader: NSTableHeaderView {
         if event.clickCount == 2, index > 0, let tableView,
            headerRect(ofColumn: index).insetBy(dx: 5, dy: 0).contains(point) {
             renameColumn?(tableView.tableColumns[index].identifier.rawValue)
+            return
+        }
+        if index > 0, headerRect(ofColumn: index).insetBy(dx: 5, dy: 0).contains(point),
+           let table = tableView as? WorksheetTableView {
+            table.selectColumn(index, extending: event.modifierFlags.contains(.shift))
             return
         }
         let columns = tableView?.tableColumns.dropFirst() ?? []

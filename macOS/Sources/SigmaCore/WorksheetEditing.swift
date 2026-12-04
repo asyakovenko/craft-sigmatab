@@ -16,30 +16,118 @@ extension Worksheet {
         try requireUnassigned(columnID)
         guard (0..<rowCount).contains(row) else { throw SigmaError.invalid("Строка отсутствует на листе.") }
         let column = columns[index]
-        let value: Cell
-        if column.kind == .text {
-            value = text.isEmpty ? .missing : .text(text)
-        } else if DelimitedWorkbook.isMissingNumber(text) {
-            value = .missing
-        } else if column.kind == .dateSerial {
+        let value = try Self.cellValue(text, for: column)
+        Self.applyPercentageFormat(text, to: &columns[index], whenEmpty: column.values.allSatisfy { $0 == .missing })
+        let explicitMissing = value == .missing && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        writeCell(value, row: row, column: index, explicitMissing: explicitMissing)
+    }
+
+    private static func cellValue(_ text: String, for column: Column) throws -> Cell {
+        if column.kind == .text { return text.isEmpty ? .missing : .text(text) }
+        if DelimitedWorkbook.isMissingNumber(text) { return .missing }
+        if column.kind == .dateSerial {
             guard let number = WorksheetDates.editedSerial(text, display: column.dateDisplay ?? .dateTime) else {
                 throw SigmaError.invalid("Введите корректную дату, время или числовое значение для «\(column.name)».")
             }
-            value = .number(number)
-        } else if let number = DelimitedWorkbook.number(text) {
-            value = .number(number)
-        } else if let fraction = DelimitedWorkbook.percentage(text) {
-            value = .number(fraction)
-            if column.numericNotation == nil, column.fixedDecimalPlaces == nil, column.currencyFormat == nil,
-               column.values.allSatisfy({ $0 == .missing }) {
-                columns[index].numericNotation = .percentage
-                columns[index].fixedDecimalPlaces = 2
-            }
-        } else {
+            return .number(number)
+        }
+        guard let number = DelimitedWorkbook.number(text) ?? DelimitedWorkbook.percentage(text) else {
             throw SigmaError.invalid("В столбце «\(column.name)» требуется число. Пустое значение — пропуск.")
         }
-        let explicitMissing = value == .missing && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        writeCell(value, row: row, column: index, explicitMissing: explicitMissing)
+        return .number(number)
+    }
+
+    private static func applyPercentageFormat(_ text: String, to column: inout Column, whenEmpty: @autoclosure () -> Bool) {
+        if column.kind == .numeric, column.numericNotation == nil, column.fixedDecimalPlaces == nil,
+           column.currencyFormat == nil, DelimitedWorkbook.percentage(text) != nil, whenEmpty() {
+            column.numericNotation = .percentage
+            column.fixedDecimalPlaces = 2
+        }
+    }
+
+    public mutating func clearCells(rows: IndexSet, columns ids: [String]) throws {
+        guard let last = rows.last, !ids.isEmpty else { return }
+        guard last < rowCount, Set(ids).count == ids.count else {
+            throw SigmaError.invalid("Некорректное выделение ячеек.")
+        }
+        let indices = try ids.map { id in
+            try requireUnassigned(id)
+            return try columnIndex(id)
+        }
+        var changed: [String] = []
+        for index in indices {
+            let column = columns[index]
+            let end = column.storedRowCount
+            var newEnd = end
+            if let end, end > 0, rows.contains(end - 1) {
+                newEnd = (0..<end).last(where: { !rows.contains($0) }).map { $0 + 1 }
+            }
+            guard end != newEnd || rows.contains(where: { column.values[$0] != .missing }) else { continue }
+            columns[index].storedRowCount = newEnd
+            for row in rows { columns[index].values[row] = .missing }
+            changed.append(column.id)
+        }
+        if !changed.isEmpty { recordColumnEdit(changed) }
+    }
+
+    public mutating func pasteCells(_ text: String, rows selectedRows: IndexSet, columns selectedIDs: [String],
+                                    sourceKinds: [Column.Kind]? = nil) throws {
+        let fields = try DelimitedWorkbook.clipboardRows(text)
+        guard let width = fields.first?.count, width > 0 else { return }
+        let visible = visibleColumns.map(\.id)
+        guard selectedRows.last.map({ $0 < max(rowCount, 1) }) != false,
+              selectedIDs.allSatisfy(visible.contains), Set(selectedIDs).count == selectedIDs.count else {
+            throw SigmaError.invalid("Некорректное выделение для вставки.")
+        }
+        let row = selectedRows.first ?? 0
+        let column = selectedIDs.first.flatMap { visible.firstIndex(of: $0) } ?? 0
+        let repeats = selectedRows.count > 1 || selectedIDs.count > 1
+        let targetRows = repeats && !selectedRows.isEmpty ? selectedRows : IndexSet(integersIn: row..<(row + fields.count))
+        let extra = repeats ? 0 : max(0, column + width - visible.count)
+        let height = max(rowCount, (targetRows.last ?? 0) + 1)
+        let columnCount = columns.count + extra
+        guard columnCount <= 2_048, height <= WorkbookReading.maxCells / max(columnCount, 1) else {
+            throw SigmaError.invalid("Вставка превышает допустимый размер листа.")
+        }
+
+        var draft = self
+        if height > rowCount { try draft.insertRows(count: height - rowCount, at: rowCount) }
+        for offset in 0..<extra {
+            let source = visible.count - column + offset
+            let values = fields.map { $0[source] }
+            let kind = sourceKinds?.count == width ? sourceKinds?[source] : nil
+            try draft.addColumn(name: "", kind: kind ?? DelimitedWorkbook.clipboardKind(values))
+        }
+        let ids = repeats && !selectedIDs.isEmpty ? selectedIDs : Array(draft.visibleColumns.dropFirst(column).prefix(width).map(\.id))
+        var changed: [String] = []
+        for (offset, id) in ids.enumerated() {
+            let index = try draft.columnIndex(id)
+            try draft.requireUnassigned(id)
+            var column = draft.columns[index]
+            let source = offset % width
+            let values = fields.map { $0[source] }
+            var wasEmpty = column.dataRowCount == 0
+            if wasEmpty, column.kind == .numeric {
+                let kind = sourceKinds?.count == width ? sourceKinds?[source] : nil
+                column.kind = kind ?? DelimitedWorkbook.clipboardKind(values)
+            }
+            for (position, row) in targetRows.enumerated() {
+                let value = values[position % values.count]
+                let parsed = try Self.cellValue(value, for: column)
+                column.values[row] = parsed
+                Self.applyPercentageFormat(value, to: &column, whenEmpty: wasEmpty)
+                if parsed != .missing { wasEmpty = false }
+                if parsed == .missing, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    column.storedRowCount = max(column.storedRowCount ?? 0, row + 1)
+                }
+            }
+            if column != draft.columns[index] {
+                draft.columns[index] = column
+                changed.append(id)
+            }
+        }
+        if !changed.isEmpty { draft.recordColumnEdit(changed) }
+        self = draft
     }
 
     private mutating func writeCell(_ value: Cell, row: Int, column index: Int, explicitMissing: Bool) {

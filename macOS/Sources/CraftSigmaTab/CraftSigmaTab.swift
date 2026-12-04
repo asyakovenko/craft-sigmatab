@@ -66,6 +66,11 @@ struct CraftSigmaTabApp: App {
                     .keyboardShortcut("z", modifiers: [.command, .shift])
                     .disabled(!workspace.canRedo)
             }
+            CommandGroup(after: .pasteboard) {
+                Button("Очистить ячейки") {
+                    NSApp.sendAction(#selector(WorksheetTableView.clearCells(_:)), to: nil, from: nil)
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
             CommandGroup(after: .sidebar) {
                 Button("Команды сессии") { workspace.sessionVisible.toggle() }
                     .keyboardShortcut("k", modifiers: .control)
