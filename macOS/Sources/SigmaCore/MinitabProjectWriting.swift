@@ -8,7 +8,7 @@ public enum MinitabProjectWriting {
     private static func savedCommandMetadata(_ project: SigmaProject) throws
         -> (commands: [String: [String: Any]], registry: (listing: [String: Any], nativeRuns: Set<UUID>)?) {
         let unsupported = project.workbook.unhandled.filter { $0 == Workbook.unsupportedModels || $0 == Workbook.unsupportedReports }
-        let losses = (project.workbook.mpxExportLosses ?? []) + unsupported + project.reports.map(\.title)
+        let losses = (project.workbook.mpxExportLosses ?? []) + unsupported
         if !losses.isEmpty {
             throw SigmaError.invalid("Экспорт MPX остановлен. При записи будут потеряны результаты: \(losses.joined(separator: ", ")).")
         }
@@ -412,6 +412,17 @@ public enum MinitabProjectWriting {
                 ["document_type": $0.kind.rawValue, "path": $0.path, "description": $0.description]
             }
         }
+        var reportLinks: [[String: Any]] = []
+        if !project.reports.isEmpty {
+            let sourceRuns = Set(project.reports.flatMap(\.items).compactMap { item -> UUID? in
+                guard case .analysis(let id, _) = item.content else { return nil }
+                return id
+            })
+            let outputIDs = try reportOutputs(sourceRuns, commands: commands, documents: documents, members: members)
+            let reports = try MinitabReportArchive.write(project.reports, outputs: outputIDs)
+            reportLinks = reports.links
+            documents += reports.documents
+        }
         let root: [String: Any] = [
             "Version": MinitabWorksheetWriting.version,
             "Worksheets": ["Items": links, "ExtraInformation": [:]],
@@ -420,10 +431,33 @@ public enum MinitabProjectWriting {
             "Date": project.workbook.projectDescription?.date ?? "", "Comments": project.workbook.projectDescription?.comments ?? "",
             "Id": project.workbook.minitabProjectID?.uuidString.lowercased() ?? uuid(), "NextSheet": nextSheet,
             "ExtraInformation": extraInformation, "Models": listing,
-            "Reports": ["Items": []], "Class_Version": [3]
+            "Reports": ["Items": reportLinks], "Class_Version": [3]
         ]
         members += modelMembers.keys.sorted().compactMap { path in modelMembers[path].map { ("/" + path, $0) } }
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
+    }
+
+    private static func reportOutputs(_ sourceRuns: Set<UUID>, commands: [[String: Any]], documents: [(String, [String: Any])],
+                                      members: [(String, Data)]) throws -> [UUID: [String]] {
+        let objects = Dictionary(documents, uniquingKeysWith: { existing, _ in existing })
+        let data = Dictionary(members, uniquingKeysWith: { existing, _ in existing })
+        var result: [UUID: [String]] = [:]
+        for command in commands {
+            guard let id = (command["Id"] as? String).flatMap(UUID.init(uuidString:)), sourceRuns.contains(id),
+                  let groups = command["OutputGroups"] as? [[String: Any]] else { continue }
+            let ids = try groups.flatMap { group -> [String] in
+                guard let uri = group["Uri"] as? String else { return [] }
+                let path = "/" + (try WorkbookReading.archiveKey(uri + ".json"))
+                if let bytes = data[path] { return try MinitabProjectOutput.decode(bytes).reportOutputIDs }
+                if let document = objects[path] {
+                    let bytes = try JSONSerialization.data(withJSONObject: document)
+                    return try MinitabProjectOutput.decode(bytes).reportOutputIDs
+                }
+                return []
+            }
+            guard result.updateValue(ids, forKey: id) == nil else { throw WorkbookReading.archiveError }
+        }
+        return result
     }
 
     private static var modelPlaceholders: [[String: Any]] {

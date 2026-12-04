@@ -852,10 +852,13 @@ final class MinitabProjectOutput: Decodable {
     }
 
     private struct Node: Decodable {
+        private struct Identity: Decodable { let GUID: String? }
+
         let Data: Payload?
         let Outputs: [Node]
         let Visible: Bool?
         let GraphDoc: String?
+        let guid: String?
         let inlineGraph: InlineGraph?
 
         enum CodingKeys: String, CodingKey { case Data, Outputs, Visible, GraphDoc }
@@ -866,6 +869,7 @@ final class MinitabProjectOutput: Decodable {
             Outputs = try fields.decodeIfPresent([Node].self, forKey: .Outputs) ?? []
             Visible = try fields.decodeIfPresent(Bool.self, forKey: .Visible)
             GraphDoc = try fields.decodeIfPresent(String.self, forKey: .GraphDoc)
+            guid = (try? fields.decode(Identity.self, forKey: .Data))?.GUID
             inlineGraph = Data == nil || Data?.ClassId == 1384 ? try? fields.decode(InlineGraph.self, forKey: .Data) : nil
         }
 
@@ -908,6 +912,15 @@ final class MinitabProjectOutput: Decodable {
     }
 
     private let Outputs: [Node]
+    var reportOutputIDs: [String] {
+        func eligible(_ node: Node) -> [String] {
+            guard node.Visible != false else { return [] }
+            let reportable = node.Data?.ClassId == 406 || node.inlineGraph != nil || node.GraphDoc?.isEmpty == false
+            let id = reportable ? node.guid.flatMap(UUID.init(uuidString:)).map { $0.uuidString.lowercased() } : nil
+            return [id].compactMap { $0 } + node.Outputs.flatMap(eligible)
+        }
+        return Outputs.flatMap(eligible)
+    }
     let fittedLine: Snapshot<FittedLine.Result>?
     let attributeAgreement: Snapshot<AttributeAgreement.Result>?
     let gageLinearity: Snapshot<GageLinearity.Result>?

@@ -333,8 +333,8 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             public let id: UUID
             public var content: Content
 
-            public init(_ content: Content) {
-                id = UUID()
+            public init(_ content: Content, id: UUID = UUID()) {
+                self.id = id
                 self.content = content
             }
         }
@@ -343,8 +343,8 @@ public struct SigmaProject: Codable, Equatable, Sendable {
         public var title: String
         public var items: [Item]
 
-        public init(title: String, items: [Item] = []) {
-            id = UUID()
+        public init(title: String, items: [Item] = [], id: UUID = UUID()) {
+            self.id = id
             self.title = title
             self.items = items
         }

@@ -2384,12 +2384,12 @@ final class NativeWorkflowTests: XCTestCase {
 
     func testProjectReportPersistsOrderedTextAndLiveAnalysisReference() throws {
         let book = try DelimitedWorkbook.read(Data("Value\n2\n4\n6\n".utf8), name: "Source")
-        let result = try SessionCommands.execute("DESCRIBE C1.", workbook: book, sheetID: book.sheets[0].id)
+        let result = try SessionCommands.execute("DESCRIBE C1;\nGHISTOGRAM.", workbook: book, sheetID: book.sheets[0].id)
         let run = try XCTUnwrap(result.reports.first)
         let data = try SigmaProject(workbook: book, runs: [run]).encode()
         var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let items: [[String: Any]] = [
-            ["id": UUID().uuidString, "content": ["text": ["_0": "Контрольный вывод"]]],
+            ["id": UUID().uuidString, "content": ["text": ["_0": "Контрольный вывод\nA < B & C > D"]]],
             ["id": UUID().uuidString, "content": ["analysis": ["runID": run.id.uuidString, "caption": "Выборка"]]]
         ]
         root["savedReports"] = [["id": UUID().uuidString, "title": "Отчёт об измерениях", "items": items]]
@@ -2400,9 +2400,21 @@ final class NativeWorkflowTests: XCTestCase {
         let resavedItems = try XCTUnwrap(reports?.first?["items"] as? [[String: Any]])
         XCTAssertEqual(resavedItems as NSArray, items as NSArray)
         XCTAssertEqual(reopened.runs.first?.id, run.id)
-        XCTAssertThrowsError(try MinitabProjectWriting.encode(reopened)) {
-            XCTAssertTrue($0.localizedDescription.contains("Отчёт об измерениях"))
-        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let mpx = try MinitabProjectWriting.encode(reopened)
+        let archive = try Archive(data: mpx, accessMode: .read)
+        let item = try XCTUnwrap(archive["/reports/1/reportitems/2/item.json"])
+        var row = Data()
+        _ = try archive.extract(item) { row.append($0) }
+        let nativeRow = try XCTUnwrap(JSONSerialization.jsonObject(with: row) as? [String: Any])
+        let children = try XCTUnwrap(nativeRow["Items"] as? [[String: Any]])
+        XCTAssertEqual(children.compactMap { $0["ItemType"] as? Int }, [1, 1, 2])
+        try mpx.write(to: file)
+        let imported = try WorkbookReading.openProject(file)
+        XCTAssertEqual(imported.reports, reopened.reports)
+        XCTAssertEqual(imported.runs.first?.minitabTables, run.minitabTables)
+        XCTAssertEqual(imported.runs.first?.minitabGraphs, run.minitabGraphs)
     }
 
     func testMPXRoundTripPreservesRelatedFilesAndWebPages() throws {

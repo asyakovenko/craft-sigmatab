@@ -532,6 +532,7 @@ public enum WorkbookReading {
         var nextArchiveSheet = max(0, meta.NextSheet ?? 0)
         var worksheetList: [Worksheet] = []
         var runs: [AnalysisRun] = []
+        var reportOutputIDs: [UUID: [String]] = [:]
         var modelBudget = 128
         var unhandled: [String] = []
         var formulaModes = Set<Bool>()
@@ -764,6 +765,9 @@ public enum WorkbookReading {
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
+                    if selection.complete, meta.Reports?.Items.isEmpty == false, let identifier = command.Id.flatMap(UUID.init(uuidString:)) {
+                        reportOutputIDs[identifier, default: []] += content.reportOutputIDs
+                    }
                     if !selection.tables.isEmpty || !selection.graphs.isEmpty || !selection.text.isEmpty || content.hasSnapshot {
                         let line = content.fittedLine?.result
                         let agreement = content.attributeAgreement?.result
@@ -935,7 +939,21 @@ public enum WorkbookReading {
                 unhandled.append(Workbook.unsupportedModels)
             }
         }
-        if meta.Reports?.Items.isEmpty == false { unhandled.append(Workbook.unsupportedReports) }
+        var reports: [SigmaProject.Report] = []
+        if isProject, let links = meta.Reports?.Items, !links.isEmpty {
+            let runIDs = Set(runs.map(\.id))
+            reportOutputIDs = reportOutputIDs.filter { runIDs.contains($0.key) }
+            var seen = Set<UUID>()
+            for link in links {
+                guard let report = try? MinitabReportArchive.read(link, outputs: reportOutputIDs, read: { path in
+                    guard !used.contains(path) else { throw archiveError }
+                    return try contents(at: path)
+                }),
+                      seen.insert(report.id).inserted else { continue }
+                reports.append(report)
+            }
+            if reports.count != links.count { unhandled.append(Workbook.unsupportedReports) }
+        }
         unhandled += entries.keys.filter { !used.contains($0) }.sorted()
         if formulaModes.count > 1 { unhandled.append("Листы используют разные режимы пересчёта. Проект открыт в ручном режиме.") }
         var workbook = Workbook(name: name, sheets: worksheetList, savedCommands: saved,
@@ -957,7 +975,9 @@ public enum WorkbookReading {
             workbook.unhandled.append("Записи истории Minitab: \(history)")
         }
         if formulaModes.contains(false) { workbook.manualFormulaCalculation = true }
-        return SigmaProject(workbook: workbook, runs: runs)
+        var project = SigmaProject(workbook: workbook, runs: runs)
+        project.reports = reports
+        return project
     }
 
     struct Zip {
@@ -1136,7 +1156,7 @@ private struct Metadata: Decodable {
     let Commands: Items<MinitabProjectOutput.Command>?
     let History: [String]?
     let Models: Items<Items<IgnoredObject>>?
-    let Reports: Items<IgnoredObject>?
+    let Reports: Items<MinitabReportArchive.Link>?
     let ExtraInformation: ProjectProperties?
 }
 
