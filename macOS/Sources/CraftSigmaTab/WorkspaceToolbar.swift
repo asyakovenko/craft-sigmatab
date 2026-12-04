@@ -50,22 +50,42 @@ enum WorkspaceToolbar: Int, CaseIterable, Identifiable {
     }
 
     enum Action: Hashable, Identifiable {
+        case command(WorkspaceToolbarCommand)
         case analysis(WorkspaceAnalysisMethod)
         case dialog(String, String)
 
-        var id: Self { self }
+        var id: String {
+            switch self {
+            case .command(let command): "command:\(command.rawValue)"
+            case .analysis(let method): "analysis:\(String(describing: method))"
+            case .dialog(let name, _): "dialog:\(name)"
+            }
+        }
 
         var title: String {
             switch self {
+            case .command(let command): command.title
             case .analysis(let method): method.rawValue
             case .dialog(_, let title): title
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .command(let command): command.symbol
+            case .analysis: "chart.xyaxis.line"
+            case .dialog: "macwindow"
             }
         }
     }
 
     var actions: [Action] {
         switch self {
-        case .standard, .worksheet: []
+        case .standard:
+            [.command(.open), .command(.save), .command(.reopen), .command(.analysis), .command(.session)]
+        case .worksheet:
+            [.command(.goToCell), .command(.appendRow), .command(.insertRows), .command(.deleteRows),
+             .command(.addColumn), .dialog("calculator", "Калькулятор…")]
         case .assistant:
             [.analysis(.gageRR), .analysis(.capability), .dialog("graph-builder", "Конструктор графиков"),
              .analysis(.one), .analysis(.regression), .analysis(.individuals),
@@ -107,6 +127,11 @@ enum WorkspaceToolbar: Int, CaseIterable, Identifiable {
              .dialog("ROBUST", "Анализ плана Тагути"), .dialog("OAPREDICT", "Прогноз")]
         }
     }
+
+    static let actionsByID = Dictionary(
+        (allCases.flatMap(\.actions) + WorkspaceAnalysisMethod.allCases.map(Action.analysis)).map { ($0.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+    )
 }
 
 struct WorkspaceAnalysisRequest: Equatable {

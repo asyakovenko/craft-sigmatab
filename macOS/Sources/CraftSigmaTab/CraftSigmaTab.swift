@@ -8,13 +8,19 @@ import UniformTypeIdentifiers
 struct CraftSigmaTabApp: App {
     @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var delegate
     @Environment(\.openWindow) private var presentWindow
-    @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
+    @AppStorage(WorkspaceToolbarLayout.storageKey) private var toolbarData = Data()
     @State private var workspace = Workspace.shared
     @State private var databaseImport: WorksheetDestination?
     @State private var externalDataImport: WorksheetDestination?
     @State private var worksheetLinks: WorksheetDestination?
     @State private var preferencesDialog: PreferencesDialog?
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
+    private var toolbarLayout: WorkspaceToolbarLayout { .load(toolbarData) }
+
+    private func saveToolbarLayout(_ layout: WorkspaceToolbarLayout) {
+        do { toolbarData = try JSONEncoder().encode(layout) }
+        catch { workspace.error = error.localizedDescription }
+    }
 
     private struct WorksheetDestination: Identifiable {
         let id: UUID
@@ -64,6 +70,9 @@ struct CraftSigmaTabApp: App {
                             try workspace.savePreferenceProfiles($0)
                         }
                     }
+                }
+                .sheet(isPresented: $workspace.showsToolbarCustomization) {
+                    WorkspaceToolbarCustomizationView(layout: toolbarLayout, save: saveToolbarLayout)
                 }
                 .sheet(item: $databaseImport) { destination in
                     DatabaseImportView(worksheet: destination.title) { columns in
@@ -248,14 +257,6 @@ struct CraftSigmaTabApp: App {
                 Button("Показать один результат", action: workspace.unsplitOutputs)
                     .disabled(workspace.paneMode == .dataOnly || workspace.comparedOutput == nil)
                 Divider()
-                Menu("Панели инструментов") {
-                    ForEach(WorkspaceToolbar.allCases) { toolbar in
-                        Toggle(toolbar.title, isOn: Binding(
-                            get: { toolbar.isVisible(in: toolbarVisibility) },
-                            set: { toolbar.setVisible($0, in: &toolbarVisibility) }
-                        ))
-                    }
-                }
                 Button("Масштаб…") {
                     let target = workspace.activeDisplay
                     if workspace.commitEditing() { workspace.zoomTarget = target }
@@ -754,6 +755,9 @@ struct CraftSigmaTabApp: App {
                 }
                 .disabled(workspace.project?.workbook.usesManualFormulas != true || workspace.loading || workspace.sessionTask != nil)
             }
+        }
+        .commands {
+            WorkspaceToolbarCommands(workspace: workspace, openWindow: presentWindow)
         }
         Window("Удалить переменные", id: "erase-variables") {
             WorksheetVariablesDialog(workspace: workspace, erase: true)
@@ -1418,6 +1422,9 @@ final class Workspace {
     private var comparedOutputID: UUID?
     private(set) var activeOutputOnRight = false
     var activeSheetID: Int?
+    var analysisRequest: WorkspaceAnalysisRequest?
+    var worksheetToolbarRequest: WorkspaceWorksheetToolbarRequest?
+    var showsToolbarCustomization = false
     var columnToReveal: (sheetID: Int, columnID: String)?
     var analysisVisible = true
     var showsProjectDescription = false
@@ -2247,6 +2254,8 @@ final class Workspace {
         sessionSummary = nil
         sessionIssue = nil
         projectID = UUID()
+        analysisRequest = nil
+        worksheetToolbarRequest = nil
         zoomLevels.removeAll()
         self.project = project
         columnToReveal = nil

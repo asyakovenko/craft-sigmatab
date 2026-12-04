@@ -17,6 +17,31 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertTrue(WorkspaceToolbar.analysisPanels.allSatisfy { !$0.actions.isEmpty })
     }
 
+    func testCustomToolbarOrderAndShortcutsSurviveReloading() throws {
+        let calculator = WorkspaceToolbar.Action.dialog("calculator", "Калькулятор")
+        let regression = WorkspaceToolbar.Action.analysis(.regression)
+        var layout = WorkspaceToolbarLayout()
+        var items = WorkspaceToolbarItems(commandIDs: [regression.id, calculator.id])
+        items.move(calculator.id, by: -1)
+        layout.overrides[WorkspaceToolbar.factorial.rawValue] = items
+        layout.customPanels = [WorkspaceToolbarGroup(name: "Измерения", items: items)]
+        layout.customMenus = [WorkspaceToolbarGroup(name: "Расчёты", items: items)]
+        XCTAssertTrue(layout.assignShortcut("R", to: regression.id))
+        XCTAssertFalse(layout.assignShortcut("r", to: calculator.id))
+        XCTAssertFalse(layout.assignShortcut("яя", to: calculator.id))
+
+        var restored = WorkspaceToolbarLayout.load(try JSONEncoder().encode(layout))
+        XCTAssertEqual(restored.items(for: .factorial).actions.map(\.id), [calculator.id, regression.id])
+        XCTAssertEqual(restored.customPanels, layout.customPanels)
+        XCTAssertEqual(restored.customMenus, layout.customMenus)
+        XCTAssertEqual(restored.shortcuts[regression.id], "r")
+        XCTAssertTrue(restored.assignShortcut("", to: regression.id))
+        XCTAssertNil(restored.shortcuts[regression.id])
+        restored.overrides.removeValue(forKey: WorkspaceToolbar.factorial.rawValue)
+        XCTAssertEqual(restored.items(for: .factorial).actions, WorkspaceToolbar.factorial.actions)
+        XCTAssertEqual(WorkspaceToolbarLayout.load(Data("invalid".utf8)), WorkspaceToolbarLayout())
+    }
+
     func testZoomKeepsSeparateScalesAndRejectsValuesOutsideRange() async throws {
         let workspace = Workspace()
         workspace.openDemo()

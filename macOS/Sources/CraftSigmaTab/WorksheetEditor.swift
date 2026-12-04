@@ -9,6 +9,7 @@ struct WorksheetEditor: View {
 
     @Environment(\.openWindow) private var presentWindow
     @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
+    @AppStorage(WorkspaceToolbarLayout.storageKey) private var toolbarData = Data()
     @State private var showsDestination = false
     @State private var destinationRow = ""
     @State private var destinationColumn = ""
@@ -85,7 +86,8 @@ struct WorksheetEditor: View {
             }
             .padding(.horizontal, 23)
             .padding(.vertical, 16)
-            if WorkspaceToolbar.worksheet.isVisible(in: toolbarVisibility) {
+            if WorkspaceToolbar.worksheet.isVisible(in: toolbarVisibility),
+               !WorkspaceToolbarLayout.load(toolbarData).items(for: .worksheet).actions.isEmpty {
                 worksheetToolbar
             }
             Divider()
@@ -109,6 +111,11 @@ struct WorksheetEditor: View {
             worksheetTabs
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: workspace.worksheetToolbarRequest, initial: true) { _, request in
+            guard let request, request.sheetID == sheet.id, request.projectID == workspace.projectID else { return }
+            workspace.worksheetToolbarRequest = nil
+            performWorksheetToolbarCommand(request.command)
+        }
         .sheet(isPresented: $showsDestination, onDismiss: {
             if let pendingCell { revealCell = pendingCell }
             pendingCell = nil
@@ -215,20 +222,15 @@ struct WorksheetEditor: View {
     }
 
     private var worksheetToolbar: some View {
-        ScrollView(.horizontal) {
+        let items = WorkspaceToolbarLayout.load(toolbarData).items(for: .worksheet)
+        let router = WorkspaceToolbarRouter(workspace: workspace, openWindow: presentWindow)
+        return ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                Button("Перейти к ячейке…", action: showDestination)
-                    .disabled(sheet.rowCount == 0 || sheet.visibleColumns.isEmpty)
-                Button("Добавить строку", action: appendRow)
-                Button("Вставить строки", action: insertSelectedRows)
-                    .disabled(validSelection.isEmpty)
-                Button("Удалить строки", role: .destructive, action: deleteSelectedRows)
-                    .disabled(validSelection.isEmpty)
-                Button("Добавить столбец…") { show(.addColumn, name: "") }
-                Button("Калькулятор…") {
-                    if workspace.commitEditing() {
-                        WorkspaceDialogLauncher(action: presentWindow, workspace: workspace)(id: "calculator")
-                    }
+                ForEach(items.actions) { action in
+                    WorkspaceToolbarButton(action: action, showsLabels: items.showsLabels, router: router)
+                        .disabled((action == .command(.insertRows) || action == .command(.deleteRows))
+                                  && validSelection.isEmpty)
+                        .disabled(action == .command(.goToCell) && (sheet.rowCount == 0 || sheet.visibleColumns.isEmpty))
                 }
             }
             .padding(.horizontal, 16)
@@ -239,6 +241,17 @@ struct WorksheetEditor: View {
         .accessibilityLabel("Панель листа")
         .background(.bar)
         .disabled(workspace.loading || workspace.sessionTask != nil)
+    }
+
+    private func performWorksheetToolbarCommand(_ command: WorkspaceToolbarCommand) {
+        switch command {
+        case .goToCell: showDestination()
+        case .appendRow: appendRow()
+        case .insertRows: insertSelectedRows()
+        case .deleteRows: deleteSelectedRows()
+        case .addColumn: show(.addColumn, name: "")
+        case .open, .save, .reopen, .analysis, .session: break
+        }
     }
 
     private func appendRow() {
@@ -257,6 +270,7 @@ struct WorksheetEditor: View {
 
     private func deleteSelectedRows() {
         let selection = validSelection
+        guard !selection.isEmpty else { return }
         workspace.editSheet(sheet.id, action: "Удалить строки") { try $0.deleteRows(selection) }
     }
 
