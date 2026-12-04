@@ -1,27 +1,114 @@
 import Foundation
 
 public enum DelimitedWorkbook {
-    public static func read(_ data: Data, name: String, tabSeparated: Bool = false) throws -> Workbook {
+    public struct Options: Codable, Equatable, Sendable {
+        public enum Qualifier: String, CaseIterable, Codable, Sendable {
+            case double, single, none
+            var character: Character? {
+                switch self {
+                case .double: "\""
+                case .single: "'"
+                case .none: nil
+                }
+            }
+        }
+
+        public enum Decimal: String, CaseIterable, Codable, Sendable {
+            case automatic, regional, dot, comma
+            var separator: String? {
+                switch self {
+                case .automatic: nil
+                case .regional: Locale.current.decimalSeparator ?? "."
+                case .dot: "."
+                case .comma: ","
+                }
+            }
+        }
+
+        public var hasHeaders: Bool?
+        public var field: String?
+        public var qualifier: Qualifier?
+        public var decimal: Decimal?
+        public var numericMissing: String?
+        public var textMissing: String?
+        public var skipBlankRows: Bool?
+        public var padShortRows: Bool?
+        public var cleanText: Bool?
+        public var normalizeTextCase: Bool?
+
+        public init() {}
+
+        mutating func apply(_ options: Self) {
+            hasHeaders = options.hasHeaders ?? hasHeaders
+            field = options.field ?? field
+            qualifier = options.qualifier ?? qualifier
+            decimal = options.decimal ?? decimal
+            numericMissing = options.numericMissing ?? numericMissing
+            textMissing = options.textMissing ?? textMissing
+            skipBlankRows = options.skipBlankRows ?? skipBlankRows
+            padShortRows = options.padShortRows ?? padShortRows
+            cleanText = options.cleanText ?? cleanText
+            normalizeTextCase = options.normalizeTextCase ?? normalizeTextCase
+        }
+
+        func validate() throws {
+            if let field, !field.isEmpty {
+                guard field.count == 1, !field.contains(where: \.isNewline), !field.utf8.contains(0),
+                      field.first != (qualifier ?? .double).character else {
+                    throw SigmaError.invalid("Укажите один разделитель полей, отличный от кавычек и перевода строки.")
+                }
+            }
+        }
+    }
+
+    public static func read(_ data: Data, name: String, tabSeparated: Bool = false,
+                            options: Options = .init()) throws -> Workbook {
         guard data.count <= WorkbookReading.maxFile else { throw SigmaError.invalid("Файл превышает 32 МиБ.") }
         guard var text = String(data: data, encoding: .utf8), !text.isEmpty else {
             throw SigmaError.invalid("Ожидается непустой текстовый файл UTF-8.")
         }
         if text.first == "\u{FEFF}" { text.removeFirst() }
-        let separator = tabSeparated ? "\t" : detectDelimiter(text)
-        var records = try parse(text, delimiter: separator)
-        guard !records.isEmpty else { throw SigmaError.invalid("В файле нет строки заголовков.") }
-        let header = records.removeFirst()
+        try options.validate()
+        let qualifier = (options.qualifier ?? .double).character
+        let separator = options.field?.first ?? (tabSeparated ? "\t" : detectDelimiter(text, qualifier: qualifier))
+        guard separator != qualifier else { throw SigmaError.invalid("Разделитель полей совпадает с кавычками.") }
+        var records = try parse(text, delimiter: separator, qualifier: qualifier, skipBlankRows: options.skipBlankRows,
+                                padShortRows: options.padShortRows == true)
+        guard let first = records.first else { throw SigmaError.invalid("В файле нет записей.") }
+        let header = options.hasHeaders == false ? Array(repeating: "", count: first.count) : records.removeFirst()
+        let decimal = options.decimal?.separator
+        func missingNumber(_ value: String) -> Bool {
+            isMissingNumber(value) || value.trimmingCharacters(in: .whitespacesAndNewlines) == options.numericMissing
+        }
+        func clean(_ value: String) -> String {
+            guard options.cleanText == true else { return value }
+            let visible = value.unicodeScalars.filter {
+                !CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
+            }
+            let text = String(String.UnicodeScalarView(visible))
+            return text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
         let columns = header.enumerated().map { index, title -> Column in
             let id = "C\(index + 1)"
-            let fields = records.map { $0[index] }
-            let numeric = fields.map(inferredNumber)
-            let isNumeric = zip(fields, numeric).allSatisfy { field, value in isMissingNumber(field) || value != nil }
-            let values = isNumeric ? numeric.map { $0.map(Cell.number) ?? .missing }
-                : fields.map { $0.isEmpty ? .missing : .text($0) }
+            let fields = records.map { clean($0[index]) }
+            let numeric = fields.map { token in
+                missingNumber(token) ? nil : inferredNumber(token, decimal: decimal)
+            }
+            let isNumeric = zip(fields, numeric).allSatisfy { field, value in missingNumber(field) || value != nil }
+            var spelling: [String: String] = [:]
+            let values = isNumeric ? numeric.map { $0.map(Cell.number) ?? .missing } : fields.map { value -> Cell in
+                guard !value.isEmpty, value != options.textMissing else { return .missing }
+                if options.normalizeTextCase == true {
+                    let key = value.lowercased()
+                    if let first = spelling[key] { return .text(first) }
+                    spelling[key] = value
+                }
+                return .text(value)
+            }
             let explicitEnd = fields.lastIndex { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             var column = Column(id: id, name: title.isEmpty ? id : title, kind: isNumeric ? .numeric : .text,
-                                values: values, storedRowCount: explicitEnd.map { $0 + 1 })
-            if isNumeric, let first = fields.first(where: { !isMissingNumber($0) }),
+                                values: values, storedRowCount: options.padShortRows == true ? fields.count : explicitEnd.map { $0 + 1 })
+            if isNumeric, let first = fields.first(where: { !missingNumber($0) }),
                first.trimmingCharacters(in: .whitespacesAndNewlines).last == "%" {
                 column.numericNotation = .percentage
                 column.fixedDecimalPlaces = 2
@@ -94,8 +181,9 @@ public enum DelimitedWorkbook {
         fields.allSatisfy { isMissingNumber($0) || inferredNumber($0) != nil } ? .numeric : .text
     }
 
-    private static func inferredNumber(_ text: String) -> Double? {
+    private static func inferredNumber(_ text: String, decimal: String? = nil) -> Double? {
         let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let decimal, token.contains(decimal == "." ? "," : ".") { return nil }
         let unsigned = token.drop(while: { $0 == "-" || $0 == "+" })
         // Keep zero-padded identifiers as text when importing.
         if unsigned.first == "0", unsigned.dropFirst().first?.isASCII == true,
@@ -103,12 +191,12 @@ public enum DelimitedWorkbook {
         return token.last == "%" ? percentage(token) : number(token)
     }
 
-    private static func detectDelimiter(_ text: String) -> Character {
+    private static func detectDelimiter(_ text: String, qualifier: Character?) -> Character {
         let candidates: [Character] = [",", ";", "\t"]
         var counts: [Character: Int] = [:]
         var quoted = false
         for character in text {
-            if character == "\"" { quoted.toggle() }
+            if character == qualifier { quoted.toggle() }
             else if !quoted && isRecordBreak(character) { break }
             else if !quoted && candidates.contains(character) { counts[character, default: 0] += 1 }
         }
@@ -117,7 +205,8 @@ public enum DelimitedWorkbook {
 
     private enum FieldState { case start, plain, quoted, afterQuote }
 
-    private static func parse(_ text: String, delimiter: Character) throws -> [[String]] {
+    private static func parse(_ text: String, delimiter: Character, qualifier: Character? = "\"",
+                              skipBlankRows: Bool? = nil, padShortRows: Bool = false) throws -> [[String]] {
         var records: [[String]] = []
         var row: [String] = []
         var field = ""
@@ -134,6 +223,11 @@ public enum DelimitedWorkbook {
 
         func endRecord() throws {
             try endField()
+            let blank = row.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if skipBlankRows == true && blank { row = []; return }
+            if let width = records.first?.count, row.count < width, padShortRows || (skipBlankRows == false && blank) {
+                row.append(contentsOf: repeatElement("", count: width - row.count))
+            }
             guard row.count == (records.first?.count ?? row.count) else {
                 throw SigmaError.invalid("Число столбцов в записи \(records.count + 1) отличается от заголовка.")
             }
@@ -146,13 +240,13 @@ public enum DelimitedWorkbook {
 
         for character in text {
             if state == .quoted {
-                if character == "\"" { state = .afterQuote }
+                if character == qualifier { state = .afterQuote }
                 else { field.append(character) }
             } else if character == delimiter {
                 try endField()
             } else if isRecordBreak(character) {
                 try endRecord()
-            } else if character == "\"" {
+            } else if character == qualifier {
                 switch state {
                 case .start: state = .quoted
                 case .afterQuote:

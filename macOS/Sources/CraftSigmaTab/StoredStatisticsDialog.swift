@@ -4,7 +4,7 @@ import SwiftUI
 struct StoredStatisticsDialog: View {
     static let title = "Сохранить описательную статистику"
     static let displayTitle = "Показать описательную статистику"
-    private let choices = [("MEAN","Среднее"),("STDEV","Стандартное отклонение"),("N","Число наблюдений"),
+    static let choices = [("MEAN","Среднее"),("STDEV","Стандартное отклонение"),("N","Число наблюдений"),
         ("SEMEAN","Стандартная ошибка среднего"),("VARIANCE","Дисперсия"),("CVARIATION","Коэффициент вариации"),
         ("Q1","Первый квартиль"),("MEDIAN","Медиана"),("Q3","Третий квартиль"),("IQR","Межквартильный размах"),("TRMEAN","Усечённое среднее"),("SUMS","Сумма"),("MIN","Минимум"),("MAX","Максимум"),
         ("RANGE","Размах"),("SSQ","Сумма квадратов"),("SKEWNESS","Асимметрия"),("KURTOSIS","Эксцесс"),
@@ -28,16 +28,18 @@ struct StoredStatisticsDialog: View {
     init(workspace: Workspace, displaysResults: Bool = false) {
         self.workspace = workspace
         self.displaysResults = displaysResults
-        let metrics: Set<String> = displaysResults
-            ? Set(DescriptiveStatistics.defaults.map { metric in
-                switch metric {
-                case .lowerQuartile: "Q1"
-                case .upperQuartile: "Q3"
-                default: metric.rawValue
-                }
-            })
-            : ["MEAN", "N"]
+        let defaults = workspace.preferences.descriptiveMetrics ?? DescriptiveStatistics.defaults
+        let metrics: Set<String> = displaysResults ? Set(defaults.map(Self.optionKey)) : ["MEAN", "N"]
         _form = State(initialValue: .init(metrics: metrics))
+    }
+
+    static func optionKey(_ metric: DescriptiveStatistics.Metric) -> String {
+        switch metric {
+        case .lowerQuartile: "Q1"
+        case .upperQuartile: "Q3"
+        case .interquartileRange: "IQR"
+        default: metric.rawValue
+        }
     }
 
     private func selected(_ id: String, _ set: Binding<Set<String>>) -> Binding<Bool> {
@@ -61,7 +63,7 @@ struct StoredStatisticsDialog: View {
                             if !displaysResults { Toggle("Пропускать пустые группы", isOn: $form.omitEmpty) }
                         }
                         DisclosureGroup("Показатели") {
-                            ForEach(choices, id: \.0) { key, label in Toggle(label, isOn: selected(key, $form.metrics)) }
+                            ForEach(Self.choices, id: \.0) { key, label in Toggle(label, isOn: selected(key, $form.metrics)) }
                             if displaysResults { Toggle("Мода", isOn: selected("MODE", $form.metrics)) }
                         }
                         if displaysResults {
@@ -104,7 +106,7 @@ struct StoredStatisticsDialog: View {
                 lines.append("BY " + by.joined(separator: " "))
                 if form.missing { lines.append("MISSING") }
             }
-            lines += choices.map(\.0).filter(form.metrics.contains)
+            lines += Self.choices.map(\.0).filter(form.metrics.contains)
             if form.metrics.contains("MODE") { lines.append("MODE") }
             lines += DescriptiveStatistics.Graph.allCases.filter(form.graphs.contains).map(\.rawValue)
             workspace.runSession(lines.joined(separator: ";\n") + ".", action: DescriptiveStatistics.title)
@@ -126,7 +128,7 @@ struct StoredStatisticsDialog: View {
             if form.missing { lines.append("MISSINGS") }
         }
         if form.expand { lines.append("EXPAND") }
-        for (key, _) in choices where form.metrics.contains(key) {
+        for (key, _) in Self.choices where form.metrics.contains(key) {
             let names = ["STDEV":"StDev","SEMEAN":"SEMean","CVARIATION":"CoefVar","TRMEAN":"TrMean","SUMS":"Sum",
                          "NMISS":"NMiss","CUMN":"CumN","CUMPERCENT":"CumPct","IQR":"IQR","MSSD":"MSSD","SSQ":"SSQ"]
             let prefix = names[key] ?? key.capitalized

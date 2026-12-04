@@ -10,12 +10,18 @@ struct CraftSigmaTabApp: App {
     @Environment(\.openWindow) private var presentWindow
     @State private var workspace = Workspace.shared
     @State private var databaseImport: DatabaseDestination?
+    @State private var preferencesDialog: PreferencesDialog?
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
 
     private struct DatabaseDestination: Identifiable {
         let id: UUID
         let sheetID: Int
         let title: String
+    }
+
+    private enum PreferencesDialog: String, Identifiable {
+        case options, profiles
+        var id: String { rawValue }
     }
 
     var body: some Scene {
@@ -31,7 +37,23 @@ struct CraftSigmaTabApp: App {
                     }
                 }
                 .sheet(item: $workspace.excelImport) { workbook in
-                    ExcelImportDialog(workbook: workbook) { workspace.finishExcelImport($0) }
+                    ExcelImportDialog(workbook: workbook, hasHeaders: workspace.preferences.textImport.hasHeaders) {
+                        workspace.finishExcelImport($0)
+                    }
+                }
+                .sheet(item: $preferencesDialog) { dialog in
+                    switch dialog {
+                    case .options:
+                        ApplicationOptionsView(initial: workspace.preferences) { edits in
+                            var profiles = workspace.preferenceProfiles
+                            try profiles.applyOptions(edits)
+                            try workspace.savePreferenceProfiles(profiles)
+                        }
+                    case .profiles:
+                        ManageProfilesView(initial: workspace.preferenceProfiles) {
+                            try workspace.savePreferenceProfiles($0)
+                        }
+                    }
                 }
                 .sheet(item: $databaseImport) { destination in
                     DatabaseImportView(worksheet: destination.title) { columns in
@@ -111,6 +133,9 @@ struct CraftSigmaTabApp: App {
                 Button("Связанные документы…") {
                     if workspace.commitEditing() { workspace.showsRelatedDocuments = true }
                 }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Параметры…") { preferencesDialog = .options }
+                    .keyboardShortcut(",", modifiers: .command)
+                Button("Управление профилями…") { preferencesDialog = .profiles }
                 Menu("Экспортировать значения листа") {
                     Button("CSV…") { workspace.exportDelimited(tabSeparated: false) }
                     Button("TSV…") { workspace.exportDelimited(tabSeparated: true) }
@@ -1289,6 +1314,28 @@ enum WorkspacePaneMode: CaseIterable, Hashable {
 @MainActor
 @Observable
 final class Workspace {
+    private static let preferenceProfilesKey = "sigma.preferenceProfiles.v1"
+    private(set) var preferenceProfiles: PreferenceProfiles = {
+        guard let data = UserDefaults.standard.data(forKey: Workspace.preferenceProfilesKey),
+              let profiles = try? JSONDecoder().decode(PreferenceProfiles.self, from: data) else {
+            return PreferenceProfiles()
+        }
+        return profiles
+    }()
+    var preferences: ApplicationPreferences { preferenceProfiles.effective }
+
+    func savePreferenceProfiles(_ profiles: PreferenceProfiles) throws {
+        let data = try JSONEncoder().encode(profiles)
+        UserDefaults.standard.set(data, forKey: Self.preferenceProfilesKey)
+        preferenceProfiles = profiles
+    }
+
+    private func configuredDirectory(_ path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? url : nil
+    }
+
     static let shared = Workspace()
     private static let projectType = UTType(exportedAs: "app.craft.sigmatab.project", conformingTo: .json)
     var project: SigmaProject?
@@ -1441,13 +1488,14 @@ final class Workspace {
     func chooseFile() {
         let panel = NSOpenPanel()
         panel.title = "Открыть данные"
+        panel.directoryURL = configuredDirectory(preferences.fileDirectory)
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [
             Self.projectType, UTType(filenameExtension: "mwx") ?? .data,
             UTType(filenameExtension: "mpx") ?? .data, UTType(filenameExtension: "mpj") ?? .data,
             UTType(filenameExtension: "mtw") ?? .data, UTType(filenameExtension: "xlsx") ?? .data,
-            .commaSeparatedText, .tabSeparatedText
+            .commaSeparatedText, .tabSeparatedText, .plainText
         ]
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
@@ -1462,7 +1510,7 @@ final class Workspace {
         panel.title = "Выполнить сценарий Exec"
         panel.prompt = "Выполнить"
         panel.allowedContentTypes = [UTType(filenameExtension: "mtb") ?? .plainText]
-        panel.directoryURL = projectURL?.deletingLastPathComponent()
+        panel.directoryURL = configuredDirectory(preferences.macroDirectory) ?? projectURL?.deletingLastPathComponent()
         panel.accessoryView = NSStackView(views: [NSTextField(labelWithString: "Число повторов"), repeats])
         panel.isAccessoryViewDisclosed = true
         guard panel.runModal() == .OK, let url = panel.url, projectID == version else { return }
@@ -1494,6 +1542,7 @@ final class Workspace {
         guard !loading, excelImport == nil, mayReplaceProject() else { return }
         loading = true
         let extensionName = url.pathExtension.lowercased()
+        let textImport = preferences.textImport
         excelImportURL = nil
         Task {
             do {
@@ -1502,6 +1551,15 @@ final class Workspace {
                         try ExcelWorkbook(data: WorkbookReading.fileData(url), name: url.deletingPathExtension().lastPathComponent)
                     }.value
                     excelImportURL = url
+                } else if ["csv", "tsv", "txt", "dat"].contains(extensionName) {
+                    let opened = try await Task.detached(priority: .userInitiated) {
+                        let worksheet = try DelimitedWorkbook.read(WorkbookReading.fileData(url),
+                            name: url.deletingPathExtension().lastPathComponent,
+                            tabSeparated: extensionName == "tsv", options: textImport)
+                        return SigmaProject(workbook: worksheet)
+                    }.value
+                    load(opened, url: nil)
+                    rememberRecentFile(url)
                 } else {
                     let opened: SigmaProject = try await withCheckedThrowingContinuation { continuation in
                         let worker = Thread {
@@ -1550,6 +1608,7 @@ final class Workspace {
         } else {
             let panel = NSSavePanel()
             panel.title = "Сохранить проект Craft SigmaTab"
+            panel.directoryURL = configuredDirectory(preferences.fileDirectory)
             panel.allowedContentTypes = [Self.projectType]
             panel.nameFieldStringValue = project.workbook.name + ".sigmatab"
             guard panel.runModal() == .OK, let url = panel.url else { return false }
@@ -1660,6 +1719,7 @@ final class Workspace {
                                encode: @escaping @Sendable () throws -> Data) {
         let panel = NSSavePanel()
         panel.title = title
+        panel.directoryURL = configuredDirectory(preferences.fileDirectory)
         panel.allowedContentTypes = [UTType(filenameExtension: suffix) ?? .data]
         panel.nameFieldStringValue = name + "." + suffix
         panel.message = details.joined(separator: " ")
@@ -1808,7 +1868,7 @@ final class Workspace {
     }
 
     func runSession() {
-        let directory = projectURL?.deletingLastPathComponent()
+        let directory = configuredDirectory(preferences.macroDirectory) ?? projectURL?.deletingLastPathComponent()
             ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         runSession(sessionInput, execDirectory: directory)
     }

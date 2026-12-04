@@ -9,10 +9,14 @@ struct ExcelImportDialog: View {
     let workbook: ExcelWorkbook
     let onImport: (Workbook) -> Void
 
-    init(workbook: ExcelWorkbook, onImport: @escaping (Workbook) -> Void) {
+    init(workbook: ExcelWorkbook, hasHeaders: Bool? = nil, onImport: @escaping (Workbook) -> Void) {
         self.workbook = workbook
         self.onImport = onImport
-        _options = State(initialValue: workbook.sheets.map(ExcelWorkbook.Selection.init))
+        _options = State(initialValue: workbook.sheets.map { sheet in
+            var selection = ExcelWorkbook.Selection(sheet)
+            if let hasHeaders { selection.hasHeaders = hasHeaders }
+            return selection
+        })
     }
 
     var body: some View {

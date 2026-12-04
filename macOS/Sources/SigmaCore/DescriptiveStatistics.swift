@@ -3,7 +3,7 @@ import Foundation
 public enum DescriptiveStatistics {
     public static let title = "Описательная статистика"
 
-    public enum Metric: String, CaseIterable, Sendable {
+    public enum Metric: String, CaseIterable, Codable, Sendable {
         case n = "N", missing = "NMISS", count = "COUNT", cumulativeN = "CUMN"
         case percent = "PERCENT", cumulativePercent = "CUMPERCENT"
         case mean = "MEAN", standardError = "SEMEAN", deviation = "STDEV", variance = "VARIANCE"
