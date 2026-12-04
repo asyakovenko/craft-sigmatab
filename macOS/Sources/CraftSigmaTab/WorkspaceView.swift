@@ -231,6 +231,12 @@ struct WorkspaceView: View {
                         }
                         .buttonStyle(.plain)
                         .tag(Destination.result(run.id))
+                        .contextMenu {
+                            Button("Открыть рядом") {
+                                workspace.openBeside(run.id)
+                            }
+                            .disabled(project.runs.count < 2 || workspace.activeOutput?.id == run.id)
+                        }
                     }
                 }
             }
@@ -245,66 +251,118 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func mainPane(_ project: SigmaProject) -> some View {
-        if case .result(let id) = workspace.selection,
-           let run = project.runs.first(where: { $0.id == id }) {
-            let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
-            let optimizerModels = project.runs.reversed().filter {
-                $0.worksheetID == run.worksheetID && !project.isOutdated($0)
-            }.compactMap(optimizationModel)
-            let projectID = workspace.projectID
-            let report = ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
-                       optimizerModels: optimizerModels, addResult: workspace.addResult,
-                       addSheet: workspace.saveResultSheet, storePrediction: workspace.storePrediction,
-                       storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
-                       storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
-                       chooseARIMA: { choice in chooseARIMA(choice, from: run) },
-                       editFishbone: { commands, snapshot, sheet in
-                           guard workspace.projectID == projectID else {
-                               throw SigmaError.invalid("Проект диаграммы изменился.")
-                           }
-                           try workspace.editFishbone(snapshot, commands: commands, source: sheet)
-                       },
-                       annotateFishbone: { ellipses in
-                           guard workspace.projectID == projectID else { return }
-                           do { try workspace.annotateFishbone(run, ellipses: ellipses) }
-                           catch { workspace.error = error.localizedDescription }
-                       },
-                       fitScreeningModel: {
-                           guard let source, workspace.commitEditing() else { return }
-                           workspace.activeSheetID = source.id
-                           workspace.selection = .sheet(source.id)
-                           screeningRequest = source.id
-                           workspace.analysisVisible = true
-                       }) {
-                workspace.selection = source.map { .sheet($0.id) }
-            }
-            .id(run.id)
-            if let source {
-                let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
-                let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
-                let largePlot = command.map {
-                    ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "RMCONTOUR", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "MFFCUBE", "TOST"].contains($0)
-                } ?? false
-                let mixturePlot = run.minitabTables?.contains {
-                    $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection
-                } == true
-                let minimumHeight: CGFloat = mixturePlot ? 550 : largePlot ? 390 : attributeReport ? 335 : 150
-                let idealHeight: CGFloat? = mixturePlot ? 580 : largePlot ? 430 : attributeReport ? 400 : nil
-                VSplitView {
-                    report.frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
-                    WorksheetEditor(workspace: workspace, sheet: source, unhandled: project.workbook.unhandled)
-                        .id("\(workspace.projectID)-\(source.id)")
-                        .frame(minHeight: 175, idealHeight: 250, maxHeight: .infinity)
+        let hasOutputSelection = if case .result = workspace.selection { true } else { false }
+        let showsOutput = workspace.paneMode == .outputOnly || hasOutputSelection || workspace.comparedOutput != nil
+        if workspace.paneMode != .dataOnly, showsOutput {
+            if let run = workspace.activeOutput {
+                let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
+                if workspace.paneMode == .dataAndOutput, let sheet = workspace.activeSheet ?? source {
+                    let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
+                    let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
+                    let largePlot = command.map {
+                        ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "RMCONTOUR", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "MFFCUBE", "TOST"].contains($0)
+                    } ?? false
+                    let mixturePlot = run.minitabTables?.contains {
+                        $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection
+                    } == true
+                    let comparison = workspace.comparedOutput != nil
+                    let minimumHeight: CGFloat = mixturePlot ? 550 : largePlot ? 390 : comparison ? 380 : attributeReport ? 335 : 150
+                    let idealHeight: CGFloat? = mixturePlot ? 580 : largePlot ? 430 : comparison || attributeReport ? 400 : nil
+                    VSplitView {
+                        outputPane(run, project: project)
+                            .frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
+                        dataPane(sheet, project: project)
+                            .frame(minHeight: 175, idealHeight: 250, maxHeight: .infinity)
+                    }
+                } else {
+                    outputPane(run, project: project)
                 }
             } else {
-                report
+                ContentUnavailableView("Нет результатов", systemImage: "chart.bar")
             }
         } else if let sheet = workspace.activeSheet {
-            WorksheetEditor(workspace: workspace, sheet: sheet, unhandled: project.workbook.unhandled)
-                .id("\(workspace.projectID)-\(sheet.id)")
+            dataPane(sheet, project: project)
         } else {
             ContentUnavailableView("Нет листов", systemImage: "tablecells")
         }
+    }
+
+    private func dataPane(_ sheet: Worksheet, project: SigmaProject) -> some View {
+        WorksheetEditor(workspace: workspace, sheet: sheet, unhandled: project.workbook.unhandled)
+            .id("\(workspace.projectID)-\(sheet.id)")
+    }
+
+    @ViewBuilder
+    private func outputPane(_ run: AnalysisRun, project: SigmaProject) -> some View {
+        if let second = workspace.comparedOutput {
+            let activeOnRight = workspace.activeOutputOnRight
+            HSplitView {
+                outputGroup(activeOnRight ? second : run, project: project, active: !activeOnRight)
+                outputGroup(activeOnRight ? run : second, project: project, active: activeOnRight)
+            }
+        } else {
+            resultPane(run, project: project)
+        }
+    }
+
+    private func outputGroup(_ run: AnalysisRun, project: SigmaProject, active: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard workspace.commitEditing() else { return }
+                workspace.selection = .result(run.id)
+            } label: {
+                Label(run.title, systemImage: active ? "circle.inset.filled" : "circle")
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(active ? accent : .secondary)
+            .accessibilityLabel("Активировать «\(run.title)»")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            Divider()
+            resultPane(run, project: project)
+        }
+        .frame(minWidth: 265, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func resultPane(_ run: AnalysisRun, project: SigmaProject) -> some View {
+        let source = project.workbook.sheets.first(where: { $0.id == run.worksheetID })
+        let optimizerModels = project.runs.reversed().filter {
+            $0.worksheetID == run.worksheetID && !project.isOutdated($0)
+        }.compactMap(optimizationModel)
+        let projectID = workspace.projectID
+        return ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
+                   optimizerModels: optimizerModels, addResult: workspace.addResult,
+                   addSheet: workspace.saveResultSheet, storePrediction: workspace.storePrediction,
+                   storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
+                   storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
+                   chooseARIMA: { choice in chooseARIMA(choice, from: run) },
+                   editFishbone: { commands, snapshot, sheet in
+                       guard workspace.projectID == projectID else {
+                           throw SigmaError.invalid("Проект диаграммы изменился.")
+                       }
+                       try workspace.editFishbone(snapshot, commands: commands, source: sheet)
+                   },
+                   annotateFishbone: { ellipses in
+                       guard workspace.projectID == projectID else { return }
+                       do { try workspace.annotateFishbone(run, ellipses: ellipses) }
+                       catch { workspace.error = error.localizedDescription }
+                   },
+                   fitScreeningModel: {
+                       guard let source, workspace.commitEditing() else { return }
+                       workspace.activeSheetID = source.id
+                       workspace.selection = .sheet(source.id)
+                       screeningRequest = source.id
+                       workspace.analysisVisible = true
+                   }) {
+            guard let source, workspace.commitEditing() else { return }
+            if workspace.paneMode == .outputOnly { workspace.paneMode = .dataAndOutput }
+            workspace.selection = .sheet(source.id)
+        }
+        .id(run.id)
     }
 
     private func storeAnalysisColumns(_ columns: [Column], run: AnalysisRun, matrixID: Int? = nil) {

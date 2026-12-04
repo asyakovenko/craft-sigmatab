@@ -37,6 +37,19 @@ struct CraftSigmaTabApp: App {
                 Button("Открыть…", action: workspace.chooseFile)
                     .keyboardShortcut("o")
                     .disabled(workspace.loading)
+                Menu("Недавние файлы") {
+                    if workspace.recentFiles.isEmpty {
+                        Text("Нет недавних файлов")
+                    } else {
+                        ForEach(workspace.recentFiles, id: \.self) { url in
+                            Button(workspace.recentFileTitle(url)) { workspace.open(url) }
+                                .help(url.path)
+                        }
+                        Divider()
+                        Button("Очистить список", action: workspace.clearRecentFiles)
+                    }
+                }
+                .disabled(workspace.loading)
                 Button("Открыть пример", action: workspace.openDemo)
                     .disabled(workspace.loading)
                 Divider()
@@ -57,6 +70,9 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading)
                 Button("Экспортировать проект Minitab…", action: workspace.exportMinitabProject)
                     .disabled(workspace.project == nil || workspace.loading)
+                Divider()
+                Button("Выйти из Craft SigmaTab") { NSApp.terminate(nil) }
+                    .disabled(workspace.loading)
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Отменить правку листа", action: workspace.undo)
@@ -75,6 +91,32 @@ struct CraftSigmaTabApp: App {
                 Button("Команды сессии") { workspace.sessionVisible.toggle() }
                     .keyboardShortcut("k", modifiers: .control)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
+                Divider()
+                ForEach(WorkspacePaneMode.allCases, id: \.self) { mode in
+                    Button {
+                        workspace.changePaneMode(mode)
+                    } label: {
+                        if workspace.paneMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                    .disabled(workspace.project == nil || workspace.loading)
+                }
+                Divider()
+                Menu("Открыть рядом") {
+                    ForEach(workspace.project?.runs.filter { $0.id != workspace.activeOutput?.id } ?? []) { run in
+                        Button(run.title) { workspace.openBeside(run.id) }
+                    }
+                }
+                .disabled(workspace.loading || (workspace.project?.runs.count ?? 0) < 2)
+                Button("Переместить активный результат вправо") { workspace.moveActiveOutput(toRight: true) }
+                    .disabled(!workspace.canMoveActiveOutput(toRight: true))
+                Button("Переместить активный результат влево") { workspace.moveActiveOutput(toRight: false) }
+                    .disabled(!workspace.canMoveActiveOutput(toRight: false))
+                Button("Показать один результат", action: workspace.unsplitOutputs)
+                    .disabled(workspace.paneMode == .dataOnly || workspace.comparedOutput == nil)
             }
             CommandMenu("Агенты") {
                 Button("Поделиться листом…", action: workspace.chooseMCPAccess)
@@ -1151,6 +1193,18 @@ enum Destination: Hashable {
     case result(UUID)
 }
 
+enum WorkspacePaneMode: CaseIterable, Hashable {
+    case dataAndOutput, dataOnly, outputOnly
+
+    var title: String {
+        switch self {
+        case .dataAndOutput: "Данные и результаты"
+        case .dataOnly: "Только данные"
+        case .outputOnly: "Только результаты"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class Workspace {
@@ -1159,7 +1213,20 @@ final class Workspace {
     var project: SigmaProject?
     var projectID = UUID()
     var mcpGrant: MCPWorkspaceGrant?
-    var selection: Destination?
+    var selection: Destination? {
+        didSet {
+            guard case .result(let id) = selection, id != activeOutputID else { return }
+            if id == comparedOutputID {
+                comparedOutputID = activeOutputID
+                activeOutputOnRight.toggle()
+            }
+            activeOutputID = id
+        }
+    }
+    var paneMode = WorkspacePaneMode.dataAndOutput
+    private var activeOutputID: UUID?
+    private var comparedOutputID: UUID?
+    private(set) var activeOutputOnRight = false
     var activeSheetID: Int?
     var columnToReveal: (sheetID: Int, columnID: String)?
     var analysisVisible = true
@@ -1171,6 +1238,8 @@ final class Workspace {
     private(set) var sessionIssue: String?
     var loading = false
     var excelImport: ExcelWorkbook?
+    private var excelImportURL: URL?
+    private(set) var recentFiles = NSDocumentController.shared.recentDocumentURLs
     var dirty = false
     private var randomState: MinitabRandomState?
     var error: String?
@@ -1195,6 +1264,61 @@ final class Workspace {
 
     var canUndo: Bool { project != nil && !loading && workbookUndo.canUndo }
     var canRedo: Bool { project != nil && !loading && workbookUndo.canRedo }
+
+    var activeOutput: AnalysisRun? {
+        if let activeOutputID, let run = project?.runs.first(where: { $0.id == activeOutputID }) { return run }
+        return project?.runs.last
+    }
+
+    var comparedOutput: AnalysisRun? {
+        guard let comparedOutputID, comparedOutputID != activeOutput?.id else { return nil }
+        return project?.runs.first { $0.id == comparedOutputID }
+    }
+
+    func changePaneMode(_ mode: WorkspacePaneMode) {
+        guard commitEditing() else { return }
+        paneMode = mode
+    }
+
+    func openBeside(_ id: UUID) {
+        guard let runs = project?.runs, runs.contains(where: { $0.id == id }),
+              let other = activeOutput, other.id != id, commitEditing() else { return }
+        if paneMode == .dataOnly { paneMode = .dataAndOutput }
+        comparedOutputID = other.id
+        activeOutputOnRight = true
+        selection = .result(id)
+    }
+
+    func canMoveActiveOutput(toRight: Bool) -> Bool {
+        paneMode != .dataOnly && comparedOutput != nil && activeOutputOnRight != toRight
+    }
+
+    func moveActiveOutput(toRight: Bool) {
+        guard canMoveActiveOutput(toRight: toRight), commitEditing() else { return }
+        activeOutputOnRight = toRight
+    }
+
+    func unsplitOutputs() {
+        guard comparedOutput != nil, commitEditing() else { return }
+        comparedOutputID = nil
+        activeOutputOnRight = false
+    }
+
+    func recentFileTitle(_ url: URL) -> String {
+        let name = url.lastPathComponent
+        guard recentFiles.filter({ $0.lastPathComponent == name }).count > 1 else { return name }
+        return url.path
+    }
+
+    func clearRecentFiles() {
+        NSDocumentController.shared.clearRecentDocuments(nil)
+        recentFiles = NSDocumentController.shared.recentDocumentURLs
+    }
+
+    private func rememberRecentFile(_ url: URL) {
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        recentFiles = NSDocumentController.shared.recentDocumentURLs
+    }
 
     func chooseFile() {
         let panel = NSOpenPanel()
@@ -1223,12 +1347,14 @@ final class Workspace {
         guard !loading, excelImport == nil, mayReplaceProject() else { return }
         loading = true
         let extensionName = url.pathExtension.lowercased()
+        excelImportURL = nil
         Task {
             do {
                 if extensionName == "xlsx" {
                     excelImport = try await Task.detached(priority: .userInitiated) {
                         try ExcelWorkbook(data: WorkbookReading.fileData(url), name: url.deletingPathExtension().lastPathComponent)
                     }.value
+                    excelImportURL = url
                 } else {
                     let opened: SigmaProject = try await withCheckedThrowingContinuation { continuation in
                         let worker = Thread {
@@ -1240,6 +1366,7 @@ final class Workspace {
                         worker.start()
                     }
                     load(opened, url: extensionName == "sigmatab" ? url : nil)
+                    rememberRecentFile(url)
                 }
             } catch {
                 self.error = "Не удалось открыть \(url.lastPathComponent). \(error.localizedDescription)"
@@ -1251,6 +1378,8 @@ final class Workspace {
     func finishExcelImport(_ workbook: Workbook) {
         excelImport = nil
         load(SigmaProject(workbook: workbook), url: nil)
+        if let excelImportURL { rememberRecentFile(excelImportURL) }
+        excelImportURL = nil
     }
 
     func openDemo() {
@@ -1287,6 +1416,7 @@ final class Workspace {
             try project.encode().write(to: target, options: .atomic)
             projectURL = target
             dirty = false
+            rememberRecentFile(target)
             return true
         } catch {
             self.error = "Не удалось сохранить проект. \(error.localizedDescription)"
@@ -1687,6 +1817,10 @@ final class Workspace {
         columnToReveal = nil
         projectURL = url
         activeSheetID = project.workbook.sheets.first?.id
+        activeOutputID = nil
+        comparedOutputID = nil
+        activeOutputOnRight = false
+        paneMode = .dataAndOutput
         selection = activeSheetID.map(Destination.sheet)
         dirty = false
     }
