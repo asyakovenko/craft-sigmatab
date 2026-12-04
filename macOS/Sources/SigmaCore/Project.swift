@@ -19,7 +19,7 @@ public struct HistogramBin: Codable, Equatable, Identifiable, Sendable {
 
 public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID()
-    public let title: String
+    public internal(set) var title: String
     public internal(set) var worksheet: String
     public internal(set) var worksheetID: Int?
     public internal(set) var worksheetRevision: UUID?

@@ -199,6 +199,7 @@ public enum MinitabProjectWriting {
                                        CategoryPlots.Kind.boxplot.title, CategoryPlots.Kind.individual.title]
                 + ResamplingMethod.allCases.map(\.title)
                 + [AssistantGraphicalAnalysis.Kind.histogram, .boxplot, .individual].map(\.reportTitle)
+                + [AssistantHypothesis.Kind.twoSD, .manySD].map(\.reportTitle)
             let authoredGraphs = authoredGraphTitles.contains(run.title) ? run.minitabGraphs ?? [] : []
             let binary = run.binaryFactorialAnalysis
             let binarySnapshotKey: MinitabProjectOutput.ExtraKey? = binary?.responseSurface == true ? .binaryResponseSurface

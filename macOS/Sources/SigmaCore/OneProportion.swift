@@ -24,6 +24,7 @@ public enum OneProportion {
         var alternative = Alternative.twoSided
         var confidence = 0.95
         var continuityCorrection = false
+        var usesLikelihoodRatio = false
         var tolerance = 1e-10
         var iterations = 100
 
@@ -45,6 +46,7 @@ public enum OneProportion {
                 (options.continuityCorrection ? " с поправкой на непрерывность" : "")
             var parameters = [method, "Доверие \(options.confidence.formatted(.percent))",
                               "Альтернатива: p \(options.alternative.symbol) p₀"]
+            if options.usesLikelihoodRatio { parameters.append("Точный тест отношения правдоподобия") }
             if let hypothesis = options.hypothesis {
                 parameters.append(contentsOf: ["H₀ p = \(hypothesis)", "H₁ p \(options.alternative.symbol) \(hypothesis)"])
             }
@@ -128,7 +130,8 @@ public enum OneProportion {
                 let less = try distribution.cdf(distribution.x, at: hypothesis)
                 let greater = try distribution.upperTail(at: hypothesis)
                 switch options.alternative {
-                case .twoSided: p = min(1, 2 * min(less, greater))
+                case .twoSided:
+                    p = options.usesLikelihoodRatio ? try distribution.likelihoodRatioP(at: hypothesis) : min(1, 2 * min(less, greater))
                 case .less: p = less
                 case .greater: p = greater
                 }
@@ -182,6 +185,28 @@ public enum OneProportion {
         func upperTail(at p: Double) throws -> Double {
             if x == 0 { return 1 }
             return try StudentT.regularizedBeta(p, a: Double(x), b: Double(n - x + 1))
+        }
+
+        // Minitab Assistant 1-Sample % Defective, Appendix B.
+        func likelihoodRatioP(at p: Double) throws -> Double {
+            if p == 0 || p == 1 { return proportion == p ? 1 : 0 }
+            if proportion < p { return try reflected.likelihoodRatioP(at: 1 - p) }
+            if proportion == p { return 1 }
+            func logRatio(_ count: Int) -> Double {
+                let q = Double(count) / Double(n)
+                let observed = count == 0 ? 0 : Double(count) * log(q / p)
+                let remaining = count == n ? 0 : Double(n - count) * log((1 - q) / (1 - p))
+                return observed + remaining
+            }
+            let observed = logRatio(x)
+            let tolerance = 64 * Double.ulpOfOne * max(1, abs(observed))
+            var low = -1, high = min(x, Int(Double(n) * p) + 1)
+            while high - low > 1 {
+                let middle = low + (high - low) / 2
+                if logRatio(middle) >= observed - tolerance { low = middle }
+                else { high = middle }
+            }
+            return try min(1, cdf(low, at: p) + upperTail(at: p))
         }
 
         func exactLower(tail: Double) throws -> Double {

@@ -583,6 +583,7 @@ WSLOPE	command	982	27	session_command_subset
 WSTACK	command	129	27	session_command_subset
 WTEST	command	979	27	session_command_subset
 WTITLE	subcommand	1166	27	unverified
+XACHISQUARE	command			session_command_subset
 XATGAGE	command			session_command_subset
 XBARCHART	command	457	27	session_command_subset
 XBCAPA	command			session_command_subset
@@ -606,17 +607,28 @@ XIMRCHART	command			session_command_subset
 XINDPLOT	command			session_command_subset
 XMATRIXPLOT	command			session_command_subset
 XOCAPA	command			session_command_subset
+XONEWAY	command			session_command_subset
+XPAIR	command			session_command_subset
 XPARETO	command			session_command_subset
 XPCHART	command			session_command_subset
 XPCAPA	command			session_command_subset
+XPCS	command			session_command_subset
 XPIECHART	command			session_command_subset
 XPLOT	command			session_command_subset
+XPONE	command			session_command_subset
 XPPOINT	command	54	28	unverified
+XPTWO	command			session_command_subset
 XRCHART	command	435	28	session_command_subset
 XSCHART	command	442	28	session_command_subset
 XTABS	command	975	28	session_command_subset
+XTCHISQUARE	command			session_command_subset
+XTONE	command			session_command_subset
 XTSPLOT	command			session_command_subset
+XTTWO	command			session_command_subset
 XUCHART	command			session_command_subset
+XVARTEST	command			session_command_subset
+XVONE	command			session_command_subset
+XVTWO	command			session_command_subset
 XWORD	command	54	28	unverified
 XXRCHART	command			session_command_subset
 XXSCHART	command			session_command_subset

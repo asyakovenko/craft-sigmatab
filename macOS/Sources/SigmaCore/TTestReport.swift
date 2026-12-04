@@ -118,6 +118,8 @@ enum TTestReport: String {
     }
 
     private static func kind(_ title: String) -> Self? {
-        Self(rawValue: title.hasSuffix(historicalSuffix) ? String(title.dropLast(historicalSuffix.count)) : title)
+        let name = title.hasSuffix(historicalSuffix) ? String(title.dropLast(historicalSuffix.count)) : title
+        let prefix = "Помощник · "
+        return Self(rawValue: name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name)
     }
 }

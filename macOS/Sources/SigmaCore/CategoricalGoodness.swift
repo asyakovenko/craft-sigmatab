@@ -4,7 +4,7 @@ public enum CategoricalGoodness {
     public static let title = "Критерий согласия χ² для одной переменной"
 
     static func report(sheet: Worksheet, raw: Column?, counts: [Double]?, labels: [Cell]?, probabilities: [Double]?,
-                       historical: [Double]?, sources: [Column], command: String, cancellation: () throws -> Void) throws -> AnalysisRun {
+                       historical: [Double]?, sources: [Column], command: String, fractionalCounts: Bool = false, cancellation: () throws -> Void) throws -> AnalysisRun {
         let categories: [Cell], observed: [Double]
         if let raw {
             guard counts == nil, labels == nil else { throw SigmaError.invalid("Выберите исходные категории или сводные частоты.") }
@@ -24,7 +24,7 @@ public enum CategoricalGoodness {
         let k = observed.count, n = observed.reduce(0, +)
         guard k >= 2, k <= WorkbookReading.maxCells / 5, categories.count == k, !categories.contains(.missing),
               Set(categories).count == k, n.isFinite, n > 0,
-              observed.allSatisfy({ $0.isFinite && $0 >= 0 && $0.rounded() == $0 }) else {
+              observed.allSatisfy({ $0.isFinite && $0 >= 0 && (fractionalCounts || $0.rounded() == $0) }) else {
             throw SigmaError.invalid("Проверьте категории и целые неотрицательные частоты.")
         }
         let proportions: [Double]

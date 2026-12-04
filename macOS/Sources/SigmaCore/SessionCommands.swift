@@ -229,6 +229,10 @@ public enum SessionCommands {
         case assistantHistogram = "XHIST", assistantBoxplot = "XBOXPLOT", assistantIndividuals = "XINDPLOT"
         case assistantBars = "XCHART", assistantPie = "XPIECHART", assistantPareto = "XPARETO"
         case assistantTimePlot = "XTSPLOT", assistantScatter = "XPLOT", assistantScreener = "XMATRIXPLOT"
+        case assistantOneT = "XTONE", assistantTwoT = "XTTWO", assistantPairedT = "XPAIR"
+        case assistantOneSD = "XVONE", assistantTwoSD = "XVTWO", assistantManySD = "XVARTEST"
+        case assistantOneProportion = "XPONE", assistantTwoProportions = "XPTWO", assistantManyProportions = "XPCS"
+        case assistantGoodness = "XTCHISQUARE", assistantAssociation = "XACHISQUARE", assistantANOVA = "XONEWAY"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -867,6 +871,11 @@ public enum SessionCommands {
                     lastColumnID = sheet.columns.last?.id
                 }
                 if let report = lags.report { reports.append(report) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, let kind = AssistantHypothesis.Kind(rawValue: verb.rawValue) {
+                reports.append(try assistantHypothesis(command, kind: kind, sheet: sheet, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -2795,7 +2804,9 @@ public enum SessionCommands {
              .assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability, .assistantPoissonCapability,
              .assistantBeforeAfterIMR, .assistantBeforeAfterXR, .assistantBeforeAfterXS, .assistantBeforeAfterP, .assistantBeforeAfterU,
              .assistantMonitorIMR, .assistantMonitorXR, .assistantMonitorXS, .assistantMonitorP, .assistantMonitorU,
-             .assistantHistogram, .assistantBoxplot, .assistantIndividuals, .assistantBars, .assistantPie, .assistantPareto, .assistantTimePlot, .assistantScatter, .assistantScreener, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
+             .assistantHistogram, .assistantBoxplot, .assistantIndividuals, .assistantBars, .assistantPie, .assistantPareto, .assistantTimePlot, .assistantScatter, .assistantScreener,
+             .assistantOneT, .assistantTwoT, .assistantPairedT, .assistantOneSD, .assistantTwoSD, .assistantManySD,
+             .assistantOneProportion, .assistantTwoProportions, .assistantManyProportions, .assistantGoodness, .assistantAssociation, .assistantANOVA, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -6326,6 +6337,161 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func assistantHypothesis(_ command: Command, kind: AssistantHypothesis.Kind, sheet: Worksheet,
+                                            cancellation: () throws -> Void) throws -> AnalysisRun {
+        var keys = ["ALPHA"]
+        switch kind {
+        case .oneProportion: keys += ["YNAME"]
+        case .twoProportions: keys += ["YNAMES"]
+        case .manyProportions: keys += ["SNAMES", "PNAME", "XVNAME", "PDIFFERENCE"]
+        case .goodness: keys += ["YNAME", "TOTAL", "ONAMES", "EXPECTED", "COBSERVED", "POBSERVED"]
+        case .association: keys += ["XNAME", "YNAME", "NXVALUES", "NYVALUES", "XLABELS", "YLABELS", "COLUMNS", "ROWLABELS", "TRANSPOSE"]
+        case .anova, .manySD: keys += ["RESPONSE", "CATEGORICAL"]
+        case .twoT, .twoSD: keys += ["STACKED", "UNSTACKED"]
+        default: break
+        }
+        if kind.needsTarget { keys.append("TEST") }
+        if kind.hasAlternative { keys.append("ALTERNATIVE") }
+        if kind.takesEffect && kind != .manyProportions { keys.append("DIFFERENCE") }
+        var values: [String: [Token]] = [:]
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(kind.rawValue).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  values[key] == nil else { throw error }
+            values[key] = Array(clause.tokens.dropFirst())
+        }
+        let args = Array(command.main.tokens.dropFirst())
+        func invalid(_ key: String) -> SigmaError {
+            .invalid("Проверьте \(key) для \(kind.rawValue).")
+        }
+        func number(_ token: Token) throws -> Double {
+            guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw invalid("числовой аргумент") }
+            return value
+        }
+        func scalar(_ key: String) throws -> Double? {
+            guard let tokens = values[key] else { return nil }
+            guard tokens.count == 1 else { throw invalid(key) }
+            return try number(tokens[0])
+        }
+        func columnList(_ tokens: [Token]) throws -> [Column] {
+            try expandColumns(tokens).map { try column($0, in: sheet) }
+        }
+        func labels(_ key: String, count: Int, prefix: String) throws -> [String] {
+            guard let names = values[key] else {
+                return (1...count).map { "\(prefix) \($0)" }
+            }
+            guard names.count == count, names.allSatisfy({ !$0.value.isEmpty }) else { throw invalid(key) }
+            return names.map(\.value)
+        }
+        func label(_ key: String, fallback: String) throws -> String {
+            guard let items = values[key] else { return fallback }
+            guard items.count == 1, !items[0].value.isEmpty else { throw invalid(key) }
+            return items[0].value
+        }
+        var settings = AssistantHypothesis.Settings()
+        settings.alpha = try scalar("ALPHA") ?? 0.05
+        settings.target = try scalar("TEST")
+        settings.effect = try scalar(kind == .manyProportions ? "PDIFFERENCE" : "DIFFERENCE")
+        if let alternative = try scalar("ALTERNATIVE") {
+            switch alternative {
+            case -1: settings.alternative = .less
+            case 0: settings.alternative = .twoSided
+            case 1: settings.alternative = .greater
+            default: throw invalid("ALTERNATIVE")
+            }
+        }
+        let input: AssistantHypothesis.Input
+        if kind.usesProportions {
+            guard args.count.isMultiple(of: 2), !args.isEmpty, args.count <= 200,
+                  kind != .oneProportion || args.count == 2, kind != .twoProportions || args.count == 4 else {
+                throw invalid("пары объёмов и числа дефектных изделий")
+            }
+            let heading = try label("XVNAME", fallback: "Выборка")
+            let names = try labels(kind == .oneProportion ? "YNAME" : kind == .twoProportions ? "YNAMES" : "SNAMES",
+                                   count: args.count / 2, prefix: heading)
+            let event = try label("PNAME", fallback: "Дефект")
+            let counts = try stride(from: 0, to: args.count, by: 2).map { offset in
+                guard let trials = Int(exactly: try number(args[offset])), let found = Int(exactly: try number(args[offset + 1])) else {
+                    throw invalid("целые числа изделий")
+                }
+                return TwoProportions.Sample(label: names[offset / 2], trials: trials, events: found, event: .text(event))
+            }
+            input = .proportions(counts, heading: heading)
+        } else if kind == .goodness {
+            guard args.isEmpty, let expected = values["EXPECTED"], let observed = values["COBSERVED"] ?? values["POBSERVED"],
+                  (2...2_048).contains(expected.count), expected.count == observed.count,
+                  values["COBSERVED"] == nil || values["POBSERVED"] == nil else {
+                throw invalid("EXPECTED и COBSERVED или POBSERVED")
+            }
+            let names = try labels("ONAMES", count: expected.count, prefix: "Категория")
+            let total = try scalar("TOTAL")
+            if values["POBSERVED"] != nil && total == nil { throw invalid("TOTAL") }
+            var counts = try observed.map(number)
+            if let total {
+                guard total > 0, total.rounded() == total, abs(counts.reduce(0, +) - 100) <= 1e-7,
+                      counts.allSatisfy({ (0...100).contains($0) }) else { throw invalid("TOTAL и проценты") }
+                counts = counts.map { total * ($0 / 100) }
+            }
+            input = .goodness(name: try label("YNAME", fallback: "Категория"), labels: names.map(Cell.text),
+                              counts: counts, targets: try expected.map(number), fractional: total != nil)
+        } else if kind == .association {
+            let x = try label("XNAME", fallback: "Строки")
+            let y = try label("YNAME", fallback: "Столбцы")
+            if let selected = values["COLUMNS"] {
+                guard args.isEmpty, values["NXVALUES"] == nil, values["NYVALUES"] == nil,
+                      values["XLABELS"] == nil, values["YLABELS"] == nil,
+                      values["TRANSPOSE"]?.isEmpty != false else { throw invalid("COLUMNS") }
+                let numeric = try columnList(selected)
+                let names = try columnList(values["ROWLABELS"] ?? [])
+                guard names.count <= 1 else { throw invalid("ROWLABELS") }
+                let source = try CorrespondenceAnalysis.Table.contingency(numeric, rowNames: names.first)
+                let table = values["TRANSPOSE"] == nil ? source : CorrespondenceAnalysis.Table(
+                    rowNames: source.columnNames, columnNames: source.rowNames,
+                    frequencies: source.columnNames.indices.map { index in source.frequencies.map { $0[index] } })
+                input = .association(table, row: x, column: y, sources: numeric + names)
+            } else {
+                guard values["ROWLABELS"] == nil, values["TRANSPOSE"] == nil,
+                      let xValue = try scalar("NXVALUES"), let yValue = try scalar("NYVALUES"),
+                      let nx = Int(exactly: xValue), let ny = Int(exactly: yValue),
+                      (2...2_048).contains(nx), (2...2_048).contains(ny), nx <= WorkbookReading.maxCells / ny,
+                      args.count == nx * ny else { throw invalid("NXVALUES, NYVALUES и частоты") }
+                let cells = try args.map(number)
+                let matrix = (0..<nx).map { row in (0..<ny).map { col in cells[col * nx + row] } }
+                let table = CorrespondenceAnalysis.Table(rowNames: try labels("XLABELS", count: nx, prefix: x),
+                    columnNames: try labels("YLABELS", count: ny, prefix: y), frequencies: matrix)
+                input = .association(table, row: x, column: y, sources: [])
+            }
+        } else {
+            var columns = try columnList(args)
+            var factor: Column?
+            if let stacked = values["STACKED"] {
+                let selection = try columnList(stacked)
+                guard args.isEmpty, selection.count == 2, values["UNSTACKED"] == nil else { throw invalid("STACKED") }
+                columns = [selection[0]]
+                factor = selection[1]
+            }
+            if let separate = values["UNSTACKED"] {
+                guard args.isEmpty else { throw invalid("UNSTACKED") }
+                columns = try columnList(separate)
+            }
+            if let response = values["RESPONSE"] {
+                guard args.isEmpty else { throw invalid("RESPONSE") }
+                columns = try columnList(response)
+            }
+            if let groups = values["CATEGORICAL"] {
+                let selected = try columnList(groups)
+                guard selected.count == 1, columns.count == 1 else { throw invalid("CATEGORICAL") }
+                factor = selected[0]
+            }
+            guard !columns.isEmpty, columns.count <= 32 else { throw invalid("столбцы наблюдений") }
+            input = .measurements(columns, factor: factor)
+        }
+        return try AssistantHypothesis.report(kind, input: input, settings: settings, in: sheet,
+                                               lines: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
     private static func graphicalAssistant(_ command: Command, kind: AssistantGraphicalAnalysis.Kind, sheet: Worksheet,
