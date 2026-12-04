@@ -19464,6 +19464,8 @@ public enum SessionCommands {
         let arguments = try expandColumns(Array(command.main.tokens.dropFirst()))
         guard !arguments.isEmpty else { throw SigmaError.invalid("Для CFORMAT укажите столбцы.") }
         var rule: (WorksheetConditionalFormat.Criterion, [Token])?
+        var subrules: [String: Token] = [:]
+        var boxplot = false
         var style = WorksheetConditionalFormat.Style(bold: false, italic: false, underline: false)
         var seen = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -19482,18 +19484,37 @@ public enum SessionCommands {
                 if clause.verb.hasSuffix("BOLD") { style.bold = enabled }
                 else if clause.verb.hasSuffix("ITALIC") { style.italic = enabled }
                 else { style.underline = enabled }
+            case "BOXPLOT":
+                guard rule?.0 == .outlier, args.isEmpty, subrules["STDEV"] == nil else { throw error }
+                boxplot = true
+            case "STDEV":
+                guard rule?.0 == .outlier, !boxplot, args.count == 1 else { throw error }
+                subrules[clause.verb] = args[0]
+            case "LSPEC", "USPEC":
+                guard rule?.0 == .specification, args.count == 1 else { throw error }
+                subrules[clause.verb] = args[0]
             default:
                 guard rule == nil, let criterion = WorksheetConditionalFormat.Criterion(rawValue: clause.verb) else { throw error }
                 rule = (criterion, args)
             }
         }
         guard let (criterion, args) = rule else { throw SigmaError.invalid("Для CFORMAT укажите правило.") }
-        if !seen.contains("COLOR"), !seen.contains("TCOLOR"), seen.count == 1 { style = .green }
+        if seen.count == 1 + subrules.count + (boxplot ? 1 : 0) { style = .green }
         let columns = try arguments.map { try column($0, in: sheet) }
         guard Set(columns.map(\.id)).count == columns.count else { throw SigmaError.invalid("Укажите каждый столбец один раз.") }
         for input in columns {
             let values: [Cell]
-            if (criterion == .matches || criterion == .doesNotMatch), args.count == 1,
+            if criterion == .outlier {
+                guard args.isEmpty else { throw SigmaError.invalid("После OUTLIER укажите BOXPLOT или STDEV K отдельной строкой.") }
+                if let token = subrules["STDEV"] { values = [try WorksheetRecode.value(token, kind: .numeric, sheet: sheet)] }
+                else { values = [] }
+            } else if criterion == .specification {
+                guard args.isEmpty, !subrules.isEmpty else { throw SigmaError.invalid("Для SPECIFICATION укажите LSPEC, USPEC или обе границы.") }
+                values = try ["LSPEC", "USPEC"].map { name in
+                    guard let token = subrules[name] else { return .missing }
+                    return try WorksheetRecode.value(token, kind: input.kind, sheet: sheet)
+                }
+            } else if (criterion == .matches || criterion == .doesNotMatch), args.count == 1,
                !args[0].quotedTextValue, let source = try find(args[0], in: sheet) {
                 guard source.kind == input.kind else { throw SigmaError.invalid("Столбец со списком должен иметь тот же тип данных.") }
                 var seen = Set<Cell>()

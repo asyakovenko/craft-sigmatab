@@ -9,6 +9,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         case highest = "HVALUE", highestPercent = "HPERCENT", lowest = "LVALUE", lowestPercent = "LPERCENT"
         case mostFrequent = "MFREQUENT", mostFrequentPercent = "MPERCENT"
         case leastFrequent = "BFREQUENT", leastFrequentPercent = "BPERCENT"
+        case outlier = "OUTLIER", specification = "SPECIFICATION"
 
         public var title: String {
             switch self {
@@ -36,6 +37,8 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             case .mostFrequentPercent: "Процент наиболее частых"
             case .leastFrequent: "Наименее частые значения"
             case .leastFrequentPercent: "Процент наименее частых"
+            case .outlier: "Выбросы"
+            case .specification: "За пределами допуска"
             }
         }
 
@@ -94,6 +97,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
     public let criterion: Criterion
     public let values: [Cell]
     public var style: Style
+    private var outlierIQRType = 0
 
     public init(_ criterion: Criterion, values: [Cell] = [], style: Style = .green) {
         self.criterion = criterion
@@ -159,6 +163,24 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             value["Value"] = count
             value["Percent"] = criterion.isPercentage ? 1 : 0
             value["Top"] = criterion.isUpperRank ? 1 : 0
+        case .outlier:
+            let deviation = values.first?.number
+            guard kind != .text, values.isEmpty || (values.count == 1 && deviation.map { $0.isFinite && $0 >= 0 } == true) else {
+                throw error
+            }
+            key = 14
+            value["StdDev"] = deviation == nil ? 0 : 1
+            value["K"] = deviation ?? 3
+            value["IQRType"] = outlierIQRType
+        case .specification:
+            guard kind != .text, values.count == 2, !encodedValues.isEmpty,
+                  values.allSatisfy({ $0 == .missing || $0.number.map { $0.isFinite && $0 != WorkbookReading.minitabMissingNumber } == true }),
+                  values[0] == .missing || values[1] == .missing || Cell.levelPrecedes(values[0], values[1]) else {
+                throw error
+            }
+            key = 13
+            value["LSL"] = values[0].number ?? WorkbookReading.minitabMissingNumber
+            value["USL"] = values[1].number ?? WorkbookReading.minitabMissingNumber
         }
         style.write(into: &value)
         return ["Key": key, "Valid_DEP": 1, "Value": value]
@@ -203,9 +225,23 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             criterion = top == 0 ? (percent == 0 ? .leastFrequent : .leastFrequentPercent)
                                  : (percent == 0 ? .mostFrequent : .mostFrequentPercent)
             values = [value]
+        case 13:
+            guard let low = cell(raw["LSL"])?.number, let high = cell(raw["USL"])?.number else { return nil }
+            criterion = .specification
+            values = [low, high].map { $0 == WorkbookReading.minitabMissingNumber ? .missing : .number($0) }
+        case 14:
+            guard let deviation = raw["StdDev"] as? Int else { return nil }
+            criterion = .outlier
+            if deviation != 0 {
+                guard let k = cell(raw["K"])?.number, k >= 0 else { return nil }
+                values = [.number(k)]
+            } else {
+                values = []
+            }
         default: return nil
         }
         self.init(criterion, values: values, style: Style(raw))
+        if criterion == .outlier { outlierIQRType = raw["IQRType"] as? Int ?? 0 }
     }
 
     func matches(in column: Column, at row: Int, allowed: Set<Cell>, limits: ClosedRange<Double>?, threshold: Double?) -> Bool {
@@ -219,6 +255,14 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         if Criterion.dateCriteria.contains(criterion) {
             guard column.kind == .dateSerial, let value = cell.number, let limits else { return false }
             return limits.contains(floor(value))
+        }
+        if criterion == .outlier {
+            guard let value = cell.number, let limits else { return false }
+            return !limits.contains(value)
+        }
+        if criterion == .specification {
+            guard let value = cell.number, values.count == 2 else { return false }
+            return values[0].number.map { value < $0 } == true || values[1].number.map { value > $0 } == true
         }
         guard let first = values.first else { return false }
         switch criterion {
@@ -266,6 +310,34 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         guard let start, let end else { return nil }
         return floor(WorksheetDates.serial(local: start))...floor(WorksheetDates.serial(local: end))
     }
+
+    func outlierLimits(_ observations: [Double]) -> ClosedRange<Double>? {
+        guard criterion == .outlier else { return nil }
+        let low: Double
+        let high: Double
+        if let cutoff = values.first?.number {
+            guard let mean = try? Statistics.center(observations),
+                  let variance = try? Statistics.sampleVariance(observations, center: mean) else { return nil }
+            let distance = cutoff * sqrt(variance)
+            (low, high) = (mean - distance, mean + distance)
+        } else {
+            guard observations.count >= 3 else { return nil }
+            if outlierIQRType == 1 {
+                let sorted = observations.sorted()
+                // Include the centre observation in both halves for Tukey's hinges.
+                let size = (sorted.count + 1) / 2
+                let lower = RankTests.median(Array(sorted.prefix(size)))
+                let upper = RankTests.median(Array(sorted.suffix(size)))
+                let distance = 1.5 * (upper - lower)
+                (low, high) = (lower - distance, upper + distance)
+            } else {
+                guard let box = BoxPlotSummary.fit(observations, whiskersAtObservations: true) else { return nil }
+                (low, high) = (box.low, box.high)
+            }
+        }
+        guard low.isFinite, high.isFinite, low <= high else { return nil }
+        return low...high
+    }
 }
 
 extension Column {
@@ -298,7 +370,10 @@ extension Column {
         guard !rules.isEmpty else { return [:] }
         let end = dataRowCount
         var result: [Int: WorksheetConditionalFormat] = [:]
-        let numeric = rules.contains { $0.criterion.isRanked } ? values.prefix(end).compactMap(\.number).sorted() : []
+        let hasRanks = rules.contains { $0.criterion.isRanked }
+        let numeric = hasRanks || rules.contains(where: { $0.criterion == .outlier })
+            ? values.prefix(end).compactMap(\.number) : []
+        let ranked = hasRanks ? numeric.sorted() : []
         var frequencies: [Cell: Int] = [:]
         var observations = 0
         if rules.contains(where: { $0.criterion.isFrequency }) {
@@ -332,12 +407,12 @@ extension Column {
                 continue
             }
             let allowed = Set(rule.values)
-            let limits = rule.dateLimits(now: now, calendar: .current)
+            let limits = rule.outlierLimits(numeric) ?? rule.dateLimits(now: now, calendar: .current)
             var threshold: Double?
             if criterion.isRanked, let argument = rule.values.first?.number.flatMap(Int.init(exactly:)),
                (1...WorkbookReading.maxCells).contains(argument) {
-                let count = criterion.isPercentage ? numeric.count * argument / 100 : min(argument, numeric.count)
-                if count > 0, count <= numeric.count { threshold = criterion.isUpperRank ? numeric[numeric.count - count] : numeric[count - 1] }
+                let count = criterion.isPercentage ? ranked.count * argument / 100 : min(argument, ranked.count)
+                if count > 0, count <= ranked.count { threshold = criterion.isUpperRank ? ranked[ranked.count - count] : ranked[count - 1] }
             }
             for row in 0..<end {
                 if row.isMultiple(of: 1024) { try cancellation() }

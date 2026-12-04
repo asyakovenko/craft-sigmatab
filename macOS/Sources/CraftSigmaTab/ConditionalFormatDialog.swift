@@ -4,12 +4,14 @@ import SwiftUI
 struct ConditionalFormatDialog: View {
     enum Group: String, CaseIterable {
         case cells = "Выделить ячейки", ranks = "Наибольшие и наименьшие", pareto = "Парето"
+        case statistical = "Статистические"
 
         var operations: [Operation] {
             switch self {
             case .cells: [.missing, .greater, .less, .between, .outside, .equal, .list, .contains, .date]
             case .ranks: [.highest, .highestPercent, .lowest, .lowestPercent]
             case .pareto: [.mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent]
+            case .statistical: [.outlier, .specification]
             }
         }
     }
@@ -18,6 +20,7 @@ struct ConditionalFormatDialog: View {
         case missing, greater, less, between, outside, equal, list, contains, date
         case highest, highestPercent, lowest, lowestPercent
         case mostFrequent, mostFrequentPercent, leastFrequent, leastFrequentPercent
+        case outlier, specification
 
         var id: Self { self }
 
@@ -40,6 +43,8 @@ struct ConditionalFormatDialog: View {
             case .mostFrequentPercent: .mostFrequentPercent
             case .leastFrequent: .leastFrequent
             case .leastFrequentPercent: .leastFrequentPercent
+            case .outlier: .outlier
+            case .specification: .specification
             }
         }
 
@@ -55,7 +60,7 @@ struct ConditionalFormatDialog: View {
             switch self {
             case .contains: column.kind == .text
             case .date: column.kind == .dateSerial
-            case .highest, .highestPercent, .lowest, .lowestPercent: column.kind != .text
+            case .highest, .highestPercent, .lowest, .lowestPercent, .outlier, .specification: column.kind != .text
             default: true
             }
         }
@@ -93,6 +98,8 @@ struct ConditionalFormatDialog: View {
     @State private var lower = ""
     @State private var upper = ""
     @State private var number = ""
+    @State private var outlierByDeviation = false
+    @State private var deviations = "3"
     @State private var dateRange = WorksheetConditionalFormat.Criterion.today
     @State private var fromColumn = true
     @State private var invert = false
@@ -195,6 +202,15 @@ struct ConditionalFormatDialog: View {
             TextField("Количество уникальных значений", text: $number)
         case .mostFrequentPercent, .leastFrequentPercent:
             TextField("Процент ячеек для выделения", text: $number)
+        case .outlier:
+            Picker("Критерий выброса", selection: $outlierByDeviation) {
+                Text("Диаграмма размаха").tag(false)
+                Text("Стандартные отклонения").tag(true)
+            }
+            if outlierByDeviation { TextField("Число отклонений от среднего", text: $deviations) }
+        case .specification:
+            TextField("Нижняя граница допуска", text: $lower)
+            TextField("Верхняя граница допуска", text: $upper)
         }
     }
 
@@ -223,31 +239,44 @@ struct ConditionalFormatDialog: View {
         case .list: invert ? WorksheetConditionalFormat.Criterion.doesNotMatch : .matches
         default: operation.criterion
         }
-        let args: [String]
+        var rule = [criterion.rawValue]
         switch operation {
-        case .missing: args = []
+        case .missing: break
         case .greater, .less, .equal, .contains:
             guard let value = literal(lower, as: column.kind) else { return nil }
-            args = [value]
+            rule[0] += " " + value
         case .between, .outside:
             guard let low = literal(lower, as: column.kind), let high = literal(upper, as: column.kind) else { return nil }
-            args = [low, high]
+            rule[0] += " " + low + " " + high
         case .list:
             if fromColumn {
                 guard columns.contains(where: { $0.id == listSource && $0.kind == column.kind }) else { return nil }
-                args = [listSource]
+                rule[0] += " " + listSource
             } else {
                 let rows = list.split(whereSeparator: \.isNewline)
                 let values = rows.compactMap { literal(String($0), as: column.kind) }
                 guard !values.isEmpty, values.count == rows.count else { return nil }
-                args = values
+                rule[0] += " " + values.joined(separator: " ")
             }
-        case .date where dateRange != .lastDays: args = []
+        case .date where dateRange != .lastDays: break
         case .date, .highest, .highestPercent, .lowest, .lowestPercent,
              .mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent:
             guard let value = Int(number.trimmingCharacters(in: .whitespaces)), value > 0,
                   value <= operation.maximum else { return nil }
-            args = [String(value)]
+            rule[0] += " \(value)"
+        case .outlier:
+            if outlierByDeviation {
+                guard let value = literal(deviations, as: .numeric), let limit = Double(value), (0...6).contains(limit) else { return nil }
+                rule.append("STDEV " + value)
+            } else {
+                rule.append("BOXPLOT")
+            }
+        case .specification:
+            for (bound, value) in [("LSPEC", lower), ("USPEC", upper)] where !value.trimmingCharacters(in: .whitespaces).isEmpty {
+                guard let argument = literal(value, as: column.kind) else { return nil }
+                rule.append(bound + " " + argument)
+            }
+            guard rule.count > 1 else { return nil }
         }
         let back: Int?
         let front: Int?
@@ -258,7 +287,7 @@ struct ConditionalFormatDialog: View {
         case .redText: (back, front) = (nil, 25)
         case .custom: (back, front) = (fill < 0 ? nil : fill, textColor < 0 ? nil : textColor)
         }
-        var lines = ["CFORMAT " + column.id, ([criterion.rawValue] + args).joined(separator: " ")]
+        var lines = ["CFORMAT " + column.id] + rule
         if let back { lines.append("COLOR \(back)") }
         if let front { lines.append("TCOLOR \(front)") }
         lines.append(preset == .custom && bold ? "BOLD" : "NOBOLD")

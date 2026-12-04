@@ -160,6 +160,77 @@ final class WorksheetConditionalFormatTests: XCTestCase {
         XCTAssertEqual(fields["Top"] as? Int, 0)
     }
 
+    func testSpecificationsAreStrictAndAllowEitherLimit() throws {
+        let book = fixture()
+        let cases: [(String, Set<Int>, Double, Double)] = [
+            ("LSPEC 0", [1], 0, WorkbookReading.minitabMissingNumber),
+            ("USPEC 4", [4], WorkbookReading.minitabMissingNumber, 4),
+            ("USPEC 4;\n  LSPEC 0", [1, 4], 0, 4)
+        ]
+        for (bounds, rows, lower, upper) in cases {
+            let result = try SessionCommands.execute("CFORMAT C1;\n  SPECIFICATION;\n  \(bounds).",
+                                                     workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let file = try MinitabWorksheetWriting.encode(result.worksheet)
+            let column = try WorkbookReading.readMinitab(file, isProject: false).sheets[0].columns[0]
+            XCTAssertEqual(Set(column.conditionalFormatting(cancellation: {}).keys), rows)
+            let format = try XCTUnwrap(column.conditionalFormats.first)
+            let raw = try XCTUnwrap(format.native(for: .numeric)["Value"] as? [String: Any])
+            XCTAssertEqual(raw["LSL"] as? Double, lower)
+            XCTAssertEqual(raw["USL"] as? Double, upper)
+        }
+        let result = try SessionCommands.execute("CFORMAT C1;\n  SPECIFICATION;\n  LSPEC 4;\n  USPEC 4.",
+                                                 workbook: book, sheetID: 0)
+        XCTAssertNotNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns[0], book.sheets[0].columns[0])
+        let first = try XCTUnwrap(WorksheetDates.editedSerial("2026-12-01", display: .dateTime))
+        let dated = Worksheet(id: 0, name: "Dates", rowCount: 4, columns: [
+            Column(id: "C1", name: "Date", kind: .dateSerial,
+                   values: [.number(first), .number(first + 1), .number(first + 2), .missing])
+        ])
+        let dateResult = try SessionCommands.execute("""
+        CFORMAT C1;
+          SPECIFICATION;
+          USPEC "2026-12-02".
+        """, workbook: Workbook(name: dated.name, sheets: [dated]), sheetID: dated.id)
+        XCTAssertNil(dateResult.issue)
+        XCTAssertEqual(Set(dateResult.worksheet.columns[0].conditionalFormatting(cancellation: {}).keys), [2])
+    }
+
+    func testPulseRatesBoxplotAndStandardDeviationUseDifferentRows() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("Set MINITAB_SAMPLES to verify PulseRates.MWX")
+        }
+        let sample = URL(fileURLWithPath: directory).appendingPathComponent(
+            "20261125-analysis-components/conditional-format-statistical/PulseRates.MWX")
+        guard FileManager.default.fileExists(atPath: sample.path) else { throw XCTSkip("PulseRates.MWX unavailable") }
+        let book = try WorkbookReading.readMinitab(Data(contentsOf: sample), isProject: false)
+        for (criterion, rows, usesDeviation): (String, Set<Int>, Int) in [
+            ("BOXPLOT", [24, 34], 0), ("STDEV 3", [24], 1)
+        ] {
+            let result = try SessionCommands.execute("CFORMAT 'Pulse2';\n  OUTLIER;\n  \(criterion).",
+                                                     workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let file = try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook))
+            let sheet = try WorkbookReading.readMinitab(file, isProject: true).sheets[0]
+            let column = try XCTUnwrap(sheet.columns.first { $0.name == "Pulse2" })
+            XCTAssertEqual(Set(column.conditionalFormatting(cancellation: {}).keys), rows)
+            let rule = try XCTUnwrap(column.conditionalFormats.first)
+            let native = try rule.native(for: column.kind)
+            XCTAssertEqual(native["Key"] as? Int, 14)
+            XCTAssertEqual((native["Value"] as? [String: Any])?["StdDev"] as? Int, usesDeviation)
+        }
+        let box = WorksheetConditionalFormat(.outlier)
+        let observations = [0.0, 0, 0, 0, 1, 2, 4]
+        var native = try box.native(for: .numeric)
+        var value = try XCTUnwrap(native["Value"] as? [String: Any])
+        value["IQRType"] = 1
+        native["Value"] = value
+        let hinges = try XCTUnwrap(WorksheetConditionalFormat(native: native))
+        XCTAssertEqual(box.outlierLimits(observations)?.contains(4), true)
+        XCTAssertEqual(hinges.outlierLimits(observations)?.contains(4), false)
+    }
+
     private func fixture() -> Workbook {
         let sheet = Worksheet(id: 0, name: "Data", rowCount: 6, columns: [
             Column(id: "C1", name: "Numbers", kind: .numeric, values: [
