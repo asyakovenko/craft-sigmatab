@@ -1388,26 +1388,21 @@ final class Workspace {
     func chooseExec() {
         guard !loading, sessionTask == nil, activeSheet != nil, commitEditing() else { return }
         let version = projectID
-        let alert = NSAlert()
-        alert.messageText = "Выполнить сценарий Exec"
-        alert.informativeText = "Число повторов"
-        let repeats = NSTextField(frame: NSRect(x: 0, y: 0, width: 96, height: 24))
-        repeats.stringValue = "1"
+        let repeats = NSTextField(string: "1")
+        repeats.widthAnchor.constraint(equalToConstant: 72).isActive = true
         repeats.setAccessibilityLabel("Число повторов")
-        alert.accessoryView = repeats
-        alert.addButton(withTitle: "Выбрать файл…")
-        alert.addButton(withTitle: "Отменить")
-        alert.window.initialFirstResponder = repeats
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Выполнить сценарий Exec"
+        panel.prompt = "Выполнить"
+        panel.allowedContentTypes = [UTType(filenameExtension: "mtb") ?? .plainText]
+        panel.directoryURL = projectURL?.deletingLastPathComponent()
+        panel.accessoryView = NSStackView(views: [NSTextField(labelWithString: "Число повторов"), repeats])
+        panel.isAccessoryViewDisclosed = true
+        guard panel.runModal() == .OK, let url = panel.url, projectID == version else { return }
         guard let count = Int(repeats.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), count > 0 else {
             error = "Укажите целое число повторов больше нуля."
             return
         }
-        let panel = NSOpenPanel()
-        panel.title = "Выбрать сценарий Exec"
-        panel.allowedContentTypes = [UTType(filenameExtension: "mtb") ?? .plainText]
-        panel.directoryURL = projectURL?.deletingLastPathComponent()
-        guard panel.runModal() == .OK, let url = panel.url, projectID == version else { return }
         let name = url.lastPathComponent
         guard !name.contains(where: \.isNewline) else {
             error = "Имя сценария Exec должно занимать одну строку."
