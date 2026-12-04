@@ -66,12 +66,13 @@ final class AssistantGraphicalAnalysisTests: XCTestCase {
         let project = SigmaProject(workbook: workbook, runs: result.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).MPX")
-        defer { try? FileManager.default.removeItem(at: file) }
         try MinitabProjectWriting.encode(project).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
         let restored = try WorkbookReading.openProject(file)
         let archived = try XCTUnwrap(restored.runs.first?.minitabGraphs?.flatMap { $0.histograms ?? [] }.first)
         XCTAssertEqual(archived.panels.map(\.label), histogram.panels.map(\.label))
         XCTAssertEqual(archived.panels.map(\.bins), histogram.panels.map(\.bins))
         XCTAssertEqual(restored.runs.compactMap(\.pareto), pareto)
+        XCTAssertEqual(restored.runs.compactMap(\.timeSeriesPlot), [time])
     }
 }
