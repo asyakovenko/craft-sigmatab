@@ -535,6 +535,19 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
+            if verb == .copy {
+                let arguments = command.main.tokens.dropFirst()
+                let matrixCopy = try arguments.first.map { try matrixNumber($0, in: sheet) != nil } == true
+                    || arguments.last.map { try matrixNumber($0, in: sheet) != nil } == true
+                if !matrixCopy {
+                    let outcome = try copyWorksheetVariables(command, source: sheet, workbook: &working, cancellation: cancellation)
+                    updatesFormulaModeOrAllSheets = updatesFormulaModeOrAllSheets || outcome.sheetID != sheetID
+                    lastColumnID = outcome.sheetID == sheetID ? outcome.columnID : nil
+                    sheet = working.sheets.first(where: { $0.id == sheetID }) ?? sheet
+                    history.append(Record(text: command.text, worksheet: sheet.name))
+                    return
+                }
+            }
             if ["SUBSET", "SUBS"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
                 try subsetWorksheet(command, source: sheet, workbook: &working, cancellation: cancellation)
                 updatesFormulaModeOrAllSheets = true
@@ -20019,6 +20032,255 @@ public enum SessionCommands {
         return output
     }
 
+    private static func worksheetSelectionRows(_ line: SessionSyntax.Line, source: Worksheet, count: Int,
+                                          cancellation: () throws -> Void) throws -> IndexSet {
+        let invalid = SigmaError.invalid("Укажите допустимые номера строк или условие отбора.")
+        let args = Array(line.tokens.dropFirst())
+        var rows = IndexSet()
+
+        func positive(_ token: Token) throws -> Int {
+            guard let number = try scalarArgument(token, sheet: source), let value = Int(exactly: number), value > 0 else {
+                throw invalid
+            }
+            return value
+        }
+
+        switch line.verb {
+        case "ROWS":
+            guard !args.isEmpty else { throw invalid }
+            for token in args {
+                guard !token.quoted else { throw invalid }
+                let stepParts = token.value.split(separator: "/", omittingEmptySubsequences: false)
+                guard (1...2).contains(stepParts.count) else { throw invalid }
+                let bounds = stepParts[0].split(separator: ":", omittingEmptySubsequences: false)
+                guard (1...2).contains(bounds.count), stepParts.count == 1 || bounds.count == 2 else { throw invalid }
+                let first = try positive(Token(value: String(bounds[0])))
+                let last = try bounds.count == 2 ? positive(Token(value: String(bounds[1]))) : first
+                let step = try stepParts.count == 2 ? positive(Token(value: String(stepParts[1]))) : 1
+                guard first <= last else { throw invalid }
+                if first <= count {
+                    if step == 1 { rows.insert(integersIn: (first - 1)..<min(last, count)) }
+                    else {
+                        for (index, row) in stride(from: first - 1, to: min(last, count), by: min(step, count)).enumerated() {
+                            if index.isMultiple(of: 1024) { try cancellation() }
+                            rows.insert(row)
+                        }
+                    }
+                }
+            }
+        case "WHERE":
+            guard args.count == 1, args[0].quoted, (1...1024).contains(args[0].value.count) else { throw invalid }
+            let mask = try SessionCalculator.evaluateFormula(args[0].value, in: source, cancellation: cancellation)
+            guard mask.kind == .numeric else { throw invalid }
+            for row in 0..<count {
+                if row.isMultiple(of: 1024) { try cancellation() }
+                if let number = mask.element(at: row).number, number != 0 { rows.insert(row) }
+            }
+        default: throw invalid
+        }
+        return rows
+    }
+
+    private static func copyWorksheetVariables(_ command: Command, source: Worksheet, workbook: inout Workbook,
+                                                cancellation: () throws -> Void) throws -> (sheetID: Int, columnID: String?) {
+        let invalid = SigmaError.invalid("Укажите совместимые источники и назначения COPY.")
+        var next = workbook
+        var target = source
+        var input = try expandCopyVariables(Array(command.main.tokens.dropFirst()))
+        var output: [Token] = []
+        var automatic = false, locationSpecified = false, copyNames = false
+        var include: Bool?, selector: SessionSyntax.Line?
+
+        func sheetName(_ token: Token) throws -> String {
+            if token.quoted { return token.value }
+            if let key = try SessionCalculator.constantID(token), let name = source.resolvedConstant(key)?.text { return name }
+            throw SigmaError.invalid("Введите имя листа в кавычках или текстовую константу.")
+        }
+
+        func selectSheet(_ token: Token) throws -> Worksheet {
+            let name = try sheetName(token)
+            let matches = workbook.sheets.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            guard matches.count == 1, let selected = matches.first else {
+                throw SigmaError.invalid("Укажите один существующий лист с именем «\(name)».")
+            }
+            return selected
+        }
+
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            guard !line.tokens[0].quoted else { throw invalid }
+            switch line.verb {
+            case "NEWWS", "AFTER", "STORE":
+                guard !locationSpecified else { throw invalid }
+                locationSpecified = true
+                if line.verb == "STORE" {
+                    guard args.count >= 2 else { throw invalid }
+                    target = try selectSheet(args[0])
+                    output = try expandCopyVariables(Array(args.dropFirst()))
+                } else {
+                    guard args.count <= 1 else { throw invalid }
+                    automatic = true
+                    if line.verb == "AFTER" {
+                        if let name = args.first { target = try selectSheet(name) }
+                    } else {
+                        var name = try args.first.map(sheetName) ?? ""
+                        if name.isEmpty {
+                            let used = Set(workbook.sheets.map { $0.name.lowercased() })
+                            var number = workbook.sheets.count + 1
+                            repeat { name = "Лист \(number)"; number += 1 } while used.contains(name.lowercased())
+                        }
+                        let id = try next.addSheet(name: name, columns: [])
+                        guard let sheet = next.sheets.first(where: { $0.id == id }) else { throw invalid }
+                        target = sheet
+                    }
+                }
+            case "INCLUDE", "EXCLUDE":
+                guard args.isEmpty else { throw invalid }
+                include = line.verb == "INCLUDE"
+                selector = nil
+            case "ROWS", "WHERE":
+                guard include != nil else { throw invalid }
+                selector = line
+            case "VARNAMES":
+                guard args.isEmpty else { throw invalid }
+                copyNames = true
+            case "BRUSHED":
+                throw SigmaError.invalid("Отбор по точкам, выделенным на графике, пока недоступен для COPY.")
+            default: throw invalid
+            }
+        }
+
+        func constantKey(_ token: Token, sheet: Worksheet) throws -> Int? {
+            if let key = try SessionCalculator.constantID(token) { return key }
+            guard token.quoted else { return nil }
+            let ids = sheet.constants?.compactMap { key, value in
+                value.name?.caseInsensitiveCompare(token.value) == .orderedSame ? key : nil
+            } ?? []
+            guard ids.count <= 1, try (ids.isEmpty || find(token, in: sheet) == nil) else {
+                throw SigmaError.invalid("Имя «\(token.value)» неоднозначно. Укажите номер переменной.")
+            }
+            return ids.first
+        }
+
+        guard let first = input.first else { throw invalid }
+        let sourceIsConstant = try constantKey(first, sheet: source) != nil
+        if !locationSpecified {
+            let boundary = try input.firstIndex { try (constantKey($0, sheet: source) != nil) != sourceIsConstant }
+            let split = boundary ?? input.count / 2
+            guard split > 0, split < input.count else { throw invalid }
+            output = Array(input[split...])
+            input.removeSubrange(split...)
+        }
+        let inputs = try input.map { try constantKey($0, sheet: source) }
+        guard inputs.allSatisfy({ ($0 != nil) == sourceIsConstant }) else { throw invalid }
+        let targets = try output.map { try constantKey($0, sheet: target) }
+        let targetIsConstant = automatic ? sourceIsConstant : targets.first.map { $0 != nil } == true
+        guard targets.allSatisfy({ ($0 != nil) == targetIsConstant }) else { throw invalid }
+
+        var columns: [Column] = []
+        var constants: [Worksheet.StoredConstant] = []
+        if sourceIsConstant {
+            guard selector == nil else { throw invalid }
+            constants = try inputs.compactMap { $0 }.map { key in
+                guard let value = source.resolvedConstant(key) else {
+                    throw SigmaError.invalid("На исходном листе нет константы K\(key).")
+                }
+                return value
+            }
+            if !targetIsConstant {
+                let asText = constants.contains { $0.kind == .text }
+                let cells = constants.map { value -> Cell in
+                    let cell = value.cell
+                    return asText && cell.number != nil ? .text(cell.editingText) : cell
+                }
+                columns = [Column(id: "", name: constants.first?.name ?? "Константы", kind: asText ? .text : .numeric,
+                                  values: cells, storedRowCount: cells.count)]
+            }
+        } else {
+            let originals = try input.map { try column($0, in: source) }
+            let count = originals.map(\.dataRowCount).max() ?? 0
+            var rows = IndexSet(integersIn: 0..<count)
+            if let selector {
+                let selected = try worksheetSelectionRows(selector, source: source, count: count, cancellation: cancellation)
+                if include == true { rows = selected } else { rows.subtract(selected) }
+            }
+            guard selector == nil || !rows.isEmpty else {
+                throw SigmaError.invalid("Условию копирования не соответствует ни одна строка.")
+            }
+            if targetIsConstant {
+                guard originals.count == 1, let column = originals.first, !rows.isEmpty else { throw invalid }
+                constants = try rows.map { row in
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    let cell = column.values[row]
+                    return Worksheet.StoredConstant(value: cell.number, text: column.kind == .text ? cell.editingText : nil,
+                                                    name: copyNames ? "\(column.name) [\(row + 1)]" : nil)
+                }
+            } else {
+                let height = selector == nil ? count : rows.count
+                guard height <= WorkbookReading.maxCells / originals.count else { throw invalid }
+                columns = try originals.map { column in
+                    try cancellation()
+                    var result = column
+                    if selector != nil {
+                        result.values = try rows.map { row in
+                            if row.isMultiple(of: 1024) { try cancellation() }
+                            return column.values[row]
+                        }
+                        result.storedRowCount = height
+                    } else {
+                        result.values = Array(column.values.prefix(height))
+                        result.storedRowCount = column.dataRowCount
+                    }
+                    return result
+                }
+            }
+        }
+
+        var last: String?
+        if targetIsConstant {
+            let end = target.constants?.keys.max() ?? 0
+            guard !constants.isEmpty, !automatic || constants.count <= 1000 - end else { throw invalid }
+            let keys = automatic ? Array((end + 1)...(end + constants.count)) : targets.compactMap { $0 }
+            guard keys.count == constants.count, Set(keys).count == keys.count else { throw invalid }
+            for (key, value) in zip(keys, constants) {
+                try cancellation()
+                let id = "K\(key)"
+                if target.formulas?[id] != nil { throw SigmaError.invalid("Снимите формулу с \(id) перед копированием.") }
+                var constant = value
+                if !copyNames { constant.name = target.constants?[key]?.name }
+                if target.constants == nil { target.constants = [:] }
+                target.constants?[key] = constant
+            }
+        } else {
+            let end = target.isBlankForDesign ? 0 : (target.columns.compactMap { columnNumber($0.id) }.max() ?? 0)
+            guard !columns.isEmpty, !automatic || columns.count <= 2048 - end else { throw invalid }
+            if automatic {
+                output = (1...columns.count).map { Token(value: "C\(end + $0)") }
+            }
+            guard output.count == columns.count else { throw invalid }
+            let ids = try output.map { try destination($0, in: &target) }
+            try target.storeAnalysisColumns(columns, replacing: ids)
+            if copyNames {
+                for (id, column) in zip(ids, columns) { try target.renameColumn(id: id, name: column.name) }
+            }
+            last = ids.last
+        }
+        try next.replaceSheet(target, preservingRevisionWhenAppending: true, cancellation: cancellation)
+        workbook = next
+        return (target.id, last)
+    }
+
+    private static func expandCopyVariables(_ tokens: [Token]) throws -> [Token] {
+        try expandColumns(tokens).flatMap { token in
+            guard !token.quoted else { return [token] }
+            let bounds = token.value.split(separator: "-", omittingEmptySubsequences: false)
+            guard bounds.count == 2,
+                  let lower = try SessionCalculator.constantID(Token(value: String(bounds[0]))),
+                  let upper = try SessionCalculator.constantID(Token(value: String(bounds[1]))) else { return [token] }
+            return stride(from: lower, through: upper, by: lower <= upper ? 1 : -1).map { Token(value: "K\($0)") }
+        }
+    }
+
     private static func subsetWorksheet(_ command: Command, source: Worksheet, workbook: inout Workbook,
                                         cancellation: () throws -> Void) throws {
         let invalid = SigmaError.invalid("Для SUBSET укажите INCLUDE или EXCLUDE и условия отбора строк.")
@@ -20038,28 +20300,8 @@ public enum SessionCommands {
             let args = Array(line.tokens.dropFirst())
             var rows = IndexSet()
             switch line.verb {
-            case "ROWS":
-                guard !args.isEmpty else { throw invalid }
-                for token in args {
-                    guard !token.quoted else { throw invalid }
-                    let stepParts = token.value.split(separator: "/", omittingEmptySubsequences: false)
-                    guard stepParts.count <= 2 else { throw invalid }
-                    let bounds = stepParts[0].split(separator: ":", omittingEmptySubsequences: false)
-                    guard (1...2).contains(bounds.count), stepParts.count == 1 || bounds.count == 2 else { throw invalid }
-                    let first = try positive(Token(value: String(bounds[0])))
-                    let last = try bounds.count == 2 ? positive(Token(value: String(bounds[1]))) : first
-                    let step = try stepParts.count == 2 ? positive(Token(value: String(stepParts[1]))) : 1
-                    guard first <= last else { throw invalid }
-                    if first <= count {
-                        if step == 1 { rows.insert(integersIn: (first - 1)..<min(last, count)) }
-                        else {
-                            for (index, row) in stride(from: first - 1, to: min(last, count), by: min(step, count)).enumerated() {
-                                if index.isMultiple(of: 1024) { try cancellation() }
-                                rows.insert(row)
-                            }
-                        }
-                    }
-                }
+            case "ROWS", "WHERE":
+                return try worksheetSelectionRows(line, source: source, count: count, cancellation: cancellation)
             case "ROWLE", "ROWGE", "ROWBETWEEN":
                 let between = line.verb == "ROWBETWEEN"
                 guard args.count == (between ? 2 : 1) else { throw invalid }
@@ -20078,14 +20320,6 @@ public enum SessionCommands {
                 for (row, cell) in input.values.prefix(count).enumerated() {
                     if row.isMultiple(of: 1024) { try cancellation() }
                     if let value = cell.number, value > threshold { rows.insert(row) }
-                }
-            case "WHERE":
-                guard args.count == 1, args[0].quoted, (1...1024).contains(args[0].value.count) else { throw invalid }
-                let mask = try SessionCalculator.evaluateFormula(args[0].value, in: source, cancellation: cancellation)
-                guard mask.kind == .numeric else { throw invalid }
-                for row in 0..<count {
-                    if row.isMultiple(of: 1024) { try cancellation() }
-                    if let number = mask.element(at: row).number, number != 0 { rows.insert(row) }
                 }
             default:
                 let interval = ["LELE", "LELT", "LTLE", "LTLT"].contains(line.verb)

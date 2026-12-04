@@ -84,6 +84,25 @@ CSV и TSV импортируются как UTF-8 со строкой заго�
 
 В проверке GUI импортирован `CycleReadings.csv`. Код `007` сохранился как текст. После изменения `4,5` на `14,5` прежнее среднее `8,5` осталось с отметкой об изменении данных. Отмена вернула ячейку и сняла отметку. Повтор правки и новый расчёт дали `11,83333333`. После сохранения и повторного открытия отображались оба значения и отметка у прежнего результата. Пройдены 12 тестов Swift и 13 тестов эталона на Python. [Окно с прежним результатом](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-editing/stale-result.png>) · [Проверка повторного открытия](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-editing/reopened-workflow.json>) · [Проект](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-editing/CycleReadings.sigmatab>) · [Журнал Swift](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-editing/swift-tests.log>) · [Журнал Python](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-editing/python-reference-tests.log>) · [Свидетельство REA о сборке](</Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/worksheet-editing/native-worksheet-rea.evidence.json>)
 
+## Копирование столбцов и констант
+
+В меню «Данные → Копировать данные» доступны четыре направления. Формы передают настройки команде `COPY` и используют один шаг отмены. Для копирования между столбцами или между константами можно указать переменные текущего листа, добавить данные в конец открытого листа или создать новый. У столбцов сохраняются типы значений. При записи из столбца в константы число выбранных строк должно совпадать с числом выходных констант. Можно включить или исключить номера строк, в том числе диапазон с шагом, либо применить формулу отбора. Отбор по точкам, выделенным на графике, остаётся в плане. [Столбцы в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/manipulate-data-in-worksheets-columns-and-rows/how-to/using-worksheets/work-with-columns/) · [Константы в Minitab](https://support.minitab.com/en-us/minitab/help-and-how-to/manipulate-data-in-worksheets-columns-and-rows/how-to/using-worksheets/work-with-worksheets/)
+
+```text
+COPY C3 K1-K5;
+  INCLUDE;
+    ROWS 1:9/2.
+COPY K1-K5 C5.
+COPY C3;
+  NEWWS "Копия";
+  INCLUDE;
+    ROWS 1:9/2;
+  VARNAMES.
+COPY K1-K5;
+  AFTER "Копия";
+  VARNAMES.
+```
+
 ## Импорт Excel
 
 Откройте файл XLSX через «Файл → Открыть…» или Finder. В окне импорта можно выбрать листы и для каждого задать начальную строку, использование заголовков, набор столбцов и их типы. Автоматический выбор заголовков опирается на первую строку листа. Строки и столбцы между заполненными ячейками сохраняют свои позиции. Смешанные столбцы можно оставить текстовыми или назначить им тип вручную. Несовместимые значения становятся пропусками и учитываются в предупреждениях импорта.

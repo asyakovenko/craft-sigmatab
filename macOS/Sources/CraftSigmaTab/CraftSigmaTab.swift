@@ -361,6 +361,16 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.activeSheet == nil || workspace.loading)
             }
             CommandMenu("Данные") {
+                Menu("Копировать данные") {
+                    ForEach(WorksheetCopyDialog.Operation.allCases) { operation in
+                        Button(operation.rawValue + "…") {
+                            if workspace.commitEditing() { openWindow(id: "worksheet-copy", value: operation) }
+                        }
+                        .disabled(workspace.activeSheet?.displayVariables.contains {
+                            $0.id.hasPrefix(operation.fromConstants ? "K" : "C")
+                        } != true)
+                    }
+                }.disabled(workspace.loading || workspace.sessionTask != nil)
                 Menu("Укладка") {
                     Button("Столбцы…") {
                         if workspace.commitEditing() { openWindow(id: "stack-columns") }
@@ -729,6 +739,12 @@ struct CraftSigmaTabApp: App {
             if let procedure {
                 ReliabilityDataDialog(workspace: workspace, procedure: procedure)
                     .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(procedure.id)")
+            }
+        }.windowResizability(.contentSize)
+        WindowGroup("Копирование данных", id: "worksheet-copy", for: WorksheetCopyDialog.Operation.self) { $operation in
+            if let operation {
+                WorksheetCopyDialog(workspace: workspace, operation: operation)
+                    .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(operation.id)")
             }
         }.windowResizability(.contentSize)
         Window(ModifyDesign.title, id: "modify-design") {
