@@ -231,6 +231,66 @@ final class WorksheetConditionalFormatTests: XCTestCase {
         XCTAssertEqual(hinges.outlierLimits(observations)?.contains(4), false)
     }
 
+    func testControlFormattingHighlightsPublishedIndividualAndSubgroupSignals() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_CONTROL_SAMPLES"] else {
+            throw XCTSkip("Set MINITAB_CONTROL_SAMPLES to verify published control signals")
+        }
+        let root = URL(fileURLWithPath: directory)
+        let cases: [(String, String, Int, Set<Int>)] = [
+            ("DetergentpH", "pH", 1, [7]),
+            ("CamshaftLength", "Machine 1", 5, Set(35..<40)),
+            ("CamshaftLength", "Machine 3", 5, Set(5..<10).union(65..<70))
+        ]
+        for (sample, name, size, rows) in cases {
+            let book = try WorkbookReading.read(root.appendingPathComponent(sample + ".MWX"))
+            let result = try SessionCommands.execute("CFORMAT '\(name)';\n  CONTROL 1 \(size);\n  COLOR 121.",
+                                                     workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let file = try MinitabWorksheetWriting.encode(result.worksheet)
+            let sheet = try WorkbookReading.readMinitab(file, isProject: false).sheets[0]
+            let column = try XCTUnwrap(sheet.columns.first { $0.name == name })
+            XCTAssertEqual(Set(column.conditionalFormatting(cancellation: {}).keys), rows)
+            let rule = try XCTUnwrap(column.conditionalFormats.first)
+            let native = try rule.native(for: column.kind)
+            XCTAssertEqual(native["Key"] as? Int, 3)
+            let options = try XCTUnwrap(native["Value"] as? [String: Any])
+            XCTAssertEqual(options["SubgroupSize"] as? Int, size)
+            XCTAssertEqual(options["Biased"] as? Int, 0)
+            XCTAssertEqual(options["IndividualSigmaType"] as? Int, 0)
+            XCTAssertEqual(options["RSpan"] as? Int, 2)
+            XCTAssertEqual(options["SubgroupSigmaType"] as? Int, 0)
+        }
+    }
+
+    func testControlFormattingValidatesPCountsAndKeepsSubgroupRows() throws {
+        let defects = Array(repeating: Cell.number(1), count: 20) + [.missing, .number(12)]
+        let measurements = Array(repeating: [Cell.number(0), .number(1), .number(2)], count: 10).flatMap { $0 }
+            + [.number(10), .missing, .number(11)]
+        let sheet = Worksheet(id: 0, name: "Process", rowCount: measurements.count, columns: [
+            Column(id: "C1", name: "Defectives", kind: .numeric,
+                   values: defects + Array(repeating: .missing, count: measurements.count - defects.count),
+                   storedRowCount: defects.count),
+            Column(id: "C2", name: "Measurements", kind: .numeric, values: measurements)
+        ])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+        CFORMAT C1;
+          CONTROL 2 20.
+        CFORMAT C2;
+          CONTROL 1 3.
+        """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let file = try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook))
+        let columns = try WorkbookReading.readMinitab(file, isProject: true).sheets[0].columns
+        XCTAssertEqual(Set(columns[0].conditionalFormatting(cancellation: {}).keys), [21])
+        XCTAssertEqual(Set(columns[1].conditionalFormatting(cancellation: {}).keys), [30, 31, 32])
+        let pRule = try XCTUnwrap(columns[0].conditionalFormats.first)
+        XCTAssertEqual(try pRule.native(for: .numeric)["Key"] as? Int, 4)
+        let invalid = try SessionCommands.execute("CFORMAT C1;\n  CONTROL 2 10.", workbook: book, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertNil(invalid.worksheet.columns[0].minitabConditionalFormat)
+    }
+
     private func fixture() -> Workbook {
         let sheet = Worksheet(id: 0, name: "Data", rowCount: 6, columns: [
             Column(id: "C1", name: "Numbers", kind: .numeric, values: [

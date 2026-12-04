@@ -11,7 +11,7 @@ struct ConditionalFormatDialog: View {
             case .cells: [.missing, .greater, .less, .between, .outside, .equal, .list, .contains, .date]
             case .ranks: [.highest, .highestPercent, .lowest, .lowestPercent]
             case .pareto: [.mostFrequent, .mostFrequentPercent, .leastFrequent, .leastFrequentPercent]
-            case .statistical: [.outlier, .specification]
+            case .statistical: [.outlier, .control, .specification]
             }
         }
     }
@@ -20,7 +20,7 @@ struct ConditionalFormatDialog: View {
         case missing, greater, less, between, outside, equal, list, contains, date
         case highest, highestPercent, lowest, lowestPercent
         case mostFrequent, mostFrequentPercent, leastFrequent, leastFrequentPercent
-        case outlier, specification
+        case outlier, control, specification
 
         var id: Self { self }
 
@@ -44,6 +44,7 @@ struct ConditionalFormatDialog: View {
             case .leastFrequent: .leastFrequent
             case .leastFrequentPercent: .leastFrequentPercent
             case .outlier: .outlier
+            case .control: .control
             case .specification: .specification
             }
         }
@@ -60,7 +61,7 @@ struct ConditionalFormatDialog: View {
             switch self {
             case .contains: column.kind == .text
             case .date: column.kind == .dateSerial
-            case .highest, .highestPercent, .lowest, .lowestPercent, .outlier, .specification: column.kind != .text
+            case .highest, .highestPercent, .lowest, .lowestPercent, .outlier, .control, .specification: column.kind != .text
             default: true
             }
         }
@@ -100,6 +101,7 @@ struct ConditionalFormatDialog: View {
     @State private var number = ""
     @State private var outlierByDeviation = false
     @State private var deviations = "3"
+    @State private var attributeData = false
     @State private var dateRange = WorksheetConditionalFormat.Criterion.today
     @State private var fromColumn = true
     @State private var invert = false
@@ -211,6 +213,12 @@ struct ConditionalFormatDialog: View {
         case .specification:
             TextField("Нижняя граница допуска", text: $lower)
             TextField("Верхняя граница допуска", text: $upper)
+        case .control:
+            Picker("Тип данных", selection: $attributeData) {
+                Text("Непрерывные измерения").tag(false)
+                Text("Число дефектных изделий").tag(true)
+            }
+            TextField("Размер подгруппы", text: $number)
         }
     }
 
@@ -277,6 +285,9 @@ struct ConditionalFormatDialog: View {
                 rule.append(bound + " " + argument)
             }
             guard rule.count > 1 else { return nil }
+        case .control:
+            guard let size = Int32(number.trimmingCharacters(in: .whitespaces)), size > 0 else { return nil }
+            rule[0] += " \(attributeData ? 2 : 1) \(size)"
         }
         let back: Int?
         let front: Int?

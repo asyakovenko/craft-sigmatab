@@ -9,7 +9,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         case highest = "HVALUE", highestPercent = "HPERCENT", lowest = "LVALUE", lowestPercent = "LPERCENT"
         case mostFrequent = "MFREQUENT", mostFrequentPercent = "MPERCENT"
         case leastFrequent = "BFREQUENT", leastFrequentPercent = "BPERCENT"
-        case outlier = "OUTLIER", specification = "SPECIFICATION"
+        case outlier = "OUTLIER", specification = "SPECIFICATION", control = "CONTROL"
 
         public var title: String {
             switch self {
@@ -39,6 +39,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             case .leastFrequentPercent: "Процент наименее частых"
             case .outlier: "Выбросы"
             case .specification: "За пределами допуска"
+            case .control: "Выход за контрольные границы"
             }
         }
 
@@ -98,11 +99,21 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
     public let values: [Cell]
     public var style: Style
     private var outlierIQRType = 0
+    private var controlBiased = false
+    private var controlIndividualMethod = 0
+    private var controlSubgroupMethod = 0
+    private var controlMovingSpan = 2
 
     public init(_ criterion: Criterion, values: [Cell] = [], style: Style = .green) {
         self.criterion = criterion
         self.values = values
         self.style = style
+    }
+
+    private var controlParameters: (attribute: Bool, size: Int)? {
+        guard criterion == .control, values.count == 2, let type = values[0].number, type == 1 || type == 2,
+              let size = values[1].number.flatMap(Int.init(exactly:)), (1...Int(Int32.max)).contains(size) else { return nil }
+        return (type == 2, size)
     }
 
     func native(for kind: Column.Kind) throws -> [String: Any] {
@@ -181,6 +192,17 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             key = 13
             value["LSL"] = values[0].number ?? WorkbookReading.minitabMissingNumber
             value["USL"] = values[1].number ?? WorkbookReading.minitabMissingNumber
+        case .control:
+            guard kind != .text, let parameters = controlParameters else { throw error }
+            key = parameters.attribute ? 4 : 3
+            value["Class_Version"] = [1, 1, 1, 1]
+            value["SubgroupSize"] = parameters.size
+            if !parameters.attribute {
+                value["Biased"] = controlBiased ? 1 : 0
+                value["IndividualSigmaType"] = controlIndividualMethod
+                value["RSpan"] = controlMovingSpan
+                value["SubgroupSigmaType"] = controlSubgroupMethod
+            }
         }
         style.write(into: &value)
         return ["Key": key, "Valid_DEP": 1, "Value": value]
@@ -201,6 +223,11 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             guard let value = cell(raw["Value"]), let operation = raw["Operator"] as? Int, (0...2).contains(operation) else { return nil }
             criterion = [.equal, .greater, .less][operation]
             values = [value]
+        case 3, 4:
+            guard let subgroup = cell(raw["SubgroupSize"])?.number,
+                  let size = Int(exactly: subgroup), (1...Int(Int32.max)).contains(size) else { return nil }
+            criterion = .control
+            values = [.number(key == 3 ? 1 : 2), .number(subgroup)]
         case 5, 6, 16, 17:
             guard let low = cell(raw["Lo"]), let high = cell(raw["Up"]) else { return nil }
             (criterion, values) = (key < 16 ? .between : .outside, [low, high])
@@ -242,6 +269,12 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         }
         self.init(criterion, values: values, style: Style(raw))
         if criterion == .outlier { outlierIQRType = raw["IQRType"] as? Int ?? 0 }
+        if criterion == .control {
+            controlBiased = (raw["Biased"] as? Int ?? 0) != 0
+            controlIndividualMethod = raw["IndividualSigmaType"] as? Int ?? 0
+            controlSubgroupMethod = raw["SubgroupSigmaType"] as? Int ?? 0
+            controlMovingSpan = raw["RSpan"] as? Int ?? 2
+        }
     }
 
     func matches(in column: Column, at row: Int, allowed: Set<Cell>, limits: ClosedRange<Double>?, threshold: Double?) -> Bool {
@@ -338,6 +371,59 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         guard low.isFinite, high.isFinite, low <= high else { return nil }
         return low...high
     }
+
+    fileprivate func validateControlData(_ column: Column) throws {
+        guard let parameters = controlParameters, parameters.attribute else { return }
+        for (index, value) in column.values.prefix(column.dataRowCount).enumerated() {
+            guard let count = value.number else { continue }
+            if count < 0 || count > min(Double(parameters.size), 2_147_000_000) || count != count.rounded(.towardZero) {
+                throw SigmaError.invalid("Строка \(index + 1): число дефектных изделий должно быть целым числом от 0 до размера выборки.")
+            }
+        }
+    }
+
+    fileprivate func controlRows(in column: Column) throws -> IndexSet {
+        guard column.kind != .text, let parameters = controlParameters else { return [] }
+        let data = column.sampleNumbers
+        guard !data.isEmpty else { return [] }
+        if parameters.attribute {
+            try validateControlData(column)
+            let sizes = Array<Double?>(repeating: Double(parameters.size), count: data.count)
+            let chart = try ControlCharts.attributes(.p, counts: data, sizes: sizes)
+            return IndexSet(chart.series.signals.map { $0.index - 1 })
+        }
+        let center = try Statistics.center(Statistics.observations(data))
+        if parameters.size == 1 {
+            let methods: [NormalCapability.Estimator] = [.averageMovingRange, .medianMovingRange, .successive]
+            guard methods.indices.contains(controlIndividualMethod) else { return [] }
+            let sigma = try NormalCapabilityDispersion.movingEstimate(
+                data, method: methods[controlIndividualMethod], span: controlMovingSpan, correction: !controlBiased, cancellation: {}).sigma
+            guard sigma > 0 else { return [] }
+            let limits = try ControlCharts.limits(center, sigma, 3)
+            return IndexSet(data.indices.filter { row in
+                data[row].map { $0 < limits.lower || $0 > limits.upper } ?? false
+            })
+        }
+        guard data.count >= 2 else { return [] }
+        let methods: [NormalCapability.Estimator] = [.ranges, .deviations, .pooled]
+        guard methods.indices.contains(controlSubgroupMethod) else { return [] }
+        let groups = try ControlCharts.groups(data, by: .size(min(parameters.size, data.count)))
+        let layout = NormalCapabilityDispersion.Layout(data: data, groups: groups.map(\.values), individuals: false, labels: [])
+        var settings = NormalCapability.Options()
+        settings.withinCorrection = !controlBiased
+        let sigma = try NormalCapabilityDispersion.estimate(
+            layout, transform: { $0 }, method: methods[controlSubgroupMethod], options: settings, cancellation: {}).sigma
+        guard sigma > 0 else { return [] }
+        var rows = IndexSet()
+        for group in groups where !group.values.isEmpty {
+            let mean = try Statistics.center(group.values)
+            let limits = try ControlCharts.limits(center, sigma / sqrt(Double(group.values.count)), 3)
+            if mean < limits.lower || mean > limits.upper {
+                rows.insert(integersIn: group.firstRow..<min(group.firstRow + parameters.size, data.count))
+            }
+        }
+        return rows
+    }
 }
 
 extension Column {
@@ -357,7 +443,9 @@ extension Column {
         var rules = object["ConditionalFormats"] as? [[String: Any]] ?? []
         var valid = object["Valid"] as? [Bool] ?? Array(repeating: true, count: rules.count)
         guard valid.count == rules.count else { throw WorkbookReading.archiveError }
-        rules.append(try rule.native(for: kind))
+        let encoded = try rule.native(for: kind)
+        try rule.validateControlData(self)
+        rules.append(encoded)
         valid.append(true)
         object["ConditionalFormats"] = rules
         object["Valid"] = valid
@@ -387,6 +475,14 @@ extension Column {
         let orderedFrequencies = frequencies.values.sorted()
         for rule in rules {
             let criterion = rule.criterion
+            if criterion == .control {
+                try cancellation()
+                for row in (try? rule.controlRows(in: self)) ?? [] {
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    result[row] = rule
+                }
+                continue
+            }
             if criterion.isFrequency {
                 guard let argument = rule.values.first?.number.flatMap(Int.init(exactly:)),
                       (1...(criterion.isPercentage ? 100 : WorkbookReading.maxCells)).contains(argument) else { continue }
