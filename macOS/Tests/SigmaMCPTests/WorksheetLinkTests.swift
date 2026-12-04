@@ -1,10 +1,68 @@
 import AppKit
 import SigmaCore
+import SwiftUI
 import XCTest
 @testable import CraftSigmaTab
 
 @MainActor
 final class WorksheetLinkTests: XCTestCase {
+    func testPasteLinkUsesSelectedColumnWhenTheWorksheetIsNotFirstResponder() async throws {
+        guard let fixture = ProcessInfo.processInfo.environment["SIGMATAB_EXCEL_CLIPBOARD_FIXTURE"] else {
+            throw XCTSkip("Set SIGMATAB_EXCEL_CLIPBOARD_FIXTURE to the captured Excel clipboard directory.")
+        }
+        let directory = URL(fileURLWithPath: fixture, isDirectory: true)
+        struct CapturedType: Decodable {
+            let sample: String
+            let type: String
+        }
+        let formats = try JSONDecoder().decode([CapturedType].self, from: Data(contentsOf:
+            directory.appendingPathComponent("excel-clipboard.types.json")))
+        let item = NSPasteboardItem()
+        for format in formats where ["com.microsoft.Link", "com.microsoft.Link-Source",
+                                     "com.microsoft.Link-Source-Descriptor"].contains(format.type) {
+            item.setData(try Data(contentsOf: directory.appendingPathComponent(format.sample)),
+                         forType: .init(format.type))
+        }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(pasteboard.writeObjects([item]))
+
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            workspace.stopWorksheetLinks()
+            window.close()
+        }
+        let view = NSHostingView(rootView: WorksheetEditor(workspace: workspace, sheet: sheet, unhandled: []))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+
+        let table = try XCTUnwrap(workspace.worksheetLinkTable)
+        table.selectCell(row: 2, column: 2)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertFalse(window.firstResponder === table)
+        await workspace.pasteWorksheetLink(from: pasteboard)
+
+        XCTAssertNil(workspace.error)
+        let updated = try XCTUnwrap(workspace.activeSheet)
+        XCTAssertEqual(updated.columns[0], sheet.columns[0])
+        XCTAssertEqual(Array(updated.columns[1].values.prefix(3)), [.number(501), .number(502), .missing])
+        XCTAssertEqual(Array(updated.columns[2].values.prefix(3)), [.text("north"), .text("south"), .missing])
+        let link = try XCTUnwrap(updated.externalLinks.first)
+        XCTAssertEqual(link.anchor, 2)
+        XCTAssertEqual(link.sourceSheet, "Замеры ! 1")
+        XCTAssertEqual(link.range, "R2C1:R3C2")
+        XCTAssertNotNil(link.lastDigest)
+        XCTAssertTrue(workspace.canUndo)
+        workspace.undo()
+        XCTAssertEqual(workspace.activeSheet, sheet)
+    }
+
     func testLiveLinkAppendsChangedRangeAndPersistsItsLastTransfer() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()

@@ -1,3 +1,4 @@
+import AppKit
 import SigmaCore
 import SwiftUI
 
@@ -91,7 +92,11 @@ struct WorksheetEditor: View {
                        onZoom: { percent in
                            if workspace.commitEditing() { workspace.setZoom(percent, for: .sheet(sheet.id)) }
                        },
-                       canEdit: !workspace.loading && workspace.sessionTask == nil, onBlockEdit: editBlock,
+                       canEdit: !workspace.loading && workspace.sessionTask == nil,
+                       onTableReady: { [projectID = workspace.projectID] table in
+                           workspace.registerWorksheetLinkTable(table, projectID: projectID, sheetID: sheet.id)
+                       },
+                       onBlockEdit: editBlock,
                        onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) },

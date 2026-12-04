@@ -33,11 +33,16 @@ struct WorksheetLinkStamp: Equatable, Sendable {
     }
 }
 
-private struct WorksheetLinkRead: Sendable {
+struct WorksheetLinkRead: Sendable {
     let columns: [Column]
     let digest: String
 
-    init(_ columns: [Column]) throws {
+    init(_ link: WorksheetDataLink, options: DelimitedWorkbook.Options) throws {
+        let file = try ExternalDataSource.read(link.source, options: options)
+        guard let sheet = file.sheets.first(where: { link.sourceSheet.isEmpty || $0.name == link.sourceSheet }) else {
+            throw SigmaError.invalid("Лист источника отсутствует.")
+        }
+        let columns = try file.columns(sheetID: sheet.id, item: link.range)
         struct Values: Encodable {
             let kind: Column.Kind
             let values: [Cell]
@@ -51,7 +56,48 @@ private struct WorksheetLinkRead: Sendable {
 }
 
 extension Workspace {
-    func storeWorksheetLink(_ link: WorksheetDataLink, sheetID: Int) throws {
+    func registerWorksheetLinkTable(_ table: WorksheetTableView, projectID: UUID, sheetID: Int) {
+        guard self.projectID == projectID, activeSheetID == sheetID else { return }
+        worksheetLinkTable = table
+        worksheetLinkTableOwner = (projectID, sheetID)
+    }
+
+    func pasteWorksheetLink(from pasteboard: NSPasteboard = .general) async {
+        guard !isPastingWorksheetLink, !loading, sessionTask == nil, commitEditing() else { return }
+        guard let owner = worksheetLinkTableOwner, owner.projectID == projectID, owner.sheetID == activeSheetID,
+              let table = worksheetLinkTable, table.window != nil, !table.isHiddenOrHasHiddenAncestor,
+              let column = table.linkDestination, column.first == "C", let anchor = Int(column.dropFirst()) else {
+            error = "Выберите столбец назначения на листе."
+            return
+        }
+        guard let item = pasteboard.pasteboardItems?.first,
+              let linkData = item.data(forType: .init("com.microsoft.Link")),
+              let sourceData = item.data(forType: .init("com.microsoft.Link-Source")),
+              let descriptor = item.data(forType: .init("com.microsoft.Link-Source-Descriptor")) else {
+            error = "Скопируйте ячейки из сохранённой книги XLSX в Microsoft Excel для Mac."
+            return
+        }
+
+        isPastingWorksheetLink = true
+        defer { isPastingWorksheetLink = false }
+        do {
+            let source = try ExcelPasteLink(link: linkData, source: sourceData, descriptor: descriptor)
+            let link = WorksheetDataLink(source: source.file, sourceSheet: source.worksheet, range: source.range,
+                                         anchor: anchor)
+            let options = preferences.textImport
+            let loaded = try await Self.readProjectInBackground {
+                _ = try WorksheetLinkStamp(link.source)
+                return try WorksheetLinkRead(link, options: options)
+            }
+            guard projectID == owner.projectID, activeSheetID == owner.sheetID, worksheetLinkTable === table,
+                  table.window != nil, !Task.isCancelled else { return }
+            try storeWorksheetLink(link, sheetID: owner.sheetID, initial: loaded)
+        } catch {
+            if projectID == owner.projectID, !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    func storeWorksheetLink(_ link: WorksheetDataLink, sheetID: Int, initial: WorksheetLinkRead? = nil) throws {
         guard link.hasValidDestination,
               projectURL?.standardizedFileURL != link.source.standardizedFileURL else {
             throw SigmaError.invalid("Укажите внешний файл, столбец C1–C2048 и приоритет 1–32.")
@@ -62,20 +108,25 @@ extension Workspace {
         }
         var links = sheet.externalLinks
         var next = link
-        if let index = links.firstIndex(where: { $0.id == link.id }) {
+        let index = links.firstIndex(where: { $0.id == link.id })
+        next.lastDigest = nil
+        if let index {
             let previous = links[index]
             let sameTransfer = previous.source == link.source && previous.sourceSheet == link.sourceSheet
                 && previous.range == link.range && previous.anchor == link.anchor && previous.mode == link.mode
-            next.lastDigest = sameTransfer ? previous.lastDigest : nil
-            links[index] = next
-        } else {
-            next.lastDigest = nil
-            links.append(next)
+            if sameTransfer { next.lastDigest = previous.lastDigest }
         }
+        if let initial {
+            try ExternalDataTransfer.apply(initial.columns, anchor: link.anchor, mode: link.mode, to: &sheet)
+            next.lastDigest = initial.digest
+        }
+        if let index { links[index] = next } else { links.append(next) }
         sheet.externalLinks = links
         try book.replaceSheet(sheet)
         if book != project?.workbook {
-            applyWorkbook(book, focus: sheetID, action: "Изменение связи листа", keepSourceResult: true)
+            let action = initial == nil ? "Изменение связи листа" : "Вставка связи"
+            applyWorkbook(book, focus: sheetID, action: action, keepSourceResult: true)
+            if initial != nil { columnToReveal = (sheetID, "C\(link.anchor)") }
         }
 
         let address = WorksheetLinkAddress(sheetID: sheetID, linkID: link.id)
@@ -154,13 +205,7 @@ extension Workspace {
                 read = try await Self.readProjectInBackground {
                     let stamp = try WorksheetLinkStamp(link.source)
                     if stamp == state.observed { return nil }
-                    return (stamp, Result {
-                        let file = try ExternalDataSource.read(link.source, options: options)
-                        guard let sheet = file.sheets.first(where: { link.sourceSheet.isEmpty || $0.name == link.sourceSheet }) else {
-                            throw SigmaError.invalid("Лист источника отсутствует.")
-                        }
-                        return try WorksheetLinkRead(file.columns(sheetID: sheet.id, item: link.range))
-                    })
+                    return (stamp, Result { try WorksheetLinkRead(link, options: options) })
                 }
             } catch {
                 if projectID == owner, worksheetLinkStates[address]?.activation == state.activation {

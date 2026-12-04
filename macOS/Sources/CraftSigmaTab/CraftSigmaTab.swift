@@ -194,6 +194,9 @@ struct CraftSigmaTabApp: App {
                     .disabled(!workspace.canRedo)
             }
             CommandGroup(after: .pasteboard) {
+                Button("Вставить связь") {
+                    Task { await workspace.pasteWorksheetLink() }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Связи листа") {
                     Button("Управление связями…") {
                         if let sheet = workspace.activeSheet, workspace.commitEditing() {
@@ -1385,6 +1388,9 @@ final class Workspace {
     var mcpGrant: MCPWorkspaceGrant?
     var worksheetLinkStates: [WorksheetLinkAddress: WorksheetLinkState] = [:]
     var worksheetLinkTask: Task<Void, Never>?
+    @ObservationIgnored weak var worksheetLinkTable: WorksheetTableView?
+    @ObservationIgnored var worksheetLinkTableOwner: (projectID: UUID, sheetID: Int)?
+    @ObservationIgnored var isPastingWorksheetLink = false
     var selection: Destination? {
         didSet {
             guard case .result(let id) = selection, id != activeOutputID else { return }

@@ -53,6 +53,7 @@ struct SheetTable: NSViewRepresentable {
     var onZoom: ((Int) -> Void)? = nil
     private var scale: CGFloat { CGFloat(zoom) / 100 }
     var canEdit = true
+    var onTableReady: ((WorksheetTableView) -> Void)? = nil
     let onBlockEdit: (BlockEdit) -> Void
     let onEdit: (Int, String, String) -> Void
     let onRename: (Column) -> Void
@@ -122,6 +123,7 @@ struct SheetTable: NSViewRepresentable {
             let percent = Int(min(400, max(50, CGFloat(input.zoom) * factor)).rounded())
             if percent != input.zoom { input.onZoom?(percent) }
         }
+        onTableReady?(table)
         return scroll
     }
 
@@ -543,6 +545,7 @@ final class WorksheetTableView: NSTableView {
     }
 
     var hasSelection: Bool { !selectedRowIndexes.isEmpty && !targetColumns.isEmpty }
+    var linkDestination: String? { targetColumns.first }
 
     func containsCell(row: Int, column: Int) -> Bool {
         selectedRowIndexes.contains(row) && selectedColumns?.contains(column) != false
