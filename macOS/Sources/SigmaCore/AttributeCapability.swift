@@ -243,21 +243,19 @@ public enum AttributeCapability {
             throw SigmaError.invalid("Нужны заполненные выборки с допустимым суммарным числом дефектов.")
         }
         let estimate = options.historicalRate ?? (total / units)
-        guard estimate.isFinite, binomial ? estimate > 0 : total > 0 else {
-            throw SigmaError.invalid("Для анализа пригодности нужна ненулевая частота дефектов.")
-        }
+        guard estimate.isFinite else { throw Statistics.rangeError }
         let limits: Interval
         let processZ: ProcessZ?, meanDefects: Interval?
         if binomial {
             let successes = estimate * units
             let failures = units - successes
-            let lower = try betaQuantile(0.025, a: successes, b: failures + 1)
+            let lower = successes > 0 ? try betaQuantile(0.025, a: successes, b: failures + 1) : 0
             let upper = failures > 0 ? try betaQuantile(0.975, a: successes + 1, b: failures) : 1
             limits = Interval(estimate: estimate, lower: lower, upper: upper)
             processZ = ProcessZ(estimate: z(estimate), lower: z(upper), upper: z(lower))
             meanDefects = nil
         } else {
-            let lower = try chiSquareQuantile(0.975, df: Int(total) * 2) / 2
+            let lower = total > 0 ? try chiSquareQuantile(0.975, df: Int(total) * 2) / 2 : 0
             let upper = try chiSquareQuantile(0.025, df: (Int(total) + 1) * 2) / 2
             limits = Interval(estimate: estimate, lower: lower / units, upper: upper / units)
             let n = Double(points.count)

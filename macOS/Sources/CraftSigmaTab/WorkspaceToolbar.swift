@@ -88,7 +88,8 @@ enum WorkspaceToolbar: Int, CaseIterable, Identifiable {
             [.command(.goToCell), .command(.appendRow), .command(.insertRows), .command(.deleteRows),
              .command(.addColumn), .dialog("calculator", "Калькулятор…")]
         case .assistant:
-            [.dialog("assistant-msa", AssistantMSA.title), .analysis(.gageRR), .analysis(.capability),
+            [.dialog("assistant-msa", AssistantMSA.title), .analysis(.gageRR),
+             .dialog("assistant-capability", AssistantCapability.title), .analysis(.capability),
              .dialog("graph-builder", "Конструктор графиков"),
              .analysis(.one), .analysis(.regression), .analysis(.individuals),
              .dialog("quick-designs", "План эксперимента")]

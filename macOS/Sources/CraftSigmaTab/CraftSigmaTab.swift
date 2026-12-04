@@ -761,10 +761,16 @@ struct CraftSigmaTabApp: App {
             CommandMenu("Помощник") {
                 Button(AssistantMSA.title + "…") { presentWindow(id: "assistant-msa") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(AssistantCapability.title + "…") { presentWindow(id: "assistant-capability") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
             }
         }
         Window(AssistantMSA.title, id: "assistant-msa") {
             AssistantMSAWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        Window(AssistantCapability.title, id: "assistant-capability") {
+            AssistantCapabilityWindow(workspace: workspace)
         }
         .windowResizability(.contentSize)
         Window("Удалить переменные", id: "erase-variables") {

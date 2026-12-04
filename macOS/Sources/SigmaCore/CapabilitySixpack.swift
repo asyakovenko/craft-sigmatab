@@ -16,6 +16,7 @@ public enum CapabilitySixpack {
         public var tests = [1]
         public var breakout: Int?
         public var dispersion: Dispersion?
+        var assistantStability: Bool?
 
         public init() {}
 
@@ -108,7 +109,9 @@ public enum CapabilitySixpack {
                               transform: (Double) -> Double, capability: NormalCapability.Options,
                               options: Options, individualsLimits: ControlLimits? = nil,
                               cancellation: () throws -> Void) throws -> [ControlChartSeries] {
+        let assistant = options.assistantStability == true
         let tests = Set(options.tests)
+        let spreadTests: Set<Int> = assistant ? [1] : tests
         if layout.individuals {
             let values = groups.map(\.first)
             let sigma = try capability.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(
@@ -119,8 +122,8 @@ public enum CapabilitySixpack {
                 ControlCharts.Sample(value: values[$0], label: layout.labels[$0], size: groups[$0].count, limits: limits, sd: sigma)
             }
             let moving = try movingSeries(values, layout: layout, span: capability.span, sigma: sigma,
-                                          tests: tests, cancellation: cancellation)
-            return [ControlCharts.series(.individuals, samples, tests: tests.sorted()), moving]
+                                          tests: spreadTests, cancellation: cancellation)
+            return [ControlCharts.series(.individuals, samples, tests: assistant ? [1, 2] : tests.sorted()), moving]
         }
         let maxSize = groups.map(\.count).max() ?? 0
         let useRange = options.dispersion.map { $0 == .range } ?? (maxSize <= 8)
@@ -141,8 +144,10 @@ public enum CapabilitySixpack {
                                         limits: try ControlCharts.limits(center, sd, 3), sd: sd)
         }
         let spread = try subgroupSpread(groups, labels: layout.labels, useRange: useRange, sigma: sigma,
-                                        tests: tests, cancellation: cancellation)
-        return [ControlCharts.series(.mean, means, tests: tests.sorted()), spread]
+                                        tests: spreadTests, cancellation: cancellation)
+        let meanTests = assistant ? [1, 2, 7] : tests.sorted()
+        let testLengths = assistant ? [7: min(15, max(12, Int((Double(layout.groups.count) * 0.33).rounded())))] : [:]
+        return [ControlCharts.series(.mean, means, tests: meanTests, testLengths: testLengths), spread]
     }
 
     static func betweenWithinCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]],
