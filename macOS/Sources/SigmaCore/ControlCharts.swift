@@ -362,3 +362,25 @@ public enum ControlCharts {
         (3.819, 0.7199), (3.858, 0.7159), (3.895, 0.7121), (3.931, 0.7084)
     ]
 }
+
+extension ControlCharts {
+    static func joinStages(_ charts: [(String, [ControlChartSeries])]) -> [ControlChartSeries] {
+        var result: [ControlChartSeries] = []
+        for (stage, series) in charts {
+            for chart in series {
+                let index = result.firstIndex { $0.kind == chart.kind }
+                let previous = index.map { result[$0].points } ?? []
+                let offset = previous.last?.index ?? 0
+                let points = chart.points.enumerated().map { position, point in
+                    ControlChartPoint(index: offset + point.index, label: point.label, size: point.size, exposure: point.exposure,
+                                      value: point.value, limits: point.limits, tests: point.tests, benneyan: point.benneyan,
+                                      zoneScore: point.zoneScore, stage: stage, startsStage: position == 0)
+                }
+                let joined = ControlChartSeries(kind: chart.kind, points: previous + points, unit: chart.unit, axisLabel: chart.axisLabel)
+                if let index { result[index] = joined }
+                else { result.append(joined) }
+            }
+        }
+        return result
+    }
+}

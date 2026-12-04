@@ -2,7 +2,7 @@ import Foundation
 
 public enum ControlChartTables {
     static func table(_ chart: ControlChartSeries) -> MinitabProjectTable {
-        let stagedAttribute = chart.kind.attributeCommand != nil && chart.points.first?.stage != nil
+        let staged = chart.points.first?.stage != nil
         let rows: [[Cell]] = chart.points.map { point in
             let row: [Cell] = [
                 .number(Double(point.index)), point.label.map(Cell.text) ?? .missing, .number(Double(point.size)),
@@ -12,23 +12,18 @@ public enum ControlChartTables {
             ]
             if chart.kind == .zone { return row + [point.zoneScore.map(Cell.number) ?? .missing] }
             let rules: Cell = point.tests.isEmpty ? .missing : .text(point.tests.map(String.init).joined(separator: " "))
-            if individualKinds.contains(chart.kind) {
-                return row + [point.stage.map(Cell.text) ?? .missing,
-                              point.startsStage.map { .number($0 ? 1 : 0) } ?? .missing,
-                              rules]
-            }
-            if subgroupKinds.contains(chart.kind) {
-                return row + [rules, chart.axisLabel.map(Cell.text) ?? .missing]
-            }
-            if chart.kind.attributeCommand != nil {
-                let fields = [rules, chart.axisLabel.map(Cell.text) ?? .missing, point.exposure.map(Cell.number) ?? .missing]
-                return stagedAttribute ? row + fields + [point.stage.map(Cell.text) ?? .missing,
-                    point.startsStage.map { .number($0 ? 1 : 0) } ?? .missing] : row + fields
+            let stageFields = [point.stage.map(Cell.text) ?? .missing,
+                               point.startsStage.map { .number($0 ? 1 : 0) } ?? .missing]
+            if individualKinds.contains(chart.kind) { return row + stageFields + [rules] }
+            if subgroupKinds.contains(chart.kind) || chart.kind.attributeCommand != nil {
+                var fields = [rules, chart.axisLabel.map(Cell.text) ?? .missing]
+                if chart.kind.attributeCommand != nil { fields.append(point.exposure.map(Cell.number) ?? .missing) }
+                return row + fields + (staged ? stageFields : [])
             }
             return row
         }
         return .init(section: nil, title: tableTitle(chart.kind),
-                     headers: pointHeaders(chart.kind, stagedAttribute: stagedAttribute), rows: rows)
+                     headers: pointHeaders(chart.kind, staged: staged), rows: rows)
     }
 
     private static let individualKinds: Set<ControlChartKind> = [.individuals, .movingRange]
@@ -47,21 +42,20 @@ public enum ControlChartTables {
         return value
     }
 
-    private static func pointHeaders(_ kind: ControlChartKind, stagedAttribute: Bool = false) -> [String] {
+    private static func pointHeaders(_ kind: ControlChartKind, staged: Bool = false) -> [String] {
         if kind == .zone { return headers + ["Накопленный балл"] }
         if individualKinds.contains(kind) { return headers + ["Стадия", "Начало стадии", "Правила"] }
-        if subgroupKinds.contains(kind) { return headers + ["Правила", "Подписи оси"] }
-        if kind.attributeCommand != nil {
-            return headers + ["Правила", "Подписи оси", "Объём выборки"] +
-                (stagedAttribute ? ["Стадия", "Начало стадии"] : [])
+        if subgroupKinds.contains(kind) || kind.attributeCommand != nil {
+            var fields = ["Правила", "Подписи оси"]
+            if kind.attributeCommand != nil { fields.append("Объём выборки") }
+            return headers + fields + (staged ? ["Стадия", "Начало стадии"] : [])
         }
         return headers
     }
 
     private static func matches(_ table: MinitabProjectTable, kind: ControlChartKind) -> Bool {
         table.title == tableTitle(kind) &&
-            (table.headers == pointHeaders(kind) ||
-                (kind.attributeCommand != nil && table.headers == pointHeaders(kind, stagedAttribute: true)))
+            (table.headers == pointHeaders(kind) || table.headers == pointHeaders(kind, staged: true))
     }
 
     private static func tableTitle(_ kind: ControlChartKind) -> String {
@@ -98,6 +92,9 @@ public enum ControlChartTables {
         var kinds = (command.count >= 4 && "ZMRCHART".hasPrefix(command) ? [ControlChartKind.individuals, .movingRange] : measurement?.kinds)
             ?? ControlChartKind.attributeKind(command: command).map { [$0] }
             ?? MultivariateControlChart.Method(rawValue: command)?.kinds ?? TimeWeightedCharts.Method(rawValue: command)?.kinds
+        if let assistant = AssistantControlComparison.Kind.allCases.first(where: { command.count >= 4 && $0.command.hasPrefix(command) }) {
+            kinds = assistant.series
+        }
         if command.count >= 4 && "BWCHART".hasPrefix(command) {
             let spreads = [ControlChartKind.range, .standardDeviation].filter { kind in tables.contains { matches($0, kind: kind) } }
             guard spreads.count == 1 else { return nil }
@@ -112,7 +109,7 @@ public enum ControlChartTables {
             let hasMissingObservations = individual || subgroup || attribute || kind == .generalizedVariance || kind == .hotelling || kind == .mewma
             guard let table = tables.first(where: { matches($0, kind: kind) }),
                   !table.rows.isEmpty, table.rows.count <= WorkbookReading.maxCells / table.headers.count else { return nil }
-            let stagedAttribute = attribute && table.headers == pointHeaders(kind, stagedAttribute: true)
+            let staged = (attribute || subgroup) && table.headers == pointHeaders(kind, staged: true)
             var points: [ControlChartPoint] = []
             var axisLabel: String?
             for (offset, row) in table.rows.enumerated() {
@@ -138,15 +135,15 @@ public enum ControlChartTables {
                 var stage: String?
                 var startsStage: Bool?
                 var rules = signal == 1 ? [1] : []
-                if individual || stagedAttribute {
-                    let labelIndex = individual ? 8 : 11
+                if individual || staged {
+                    let labelIndex = individual ? 8 : attribute ? 11 : 10
                     let stageField = row[labelIndex], boundaryField = row[labelIndex + 1]
                     if case .text(let label) = stageField, !label.isEmpty,
                        let boundary = boundaryField.number, boundary == 0 || boundary == 1 {
                         stage = label
                         startsStage = boundary == 1
                         guard boundary == 1 || points.last?.stage == label else { return nil }
-                    } else if stagedAttribute || stageField != .missing || boundaryField != .missing || points.last?.stage != nil {
+                    } else if staged || stageField != .missing || boundaryField != .missing || points.last?.stage != nil {
                         return nil
                     }
                 }

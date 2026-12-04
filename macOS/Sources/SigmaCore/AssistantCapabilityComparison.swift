@@ -175,7 +175,7 @@ public enum AssistantCapabilityComparison {
         var ids = Set<String>()
         var run = AnalysisRun(title: "Помощник · " + title, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: reports.flatMap(\.inputs).filter { ids.insert($0).inserted },
-                              metrics: metrics, controlCharts: stagedCharts(charts))
+                              metrics: metrics, controlCharts: ControlCharts.joinStages(Array(zip(stages, charts))))
         run.minitabTables = [
             .init(section: nil, title: "Показатели до и после", headers: ["Показатель", "До", "После", "Изменение"], rows: rows),
             .init(section: nil, title: "Проверка изменений", headers: ["Гипотеза", "p"], rows: tests.map { [.text($0.0), number($0.1)] })
@@ -183,25 +183,5 @@ public enum AssistantCapabilityComparison {
             (report.minitabTables ?? []).map { .init(section: stage, title: $0.title, headers: $0.headers, rows: $0.rows) }
         }
         return run
-    }
-
-    private static func stagedCharts(_ charts: [[ControlChartSeries]]) -> [ControlChartSeries] {
-        var result: [ControlChartSeries] = []
-        for (stage, series) in zip(stages, charts) {
-            for chart in series {
-                let index = result.firstIndex { $0.kind == chart.kind }
-                let previous = index.map { result[$0].points } ?? []
-                let offset = previous.last?.index ?? 0
-                let points = chart.points.enumerated().map { position, point in
-                    ControlChartPoint(index: offset + point.index, label: point.label, size: point.size, exposure: point.exposure,
-                                      value: point.value, limits: point.limits, tests: point.tests, benneyan: point.benneyan,
-                                      zoneScore: point.zoneScore, stage: stage, startsStage: position == 0)
-                }
-                let joined = ControlChartSeries(kind: chart.kind, points: previous + points, unit: chart.unit, axisLabel: chart.axisLabel)
-                if let index { result[index] = joined }
-                else { result.append(joined) }
-            }
-        }
-        return result
     }
 }

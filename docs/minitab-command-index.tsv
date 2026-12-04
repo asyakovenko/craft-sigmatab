@@ -586,6 +586,11 @@ WTITLE	subcommand	1166	27	unverified
 XATGAGE	command			session_command_subset
 XBARCHART	command	457	27	session_command_subset
 XBCAPA	command			session_command_subset
+XBIMRCHART	command			session_command_subset
+XBPCHART	command			session_command_subset
+XBUCHART	command			session_command_subset
+XBXRCHART	command			session_command_subset
+XBXSCHART	command			session_command_subset
 XCAPA	command			session_command_subset
 XDACTIVATE	command	58	28	unverified
 XDADD	command	58	28	unverified

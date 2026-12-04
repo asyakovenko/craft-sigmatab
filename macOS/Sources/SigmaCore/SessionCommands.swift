@@ -222,6 +222,8 @@ public enum SessionCommands {
         case binomialCapability = "BCAPA", poissonCapability = "PCAPA"
         case assistantCapability = "XCAPA", assistantSnapshotCapability = "XOCAPA"
         case assistantBinomialCapability = "XBCAPA", assistantPoissonCapability = "XPCAPA"
+        case assistantBeforeAfterIMR = "XBIMRCHART", assistantBeforeAfterXR = "XBXRCHART", assistantBeforeAfterXS = "XBXSCHART"
+        case assistantBeforeAfterP = "XBPCHART", assistantBeforeAfterU = "XBUCHART"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -963,6 +965,14 @@ public enum SessionCommands {
             if let verb, [.assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability,
                            .assistantPoissonCapability].contains(verb) {
                 var report = try assistantCapability(command, verb: verb, sheet: sheet, cancellation: cancellation)
+                report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, [.assistantBeforeAfterIMR, .assistantBeforeAfterXR, .assistantBeforeAfterXS,
+                           .assistantBeforeAfterP, .assistantBeforeAfterU].contains(verb) {
+                var report = try assistantControlComparison(command, verb: verb, sheet: sheet, cancellation: cancellation)
                 report.minitabCommandLines = command.text.components(separatedBy: .newlines)
                 reports.append(report)
                 history.append(Record(text: command.text, worksheet: sheet.name))
@@ -2767,7 +2777,8 @@ public enum SessionCommands {
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .twoLevelFactorial, .splitPlotDesign, .customTwoLevel, .customGeneralFactorial, .customSplitPlot, .customResponseSurface, .customDefinitiveScreening, .modifyDesign, .taguchiDesign, .optimalMixtureDesign, .mixtureRegression, .mixtureTrace, .mixtureContour, .mixtureSurface, .mixtureOverlay, .mixtureOptimization, .simplexPlot, .specialSimplexPlot, .taguchiAnalysis, .taguchiPrediction, .simplexCentroidDesign, .simplexLatticeDesign,
              .extremeVerticesDesign, .plackettBurman, .stabilityWorksheet, .gageWorksheet, .expandedGage, .emp, .attributeAgreement, .attributeGage, .gageRunChart, .gageLinearity, .typeOneGage, .autocorrelation, .partialAutocorrelation, .crossCorrelation, .lag, .differences, .multipleLags, .movingAverage, .timeSeriesPlot, .areaGraph, .linePlot, .trend, .singleExponential, .doubleExponential, .decomposition, .holtWinters, .arima, .automaticARIMA, .alternativeARIMA, .dickeyFuller, .boxCoxTimeSeries, .binomialCapability, .poissonCapability,
-             .assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability, .assistantPoissonCapability, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
+             .assistantCapability, .assistantSnapshotCapability, .assistantBinomialCapability, .assistantPoissonCapability,
+             .assistantBeforeAfterIMR, .assistantBeforeAfterXR, .assistantBeforeAfterXS, .assistantBeforeAfterP, .assistantBeforeAfterU, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
@@ -6298,6 +6309,51 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    private static func assistantControlComparison(_ command: Command, verb: Verb, sheet: Worksheet,
+                                                   cancellation: () throws -> Void) throws -> AnalysisRun {
+        let kind: AssistantControlComparison.Kind = switch verb {
+        case .assistantBeforeAfterXR: .meanRange
+        case .assistantBeforeAfterXS: .meanDeviation
+        case .assistantBeforeAfterP: .proportion
+        case .assistantBeforeAfterU: .defects
+        default: .individuals
+        }
+        var stage: Column?
+        var sizes: [Token]?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted else { throw error }
+            switch clause.verb {
+            case "STAGES", "STAG":
+                guard stage == nil, let token = args.first, args.count == 1 else { throw error }
+                stage = try column(token, in: sheet)
+            case "SUBGROUPS", "SUBG":
+                guard sizes == nil, kind.needsSize, (1...2).contains(args.count) else { throw error }
+                sizes = args
+            default: throw error
+            }
+        }
+        let response = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+        let expected = stage == nil ? 2 : 1
+        guard response.count == expected, !kind.needsSize || sizes?.count == expected else {
+            throw SigmaError.invalid("Для \(verb.rawValue) укажите два столбца или один столбец со STAGES. Для X̄, P и U укажите SUBGROUPS для каждого столбца данных.")
+        }
+        let samples = try response.enumerated().map { index, response in
+            let size: AttributeCapability.Sizes?
+            if let token = sizes?[index] {
+                if let value = try scalarArgument(token, sheet: sheet) { size = .constant(value) }
+                else { size = .column(try column(token, in: sheet)) }
+            } else { size = nil }
+            return AssistantControlComparison.Sample(response, size: size)
+        }
+        let input: AssistantControlComparison.Input
+        if let stage { input = .stacked(samples[0], stage: stage) }
+        else { input = .separate(before: samples[0], after: samples[1]) }
+        return try AssistantControlComparison.report(kind, input: input, in: sheet, cancellation: cancellation)
     }
 
     private static func assistantCapability(_ command: Command, verb: Verb, sheet: Worksheet,
