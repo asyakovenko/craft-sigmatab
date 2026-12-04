@@ -322,7 +322,7 @@ public enum SessionCommands {
         }
         case add = "ADD", subtract = "SUBTRACT", multiply = "MULTIPLY"
         case printData = "PRINT", name = "NAME", eigen = "EIGEN", invert = "INVERT", defineMatrix = "DEFINE", diagonal = "DIAGONAL", transpose = "TRANSPOSE"
-        case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET"
+        case principalComponents = "PCA", factorAnalysis = "FACTOR", copy = "COPY", calculate = "LET", convert = "CONVERT"
         case formula = "FORMULA", removeFormula = "RFORMULA"
         case automaticFormulas = "CFAUTOMATICALLY", manualFormulas = "CFMANUALLY", formulasNow = "CFNOW"
 
@@ -1544,7 +1544,7 @@ public enum SessionCommands {
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
                 let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
-                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power,
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power || verb == .convert,
                                          preservingRevisionWhenPadding: verb == .mixtureRegression || verb == .taguchiAnalysis || verb == .taguchiPrediction || verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression || verb == .ordinalLogistic || verb == .nominalLogistic, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
@@ -1552,7 +1552,7 @@ public enum SessionCommands {
             }
             if let boxCox = effect.reports.first?.boxCoxTimeSeries, boxCox.inputsAreUnchanged(from: previous, to: sheet) {
                 reports.append(boxCox.report(in: sheet))
-            } else if verb == .mixtureOptimization || verb == .modelOptimization {
+            } else if verb == .mixtureOptimization || verb == .modelOptimization || verb == .convert {
                 reports += effect.reports.map { result in
                     var current = result
                     current.worksheetRevision = sheet.dataRevision
@@ -2237,7 +2237,7 @@ public enum SessionCommands {
             return ([], id)
         }
         let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
-                           .add, .subtract, .multiply, .printData, .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
+                           .add, .subtract, .multiply, .printData, .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .convert, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
         if [.sign, .signInterval, .wilcoxon, .wilcoxonInterval, .runs, .mannWhitney].contains(verb),
@@ -2496,6 +2496,8 @@ public enum SessionCommands {
                 throw SigmaError.invalid("Копирование матриц выполняется без подкоманд.")
             }
             return ([], try copyMatrix(tokens, in: &sheet))
+        case .convert:
+            return try convert(command, sheet: &sheet, cancellation: cancellation)
         case .calculate:
             guard let body = command.main.assignment else {
                 throw SigmaError.invalid("Введите присваивание, например LET K1 = MEAN(C1).")
@@ -21394,6 +21396,59 @@ public enum SessionCommands {
         guard (1...2_048).contains(number) else {
             throw SigmaError.invalid("Номер столбца должен быть от C1 до C2048.")
         }
+    }
+
+    private static func convert(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+        throws -> ([AnalysisRun], String?) {
+        let args = Array(command.main.tokens.dropFirst())
+        guard args.count == 4 else {
+            throw SigmaError.invalid("Для CONVERT укажите текущие значения, новые значения, исходный и выходной столбцы.")
+        }
+        let options = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard options.count <= 1, options.allSatisfy({ $0.verb == "NODEFAULT" && $0.tokens.count == 1 && !$0.tokens[0].quoted }) else {
+            throw SigmaError.invalid("CONVERT принимает только подкоманду NODEFAULT.")
+        }
+        let keys = try column(args[0], in: sheet)
+        let replacements = try column(args[1], in: sheet)
+        let input = try column(args[2], in: sheet)
+        let count = keys.dataRowCount
+        guard count > 0, count == replacements.dataRowCount else {
+            throw SigmaError.invalid("В столбцах таблицы соответствий должно быть одинаковое ненулевое число значений.")
+        }
+        guard keys.kind == input.kind else {
+            throw SigmaError.invalid("Исходный столбец и столбец текущих значений должны быть одного типа.")
+        }
+        var lookup: [Cell: Cell] = [:]
+        var pairs: [[Cell]] = []
+        for (row, (key, value)) in zip(keys.values.prefix(count), replacements.values.prefix(count)).enumerated() {
+            if row.isMultiple(of: 1024) { try cancellation() }
+            if let previous = lookup[key] {
+                guard previous == value else {
+                    throw SigmaError.invalid("В таблице соответствий одному значению назначено несколько результатов.")
+                }
+            } else {
+                lookup[key] = value
+                if options.isEmpty { pairs.append([key, value]) }
+            }
+        }
+        let values = try input.values.prefix(input.dataRowCount).enumerated().map { row, cell in
+            if row.isMultiple(of: 1024) { try cancellation() }
+            return lookup[cell] ?? .missing
+        }
+        let id = try destination(args[3], in: &sheet)
+        let output = Column(id: id, name: id, kind: replacements.kind, values: values, storedRowCount: values.count,
+                            dateDisplay: replacements.dateDisplay)
+        try sheet.storeAnalysisColumns([output], replacing: [id])
+        guard options.isEmpty else { return ([], id) }
+        var report = AnalysisRun(title: "Перекодирование", worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: [input.name], parameters: [], metrics: [])
+        report.minitabTables = [.init(section: nil, title: nil, headers: ["Текущее значение", "Новое значение"], rows: pairs),
+                               .init(section: nil, title: nil, headers: ["Столбец", "Имя"],
+                                     rows: [[.text("Исходный"), .text(input.name)],
+                                            [.text("Перекодированный"), .text(sheet.columns.first { $0.id == id }?.name ?? id)]])]
+        report.minitabSourceColumns = [keys.id, replacements.id, input.id, id]
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return ([report], id)
     }
 
     private static func store(_ output: [Column], in sheet: inout Worksheet, at tokens: ArraySlice<Token>) throws -> [String] {

@@ -371,6 +371,11 @@ struct CraftSigmaTabApp: App {
                         } != true)
                     }
                 }.disabled(workspace.loading || workspace.sessionTask != nil)
+                Menu("Перекодировать") {
+                    Button("По таблице соответствий…") {
+                        if workspace.commitEditing() { openWindow(id: "worksheet-conversion") }
+                    }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Укладка") {
                     Button("Столбцы…") {
                         if workspace.commitEditing() { openWindow(id: "stack-columns") }
@@ -746,6 +751,10 @@ struct CraftSigmaTabApp: App {
                 WorksheetCopyDialog(workspace: workspace, operation: operation)
                     .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(operation.id)")
             }
+        }.windowResizability(.contentSize)
+        Window("Таблица соответствий", id: "worksheet-conversion") {
+            WorksheetConversionDialog(workspace: workspace)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(ModifyDesign.title, id: "modify-design") {
             ModifyDesignDialog(workspace: workspace, display: false)
