@@ -37,6 +37,7 @@ public enum ResponseSurfaceAnalysis {
         public var effectPlots: Set<FactorialAnalysis.Graph> = [.pareto]
         public var allEffectTerms: Int?
         public var selection: RegressionSelection?
+        var assistant = false
 
         public init() {}
     }
@@ -54,13 +55,13 @@ public enum ResponseSurfaceAnalysis {
         let covariateIDs = Set(covariates.map(\.id))
         let supportedLevels = options.screening ? Set(ids) : Set(continuous)
         guard response.kind != .text, (1...(options.plackettBurman ? 47 : options.screening ? 48 : 15)).contains(factors.count),
-              options.screening || !continuous.isEmpty,
-              options.selection?.method != .validation, options.screening || (options.selection == nil && covariates.isEmpty),
+              options.screening || options.assistant || !continuous.isEmpty,
+              options.selection?.method != .validation, options.screening || options.assistant || (options.selection == nil && covariates.isEmpty),
               covariates.count <= 50, covariates.allSatisfy({ $0.kind != .text }),
               Set(roles.map(\.id)).count == roles.count, roles.allSatisfy({ $0.values.count == size }),
               categorical.isSubset(of: Set(ids)), Set(options.levels.keys).isSubset(of: supportedLevels),
               !options.plackettBurman || options.screening,
-              center == nil || options.plackettBurman,
+              center == nil || options.plackettBurman || options.assistant,
               !options.curvature || center != nil else { throw error }
         let main = (covariates.map(\.id) + ids).map { RegressionTerm([$0]) }
         let additional = options.screening && !options.fullQuadratic ? [] : continuous.map { RegressionTerm([$0, $0]) }

@@ -235,6 +235,7 @@ public enum SessionCommands {
         case assistantGoodness = "XTCHISQUARE", assistantAssociation = "XACHISQUARE", assistantANOVA = "XONEWAY"
         case assistantRegression = "XREGRESSION", assistantMultipleRegression = "XMREGRESSION"
         case assistantScreeningDesign = "XPBDES", assistantModelingDesign = "XFFDES"
+        case assistantFitScreening = "XPBFACT", assistantFitLinear = "XFFACT", assistantFitQuadratic = "XRSREG", assistantCurvature = "XMFDES"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -1204,6 +1205,34 @@ public enum SessionCommands {
                     lastColumnID = stored
                 }
                 if var report { report.worksheetRevision = sheet.dataRevision; reports.append(report) }
+                history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let kind = verb.flatMap({ AssistantDOEAnalysis.Kind(rawValue: $0.rawValue) }) {
+                let params = try assistantDOEAnalysis(command, kind: kind, sheet: sheet, workbook: working)
+                let source = params.sheet
+                if kind == .augment {
+                    let updated = try AssistantDOEAnalysis.addCurvature(to: source, cancellation: cancellation)
+                    try working.replaceSheet(updated, cancellation: cancellation)
+                    sheetID = source.id
+                    guard let stored = working.sheets.first(where: { $0.id == sheetID }) else { throw ModifyDesign.invalid }
+                    sheet = stored
+                    updatesFormulaModeOrAllSheets = true
+                    var report = AnalysisRun(title: "Помощник · Точки для оценки кривизны", worksheet: sheet.name,
+                        worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: [],
+                        metrics: [AnalysisMetric("Добавлено опытов", Double(sheet.rowCount - source.rowCount)),
+                                  AnalysisMetric("Всего опытов", Double(sheet.rowCount))])
+                    report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                    reports.append(report)
+                } else {
+                    reports.append(try AssistantDOEAnalysis.fit(kind, response: params.response, in: source,
+                                                               command: command.text, cancellation: cancellation))
+                    if sheetID != source.id {
+                        sheetID = source.id
+                        sheet = source
+                        updatesFormulaModeOrAllSheets = true
+                    }
+                }
                 history.append(Record(text: command.text, worksheet: source.name))
                 return
             }
@@ -2828,6 +2857,7 @@ public enum SessionCommands {
              .assistantOneT, .assistantTwoT, .assistantPairedT, .assistantOneSD, .assistantTwoSD, .assistantManySD,
              .assistantRegression, .assistantMultipleRegression,
              .assistantScreeningDesign, .assistantModelingDesign,
+             .assistantFitScreening, .assistantFitLinear, .assistantFitQuadratic, .assistantCurvature,
              .assistantOneProportion, .assistantTwoProportions, .assistantManyProportions, .assistantGoodness, .assistantAssociation, .assistantANOVA, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -14161,6 +14191,24 @@ public enum SessionCommands {
         options.randomize = randomize
         options.seed = seed
         return (try GeneralFactorialDesign.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func assistantDOEAnalysis(_ command: Command, kind: AssistantDOEAnalysis.Kind, sheet: Worksheet,
+                                             workbook: Workbook) throws -> (sheet: Worksheet, response: Column?) {
+        let error = AtLine(number: command.main.number, detail: "Проверьте лист и отклик для \(kind.rawValue).")
+        let args = command.main.tokens.dropFirst()
+        guard args.count <= 1 else { throw error }
+        var source = sheet
+        if let name = args.first {
+            let sheets = workbook.sheets.filter { $0.name.caseInsensitiveCompare(name.value) == .orderedSame }
+            guard sheets.count == 1, let found = sheets.first else { throw error }
+            source = found
+        }
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        if clauses.isEmpty { return (source, nil) }
+        guard kind != .augment, clauses.count == 1, let clause = clauses.first, clause.tokens.count == 2,
+              ["RESP", "RESPONSE"].contains(clause.verb), !clause.tokens[0].quoted else { throw error }
+        return (source, try column(clause.tokens[1], in: source))
     }
 
     private static func assistantDOEPlan(_ command: Command, kind: AssistantDOEPlan.Kind,

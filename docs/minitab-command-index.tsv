@@ -601,18 +601,21 @@ XDDEACTIVATE	command	60	28	unverified
 XDEXEC	command	61	28	unverified
 XDGET	command	61	28	unverified
 XDREMOVE	command	62	28	unverified
+XFFACT	command			session_command_subset
 XFFDES	command			session_command_subset
 XGAGERR	command			session_command_subset
 XHIST	command			session_command_subset
 XIMRCHART	command			session_command_subset
 XINDPLOT	command			session_command_subset
 XMATRIXPLOT	command			session_command_subset
+XMFDES	command			session_command_subset
 XMREGRESSION	command			session_command_subset
 XOCAPA	command			session_command_subset
 XONEWAY	command			session_command_subset
 XPAIR	command			session_command_subset
 XPARETO	command			session_command_subset
 XPBDES	command			session_command_subset
+XPBFACT	command			session_command_subset
 XPCHART	command			session_command_subset
 XPCAPA	command			session_command_subset
 XPCS	command			session_command_subset
@@ -623,6 +626,7 @@ XPPOINT	command	54	28	unverified
 XPTWO	command			session_command_subset
 XRCHART	command	435	28	session_command_subset
 XREGRESSION	command			session_command_subset
+XRSREG	command			session_command_subset
 XSCHART	command	442	28	session_command_subset
 XTABS	command	975	28	session_command_subset
 XTCHISQUARE	command			session_command_subset

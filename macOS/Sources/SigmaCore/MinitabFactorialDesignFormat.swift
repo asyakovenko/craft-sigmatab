@@ -67,8 +67,10 @@ enum MinitabFactorialDesignFormat {
         let categoryIDs = factors.map(\.id).filter(categories.contains)
         let continuousCount = factors.count - categoryIDs.count
         if let surface {
+            let minimumContinuous = surface.kind == .boxBehnken ? 3
+                : layout.assistantObjective != nil && surface.kind == .centralComposite && surface.alpha == 1 ? 1 : 2
             guard categoryIDs.count == categories.count,
-                  screening || (categoryIDs.count <= 10 && continuousCount >= (surface.kind == .boxBehnken ? 3 : 2)),
+                  screening || (categoryIDs.count <= 10 && continuousCount >= minimumContinuous),
                   surface.alpha.map({ $0.isFinite && $0 > 0 }) ?? true else { throw error }
         }
 

@@ -19,6 +19,7 @@ public enum ModifyDesign {
     struct AxialOptions {
         var alpha: Double?
         var center: Int?
+        var assistant = false
     }
 
     struct Options {
@@ -348,27 +349,45 @@ public enum ModifyDesign {
             added = count
         } else if let axial = options.axial {
             let n = factors.count
-            guard (2...15).contains(n), layout.splitPlot == nil, spans.allSatisfy({ $0 != nil }) else { throw invalid }
+            let numeric = spans.indices.filter { spans[$0] != nil }
+            let categorical = spans.indices.filter { spans[$0] == nil }
+            guard (2...15).contains(n), layout.splitPlot == nil, !numeric.isEmpty,
+                  categorical.isEmpty || (axial.assistant && categorical.allSatisfy { factors[$0].kind == .text }) else { throw invalid }
+            let combinations = 1 << categorical.count
             let centers = axial.center ?? ResponseSurfaceDesign.axialCenterCount(factors: n, corners: cornerRows.count)
             guard (0...10_000).contains(centers) else { throw invalid }
             let alpha = axial.alpha ?? sqrt(Double(cornerRows.count) * Double(2 * n + centers) / (2 * Double(count)))
             guard alpha.isFinite, alpha > 0 else { throw invalid }
-            added = 2 * n + centers
+            let perCombination = 2 * numeric.count + centers
+            added = perCombination * combinations
+            guard added <= WorkbookReading.maxCells / max(1, sheet.columns.count) - sheet.rowCount else { throw Statistics.rangeError }
             for (offset, column) in factors.enumerated() {
-                guard let transform = spans[offset] else { throw invalid }
-                var codes = Array(repeating: 0.0, count: added)
-                codes[2 * offset] = -alpha
-                codes[2 * offset + 1] = alpha
-                let values = layout.coded ? codes : codes.map { transform.midpoint + $0 * transform.halfSpan }
-                guard values.allSatisfy(\.isFinite) else { throw invalid }
-                extensions[indices[column.id]!] = values.map(Cell.number)
+                try cancellation()
+                let values: [Cell]
+                if let transform = spans[offset], let index = numeric.firstIndex(of: offset) {
+                    var codes = Array(repeating: 0.0, count: perCombination)
+                    codes[2 * index] = -alpha
+                    codes[2 * index + 1] = alpha
+                    let numericValues = layout.coded ? codes : codes.map { transform.midpoint + $0 * transform.halfSpan }
+                    guard numericValues.allSatisfy(\.isFinite) else { throw invalid }
+                    values = (0..<combinations).flatMap { _ in numericValues.map(Cell.number) }
+                } else if let bit = categorical.firstIndex(of: offset) {
+                    values = (0..<combinations).flatMap { group in
+                        let level = group >> bit & 1
+                        let cell = layout.coded ? .number(Double(level + 1)) : levels[offset][level]
+                        return Array(repeating: cell, count: perCombination)
+                    }
+                } else { throw invalid }
+                extensions[indices[column.id]!] = values
                 layout.levels[column.id] = levels[offset]
             }
             if layout.plackettBurmanRuns == nil { sheet.columns[point].name = "PtType" }
-            extensions[point] = Array(repeating: .number(-1), count: 2 * n) + Array(repeating: .number(0), count: centers)
+            let types: [Cell] = Array(repeating: .number(-1), count: 2 * numeric.count) + Array(repeating: .number(0), count: centers)
+            extensions[point] = (0..<combinations).flatMap { _ in types }
             extensions[block] = Array(repeating: .number(maxBlock + 1), count: added)
             layout.plackettBurmanRuns = nil
-            sheet.responseSurfacePlan = .init(kind: .centralComposite, alpha: alpha, columns: layout, categorical: [])
+            sheet.responseSurfacePlan = .init(kind: .centralComposite, alpha: alpha, columns: layout,
+                                               categorical: Set(categorical.map { factors[$0].id }))
             sheet.factorialLayout = nil
         } else { throw invalid }
 

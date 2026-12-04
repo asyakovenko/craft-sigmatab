@@ -476,8 +476,12 @@ struct WorkspaceView: View {
                        guard let source, workspace.commitEditing() else { return }
                        workspace.activeSheetID = source.id
                        workspace.selection = .sheet(source.id)
-                       workspace.analysisRequest = WorkspaceAnalysisRequest(sheetID: source.id, method: .definitiveScreening)
-                       workspace.analysisVisible = true
+                       if source.factorialLayout?.assistantObjective != nil {
+                           presentWindow(id: "assistant-doe-analysis")
+                       } else {
+                           workspace.analysisRequest = WorkspaceAnalysisRequest(sheetID: source.id, method: .definitiveScreening)
+                           workspace.analysisVisible = true
+                       }
                    }, backToSheet: {
             guard let source, workspace.commitEditing() else { return }
             if workspace.paneMode == .outputOnly { workspace.paneMode = .dataAndOutput }

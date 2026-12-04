@@ -127,6 +127,7 @@ public enum AssistantDOEPlan {
         report.minitabCommandLines = command.components(separatedBy: .newlines)
         report.offersCollectionForm = true
         report.offersExperimentChecklist = true
+        if kind == .screening { report.offersScreeningModel = true }
         let pairs = kind == .screening ? 0 : n * (n - 1) / 2
         let df = info.total - n - pairs - info.blocks - (info.centers > 0 ? 1 : 0)
         let informationRows = info.total - info.centers

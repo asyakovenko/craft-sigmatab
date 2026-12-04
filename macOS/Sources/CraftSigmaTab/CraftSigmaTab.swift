@@ -775,6 +775,7 @@ struct CraftSigmaTabApp: App {
                 Button(AssistantRegression.title + "…") { presentWindow(id: "assistant-regression") }
                 Menu("Планирование экспериментов") {
                     Button("Создать план…") { presentWindow(id: "assistant-doe-plan") }
+                    Button("Анализ и интерпретация…") { presentWindow(id: "assistant-doe-analysis") }
                 }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
             }
@@ -803,6 +804,12 @@ struct CraftSigmaTabApp: App {
             AssistantGraphicalAnalysisWindow(workspace: workspace)
         }
         .windowResizability(.contentSize)
+        Window(AssistantDOEAnalysis.title, id: "assistant-doe-analysis") {
+            AssistantDOEAnalysisWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+
         Window(AssistantDOEPlan.title, id: "assistant-doe-plan") {
             AssistantDOEPlanWindow(workspace: workspace)
         }
