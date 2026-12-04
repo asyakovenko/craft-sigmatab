@@ -485,6 +485,30 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "standardize") }
                 }
                 .disabled(workspace.activeSheet?.columns.contains(where: { $0.kind == .numeric }) != true || workspace.loading || workspace.sessionTask != nil)
+                Button("Начальное число генератора…") {
+                    if workspace.commitEditing() { openWindow(id: "random-data", value: RandomDataDialog.Mode.base) }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Случайные данные") {
+                    Button("Выборка из столбцов…") {
+                        if workspace.commitEditing() { openWindow(id: "random-data", value: RandomDataDialog.Mode.sample) }
+                    }
+                    .disabled(workspace.activeSheet?.visibleColumns.contains { $0.dataRowCount > 0 } != true)
+                    Divider()
+                    ForEach(RandomDataDistribution.allCases, id: \.self) { distribution in
+                        Button(distribution.title + "…") {
+                            if workspace.commitEditing() {
+                                openWindow(id: "random-data", value: RandomDataDialog.Mode.generate(distribution))
+                            }
+                        }
+                    }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Выборка из столбцов…") {
+                    if workspace.commitEditing() { openWindow(id: "random-data", value: RandomDataDialog.Mode.sample) }
+                }
+                .disabled(workspace.activeSheet?.visibleColumns.contains { $0.dataRowCount > 0 } != true
+                          || workspace.loading || workspace.sessionTask != nil)
                 Menu("Распределения вероятностей") {
                     ForEach(ContinuousDistribution.allCases, id: \.self) { distribution in
                         Button(distribution.title + "…") {
@@ -787,6 +811,12 @@ struct CraftSigmaTabApp: App {
             if let rule {
                 ConditionalFormatDialog(workspace: workspace, operation: rule)
                     .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(rule.id)")
+            }
+        }.windowResizability(.contentSize)
+        WindowGroup("Случайные данные", id: "random-data", for: RandomDataDialog.Mode.self) { $mode in
+            if let mode {
+                RandomDataDialog(workspace: workspace, mode: mode)
+                    .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)-\(mode)")
             }
         }.windowResizability(.contentSize)
         WindowGroup("Управление правилами", id: "conditional-format-manage", for: ManageConditionalFormatsDialog.Request.self) { $request in
@@ -1123,6 +1153,7 @@ final class Workspace {
     var loading = false
     var excelImport: ExcelWorkbook?
     var dirty = false
+    private var randomState: MinitabRandomState?
     var error: String?
     private var projectURL: URL?
     private let workbookUndo: UndoManager = {
@@ -1474,7 +1505,8 @@ final class Workspace {
                 let models = modelIDs.map { ids in snapshot.runs.filter { ids.contains($0.id) } } ?? snapshot.runs
                 let result = try await SessionCommands.executeInBackground(text, workbook: input, sheetID: inputID,
                                                                            availableModels: models,
-                                                                           precedingHistory: snapshot.sessionHistory)
+                                                                           precedingHistory: snapshot.sessionHistory,
+                                                                           initialRandomState: randomState)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
                 if newSheet != nil, let issue = result.issue { sessionIssue = issue; return }
@@ -1492,6 +1524,7 @@ final class Workspace {
                     applyWorkbook(next, focus: result.worksheet.id, action: action)
                     if let column = result.lastColumnID { columnToReveal = (result.worksheet.id, column) }
                 }
+                randomState = result.randomState
                 if !result.history.isEmpty {
                     var usedARIMAIDs = Set(project?.runs.compactMap { $0.automaticARIMA?.objectID } ?? [])
                     var highestARIMAID = max(usedARIMAIDs.max() ?? 0,

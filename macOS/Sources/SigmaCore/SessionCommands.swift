@@ -148,6 +148,7 @@ public enum SessionCommands {
         public let lastColumnID: String?
         public let issue: String?
         public let updatesFormulaModeOrAllSheets: Bool
+        public let randomState: MinitabRandomState?
     }
 
     private typealias Command = SessionSyntax.Command
@@ -343,7 +344,8 @@ public enum SessionCommands {
 
     public static func executeInBackground(_ source: String, workbook: Workbook, sheetID: Int,
                                            availableModels: [AnalysisRun] = [],
-                                           precedingHistory: [Record] = []) async throws -> Result {
+                                           precedingHistory: [Record] = [],
+                                           initialRandomState: MinitabRandomState? = nil) async throws -> Result {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -351,7 +353,8 @@ public enum SessionCommands {
                 let worker = Thread {
                     do {
                         let result = try execute(source, workbook: workbook, sheetID: sheetID,
-                                                 availableModels: availableModels, precedingHistory: precedingHistory) {
+                                                 availableModels: availableModels, precedingHistory: precedingHistory,
+                                                 initialRandomState: initialRandomState) {
                             if cancelled.withLock({ $0 }) { throw CancellationError() }
                         }
                         continuation.resume(returning: result)
@@ -371,6 +374,7 @@ public enum SessionCommands {
 
     public static func execute(_ source: String, workbook: Workbook, sheetID initialSheetID: Int,
                                availableModels: [AnalysisRun] = [], precedingHistory: [Record] = [],
+                               initialRandomState: MinitabRandomState? = nil,
                                cancellation: () throws -> Void = {}) throws -> Result {
         var sheetID = initialSheetID
         guard var sheet = workbook.sheets.first(where: { $0.id == sheetID }) else {
@@ -381,6 +385,7 @@ public enum SessionCommands {
         var history: [Record] = []
         var graphExports: [GraphExport] = []
         var lastColumnID: String?
+        var randomState = initialRandomState
         var updatesFormulaModeOrAllSheets = false
         var pending: Command?
         var currentLine = 0
@@ -521,6 +526,27 @@ public enum SessionCommands {
         func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil) throws {
             currentLine = command.main.number
             let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            if ["BASE", "RANDOM", "RAND", "SAMPLE", "SAMP"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                if command.main.verb == "BASE" {
+                    guard command.subcommands.isEmpty, command.main.tokens.count == 2,
+                          let value = try scalarArgument(command.main.tokens[1], sheet: sheet),
+                          value.isFinite, value.rounded(.towardZero) == value else {
+                        throw SigmaError.invalid("Для BASE укажите целое начальное число.")
+                    }
+                    randomState = MinitabRandomState(base: value)
+                } else {
+                    var next = randomState ?? MinitabRandomState.starting()
+                    var updated = sheet
+                    let written = try randomData(command, sheet: &updated, state: &next, cancellation: cancellation)
+                    try working.replaceSheet(updated, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    sheet = working.sheets.first(where: { $0.id == sheetID }) ?? updated
+                    lastColumnID = written
+                    randomState = next
+                }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if command.main.verb == "INFO", command.main.tokens.first?.quoted == false {
                 reports.append(try worksheetInfo(command, sheet: sheet, manual: working.usesManualFormulas, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
@@ -1629,15 +1655,90 @@ public enum SessionCommands {
                 throw AtLine(number: pending.main.number, detail: "Завершите последнюю подкоманду точкой.")
             }
             return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
-                          issue: nil, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets)
+                          issue: nil, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             let issue = (error as? AtLine)?.localizedDescription
                 ?? AtLine(number: currentLine, detail: error.localizedDescription).localizedDescription
             return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
-                          issue: issue, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets)
+                          issue: issue, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         }
+    }
+
+    private static func randomData(_ command: Command, sheet: inout Worksheet, state: inout MinitabRandomState,
+                                   cancellation: () throws -> Void) throws -> String? {
+        let sampling = command.main.verb.hasPrefix("SAMP")
+        let verb = sampling ? "SAMPLE" : "RANDOM"
+        let invalid = SigmaError.invalid("Укажите число строк и столбцы для \(verb).")
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard command.main.tokens.count >= 3, clauses.count <= 1,
+              clauses.first?.tokens.first?.quoted != true,
+              let countValue = try scalarArgument(command.main.tokens[1], sheet: sheet),
+              let count = Int(exactly: countValue), count > 0 else { throw invalid }
+        let tokens = try expandColumns(Array(command.main.tokens.dropFirst(2)))
+        let inputs: [Column]
+        let targets: ArraySlice<Token>
+        if sampling {
+            guard tokens.count >= 2, tokens.count.isMultiple(of: 2) else { throw invalid }
+            inputs = try tokens.prefix(tokens.count / 2).map { try column($0, in: sheet) }
+            targets = tokens.suffix(tokens.count / 2)
+        } else {
+            inputs = []
+            targets = tokens[...]
+        }
+        guard !targets.isEmpty, count <= WorkbookReading.maxCells / targets.count else { throw invalid }
+        let ids = try targets.map { try destination($0, in: &sheet) }
+        guard Set(ids).count == ids.count, count <= WorkbookReading.maxCells / sheet.columns.count else {
+            throw SigmaError.invalid("Укажите разные выходные столбцы в пределах размера листа.")
+        }
+        let output: [Column]
+        if sampling {
+            let mode = clauses.first?.verb ?? "NOREPLACE"
+            guard ["REPLACE", "NOREPLACE", "REPL", "NORE"].contains(mode), (clauses.first?.tokens.count ?? 1) == 1 else {
+                throw SigmaError.invalid("Для SAMPLE укажите REPLACE или NOREPLACE.")
+            }
+            let replacement = mode.hasPrefix("REPL")
+            guard let population = inputs.first?.dataRowCount, population > 0,
+                  inputs.allSatisfy({ $0.dataRowCount == population }) else {
+                throw SigmaError.invalid("Для SAMPLE нужны исходные столбцы одной ненулевой длины.")
+            }
+            guard replacement || count <= population else {
+                throw SigmaError.invalid("Без возвращения выборка не может быть длиннее исходного столбца.")
+            }
+            let rows = try state.sampledRows(count: count, population: population, replacement: replacement, cancellation: cancellation)
+            output = try inputs.map { input in
+                var sample = input
+                sample.values = try rows.enumerated().map { offset, row in
+                    if offset.isMultiple(of: 1024) { try cancellation() }
+                    return input.values[row]
+                }
+                sample.storedRowCount = count
+                return sample
+            }
+        } else {
+            let name = clauses.first?.verb ?? "NORMAL"
+            guard let distribution = RandomDataDistribution(rawValue: name) ?? RandomDataDistribution.allCases.first(where: {
+                name.count == 4 && $0.rawValue.hasPrefix(name)
+            }) else { throw SigmaError.invalid("Распределение \(name) пока недоступно для RANDOM.") }
+            let arguments = try (clauses.first?.tokens.dropFirst() ?? []).map { token in
+                guard let number = try scalarArgument(token, sheet: sheet) else { throw invalid }
+                return number
+            }
+            let parameters = try distribution.parameters(from: arguments)
+            var spare: Double?
+            output = try ids.map { id in
+                let cells: [Cell] = try (0..<count).map { row in
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    let value = try distribution.draw(parameters: parameters, state: &state, spare: &spare, cancellation: cancellation)
+                    guard value.isFinite else { throw Statistics.rangeError }
+                    return .number(value)
+                }
+                return Column(id: id, name: id, kind: .numeric, values: cells, storedRowCount: count)
+            }
+        }
+        try sheet.storeAnalysisColumns(output, replacing: ids)
+        return ids.last
     }
 
     private static func probabilityDistribution(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
