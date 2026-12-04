@@ -234,6 +234,7 @@ public enum SessionCommands {
         case assistantOneProportion = "XPONE", assistantTwoProportions = "XPTWO", assistantManyProportions = "XPCS"
         case assistantGoodness = "XTCHISQUARE", assistantAssociation = "XACHISQUARE", assistantANOVA = "XONEWAY"
         case assistantRegression = "XREGRESSION", assistantMultipleRegression = "XMREGRESSION"
+        case assistantScreeningDesign = "XPBDES", assistantModelingDesign = "XFFDES"
         case nonparametricCapability = "NPCAPA"
         case nonnormalCapability = "NNCAPA"
         case multipleNonnormalCapability = "MNCAPA"
@@ -1204,6 +1205,18 @@ public enum SessionCommands {
                 }
                 if var report { report.worksheetRevision = sheet.dataRevision; reports.append(report) }
                 history.append(Record(text: command.text, worksheet: source.name))
+                return
+            }
+            if let kind = verb.flatMap({ AssistantDOEPlan.Kind(rawValue: $0.rawValue) }) {
+                let options = try assistantDOEPlan(command, kind: kind, sheet: sheet)
+                let (created, report) = try AssistantDOEPlan.create(kind, options: options, command: command.text,
+                    in: &working, sheetID: sheetID, cancellation: cancellation)
+                sheetID = created
+                if let stored = working.sheets.first(where: { $0.id == created }) { sheet = stored }
+                updatesFormulaModeOrAllSheets = true
+                lastColumnID = nil
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
             if verb == .twoLevelFactorial || verb == .plackettBurman {
@@ -2814,6 +2827,7 @@ public enum SessionCommands {
              .assistantHistogram, .assistantBoxplot, .assistantIndividuals, .assistantBars, .assistantPie, .assistantPareto, .assistantTimePlot, .assistantScatter, .assistantScreener,
              .assistantOneT, .assistantTwoT, .assistantPairedT, .assistantOneSD, .assistantTwoSD, .assistantManySD,
              .assistantRegression, .assistantMultipleRegression,
+             .assistantScreeningDesign, .assistantModelingDesign,
              .assistantOneProportion, .assistantTwoProportions, .assistantManyProportions, .assistantGoodness, .assistantAssociation, .assistantANOVA, .nonparametricCapability, .nonnormalCapability, .multipleNonnormalCapability, .nonnormalSixpack, .normalCapability, .multipleNormalCapability, .betweenWithinCapability, .betweenWithinSixpack, .normalSixpack, .johnson, .distributionIdentification, .automatedCapability, .gageRR, .nestedGageRR, .assistantGageRR, .assistantAttributeAgreement:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .binaryFittedLine, .generalizedLinear:
@@ -14147,6 +14161,70 @@ public enum SessionCommands {
         options.randomize = randomize
         options.seed = seed
         return (try GeneralFactorialDesign.make(options, cancellation: cancellation), save, brief)
+    }
+
+    private static func assistantDOEPlan(_ command: Command, kind: AssistantDOEPlan.Kind,
+                                         sheet: Worksheet) throws -> AssistantDOEPlan.Options {
+        let args = Array(command.main.tokens.dropFirst())
+        let syntax = AtLine(number: command.main.number, detail: "Укажите для \(kind.rawValue) число факторов, FNAMES, LEVELS и RNAME.")
+        guard args.count == 1, let count = Int(exactly: try seriesInteger(args[0], sheet: sheet)),
+              kind.factors.contains(count) else { throw syntax }
+        let keys = ["FNAMES", "LEVELS", "RNAME", "RANDOMIZE", "NORANDOMIZE"] + (kind == .screening
+            ? ["FOLD"] : ["REPS", "GOAL", "TARGET"])
+        var seen = Set<String>()
+        var names: [String] = [], levels: [Cell] = []
+        var options = AssistantDOEPlan.Options(factors: [], response: "Response")
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(kind.rawValue).")
+            let tokens = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "FNAMES":
+                guard tokens.count == count, tokens.allSatisfy(\.quoted) else { throw error }
+                names = tokens.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+            case "LEVELS":
+                guard tokens.count == 2 * count else { throw error }
+                levels = try tokens.map { token in
+                    if token.quoted { return .text(token.value) }
+                    guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                    return .number(value)
+                }
+            case "RNAME":
+                guard tokens.count == 1, tokens[0].quoted else { throw error }
+                options.response = tokens[0].value
+            case "REPS", "GOAL":
+                guard tokens.count == 1 else { throw error }
+                let value = try seriesInteger(tokens[0], sheet: sheet)
+                if key == "REPS" { options.replicates = value }
+                else {
+                    guard let goal = AssistantDOEPlan.Goal(rawValue: value) else { throw error }
+                    options.goal = goal
+                }
+            case "TARGET":
+                guard tokens.count == 1, let target = try scalarArgument(tokens[0], sheet: sheet) else { throw error }
+                options.target = target
+            case "FOLD", "NORANDOMIZE":
+                guard tokens.isEmpty else { throw error }
+                if key == "FOLD" { options.fold = true }
+                else { options.randomize = false }
+            case "RANDOMIZE":
+                guard tokens.count <= 1 else { throw error }
+                if let token = tokens.first {
+                    let seed = try seriesInteger(token, sheet: sheet)
+                    guard (1...Int(Int32.max)).contains(seed) else { throw error }
+                    options.seed = UInt64(seed)
+                }
+            default: throw error
+            }
+        }
+        guard names.count == count, levels.count == 2 * count,
+              !seen.contains("RANDOMIZE") || !seen.contains("NORANDOMIZE") else { throw syntax }
+        options.factors = names.enumerated().map { index, name in
+            .init(name, low: levels[index * 2], high: levels[index * 2 + 1])
+        }
+        return options
     }
 
     private static func twoLevelFactorial(_ command: Command, sheet: Worksheet, plackettBurman: Bool,

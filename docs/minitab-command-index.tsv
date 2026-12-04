@@ -601,6 +601,7 @@ XDDEACTIVATE	command	60	28	unverified
 XDEXEC	command	61	28	unverified
 XDGET	command	61	28	unverified
 XDREMOVE	command	62	28	unverified
+XFFDES	command			session_command_subset
 XGAGERR	command			session_command_subset
 XHIST	command			session_command_subset
 XIMRCHART	command			session_command_subset
@@ -611,6 +612,7 @@ XOCAPA	command			session_command_subset
 XONEWAY	command			session_command_subset
 XPAIR	command			session_command_subset
 XPARETO	command			session_command_subset
+XPBDES	command			session_command_subset
 XPCHART	command			session_command_subset
 XPCAPA	command			session_command_subset
 XPCS	command			session_command_subset

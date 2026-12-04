@@ -58,15 +58,17 @@ public enum TwoLevelFactorial {
 
         public var rowCount: Int { columns.first?.values.count ?? 0 }
 
+        var layout: FactorialAnalysis.Layout {
+            .init(factors: columns.dropFirst(4).map(\.id), block: "C4", center: "C3", runOrder: "C2",
+                  coded: false, levels: factorLevels, standardOrder: "C1", plackettBurmanRuns: plackettBurmanRuns)
+        }
+
         public func store(in workbook: inout Workbook, worksheetID: Int, cancellation: () throws -> Void = {}) throws -> Int {
-            let layout = FactorialAnalysis.Layout(factors: columns.dropFirst(4).map(\.id),
-                                                  block: "C4", center: "C3", runOrder: "C2", coded: false, levels: factorLevels,
-                                                  standardOrder: "C1", plackettBurmanRuns: plackettBurmanRuns)
-            return try workbook.storeFactorialPlan(columns, layout: layout, title: title,
+            try workbook.storeFactorialPlan(columns, layout: layout, title: title,
                                                    sourceID: worksheetID, cancellation: cancellation)
         }
 
-        public func report(in sheet: Worksheet, brief: Int = 2, stored: Bool = false) -> AnalysisRun {
+        public func report(in sheet: Worksheet, brief: Int = 2, stored: Bool = false, totalRuns: Int? = nil) -> AnalysisRun {
             let output = Report(generators: generators, blockGenerators: blockGenerators,
                                 definingRelation: brief >= 4 && relation.count > 1 ? relation : [],
                                 aliases: brief >= 2 ? aliases : [], showMatrix: brief >= 3,
@@ -79,7 +81,7 @@ public enum TwoLevelFactorial {
                                    AnalysisMetric("Повторы", Double(replicates)),
                                    AnalysisMetric("Блоки", Double(blockCount)),
                                    AnalysisMetric("Центральные точки", Double(centerPoints)),
-                                   AnalysisMetric("Всего опытов", Double(rowCount))
+                                   AnalysisMetric("Всего опытов", Double(totalRuns ?? rowCount))
                                ] + (resolution.map { [AnalysisMetric("Разрешение", Double($0))] } ?? []),
                                twoLevelFactorial: output)
         }

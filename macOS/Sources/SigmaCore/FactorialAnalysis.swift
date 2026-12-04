@@ -19,6 +19,7 @@ public enum FactorialAnalysis {
         public var standardOrder: String? = nil
         public var plackettBurmanRuns: Int? = nil
         public var splitPlot: SplitPlotDesign.Layout? = nil
+        public var assistantObjective: AssistantDOEPlan.Objective? = nil
     }
 
     public enum Graph: String, CaseIterable, Codable, Sendable {

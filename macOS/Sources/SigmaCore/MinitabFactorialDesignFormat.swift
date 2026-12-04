@@ -226,8 +226,9 @@ enum MinitabFactorialDesignFormat {
             "ProcVars": Array(repeating: blank, count: 7), "HTCFactorCt": splitPlot == nil ? 1 : hardIDs.count,
             "WPCt": splitPlot?.baseWholePlots ?? 0, "WPSize": splitPlot?.baseSubplots ?? 0,
             "SPRepCt": splitPlot?.subplotReplicates ?? 1,
-            "Filler": "", "CFactors": categoricalRecords, "Assistant": false, "Goal": -1,
-            "Target": WorkbookReading.minitabMissingNumber, "Class_Version": [3]
+            "Filler": "", "CFactors": categoricalRecords, "Assistant": layout.assistantObjective != nil,
+            "Goal": layout.assistantObjective.flatMap { $0.goal == .none ? nil : $0.goal.rawValue } ?? -1,
+            "Target": layout.assistantObjective?.target ?? WorkbookReading.minitabMissingNumber, "Class_Version": [3]
         ]
         var doe = envelope()
         doe["HasCustomDesign"] = true

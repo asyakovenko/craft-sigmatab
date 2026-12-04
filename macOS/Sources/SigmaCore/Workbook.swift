@@ -1281,6 +1281,19 @@ private struct RawFactorialLayout: Decodable {
         let Degree: Int?
         let DisplayUnit: Int?
         let DisplayUnitProcVar: Int?
+        let Assistant: Bool?
+        let Goal: Int?
+        let Target: Double?
+
+        var assistantObjective: AssistantDOEPlan.Objective? {
+            guard Assistant == true else { return nil }
+            let goal = AssistantDOEPlan.Goal(rawValue: Goal ?? -1) ?? .none
+            let target = goal == .target ? Target.flatMap {
+                $0.isFinite && $0 != WorkbookReading.minitabMissingNumber ? $0 : nil
+            } : nil
+            guard goal != .target || target != nil else { return nil }
+            return .init(goal: goal, target: target)
+        }
     }
 
     private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData, HasOADesign, OADesign }
@@ -1435,7 +1448,8 @@ private struct RawFactorialLayout: Decodable {
         }
         var layout = FactorialAnalysis.Layout(factors: factors, block: block, center: center, runOrder: runOrder,
                                         coded: base.UncodedDesign == false, levels: levels,
-                                        isGeneralFull: general ? true : nil, standardOrder: standardOrder, plackettBurmanRuns: pbRuns)
+                                        isGeneralFull: general ? true : nil, standardOrder: standardOrder, plackettBurmanRuns: pbRuns,
+                                        assistantObjective: created.assistantObjective)
         if split {
             let hardColumns = base.HTCFactors?.filter { $0 > 0 } ?? []
             let hard = hardColumns.compactMap(id)
@@ -1480,7 +1494,8 @@ private struct RawFactorialLayout: Decodable {
         let roles = factors + [block.id, center.id, standard.id, runOrder.id]
         guard Set(roles).count == count + 4 else { return nil }
         var layout = FactorialAnalysis.Layout(factors: factors, block: block.id, center: center.id, runOrder: runOrder.id,
-                     coded: coded, levels: levels, standardOrder: standard.id, plackettBurmanRuns: plackettBurman ? runs : nil)
+                     coded: coded, levels: levels, standardOrder: standard.id, plackettBurmanRuns: plackettBurman ? runs : nil,
+                     assistantObjective: design.assistantObjective)
         if split {
             guard let hardCount = design.HTCFactorCt, (1...3).contains(hardCount), hardCount < count,
                   let blockIndex = Int(block.id.dropFirst()), blockIndex < 2_048,
