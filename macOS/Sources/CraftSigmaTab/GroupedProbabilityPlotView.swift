@@ -4,6 +4,8 @@ import SwiftUI
 
 struct GroupedProbabilityPlotView: View {
     let plot: GroupedProbabilityPlot
+    let brushing: GraphBrushing?
+    @State private var brushingEnabled = false
 
     var body: some View {
         let ticks = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
@@ -19,11 +21,17 @@ struct GroupedProbabilityPlotView: View {
         let curves = plot.groups.map { plot.curve(for: $0, scores: lower...upper) }
         let measurementLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .measurement }
         let probabilityLines = plot.percentileLines.filter { $0.labels == .both || $0.labels == .probability }
+        let sourceRows = IndexSet(plot.groups.flatMap { $0.sourceRows.values })
+        let activeBrush = sourceRows.isEmpty ? nil : brushing
+        let dense = plot.groups.reduce(0) { $0 + $1.fit.points.count } > 600
         VStack(alignment: .leading, spacing: 10) {
             Text(plot.title).font(.headline)
             let level = plot.confidence.map { " · " + $0.formatted(.percent) + " ДИ" } ?? ""
             let position = plot.position == .medianRank ? "" : " · " + plot.position.rawValue
             Text(plot.distribution.title + level + position).font(.caption).foregroundStyle(.secondary)
+            if let activeBrush {
+                GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: $brushingEnabled)
+            }
             Chart {
                 percentileMarks(lower: lower, curves: curves)
                 ForEach(plot.groups.indices, id: \.self) { index in
@@ -45,9 +53,20 @@ struct GroupedProbabilityPlotView: View {
                                  series: .value("Кривая", index * 3))
                             .foregroundStyle(by: .value("Группа", group.label))
                     }
-                    ForEach(group.fit.points) { point in
-                        PointMark(x: .value(plot.axis, point.value), y: .value(plot.scale.label, point.score))
-                            .foregroundStyle(by: .value("Группа", group.label)).symbolSize(19)
+                    if dense {
+                        if let first = group.fit.points.first, let last = group.fit.points.last {
+                            PointMark(x: .value(plot.axis, first.value), y: .value(plot.scale.label, first.score)).opacity(0)
+                            PointMark(x: .value(plot.axis, last.value), y: .value(plot.scale.label, last.score)).opacity(0)
+                        }
+                    } else {
+                        ForEach(group.fit.points) { point in
+                            PointMark(x: .value(plot.axis, point.value), y: .value(plot.scale.label, point.score))
+                                .foregroundStyle(by: .value("Группа", group.label)).symbolSize(19)
+                            if let activeBrush, let row = group.sourceRows[point.id], activeBrush.rows.contains(row) {
+                                PointMark(x: .value(plot.axis, point.value), y: .value(plot.scale.label, point.score))
+                                    .foregroundStyle(Color.orange).symbolSize(45)
+                            }
+                        }
                     }
                 }
             }
@@ -81,7 +100,27 @@ struct GroupedProbabilityPlotView: View {
             }
             .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
             .chartOverlay { proxy in
-                FittedLineHover(plot: plot, curves: curves, proxy: proxy)
+                GeometryReader { geometry in
+                    if let anchor = proxy.plotFrame {
+                        let frame = geometry[anchor]
+                        if dense {
+                            denseMarks(proxy: proxy, frame: frame, selected: activeBrush?.rows ?? [])
+                        }
+                        if brushingEnabled, let activeBrush {
+                            GraphBrushOverlay(frame: frame, points: {
+                                plot.groups.flatMap { group in
+                                    group.fit.points.compactMap { point -> (Int, CGPoint)? in
+                                        guard let row = group.sourceRows[point.id],
+                                              let position = proxy.position(for: (x: point.value, y: point.score)) else { return nil }
+                                        return (row, CGPoint(x: frame.minX + position.x, y: frame.minY + position.y))
+                                    }
+                                }
+                            }, update: activeBrush.update)
+                        } else {
+                            FittedLineHover(plot: plot, curves: curves, proxy: proxy)
+                        }
+                    }
+                }
             }
             .frame(height: 275)
             AnalysisResultsTable(header: ["Группа", "N"] + plot.distribution.parameterHeaders + ["AD", "p"],
@@ -109,6 +148,29 @@ struct GroupedProbabilityPlotView: View {
                 AnalysisResultsTable(header: headers, rows: rows)
             }
         }
+    }
+
+    private func denseMarks(proxy: ChartProxy, frame: CGRect, selected: IndexSet) -> some View {
+        Canvas { context, _ in
+            var highlighted = Path()
+            for group in plot.groups {
+                var points = Path()
+                for point in group.fit.points {
+                    guard let position = proxy.position(for: (x: point.value, y: point.score)) else { continue }
+                    let x = frame.minX + position.x
+                    let y = frame.minY + position.y
+                    points.addEllipse(in: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5))
+                    if let row = group.sourceRows[point.id], selected.contains(row) {
+                        highlighted.addEllipse(in: CGRect(x: x - 4, y: y - 4, width: 8, height: 8))
+                    }
+                }
+                let style = proxy.foregroundStyle(for: group.label) ?? AnyShapeStyle(Color.accentColor)
+                context.fill(points, with: .style(style))
+            }
+            context.fill(highlighted, with: .color(.orange))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     @AxisMarkBuilder

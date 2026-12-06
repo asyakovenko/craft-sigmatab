@@ -251,22 +251,34 @@ public enum AutomaticARIMA {
             }
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportTitle: String { selection.selectedRank == 1 ? AutomaticARIMA.title : "Альтернативная модель ARIMA" }
+
+        var reportMetrics: [AnalysisMetric] {
             let best = selection.selected
-            var metrics: [AnalysisMetric] = []
-            if selection.options.tables.contains(.summary) {
-                metrics = [AnalysisMetric("Степени свободы", Double(model.df)), AnalysisMetric("SS остатков", model.ss),
+            guard selection.options.tables.contains(.summary) else { return [] }
+            var metrics = [AnalysisMetric("Степени свободы", Double(model.df)), AnalysisMetric("SS остатков", model.ss),
                            AnalysisMetric("MS остатков", model.ms), AnalysisMetric("MSD", model.ss / Double(model.df + model.coefficients.count)),
                            AnalysisMetric("LogLikelihood", best.logLikelihood), AnalysisMetric("AIC", best.aic), AnalysisMetric("BIC", best.bic)]
-                if let aicc = best.aicc { metrics.append(AnalysisMetric("AICc", aicc)) }
-            }
-            let title = selection.selectedRank == 1 ? AutomaticARIMA.title : "Альтернативная модель ARIMA"
+            if let aicc = best.aicc { metrics.append(AnalysisMetric("AICc", aicc)) }
+            return metrics
+        }
+
+        var reportParameters: [String] {
+            let best = selection.selected
             var parameters = [best.orders.name, best.constant ? "С константой" : "Без константы"]
             if best.converged == false { parameters.append("Подгонка остановилась до выполнения критерия сходимости.") }
-            let variable = model.variable
-            return AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: parameters,
-                               metrics: metrics, arima: model, automaticARIMA: selection)
+            return parameters
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           auxiliaryColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: reportTitle, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [model.variable], parameters: reportParameters,
+                                     metrics: reportMetrics, arima: model, automaticARIMA: selection)
+            report.minitabSourceColumns = model.reportSourceColumns(in: sheet, sourceColumn: sourceColumn,
+                                                                   auxiliaryColumns: auxiliaryColumns)
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
     }
 

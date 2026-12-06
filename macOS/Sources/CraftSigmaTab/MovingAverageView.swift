@@ -86,12 +86,14 @@ typealias MovingAveragePlot = SmoothingForecastPlot<MovingAverage.Result>
 struct SmoothingResultView<Report: SmoothingResultDisplay>: View {
     let result: Report
     let store: (([Column]) -> Void)?
+    var brushing: GraphBrushing? = nil
     var componentOutputs: [(label: String, column: () -> Column)] = []
     var availableOutputs = MovingAverage.Output.allCases
     var showForecastTable = true
     @State private var forecastPage = 0
     @State private var valuesPage = 0
     @State private var exportError: String?
+    @State private var brushingEnabled = false
     private let pageSize = 35
 
     var body: some View {
@@ -117,7 +119,14 @@ struct SmoothingResultView<Report: SmoothingResultDisplay>: View {
                     }
                 }
             }
-            if result.showPlot { SmoothingForecastPlot(result: result).frame(height: 310) }
+            if result.showPlot {
+                if let brushing {
+                    let rows = IndexSet(result.actual.indices.lazy.filter { result.actual[$0] != nil }.map { $0 + 1 })
+                    GraphBrushControls(brushing: brushing, sourceRows: rows, active: $brushingEnabled)
+                }
+                SmoothingForecastPlot(result: result, brushing: brushing, brushingEnabled: brushingEnabled)
+                    .frame(height: brushing == nil ? 310 : 270)
+            }
             if let exportError { Text(exportError).foregroundStyle(.red).font(.callout) }
             if showForecastTable && !result.forecasts.isEmpty {
                 Text("Прогноз").font(.headline)
@@ -257,11 +266,25 @@ struct SeriesResidualPlots: View {
 
 struct SmoothingForecastPlot<Report: SmoothingResultDisplay>: View {
     let result: Report
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
+
+    private var fit: [Double?] { result.plotSmoothed ? result.smoothed : result.fits }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Canvas { context, size in
                 draw(context, size: size)
+            }
+            .overlay {
+                if brushingEnabled, let brushing {
+                    GeometryReader { proxy in
+                        let plot = coordinates(in: proxy.size)
+                        GraphBrushOverlay(frame: plot.frame, points: {
+                            plot.observationPoints(result.actual)
+                        }, update: brushing.update)
+                    }
+                }
             }
             HStack(spacing: 16) {
                 key(.blue, "Наблюдения")
@@ -283,30 +306,28 @@ struct SmoothingForecastPlot<Report: SmoothingResultDisplay>: View {
         }
     }
 
-    private func draw(_ context: GraphicsContext, size: CGSize) {
-        let fit = result.plotSmoothed ? result.smoothed : result.fits
+    private func coordinates(in size: CGSize) -> SeriesPlotCoordinates {
         let values = result.actual.lazy.compactMap { $0 }
         let fitted = fit.lazy.compactMap { $0 }
         let forecasts = result.forecasts
         let lower = min(values.min() ?? 0, fitted.min() ?? .infinity, forecasts.lazy.map(\.lower).min() ?? .infinity)
         let upper = max(values.max() ?? 0, fitted.max() ?? -.infinity, forecasts.lazy.map(\.upper).max() ?? -.infinity)
         let scale = max(abs(lower), abs(upper), Double.leastNormalMagnitude)
-        let bottom = lower / scale, top = upper / scale
         let lastPeriod = max(result.actual.count, result.forecasts.last?.period ?? 0)
         let timeAxis = TimeAxisDrawing(settings: result.timeAxis, length: lastPeriod)
         let frame = CGRect(x: 66, y: 10, width: max(1, size.width - 85),
                            height: max(1, size.height - 10 - timeAxis.margin))
-        func x(_ period: Int) -> CGFloat {
-            frame.minX + frame.width * CGFloat(period - 1) / CGFloat(max(1, lastPeriod - 1))
-        }
-        func y(_ value: Double) -> CGFloat {
-            guard top > bottom else { return frame.midY }
-            return frame.maxY - frame.height * (value / scale - bottom) / (top - bottom)
-        }
+        return SeriesPlotCoordinates(frame: frame, timeAxis: timeAxis, lastPeriod: lastPeriod,
+                                     magnitude: scale, bottom: lower / scale, top: upper / scale)
+    }
 
+    private func draw(_ context: GraphicsContext, size: CGSize) {
+        let plot = coordinates(in: size)
+        let frame = plot.frame, bottom = plot.bottom, top = plot.top
+        let x = plot.x, y = plot.y
         for index in 0...(top == bottom ? 0 : 4) {
             let fraction = Double(index) / 4
-            let value = (bottom + (top - bottom) * fraction) * scale
+            let value = (bottom + (top - bottom) * fraction) * plot.magnitude
             let vertical = y(value)
             var grid = Path()
             grid.move(to: CGPoint(x: frame.minX, y: vertical))
@@ -315,7 +336,8 @@ struct SmoothingForecastPlot<Report: SmoothingResultDisplay>: View {
             context.draw(Text(value.formatted(.number.grouping(.never).precision(.significantDigits(1...5))))
                 .font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: frame.minX - 7, y: vertical), anchor: .trailing)
         }
-        timeAxis.draw(context, frame: frame, availableWidth: size.width, x: x)
+        plot.timeAxis.draw(context, frame: frame, availableWidth: size.width, x: x)
+        let forecasts = result.forecasts
         if let first = forecasts.first {
             var line = Path()
             if forecasts.count == 1 {
@@ -361,6 +383,9 @@ struct SmoothingForecastPlot<Report: SmoothingResultDisplay>: View {
         }
         trace(result.actual, color: .blue)
         trace(fit, color: .purple)
+        if let brushing, brushingEnabled || !brushing.rows.isEmpty {
+            plot.drawObservations(result.actual, in: context, selectedRows: brushing.rows, showAll: brushingEnabled)
+        }
     }
 
     @MainActor func pngData() -> Data? {

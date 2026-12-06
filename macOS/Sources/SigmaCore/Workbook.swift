@@ -427,6 +427,9 @@ public struct Workbook: Codable, Equatable, Sendable {
     public internal(set) var mpxExportLosses: [String]?
     public var unhandled: [String]
     var nextSheetID: Int?
+    var lastMARSModelID: Int?
+    var lastAutomaticRegressionModelID: Int?
+    var lastMultipleRegressionModelID: Int?
     var manualFormulaCalculation: Bool?
     public var usesManualFormulas: Bool { manualFormulaCalculation == true }
 
@@ -508,13 +511,21 @@ public enum WorkbookReading {
             catch { throw SigmaError.invalid("Неподдерживаемая структура Minitab: \(path).") }
         }
 
-        func numericBlob(_ link: String, _ count: Int) throws -> [Double] {
+        func blobPath(_ link: String, count: Int, sheetPath: String) throws -> String {
             let fields = link.split(separator: "?", omittingEmptySubsequences: false)
             guard fields.count == 2, fields[1].hasPrefix("size="),
                   Int(fields[1].dropFirst(5)) == count,
                   (0...maxCells).contains(count) else { throw archiveError }
             let path = try archiveKey(String(fields[0]))
-            guard path.range(of: #"^blobs/blob[0-9]+$"#, options: .regularExpression) != nil else { throw archiveError }
+            let folder = path.hasPrefix("blobs/") ? "blobs/" : sheetPath + "/"
+            guard path.hasPrefix(folder),
+                  path.dropFirst(folder.count).range(of: #"^blob[0-9]+$"#, options: .regularExpression) != nil
+            else { throw archiveError }
+            return path
+        }
+
+        func numericBlob(_ link: String, _ count: Int, sheetPath: String) throws -> [Double] {
+            let path = try blobPath(link, count: count, sheetPath: sheetPath)
             let stride = MemoryLayout<UInt64>.stride
             let bytes = try contents(at: path, expectedSize: count * stride)
             return bytes.withUnsafeBytes { buffer in
@@ -523,6 +534,25 @@ public enum WorkbookReading {
                     return Double(bitPattern: UInt64(littleEndian: bits))
                 }
             }
+        }
+
+        func textBlob(_ link: String, _ count: Int, sheetPath: String) throws -> [String] {
+            let data = try contents(at: blobPath(link, count: count, sheetPath: sheetPath))
+            let encoding: String.Encoding
+            switch Array(data.prefix(2)) {
+            case [0xff, 0xfe]: encoding = .utf16LittleEndian
+            case [0xfe, 0xff]: encoding = .utf16BigEndian
+            default: throw archiveError
+            }
+            guard data.count.isMultiple(of: 2), data.count / 2 > count,
+                  let text = String(data: data.dropFirst(2), encoding: encoding) else { throw archiveError }
+            if count == 0 {
+                guard text.isEmpty else { throw archiveError }
+                return []
+            }
+            let records = text.split(separator: "\u{0}", maxSplits: count, omittingEmptySubsequences: false)
+            guard records.count == count + 1, records.last?.isEmpty == true else { throw archiveError }
+            return records.dropLast().map(String.init)
         }
 
         let stem = isProject ? "project" : "sheet"
@@ -547,6 +577,13 @@ public enum WorkbookReading {
             let path = try archiveKey(link.Uri + ".json")
             guard path.range(of: #"^sheets/[0-9]+/sheet\.json$"#, options: .regularExpression) != nil,
                   !used.contains(path) else { throw archiveError }
+            let sheetPath = String(path.dropLast(".json".count))
+            func readNumbers(_ link: String, _ count: Int) throws -> [Double] {
+                try numericBlob(link, count, sheetPath: sheetPath)
+            }
+            func readText(_ link: String, _ count: Int) throws -> [String] {
+                try textBlob(link, count, sheetPath: sheetPath)
+            }
             let sheetData = try contents(at: path)
             let sheet: Sheet
             do { sheet = try JSONDecoder().decode(Sheet.self, from: sheetData) }
@@ -562,7 +599,8 @@ public enum WorkbookReading {
             let ids = nativeIDs.count == rawColumns.count && Set(nativeIDs).count == nativeIDs.count
                 ? nativeIDs : Array(1..<(rawColumns.count + 1))
             let columns = try zip(rawColumns, ids).map {
-                var column = try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount, numericBlob: numericBlob)
+                var column = try convert($0.WorksheetVarBody, id: "C\($1)", rowCount: rowCount,
+                                         numericBlob: readNumbers, textBlob: readText)
                 if let layout = $0.WorksheetVarBody.GeneralVarFmt, layout != Column.MinitabColumnLayout() {
                     column.importedColumnLayout = layout
                 }
@@ -618,7 +656,7 @@ public enum WorkbookReading {
                 let numbers: [Double]
                 switch payload {
                 case .inline(let values): numbers = values
-                case .blob(let link): numbers = try numericBlob(link, storage.CellCt)
+                case .blob(let link): numbers = try readNumbers(link, storage.CellCt)
                 }
                 guard numbers.count == storage.CellCt, numbers.allSatisfy(\.isFinite) else { throw archiveError }
                 let rows = numbers.count / storage.ColCt
@@ -658,7 +696,8 @@ public enum WorkbookReading {
             var stored: [Int: Worksheet.StoredConstant] = [:]
             for (offset, record) in constants.enumerated() {
                 guard let variable = record.variable, let number = variable.VarId?.number(for: 2, limit: 1_000),
-                      uniqueIDs.contains(number), let constant = try? convertConstant(variable.WorksheetVarBody, id: number, numericBlob: numericBlob) else { continue }
+                      uniqueIDs.contains(number), let constant = try? convertConstant(variable.WorksheetVarBody, id: number,
+                                                                                       numericBlob: readNumbers, textBlob: readText) else { continue }
                 if let id = variable.Id, let uuid = UUID(uuidString: id), uniqueUUIDs.contains(uuid) {
                     identities[number] = id
                 }
@@ -716,7 +755,8 @@ public enum WorkbookReading {
         let history = meta.History?.count ?? 0
         var incomplete = saved
         var mpxExportLosses: [String] = []
-        if isProject && restoreModels {
+        // Keep command decoding and the bulk copy of AnalysisRun values in separate frames.
+        func readCommandRuns() throws -> [[AnalysisRun]] {
             let commandMembers = Dictionary(grouping: entries.keys.filter { $0.hasPrefix("commands/") }) {
                 $0.split(separator: "/", maxSplits: 2).prefix(2).joined(separator: "/")
             }
@@ -728,6 +768,7 @@ public enum WorkbookReading {
             let metadataObject = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any]
             let nativeCommands = (metadataObject?["Commands"] as? [String: Any])?["Items"] as? [Any]
             incomplete = 0
+            var commandRuns: [[AnalysisRun]] = []
             for (index, command) in commands.enumerated() {
                 guard let uri = command.Uri, let path = try? archiveKey(uri),
                       path.range(of: #"^commands/[0-9]+/command$"#, options: .regularExpression) != nil,
@@ -768,7 +809,8 @@ public enum WorkbookReading {
                     }
                     let hasReports = meta.Reports?.Items.isEmpty == false
                     let selection = content.results(budget: &tableBudget, collectReportObjects: hasReports) { uri in
-                        let graph = MinitabProjectOutput.linkedGraph(uri, in: base) { try? contents(at: $0) }
+                        let graph = MinitabProjectOutput.linkedGraph(uri, in: base, source: source,
+                            individualPlotRows: content.individualPlotRows?.result ?? [:]) { try? contents(at: $0) }
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
@@ -780,6 +822,19 @@ public enum WorkbookReading {
                         let line = content.fittedLine?.result
                         let agreement = content.attributeAgreement?.result
                         let gage = content.gageLinearity?.result
+                        let gageRun = content.gageRunChart?.result
+                        let series = content.timeSeriesMetadata
+                        let seriesSource = series.flatMap { series -> String? in
+                            guard let source else { return nil }
+                            let matches = source.columns.filter { column in
+                                guard column.kind == .numeric else { return false }
+                                if dependencies.isEmpty { return column.name == series.variable }
+                                return sourceColumns.count == dependencies.count && column.id == sourceColumns.first
+                            }
+                            guard matches.count == 1, let column = matches.first, column.dataRowCount == series.actual.count,
+                                  column.values.prefix(series.actual.count).lazy.map(\.number).elementsEqual(series.actual) else { return nil }
+                            return column.id
+                        }
                         let timeSeries = content.stratifiedTimeSeries?.result
                         let capability = content.normalCapability?.result
                         let mood = content.moodMedian?.result
@@ -789,23 +844,41 @@ public enum WorkbookReading {
                         let optimization = content.responseOptimization?.result
                         let mixedModel = content.mixedEffectsModel?.result
                         let reliability = content.reliability?.result
+                        let automatic = content.automaticRegression?.result
+                        let linear: LinearRegressionResult?
+                        if case .linear(let fit)? = automatic?.payload { linear = fit } else { linear = nil }
                         let plotResult = TTestPlots.restore(tables: selection.tables)
                         let tTest = group.Title.flatMap {
                             TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
                                                 source: source, sourceColumns: sourceColumns, plots: plotResult)
                         }
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
-                            || content.gageLinearity?.historical == true || content.stratifiedTimeSeries?.historical == true
+                            || content.gageLinearity?.historical == true || content.gageRunChart?.historical == true
+                            || series?.historical == true
+                            || content.marsRegression?.historical == true || content.nativeMARSAlternative?.historical == true
+                            || content.automaticRegression?.historical == true
+                            || ((content.marsRegression != nil || content.nativeMARSAlternative != nil)
+                                && (source == nil || sourceColumns.count != dependencies.count))
+                            || (series != nil && seriesSource == nil)
+                            || content.stratifiedTimeSeries?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
                             || content.binaryDesign?.historical == true
                             || content.responseOptimization?.historical == true || content.mixedEffectsModel?.historical == true
-                            || content.reliability?.historical == true || tTest?.historical == true
-                        let archivedTitle = line.map { $0.options.windowTitle ?? FittedLine.title }
-                            ?? agreement.map { _ in AttributeAgreement.title } ?? gage.map { _ in GageLinearity.title }
+                            || content.reliability?.historical == true || content.cartClassification?.historical == true
+                            || content.treeNetRegression?.historical == true || content.treeNetClassification?.historical == true
+                            || content.randomForestRegression?.historical == true
+                            || content.randomForestClassification?.historical == true
+                            || content.treeNetGraphs?.historical == true
+                            || tTest?.historical == true
+                        let gageTitle: String? = gage != nil ? GageLinearity.title : gageRun.map { _ in GageRunChart.title }
+                        let archivedTitle: String? = line.map { $0.options.windowTitle ?? FittedLine.title }
+                            ?? agreement.map { _ in AttributeAgreement.title } ?? gageTitle
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
-                        let title = archivedTitle ?? factorial?.title ?? binaryDesign?.title ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
+                        let marsTitle = content.marsRegression?.result.title
+                        let title = marsTitle ?? series?.title ?? archivedTitle ?? factorial?.title ?? binaryDesign?.title
+                            ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
                         let probabilityLabels = GroupedProbabilityPlot.savedLabels(in: selection.tables, lines: lines,
                             source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
@@ -817,10 +890,11 @@ public enum WorkbookReading {
                         let tableInputs = hasTableInputs ? sourceColumns.compactMap { id in
                             source?.columns.first { $0.id == id }?.name
                         } : []
-                        let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gage?.inputs
+                        let gageInputs = gage?.inputs ?? gageRun?.inputs
+                        let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gageInputs
                             ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
                         let parameters = line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters
-                            ?? tTest?.parameters ?? probabilityLabels?.parameters
+                            ?? tTest?.parameters ?? probabilityLabels?.parameters ?? series?.parameters
                         let controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
                         var reportParameters = parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses)
                         if controlCharts?.contains(where: { $0.kind.attributeCommand != nil || [.individuals, .movingRange, .mean, .range, .standardDeviation].contains($0.kind) }) == true {
@@ -836,6 +910,11 @@ public enum WorkbookReading {
                         let optimizerInputs = optimization?.targets.map(\.response)
                         let mixedInputs = mixedModel.map { [$0.response] + $0.variables.map(\.name) }
                         var inputs = (snapshotInputs ?? optimizerInputs) ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        if let series { inputs = [series.variable] }
+                        if let mars = content.marsRegression?.result { inputs = [mars.response] + mars.inputs }
+                        if let native = content.nativeMARSAlternative?.result.model {
+                            inputs = [native.response] + native.inputs.map(\.name)
+                        }
                         if let binaryDesign {
                             inputs = [binaryDesign.fit.model.response, binaryDesign.trialsColumn] + binaryDesign.factors.map(\.name)
                         }
@@ -850,33 +929,72 @@ public enum WorkbookReading {
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: inputs,
-                                              parameters: reportParameters,
-                                              metrics: line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
-                                              oneWayANOVA: anova, moodMedian: mood,
-                                              timeSeriesPlot: timeSeries, normalCapability: capability,
-                                              gageLinearity: gage, attributeAgreement: agreement,
+                                              parameters: content.marsRegression?.result.reportParameters
+                                                ?? content.nativeMARSAlternative?.result.parameters ?? reportParameters,
+                                              metrics: content.marsRegression?.result.reportMetrics ?? content.nativeMARSAlternative?.result.metrics
+                                                  ?? series?.metrics ?? line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
+                                              regression: linear, oneWayANOVA: anova, moodMedian: mood,
+                                              movingAverage: content.movingAverage?.result,
+                                              timeSeriesPlot: timeSeries, trendAnalysis: content.trendAnalysis?.result,
+                                              singleExponential: content.singleExponential?.result,
+                                              doubleExponential: content.doubleExponential?.result,
+                                              decomposition: content.seasonalDecomposition?.result, holtWinters: content.holtWinters?.result,
+                                              arima: content.arima?.result.model, automaticARIMA: content.arima?.result.selection,
+                                              normalCapability: capability,
+                                              gageLinearity: gage, gageRunChart: gageRun, attributeAgreement: agreement,
                                               reliabilityDistributionID: reliability?.identification,
                                               reliabilityDistributionOverview: reliability?.overview,
                                               reliabilityLifeTest: reliability?.lifeTest,
                                               factorialAnalysis: factorial, binaryFactorialAnalysis: binaryDesign)
                         if binaryDesign?.responseSurface == true { run.responseSurface = true }
                         run.fittedLine = line
+                        run.fittedMARS = content.marsRegression?.result
+                        if let alternative = content.nativeMARSAlternative?.result { run.nativeMARS = alternative.model }
                         run.responseOptimization = optimization
                         run.storedMixedEffectsModel = mixedModel
+                        run.cartArchive = content.cartClassification?.result
+                        if case .cart(let model)? = automatic?.payload { run.storedCARTRegression = model }
+                        run.storedTreeNetRegression = content.treeNetRegression?.result
+                        run.storedTreeNetClassification = content.treeNetClassification?.result
+                        run.storedRandomForestRegression = content.randomForestRegression?.result
+                        run.storedRandomForestClassification = content.randomForestClassification?.result
+                        if automatic?.isLinearAlternative == true { run.multipleRegressionObjectID = automatic?.objectID }
+                        else { run.automaticRegressionObjectID = automatic?.objectID }
+                        run.automaticRegressionTraining = automatic?.training
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
                         runIDs.insert(run.id)
                         if !sourceColumns.isEmpty, sourceColumns.count == dependencies.count {
                             run.minitabSourceColumns = sourceColumns
+                        } else if let seriesSource {
+                            run.minitabSourceColumns = [seriesSource]
                         }
-                        let views = selection.tables.filter { $0 != proportions?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable }
-                        if !selection.tables.isEmpty, !views.isEmpty || tTest == nil { run.minitabTables = views }
+                        let seriesMetricTable = series.map { series in
+                            MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
+                                                rows: series.metrics.map { [.text($0.name), .number($0.value)] })
+                        }
+                        let arimaTables = content.arima?.result.exportTables ?? []
+                        let views = selection.tables.filter {
+                            $0 != proportions?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable && $0 != seriesMetricTable
+                                && !arimaTables.contains($0)
+                        }
+                        if !selection.tables.isEmpty, !views.isEmpty || (tTest == nil && series == nil) { run.minitabTables = views }
                         let actions = content.assistantActions
                         if actions.contains(.printForm) { run.offersCollectionForm = true }
                         if actions.contains(.checklist) { run.offersExperimentChecklist = true }
                         if actions.contains(.fitScreening) { run.offersScreeningModel = true }
                         if !selection.text.isEmpty { run.minitabOutputText = selection.text }
-                        if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
+                        if let graphs = content.nativeMARSAlternative?.result.graphs ?? content.treeNetGraphs?.result {
+                            run.minitabGraphs = graphs
+                        }
+                        else if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
+                        if let mars = run.fittedMARS {
+                            let snapshots = mars.reportGraphs(sourceColumns: sourceColumns)
+                            if !snapshots.isEmpty {
+                                let titles = Set(snapshots.map(\.title))
+                                run.minitabGraphs = snapshots + (run.minitabGraphs ?? []).filter { !titles.contains($0.title) }
+                            }
+                        }
                         if !lines.isEmpty { run.minitabCommandLines = lines }
                         run.pareto = ParetoAnalysis.restore(tables: selection.tables, lines: lines)
                         run.processRunChart = ProcessRunChart.restore(tables: selection.tables, lines: lines)
@@ -929,32 +1047,46 @@ public enum WorkbookReading {
                     complete = false
                 }
                 mpxExportLosses += unpreservedGroups
-                runs += output
+                if !output.isEmpty { commandRuns.append(output) }
                 if !complete { incomplete += 1 }
             }
+            return commandRuns
+        }
+        if isProject && restoreModels {
+            for output in try readCommandRuns() { runs += output }
         }
         if incomplete != 0 { unhandled.append("Сохранённые результаты Minitab без полного импорта: \(incomplete)") }
         var registry: MinitabDOEModelRegistry?
-        if meta.Models?.Items.contains(where: { !$0.Items.isEmpty }) == true {
+        var lastNativeMARSModelID: Int?
+        func readModelRegistry() {
+            guard meta.Models?.Items.contains(where: { !$0.Items.isEmpty }) == true else { return }
             if restoreModels, let root = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any],
-               let models = root["Models"], let data = try? JSONSerialization.data(withJSONObject: models, options: [.sortedKeys]),
-               let retained = try? MinitabDOEModelRegistry.read(metadata: data, sheets: worksheetList, runs: runs, read: {
-                   try archive.contents(at: $0)
-               }) {
-                registry = retained
-                used.formUnion(retained.members.keys)
+               let models = root["Models"], let data = try? JSONSerialization.data(withJSONObject: models, options: [.sortedKeys]) {
+                registry = try? MinitabDOEModelRegistry.read(metadata: data, sheets: worksheetList, runs: runs, read: {
+                    try archive.contents(at: $0)
+                })
+                lastNativeMARSModelID = MinitabDOEModelRegistry.attachScoring(
+                    metadata: data, sheets: worksheetList, to: &runs, canSelectMARS: registry != nil,
+                    read: { try archive.contents(at: $0) }
+                )
+            }
+            if let registry {
+                used.formUnion(registry.members.keys)
             } else {
                 unhandled.append(Workbook.unsupportedModels)
             }
         }
-        var reports: [SigmaProject.Report] = []
-        if isProject, let links = meta.Reports?.Items, !links.isEmpty {
+        readModelRegistry()
+        // Build the report index after restoring command output, in a separate stack frame.
+        func readReports() -> [SigmaProject.Report] {
+            guard isProject, let links = meta.Reports?.Items, !links.isEmpty else { return [] }
             var outputs: [UUID: MinitabReportArchive.Outputs] = [:]
             for run in runs {
                 guard let ids = reportOutputIDs[run.id], outputs[run.id] == nil else { continue }
                 outputs[run.id] = .init(all: ids, objects: reportObjects[run.id] ?? [], run: run)
             }
             var seen = Set<UUID>()
+            var reports: [SigmaProject.Report] = []
             for link in links {
                 guard let report = try? MinitabReportArchive.read(link, outputs: outputs, read: { path in
                     guard !used.contains(path) else { throw archiveError }
@@ -964,13 +1096,19 @@ public enum WorkbookReading {
                 reports.append(report)
             }
             if reports.count != links.count { unhandled.append(Workbook.unsupportedReports) }
+            return reports
         }
+        let reports = readReports()
         unhandled += entries.keys.filter { !used.contains($0) }.sorted()
         if formulaModes.count > 1 { unhandled.append("Листы используют разные режимы пересчёта. Проект открыт в ручном режиме.") }
         var workbook = Workbook(name: name, sheets: worksheetList, savedCommands: saved,
                                 historyEntries: history, unhandled: unhandled)
         if isProject {
             workbook.nextSheetID = nextArchiveSheet
+            workbook.lastMARSModelID = [meta.ExtraInformation?.lastMARSModelID, lastNativeMARSModelID]
+                .compactMap { $0 }.max()
+            workbook.lastAutomaticRegressionModelID = meta.ExtraInformation?.lastAutomaticRegressionModelID
+            workbook.lastMultipleRegressionModelID = meta.ExtraInformation?.lastMultipleRegressionModelID
             workbook.minitabProjectID = meta.Id.flatMap(UUID.init(uuidString:))
             workbook.minitabDOEModelRegistry = registry
             let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
@@ -1066,8 +1204,9 @@ public enum WorkbookReading {
     }
 
     private static func convertConstant(_ raw: RawColumn, id: Int,
-                                        numericBlob: (String, Int) throws -> [Double]) throws -> Worksheet.StoredConstant {
-        let column = try convert(raw, id: "K\(id)", rowCount: 1, numericBlob: numericBlob)
+                                        numericBlob: (String, Int) throws -> [Double],
+                                        textBlob: (String, Int) throws -> [String]) throws -> Worksheet.StoredConstant {
+        let column = try convert(raw, id: "K\(id)", rowCount: 1, numericBlob: numericBlob, textBlob: textBlob)
         let name = raw.Name.isEmpty ? nil : raw.Name
         if column.kind == .text {
             return Worksheet.StoredConstant(value: nil, text: column.values[0].editingText, name: name)
@@ -1076,7 +1215,7 @@ public enum WorkbookReading {
     }
 
     private static func convert(_ raw: RawColumn, id: String, rowCount: Int,
-                                numericBlob: (String, Int) throws -> [Double]) throws -> Column {
+                                numericBlob: (String, Int) throws -> [Double], textBlob: (String, Int) throws -> [String]) throws -> Column {
         let error = SigmaError.invalid("Неподдерживаемый формат или размер столбца \(id).")
         let storage = raw.VarData.VarDataBody
         let name = raw.Name.isEmpty ? id : raw.Name
@@ -1100,7 +1239,13 @@ public enum WorkbookReading {
             values = numbers.map { $0 == minitabMissingNumber ? .missing : .number($0) }
         case (3, 2, false, true):
             kind = .text
-            values = (storage.TextData ?? []).map { $0.isEmpty ? .missing : .text($0) }
+            let texts: [String]
+            switch storage.TextData {
+            case .inline(let values): texts = values
+            case .blob(let link): texts = try textBlob(link, storage.CellCt)
+            case nil: texts = []
+            }
+            values = texts.map { $0.isEmpty ? .missing : .text($0) }
         default: throw error
         }
         guard values.count == storage.CellCt else { throw error }
@@ -1139,13 +1284,27 @@ public enum WorkbookReading {
 private struct Metadata: Decodable {
     struct ProjectProperties: Decodable {
         let relatedDocuments: [Workbook.RelatedDocument]?
+        let lastMARSModelID: Int?
+        let lastAutomaticRegressionModelID: Int?
+        let lastMultipleRegressionModelID: Int?
 
         init(from decoder: any Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
             relatedDocuments = try? fields?.decode([Workbook.RelatedDocument].self, forKey: .relatedDocuments)
+            let identifier = try? fields?.decode(Int.self, forKey: .lastMARSModelID)
+            lastMARSModelID = identifier.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
+            let automaticID = try? fields?.decode(Int.self, forKey: .lastAutomaticRegressionModelID)
+            lastAutomaticRegressionModelID = automaticID.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
+            let multipleID = try? fields?.decode(Int.self, forKey: .lastMultipleRegressionModelID)
+            lastMultipleRegressionModelID = multipleID.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
         }
 
-        private enum CodingKeys: String, CodingKey { case relatedDocuments = "related_documents" }
+        private enum CodingKeys: String, CodingKey {
+            case relatedDocuments = "related_documents"
+            case lastMARSModelID = "CraftSigmaTab.LastMARSModelID"
+            case lastAutomaticRegressionModelID = "CraftSigmaTab.LastAutomaticRegressionModelID"
+            case lastMultipleRegressionModelID = "CraftSigmaTab.LastMultipleRegressionModelID"
+        }
     }
 
     struct Link: Decodable {
@@ -1622,14 +1781,14 @@ private struct RawColumn: Decodable {
     }
     struct Variable: Decodable {
         struct Body: Decodable {
-            enum NumericPayload: Decodable {
-                case inline([Double])
+            enum Payload<Value: Decodable>: Decodable {
+                case inline([Value])
                 case blob(String)
 
                 init(from decoder: any Decoder) throws {
                     let value = try decoder.singleValueContainer()
                     if let link = try? value.decode(String.self) { self = .blob(link) }
-                    else { self = .inline(try value.decode([Double].self)) }
+                    else { self = .inline(try value.decode([Value].self)) }
                 }
             }
 
@@ -1638,8 +1797,8 @@ private struct RawColumn: Decodable {
             let HasNumericData: Bool
             let HasTextData: Bool
             let CharCt: Int?
-            let NumericData: NumericPayload?
-            let TextData: [String]?
+            let NumericData: Payload<Double>?
+            let TextData: Payload<String>?
         }
         let Data: Int
         let VarDataBody: Body

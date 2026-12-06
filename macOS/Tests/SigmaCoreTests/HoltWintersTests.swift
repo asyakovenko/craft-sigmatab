@@ -61,6 +61,27 @@ final class HoltWintersTests: XCTestCase {
         let project = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
         XCTAssertFalse(project.isOutdated(report))
+
+        let exchange = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: exchange) }
+        try MinitabProjectWriting.encode(project).write(to: exchange)
+        let imported = try WorkbookReading.openProject(exchange)
+        let saved = try XCTUnwrap(imported.runs.first { $0.holtWinters != nil })
+        XCTAssertEqual(saved.holtWinters, result)
+        XCTAssertEqual(saved.metrics, report.metrics)
+        XCTAssertEqual(saved.parameters, report.parameters)
+        let sourceID = try XCTUnwrap(workbook.sheets[0].columns.first { $0.name == "Electric Charges" }?.id)
+        XCTAssertEqual(saved.minitabSourceColumns, [sourceID])
+        XCTAssertTrue(saved.minitabCommandLines?.contains { $0.contains("FORECASTS 12") } == true)
+        XCTAssertFalse(imported.isOutdated(saved))
+
+        var changed = imported
+        try changed.workbook.sheets[0].editCell(row: 0, columnID: sourceID, text: "1")
+        try MinitabProjectWriting.encode(changed).write(to: exchange, options: .atomic)
+        let historical = try WorkbookReading.openProject(exchange)
+        let old = try XCTUnwrap(historical.runs.first { $0.holtWinters != nil })
+        XCTAssertEqual(old.holtWinters, result)
+        XCTAssertTrue(historical.isOutdated(old))
     }
 
     func testHistoricalOriginOnlyUsesAvailableData() throws {

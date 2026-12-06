@@ -45,10 +45,10 @@ BOXPLOT	command	1048	12	session_command_subset
 BREAK	command	1201	12	unverified
 BREG	command	179	12	session_command_subset
 BRIEF	command	1208	12	unverified
-BRPREDICT	command	851	12	unverified
+BRPREDICT	command	851	12	session_command_subset
 BRSREG	command	354	12	session_command_subset
-BRTMODEL	command	849	12	unverified
-BRTREE	command	843	12	unverified
+BRTMODEL	command	849	12	session_command_subset
+BRTREE	command	843	12	session_command_subset
 BSCREEN	command	269	12	session_command_subset
 BTFT	command	97	12	unverified
 BTPR	command	98	12	unverified
@@ -207,7 +207,7 @@ ICHART	command	495	16	session_command_subset
 IDIDENTIFICATION	command	783	16	session_command_subset
 IDOVIEW	command	786	17	session_command_subset
 IECTREE	command	840	17	unverified
-IERTREE	command	833	17	unverified
+IERTREE	command	833	17	session_command_subset
 IF	command	1198	15	unverified
 IF	command	1198	17	unverified
 ILABEL	subcommand	1106	17	unverified
@@ -464,8 +464,8 @@ RSREG	command	347	24	session_command_subset
 RSSQ	command	80	24	session_command_subset
 RSTDEV	command	80	24	session_command_subset
 RSUM	command	80	24	session_command_subset
-RTPREDICT	command	833	24	unverified
-RTREE	command	828	24	unverified
+RTPREDICT	command	833	24	session_command_subset
+RTREE	command	828	24	session_command_subset
 RUNCHART	command	432	24	session_command_subset
 RUNS	command	981	24	session_command_subset
 SAMARS	command	882	24	unverified

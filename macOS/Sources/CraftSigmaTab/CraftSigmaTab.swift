@@ -758,6 +758,35 @@ struct CraftSigmaTabApp: App {
         }
         .commands {
             WorkspaceToolbarCommands(workspace: workspace, openWindow: presentWindow)
+            CommandGroup(replacing: .help) {
+                Button("Справка Craft SigmaTab") { presentWindow(id: "craft-help") }
+            }
+            CommandMenu("Прогнозная аналитика") {
+                Menu("Автоматическое машинное обучение") {
+                    Button(AutomaticRegression.title + "…") { presentWindow(id: "ATREGRESS") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(CARTRegression.classificationTitle + "…") { presentWindow(id: "CTREE") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(CARTRegression.title + "…") { presentWindow(id: "RTREE") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu(TreeNetRegression.title) {
+                    Button("Построить модель…") { presentWindow(id: "BRTREE") }
+                    Button(TreeNetRegression.discoveryTitle + "…") { presentWindow(id: "BRTREE-predictors") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(RandomForestClassification.title + "…") { presentWindow(id: "RCFOREST") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(RandomForestRegression.title + "…") { presentWindow(id: "RRFOREST") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button(MARSRegression.title + "…") { presentWindow(id: "MARS") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu(TreeNetClassification.title) {
+                    Button("Построить модель…") { presentWindow(id: "BCTREE") }
+                    Button("Отбор предикторов…") { presentWindow(id: "BCTREE-predictors") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+            }
             CommandMenu("Помощник") {
                 Button(AssistantMSA.title + "…") { presentWindow(id: "assistant-msa") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -780,6 +809,61 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
             }
         }
+        Window("Справка Craft SigmaTab", id: "craft-help") {
+            CraftHelpView()
+        }
+        .defaultPosition(.center)
+        Window(AutomaticRegression.title, id: "ATREGRESS") {
+            AutomaticRegressionWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(CARTRegression.title, id: "RTREE") {
+            CARTRegressionWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(CARTRegression.classificationTitle, id: "CTREE") {
+            CARTRegressionWindow(workspace: workspace, classification: true)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(TreeNetRegression.title, id: "BRTREE") {
+            TreeNetRegressionWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(TreeNetRegression.discoveryTitle, id: "BRTREE-predictors") {
+            TreeNetRegressionWindow(workspace: workspace, discoversPredictors: true)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(RandomForestClassification.title, id: "RCFOREST") {
+            TreeNetRegressionWindow(workspace: workspace, classification: true, forest: true)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(RandomForestRegression.title, id: "RRFOREST") {
+            TreeNetRegressionWindow(workspace: workspace, forest: true)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(MARSRegression.title, id: "MARS") {
+            MARSRegressionWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(TreeNetClassification.title, id: "BCTREE") {
+            TreeNetRegressionWindow(workspace: workspace, classification: true)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(TreeNetClassification.discoveryTitle, id: "BCTREE-predictors") {
+            TreeNetRegressionWindow(workspace: workspace, discoversPredictors: true, classification: true)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+
         Window(AssistantMSA.title, id: "assistant-msa") {
             AssistantMSAWindow(workspace: workspace)
         }
@@ -1465,6 +1549,20 @@ final class Workspace {
     private static let projectType = UTType(exportedAs: "app.craft.sigmatab.project", conformingTo: .json)
     var project: SigmaProject?
     var projectID = UUID()
+    private var brushedSelections: [Int: SessionCommands.BrushedSelection] = [:]
+
+    func brushedRows(for sheet: Worksheet) -> IndexSet {
+        guard let selection = brushedSelections[sheet.id], selection.revision == sheet.dataRevision else { return [] }
+        return selection.rows
+    }
+
+    func brushRows(_ rows: IndexSet, of source: Worksheet, add: Bool) {
+        guard commitEditing(), let sheet = project?.workbook.sheets.first(where: { $0.id == source.id }),
+              sheet.dataRevision == source.dataRevision else { return }
+        let selected = rows.intersection(IndexSet(integersIn: 1..<(sheet.rowCount + 1)))
+        let next = add ? brushedRows(for: sheet).union(selected) : selected
+        brushedSelections[sheet.id] = next.isEmpty ? nil : .init(revision: sheet.dataRevision, rows: next)
+    }
     var mcpGrant: MCPWorkspaceGrant?
     var worksheetLinkStates: [WorksheetLinkAddress: WorksheetLinkState] = [:]
     var worksheetLinkTask: Task<Void, Never>?
@@ -1473,7 +1571,12 @@ final class Workspace {
     @ObservationIgnored var isPastingWorksheetLink = false
     var selection: Destination? {
         didSet {
-            guard case .result(let id) = selection, id != activeOutputID else { return }
+            guard case .result(let id) = selection else { return }
+            if let run = project?.runs.first(where: { $0.id == id }), let sheetID = run.worksheetID,
+               project?.isOutdated(run) == false, run.minitabGraphs?.contains(where: { $0.timeSeries?.sourceRows != nil }) == true {
+                activeSheetID = sheetID
+            }
+            guard id != activeOutputID else { return }
             if id == comparedOutputID {
                 comparedOutputID = activeOutputID
                 activeOutputOnRight.toggle()
@@ -2131,6 +2234,7 @@ final class Workspace {
         guard !loading, commitEditing(), let sheet = activeSheet, let snapshot = project else { return }
         let workbook = snapshot.workbook
         let version = projectID
+        let brushed = brushedSelections
         sessionIssue = nil
         sessionSummary = nil
         sessionTask = Task {
@@ -2153,7 +2257,8 @@ final class Workspace {
                                                                            availableModels: models,
                                                                            precedingHistory: snapshot.sessionHistory,
                                                                            initialRandomState: randomState,
-                                                                           execDirectory: execDirectory)
+                                                                           execDirectory: execDirectory,
+                                                                           brushedSelections: brushed)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
                 if newSheet != nil, let issue = result.issue { sessionIssue = issue; return }
@@ -2189,7 +2294,14 @@ final class Workspace {
                     }
                     project?.sessionHistory += result.history
                     project?.runs += reports
-                    if let last = reports.last { selection = .result(last.id) }
+                    var updatedReportID: UUID?
+                    for updated in result.updatedReports {
+                        if let index = project?.runs.firstIndex(where: { $0.id == updated.id }) {
+                            project?.runs[index] = updated
+                            updatedReportID = updated.id
+                        }
+                    }
+                    if let id = reports.last?.id ?? updatedReportID { selection = .result(id) }
                     dirty = true
                     sessionSummary = "Выполнено команд: \(result.history.count)"
                 } else if result.issue == nil {
@@ -2294,6 +2406,9 @@ final class Workspace {
         workbookUndo.setActionName(action)
         var next = snapshot
         next.preserveSheetIdentifiers(from: previous)
+        brushedSelections = brushedSelections.filter { entry in
+            next.sheets.contains { $0.id == entry.key && $0.dataRevision == entry.value.revision }
+        }
         project?.workbook = next
         if !removedRuns.isEmpty {
             let ids = Set(removedRuns.map(\.id))
@@ -2321,6 +2436,7 @@ final class Workspace {
         sessionSummary = nil
         sessionIssue = nil
         projectID = UUID()
+        brushedSelections.removeAll()
         analysisRequest = nil
         worksheetToolbarRequest = nil
         zoomLevels.removeAll()

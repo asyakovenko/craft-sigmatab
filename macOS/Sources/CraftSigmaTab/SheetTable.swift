@@ -46,6 +46,7 @@ struct SheetTable: NSViewRepresentable {
 
     let sheet: Worksheet
     var models: [AnalysisRun] = []
+    var brushedRows = IndexSet()
     let revealColumnID: String?
     var destination: Destination? = nil
     var onGoTo: (() -> Void)? = nil
@@ -154,6 +155,9 @@ struct SheetTable: NSViewRepresentable {
             }
             table.reloadData()
             coordinator.isReloading = false
+        }
+        if previous.brushedRows != brushedRows {
+            table.enumerateAvailableRowViews { coordinator.updateBrush($0, row: $1) }
         }
         if let revealColumnID, previous.revealColumnID != revealColumnID || previous.sheet != sheet,
            let column = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == revealColumnID && !$0.isHidden }) {
@@ -400,6 +404,14 @@ struct SheetTable: NSViewRepresentable {
             guard let table, let cell = table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTableCellView,
                   let field = cell.textField as? CellField, field.isEditable else { return }
             if table.window?.makeFirstResponder(field) == true { field.currentEditor()?.selectAll(nil) }
+        }
+
+        func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+            updateBrush(rowView, row: row)
+        }
+
+        @MainActor func updateBrush(_ view: NSTableRowView, row: Int) {
+            view.backgroundColor = input.brushedRows.contains(row + 1) ? .systemOrange.withAlphaComponent(0.18) : .clear
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

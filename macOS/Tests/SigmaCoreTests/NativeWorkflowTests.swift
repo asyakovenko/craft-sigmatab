@@ -712,12 +712,25 @@ final class NativeWorkflowTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder),
                                                                  includingPropertiesForKeys: nil)
             .filter { $0.pathExtension.lowercased() == "mwx" }
-        XCTAssertEqual(files.count, 21)
+        XCTAssertGreaterThanOrEqual(files.count, 21)
+        XCTAssertTrue(files.contains { $0.lastPathComponent == "baby_doe.mwx" })
         for file in files {
             let original = try Data(contentsOf: file)
             let workbook = try WorkbookReading.read(file)
             XCTAssertFalse(workbook.sheets.isEmpty, file.lastPathComponent)
-            if file.lastPathComponent == "baby_doe.mwx" {
+            if file.lastPathComponent == "Hotel Survey.mwx" {
+                let sheet = try XCTUnwrap(workbook.sheets.first)
+                XCTAssertEqual(sheet.rowCount, 1831)
+                XCTAssertEqual(sheet.columns.prefix(2).map(\.name), ["Customer Group", "Result"])
+                XCTAssertEqual(sheet.columns.prefix(2).map(\.kind), [.text, .text])
+                XCTAssertEqual(sheet.columns.prefix(2).map { $0.values.filter { $0 != .missing }.count }, [1831, 1831])
+                let project = try WorkbookReading.openProject(file)
+                for (bytes, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                           (try MinitabProjectWriting.encode(project), true)] {
+                    let reopened = try XCTUnwrap(WorkbookReading.readMinitab(bytes, isProject: isProject).sheets.first)
+                    XCTAssertEqual(reopened.columns.map(\.values), sheet.columns.map(\.values))
+                }
+            } else if file.lastPathComponent == "baby_doe.mwx" {
                 XCTAssertEqual(workbook.sheets[0].rowCount, 8)
                 let sheet = workbook.sheets[0]
                 let layout = try XCTUnwrap(sheet.factorialLayout)
@@ -1658,6 +1671,7 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual(axes.labels.last, "November 2019")
             XCTAssertEqual(line.stamps.count, 24)
             XCTAssertEqual(Set(line.stamps).count, 24)
+            XCTAssertEqual(line.sourceRows, Array(stride(from: offset + 1, through: 96, by: 4)))
             XCTAssertEqual(line.values, stride(from: offset, to: 96, by: 4).compactMap { sales.values[$0].number })
         }
         project.runs[timeIndex].minitabGraphs = timeGraphs.map { .init(title: $0.title) }
@@ -1715,6 +1729,13 @@ final class NativeWorkflowTests: XCTestCase {
         let restored = try XCTUnwrap(reopened.runs.first { $0.minitabGraphCommand?.prefix == "commands/8" })
         XCTAssertEqual(migrated.runs[timeIndex].minitabGraphs, timeGraphs)
         XCTAssertEqual(reopened.runs.first { $0.minitabGraphCommand?.prefix == "commands/16" }?.minitabGraphs, timeGraphs)
+        var changed = project
+        let sheetIndex = try XCTUnwrap(changed.workbook.sheets.firstIndex { $0.id == quotas.id })
+        let columnIndex = try XCTUnwrap(quotas.columns.firstIndex { $0.id == sales.id })
+        changed.workbook.sheets[sheetIndex].columns[columnIndex].values[0] = .number(1)
+        let historicalSeries = try XCTUnwrap(SigmaProject.decode(changed.encode()).runs[timeIndex].minitabGraphs).compactMap(\.timeSeries)
+        XCTAssertEqual(historicalSeries.map(\.values), series.map(\.values))
+        XCTAssertTrue(historicalSeries.allSatisfy { $0.sourceRows == nil })
         XCTAssertEqual(restored.minitabGraphs, boxRun.minitabGraphs)
         XCTAssertEqual(restored.minitabGraphCommand?.members, boxRun.minitabGraphCommand?.members)
         XCTAssertEqual(try Data(contentsOf: url), source)
@@ -2665,6 +2686,37 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertThrowsError(try WorkbookReading.readMinitab(data(link: link, bytes: bytes), isProject: false))
         }
         XCTAssertThrowsError(try WorkbookReading.readMinitab(data(link: "/blobs/blob1?size=3", bytes: bytes.dropLast()), isProject: false))
+    }
+
+    func testMinitabTextBlobReadsUnicodeAndChecksCellBoundaries() throws {
+        func open(_ bytes: Data, link: String = "/blobs/blob1?size=3", member: String = "/blobs/blob1") throws -> Workbook {
+            let archive = try Archive(accessMode: .create)
+            let meta = ["Worksheet": ["Name": "Text blob", "Uri": "/sheets/0/sheet"]]
+            let sheet: [String: Any] = ["MaxRows_DEP": 4, "Data": ["Columns": [[
+                "WorksheetVarBody": ["Name": "Labels", "Format": ["Key": 3],
+                                     "VarData": ["Data": 2, "VarDataBody": [
+                                        "CellCt": 3, "ColCt": 1, "HasNumericData": false,
+                                        "HasTextData": true, "TextData": link
+                                     ]]]
+            ]]]]
+            try write(JSONSerialization.data(withJSONObject: meta), path: "/sheet_metadata_20.json", into: archive)
+            try write(JSONSerialization.data(withJSONObject: sheet), path: "/sheets/0/sheet.json", into: archive)
+            try write(bytes, path: member, into: archive)
+            return try WorkbookReading.readMinitab(XCTUnwrap(archive.data), isProject: false)
+        }
+        var bytes = Data([0xff, 0xfe])
+        bytes += try XCTUnwrap("Москва\u{0}\u{0}測定🔧\u{0}".data(using: .utf16LittleEndian))
+        let workbook = try open(bytes)
+        XCTAssertEqual(workbook.sheets[0].columns[0].values, [.text("Москва"), .missing, .text("測定🔧"), .missing])
+        XCTAssertTrue(workbook.unhandled.isEmpty)
+        let sheetMember = "/sheets/0/sheet/blob1"
+        let sheetBlob = try open(bytes, link: sheetMember + "?size=3", member: sheetMember)
+        XCTAssertEqual(sheetBlob, workbook)
+        let otherSheet = "/sheets/1/sheet/blob1"
+        XCTAssertThrowsError(try open(bytes, link: otherSheet + "?size=3", member: otherSheet))
+        XCTAssertThrowsError(try open(bytes, link: "/blobs/blob1?size=4"))
+        XCTAssertThrowsError(try open(bytes.dropLast(2)))
+        XCTAssertThrowsError(try open(bytes + Data([0, 0])))
     }
 
     /// Synthetic archive using the member names and variable references observed in Minitab.

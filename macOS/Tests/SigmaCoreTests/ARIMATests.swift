@@ -39,6 +39,24 @@ final class ARIMATests: XCTestCase {
         let restored = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(restored.encode()), restored)
         XCTAssertFalse(restored.isOutdated(report))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(restored).write(to: file)
+        var exchange = try WorkbookReading.openProject(file)
+        let reopened = try XCTUnwrap(exchange.runs.first { $0.arima != nil })
+        XCTAssertEqual(reopened.arima, result)
+        XCTAssertEqual(reopened.metrics, report.metrics)
+        XCTAssertEqual(reopened.parameters, report.parameters)
+        XCTAssertEqual(reopened.minitabSourceColumns, [workbook.sheets[0].columns[0].id])
+        XCTAssertTrue(reopened.minitabCommandLines?.contains { $0.contains("FORECAST 3") } == true)
+        XCTAssertFalse(exchange.isOutdated(reopened))
+        try exchange.workbook.sheets[0].editCell(row: 0, columnID: workbook.sheets[0].columns[0].id, text: "99")
+        try MinitabProjectWriting.encode(exchange).write(to: file, options: .atomic)
+        let changed = try WorkbookReading.openProject(file)
+        let historical = try XCTUnwrap(changed.runs.first { $0.arima != nil })
+        XCTAssertEqual(historical.arima, result)
+        XCTAssertTrue(changed.isOutdated(historical))
     }
 
     func testSeasonalForecastOnPublishedAirlineData() throws {

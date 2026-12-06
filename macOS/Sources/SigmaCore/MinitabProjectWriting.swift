@@ -18,6 +18,7 @@ public enum MinitabProjectWriting {
         let originalIDs = Set(sheets.compactMap { $0.minitabIdentity?.id })
         var commands: [String: [String: Any]] = [:]
         for run in project.runs {
+            if run.isCARTClassification, run.nativeCARTClassification == nil { continue }
             guard let saved = run.minitabGraphCommand else {
                 if let plot = run.timeSeriesPlot { try MinitabTimeSeriesWriting.validate(plot) }
                 continue
@@ -30,7 +31,10 @@ public enum MinitabProjectWriting {
                 + [info["InputWorksheet"] as? String, info["OutputWorksheet"] as? String].compactMap { $0 }
             // A detached or stale table remains a historical result with its original output formatting.
             if project.isOutdated(run), saved.tableGroupPath != nil || run.attributeAgreement != nil
-                || run.gageLinearity != nil || run.normalCapability != nil || run.moodMedian != nil
+                || run.gageLinearity != nil || run.gageRunChart != nil || run.trendAnalysis != nil || run.decomposition != nil
+                || run.doubleExponential != nil || run.movingAverage != nil || run.singleExponential != nil || run.holtWinters != nil || run.arima != nil
+                || run.fittedMARS != nil || run.nativeMARS?.alternativeIndex != nil
+                || run.normalCapability != nil || run.moodMedian != nil
                 || run.factorialAnalysis != nil || run.binaryFactorialAnalysis?.responseSurface == true
                 || run.binaryFactorialAnalysis?.isDefinitiveScreening == true
                 || run.oneWayANOVA != nil || run.responseOptimization != nil
@@ -74,6 +78,7 @@ public enum MinitabProjectWriting {
         var members: [(String, Data)] = []
         var links: [[String: Any]] = []
         var identifiers: [Int: String] = [:]
+        var worksheetPaths: [Int: String] = [:]
         var sourceColumnIDs: [Int: [String: String]] = [:]
         let prefixes = Set(metadata.keys)
         let originalSheets = sheets.compactMap(\.minitabIdentity)
@@ -107,6 +112,7 @@ public enum MinitabProjectWriting {
             let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, original?.columns[$0.id] ?? uuid()) })
             sourceColumnIDs[sheet.id] = columns
             identifiers[sheet.id] = identifier
+            worksheetPaths[sheet.id] = uri
             links.append(MinitabWorksheetWriting.metadataLink(sheet, uri: uri, identifier: identifier))
             documents.append((uri + ".json", try MinitabWorksheetWriting.document(sheet, identifier: identifier, uri: uri,
                                                                                    runs: project.runs,
@@ -145,6 +151,14 @@ public enum MinitabProjectWriting {
             let reportTables = analysisTables ?? run.oneWayANOVA?.exportTables ?? run.toleranceSampleSize?.exportTables ?? run.responseOptimization?.exportTables
             let reliability = MinitabProjectOutput.ReliabilitySnapshot(run)
             var tables = reportTables ?? reliability?.exportTables ?? []
+            let arima = run.arima.map { MinitabProjectOutput.ARIMASnapshot(model: $0, selection: run.automaticARIMA) }
+            if let arima {
+                try arima.validate()
+                for table in arima.exportTables where !tables.contains(table) { tables.append(table) }
+            }
+            if let chart = run.gageRunChart, !tables.contains(where: GageRunChart.isExportSummary) {
+                tables.append(chart.exportSummary)
+            }
             let tSettings = TTestReport.exportSettings(run)
             let metricHeaders = ["Показатель", "Значение"]
             if !run.metrics.isEmpty, reportTables == nil || (tSettings != nil && !tables.contains(where: {
@@ -200,13 +214,26 @@ public enum MinitabProjectWriting {
                 + ResamplingMethod.allCases.map(\.title)
                 + [AssistantGraphicalAnalysis.Kind.histogram, .boxplot, .individual].map(\.reportTitle)
                 + [AssistantHypothesis.Kind.twoSD, .manySD].map(\.reportTitle)
-            let authoredGraphs = authoredGraphTitles.contains(run.title) ? run.minitabGraphs ?? [] : []
+            let treeNetGraphs = (run.title == TreeNetRegression.title || run.title == TreeNetRegression.partialDependenceTitle
+                || run.title == TreeNetClassification.title || run.title == TreeNetClassification.discoveryTitle
+                || run.title == TreeNetRegression.tuningSection || run.title == TreeNetClassification.tuningTitle
+                || run.title == RandomForestRegression.title || run.title == RandomForestClassification.title)
+                ? run.minitabGraphs : nil
+            let authoredGraphs = (authoredGraphTitles.contains(run.title) || treeNetGraphs != nil || run.fittedMARS != nil)
+                ? run.minitabGraphs ?? []
+                : graphs.filter { CARTRegression.regressionGraphTitles.contains($0.title) }
             let binary = run.binaryFactorialAnalysis
             let binarySnapshotKey: MinitabProjectOutput.ExtraKey? = binary?.responseSurface == true ? .binaryResponseSurface
                 : binary?.isDefinitiveScreening == true ? .binaryDefinitiveScreening : nil
             guard !tables.isEmpty || !graphNodes.isEmpty || !run.histogram.isEmpty || !authoredGraphs.isEmpty
-                    || run.timeSeriesPlot != nil || run.attributeAgreement != nil || run.mixedPredictionModel != nil
-                    || binarySnapshotKey != nil else { continue }
+                    || run.timeSeriesPlot != nil || run.trendAnalysis != nil || run.decomposition != nil
+                    || run.doubleExponential != nil || run.movingAverage != nil || run.singleExponential != nil || run.holtWinters != nil
+                    || run.attributeAgreement != nil || run.mixedPredictionModel != nil || arima != nil || run.fittedMARS != nil
+                    || run.nativeMARS?.alternativeIndex != nil || run.automaticRegressionObjectID != nil
+                    || run.multipleRegressionObjectID != nil
+                    || binarySnapshotKey != nil || run.isCARTClassification
+                    || run.storedTreeNetRegression != nil || run.storedTreeNetClassification != nil
+                    || run.storedRandomForestRegression != nil || run.storedRandomForestClassification != nil else { continue }
             for table in tables {
                 try table.validate()
                 guard table.rows.count <= remaining / table.headers.count else { throw Statistics.rangeError }
@@ -220,11 +247,23 @@ public enum MinitabProjectWriting {
             let title = outdated ? run.title + " · прежняя версия листа" : run.title
             var record = run
             var graphDocuments: [MinitabGraphWriting.Documents] = []
+            var individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows] = [:]
             if let plot = run.timeSeriesPlot, stratifiedSeries == nil {
+                let activeSource = outdated ? nil : sheets.first { $0.id == run.worksheetID }
                 for series in plot.series {
+                    var columnPath: String?
+                    if let activeSource, let path = worksheetPaths[activeSource.id],
+                       let offset = activeSource.columns.firstIndex(where: { $0.id == series.id }) {
+                        let column = activeSource.columns[offset]
+                        if column.kind == series.kind, column.dataRowCount == series.values.count,
+                           column.values.prefix(series.values.count).elementsEqual(series.values) {
+                            columnPath = path + "/Data/Columns/\(offset)"
+                        }
+                    }
                     graphDocuments.append(try MinitabTimeSeriesWriting.document(plot, series: series,
                         title: plot.series.count > 1 ? plot.options.title + " · " + series.name : plot.options.title,
-                        base: base, index: index + graphDocuments.count, sheet: source, name: run.worksheet))
+                        base: base, index: index + graphDocuments.count, sheet: source, name: run.worksheet,
+                        sourceColumnPath: columnPath))
                 }
             }
             if !run.histogram.isEmpty {
@@ -302,10 +341,16 @@ public enum MinitabProjectWriting {
                             base: base, index: index + graphDocuments.count, worksheetID: source, worksheetName: run.worksheet
                         ))
                     } else {
-                        graphDocuments.append(try MinitabCategoryPlotWriting.document(
+                        let document = try MinitabCategoryPlotWriting.document(
                             plot, title: graph.title, base: base, index: index + graphDocuments.count,
                             worksheetID: source, worksheetName: run.worksheet
-                        ))
+                        )
+                        let rows = plot.panels.map { $0.groups.map(\.sourceRows) }
+                        if !outdated, rows.contains(where: { $0.contains(where: { $0?.isEmpty == false }) }) {
+                            let key = try WorkbookReading.archiveKey(document.figurePath + ".json")
+                            individualPlotRows[key] = rows
+                        }
+                        graphDocuments.append(document)
                     }
                 }
                 for plot in graph.boxplots ?? [] {
@@ -334,6 +379,10 @@ public enum MinitabProjectWriting {
             var output = try outputGroup(tables, graphNodes: graphNodes)
             // Keep the statistical snapshots alongside the standard Minitab output.
             var snapshots: [String: String] = [:]
+            if !individualPlotRows.isEmpty {
+                snapshots[MinitabProjectOutput.ExtraKey.individualPlotRows.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: individualPlotRows, historical: false).encodedText()
+            }
             if let line = run.fittedLine {
                 try line.validate()
                 snapshots[MinitabProjectOutput.ExtraKey.fittedLine.rawValue] =
@@ -348,6 +397,67 @@ public enum MinitabProjectWriting {
                 try study.validate()
                 snapshots[MinitabProjectOutput.ExtraKey.gageLinearity.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: study, historical: outdated).encodedText()
+            }
+            if let chart = run.gageRunChart {
+                try chart.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.gageRunChart.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: chart, historical: outdated).encodedText()
+            }
+            if let trend = run.trendAnalysis {
+                try trend.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.trendAnalysis.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: trend, historical: outdated).encodedText()
+            }
+            if let decomposition = run.decomposition {
+                try decomposition.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.seasonalDecomposition.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: decomposition, historical: outdated).encodedText()
+            }
+            if let doubleExponential = run.doubleExponential {
+                try doubleExponential.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.doubleExponential.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: doubleExponential, historical: outdated).encodedText()
+            }
+            if let movingAverage = run.movingAverage {
+                try movingAverage.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.movingAverage.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: movingAverage, historical: outdated).encodedText()
+            }
+            if let singleExponential = run.singleExponential {
+                try singleExponential.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.singleExponential.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: singleExponential, historical: outdated).encodedText()
+            }
+            if let holtWinters = run.holtWinters {
+                try holtWinters.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.holtWinters.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: holtWinters, historical: outdated).encodedText()
+            }
+            if let arima {
+                snapshots[MinitabProjectOutput.ExtraKey.arima.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: arima, historical: outdated).encodedText()
+            }
+            if let mars = run.fittedMARS {
+                try mars.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.marsRegression.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: mars, historical: outdated).encodedText()
+            }
+            if let objectID = run.automaticRegressionObjectID ?? run.multipleRegressionObjectID {
+                let payload: AutomaticRegression.Archive.Payload? = run.regression.map { .linear($0) }
+                    ?? run.storedCARTRegression.map { .cart($0) }
+                let archive = AutomaticRegression.Archive(objectID: objectID, payload: payload,
+                                                          training: run.automaticRegressionTraining,
+                                                          isLinearAlternative: run.multipleRegressionObjectID == nil ? nil : true)
+                try archive.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.automaticRegression.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: archive, historical: outdated).encodedText()
+            }
+            if let model = run.nativeMARS, model.alternativeIndex != nil {
+                let snapshot = MinitabProjectOutput.NativeMARSAlternative(model: model, graphs: run.minitabGraphs,
+                                                                         parameters: run.parameters, metrics: run.metrics)
+                try snapshot.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.nativeMARSAlternative.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: snapshot, historical: outdated).encodedText()
             }
             if let stratifiedSeries {
                 snapshots[MinitabProjectOutput.ExtraKey.stratifiedTimeSeries.rawValue] =
@@ -381,6 +491,39 @@ public enum MinitabProjectWriting {
                 snapshots[MinitabProjectOutput.ExtraKey.mixedEffectsModel.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: mixed, historical: outdated).encodedText()
             }
+            let diagnosticSnapshots = treeNetGraphs ?? (graphs.contains { $0.title == CARTRegression.fitsPlotTitle && $0.xy != nil }
+                ? graphs : nil)
+            if let diagnosticSnapshots, !diagnosticSnapshots.isEmpty {
+                guard diagnosticSnapshots.allSatisfy(\.isValid),
+                      diagnosticSnapshots.count <= TreeNetRegression.maximumGraphs else { throw WorkbookReading.archiveError }
+                snapshots[MinitabProjectOutput.ExtraKey.treeNetGraphs.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: diagnosticSnapshots, historical: outdated).encodedText()
+            }
+            if let treeNet = run.storedTreeNetRegression {
+                try treeNet.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.treeNetRegression.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: treeNet, historical: outdated).encodedText()
+            }
+            if let forest = run.storedRandomForestRegression {
+                try RandomForestRegression.validate(forest)
+                snapshots[MinitabProjectOutput.ExtraKey.randomForestRegression.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: forest, historical: outdated).encodedText()
+            }
+            if let forest = run.storedRandomForestClassification {
+                try forest.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.randomForestClassification.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: forest, historical: outdated).encodedText()
+            }
+            if let treeNet = run.storedTreeNetClassification {
+                try treeNet.validate()
+                snapshots[MinitabProjectOutput.ExtraKey.treeNetClassification.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: treeNet, historical: outdated).encodedText()
+            }
+            if run.isCARTClassification, let cart = run.cartArchive {
+                try cart.validateClassification()
+                snapshots[MinitabProjectOutput.ExtraKey.cartClassification.rawValue] =
+                    try MinitabProjectOutput.Snapshot(result: cart, historical: outdated).encodedText()
+            }
             if let reliability {
                 try reliability.validate()
                 snapshots[MinitabProjectOutput.ExtraKey.reliability.rawValue] =
@@ -409,6 +552,15 @@ public enum MinitabProjectWriting {
         }
         let history = (project.workbook.minitabHistory ?? []) + project.sessionHistory.map(\.text)
         var extraInformation: [String: Any] = [:]
+        if let lastModel = project.workbook.lastMARSModelID {
+            extraInformation["CraftSigmaTab.LastMARSModelID"] = lastModel
+        }
+        if let lastModel = project.workbook.lastAutomaticRegressionModelID {
+            extraInformation["CraftSigmaTab.LastAutomaticRegressionModelID"] = lastModel
+        }
+        if let lastModel = project.workbook.lastMultipleRegressionModelID {
+            extraInformation["CraftSigmaTab.LastMultipleRegressionModelID"] = lastModel
+        }
         if let links = project.workbook.relatedDocuments, !links.isEmpty {
             extraInformation["related_documents"] = links.map {
                 ["document_type": $0.kind.rawValue, "path": $0.path, "description": $0.description]
@@ -496,6 +648,17 @@ public enum MinitabProjectWriting {
         let isTTest = commandLines.first.map { tTests.contains($0.prefix { !$0.isWhitespace }.uppercased()) } ?? false
         let chartVerbs = ControlCharts.MeasurementMethod.allCases.map(\.rawValue) + ControlChartKind.attributeKinds.compactMap(\.attributeCommand)
         let mainVerb = commandLines.first?.split(whereSeparator: { $0.isWhitespace || $0 == ";" || $0 == "." }).first?.uppercased() ?? ""
+        let seriesOutputs: [String]
+        switch mainVerb {
+        case "TREND", "TREN": seriesOutputs = TrendAnalysis.Output.allCases.map(\.rawValue)
+        case "DECOMP", "DECO": seriesOutputs = SeasonalDecomposition.Output.allCases.map(\.rawValue)
+        case "MA", "SES": seriesOutputs = MovingAverage.Output.allCases.map(\.rawValue)
+        case "DES": seriesOutputs = MovingAverage.Output.allCases.map(\.rawValue) + DoubleExponential.Component.allCases.map(\.rawValue)
+        case "TSWINT", "TSWI": seriesOutputs = MovingAverage.Output.allCases.map(\.rawValue) + HoltWinters.Component.allCases.map(\.rawValue)
+        case "ARIMA": seriesOutputs = ["FORECAST"]
+        case "ATARIMA", "ATAR": seriesOutputs = AutomaticARIMA.Output.allCases.map(\.rawValue)
+        default: seriesOutputs = []
+        }
         let isControlChart = chartVerbs.contains(mainVerb) || mainVerb.count >= 4 && chartVerbs.contains { $0.hasPrefix(mainVerb) }
         let chartInputs = ["STAMP", "HPROCESS", "OMIT", "ESTIMATE", "TEST", "MU", "SIGMA", "ZSIGMA", "P", "RSUB"]
         let lines: [[String: Any]] = commandLines.map {
@@ -504,6 +667,12 @@ public enum MinitabProjectWriting {
             let verb = rawVerb.uppercased()
             let storesTTest = isTTest && ["SPVA", "SPVALUE", "SCON", "SCONF"].contains(verb)
             let chartLine = isControlChart && (verb == mainVerb || chartInputs.contains { $0 == verb || $0.prefix(4) == verb })
+            let gageRunColumn = mainVerb == "RNGAGE" && ["PARTS", "OPERS", "RESPONSE", "TRIAL", "TRIALS"]
+                .contains { $0 == verb || $0.prefix(4) == verb }
+            let seriesOutput = seriesOutputs.contains { $0 == verb || $0.prefix(4) == verb }
+            let arimaInputs = ["ARIMA", "ATARIMA", "ATAR"].contains(mainVerb) ? ["STARTING", "GTSERIES"] : []
+            let seriesColumn = !seriesOutputs.isEmpty && ([mainVerb, "STAMP", "GVARIABLE"] + arimaInputs)
+                .contains { $0 == verb || $0.prefix(4) == verb }
             let nonlinearVariables = ["RESPONSE","CONTINUOUS","WEIGHT","GVARIABLE","EXPECTATION","PCONTINUOUS","PFITS","PSEFITS","CLIMITS","PLIMITS","FITS","RESIDUALS","SPARAMETERS","SSEPARAMETERS"]
             let ordinal = ["OLOGISTIC","OLOG","NLOGISTIC","NLOG"].contains(mainVerb)
             let ordinalStores = ["COEFFICIENTS","SECOEFFICIENTS","EPROBABILITY","CUMPROBABILITY","NTRIALS","NOCCUR"]
@@ -513,13 +682,14 @@ public enum MinitabProjectWriting {
                 || ["DESCRIBE", "DESC", "INFO", "HIST", "CUTPOINT", "SEPARATE", "HMAP", "NCHART", "PARETO", "RUNCHART", "CUSUM", "VMASK", "EWMACHART", "MACHART", "ZONE", "GENVAR", "TSQUARED", "TSGV", "MEWMA", "RSUB", "COUNTS", "BY", "FUNCTION",
                                 "RVARIABLE", "CVARIABLE", "CLUSTER", "STACK", "FITLINE", "GVARIABLE", "ANOM", "MAIN", "INTERACT", "INTE", "FACPLOT", "FACTOR", "FACTORS",
                                 "RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "WEIGHTS"].contains(verb)
-            let matches = hasVariables ? original.matches(of: #/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b[Cc][0-9]+\b/#) : []
-            let slots: [[String: Any]] = matches.compactMap { match in
+            let matches = hasVariables || gageRunColumn || seriesColumn || seriesOutput
+                ? original.matches(of: #/"(?:[^"]|"")*"|'(?:[^']|'')*'|\b[Cc][0-9]+\b/#) : []
+            let slots: [[String: Any]] = matches.enumerated().compactMap { index, match in
                 let token = match.output
                 let column: String?
                 if token.first == "'" {
                     let namedInput = optimizationVariable || ["MOVERCONT","MOVE","RMCONTOUR","RMCO","MSURFACE","MSUR","MMOPT"].contains(verb) || ordinal || chartLine || ["MAIN", "INTERACT", "INTE", "ANOM", "ANOV", "ANOVA", "MANO", "MANOVA", "OREG", "PLS", "NLINEAR", "NLIN"].contains(mainVerb) || ["NCHART", "FUNCTION", "CLUSTER", "HMAP", "RVARIABLE", "CVARIABLE", "HIST", "SEPARATE"].contains(verb)
-                    guard namedInput else { return nil }
+                    guard namedInput || gageRunColumn || seriesColumn || seriesOutput else { return nil }
                     let name = token.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
                     column = columnNames[name.uppercased()]
                 } else {
@@ -528,7 +698,9 @@ public enum MinitabProjectWriting {
                 guard let column, let identifier = columnIDs[column] else { return nil }
                 let range = NSRange(match.range, in: original)
                 return ["Begin": range.location, "Length": range.length, "Variables": [identifier],
-                        "Output": storesTTest || ordinalOutput || (optimizationVariable && verb.hasPrefix("DSTO")), "Class_Version": [2]]
+                        "Output": storesTTest || ordinalOutput || seriesOutput || (mainVerb == "ARIMA" && verb == mainVerb && index > 0)
+                            || (optimizationVariable && verb.hasPrefix("DSTO")),
+                        "Class_Version": [2]]
             }
             return ["Original": original, "Expression": "", "Slots": slots, "TemplateExpression": "", "Class_Version": [2]]
         }

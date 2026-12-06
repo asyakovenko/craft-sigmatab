@@ -91,18 +91,19 @@ enum TabulatedStatistics {
                                                               column: percent == "COLPERCENTS" ? col : [])] ?? 0
                             return excluded || denominator == 0 ? .missing : .number(100 * Double(count) / Double(denominator))
                         }
-                        if let weights, let source = measure.column {
-                            return try weightedValue(measure, column: source, indices: indices, weights: weights)
-                                .map(Cell.number) ?? .missing
-                        }
-                        if let options = measure.special, let source = measure.column {
-                            return try options.value(of: indices.map { source.values[$0] }).map(Cell.number) ?? .missing
-                        }
-                        guard let source = measure.column, let statistic = measure.statistic else {
+                        guard let source = measure.column else { return .number(Double(count)) }
+                        let value: Double?
+                        if let weights {
+                            value = try weightedValue(measure, column: source, indices: indices, weights: weights)
+                        } else if let options = measure.special {
+                            value = try options.value(of: indices.map { source.values[$0] })
+                        } else if let statistic = measure.statistic {
+                            value = try HeatmapAnalysis.summarize(indices.map { source.values[$0] }, by: statistic)
+                        } else {
                             return .number(Double(count))
                         }
-                        return try HeatmapAnalysis.summarize(indices.map { source.values[$0] }, by: statistic)
-                            .map(Cell.number) ?? .missing
+                        let scale = measure.special?.statistic.isProportion == true ? 100.0 : 1.0
+                        return value.map { .number($0 * scale) } ?? .missing
                     })
                 }
                 let section = zip(axes.dropFirst(rowCount + columnCount), panel)

@@ -48,6 +48,7 @@ public struct ContourPlot: Sendable {
         var distancePower = 2
         var standardize = true
         var polynomial = false
+        var boundary: Double?
         public var showsArea = true
         public var showsLines = false
         public var showsSymbols = false
@@ -148,14 +149,6 @@ public struct ContourPlot: Sendable {
     }
 
     public func value(x: Double, y: Double) -> Double? { fitted.value(x: x, y: y) }
-
-    private static func even(_ values: [Double]) -> Bool {
-        let step = (values.last! - values[0]) / Double(values.count - 1)
-        return values.indices.allSatisfy { index in
-            let expected = values[0] + step * Double(index)
-            return abs(expected - values[index]) <= max(expected.ulp * 16, step * 1e-8)
-        }
-    }
 
     private static func validLevels(_ values: [Double]) -> Bool {
         (2...11).contains(values.count) && values.allSatisfy(\.isFinite) && zip(values, values.dropFirst()).allSatisfy(<)
@@ -291,20 +284,26 @@ public struct ContourPlot: Sendable {
         guard points.count >= 3, FittedGraphMesh.validAxis(xs), FittedGraphMesh.validAxis(ys) else {
             throw SigmaError.invalid("Для сетки нужны три разные пары X и Y и хотя бы два уровня каждой оси.")
         }
-        let regular = points.count == xs.count * ys.count && even(xs) && even(ys)
+        // Minitab keeps a complete rectangular grid of up to 101 levels per axis, even with unequal spacing.
+        let regular = xs.count <= 101 && ys.count <= 101 && points.count == xs.count * ys.count
         let grid: [[Double]]
         if regular {
-            guard xs.count < 2048, ys.count < 2048 else { throw Statistics.rangeError }
             grid = ys.map { y in xs.map { points[Coordinate(x: $0, y: y)]!.mean } }
         } else {
-            guard !options.polynomial else { throw SigmaError.invalid("Метод Акимы для нерегулярной сетки пока недоступен.") }
             guard points.count <= 50_000_000 / options.xMesh / options.yMesh else {
                 throw SigmaError.invalid("Уменьшите размер сетки NMESH для выбранной выборки.")
             }
             xs = FittedGraphMesh.axis(from: xs[0], to: xs.last!, count: options.xMesh)
             ys = FittedGraphMesh.axis(from: ys[0], to: ys.last!, count: options.yMesh)
             guard FittedGraphMesh.validAxis(xs), FittedGraphMesh.validAxis(ys) else { throw Statistics.rangeError }
-            grid = try distanceMesh(xs: xs, ys: ys, points: points, options: options, cancellation: cancellation)
+            if options.polynomial {
+                let ordered = points.keys.sorted { ($0.x, $0.y) < ($1.x, $1.y) }
+                let values = ordered.map { points[$0]!.mean }
+                grid = try AkimaMesh.interpolate(points: ordered.map { .init($0.x, $0.y) }, z: values, xs: xs, ys: ys,
+                                                 outside: options.boundary ?? values.min()!, cancellation: cancellation)
+            } else {
+                grid = try distanceMesh(xs: xs, ys: ys, points: points, options: options, cancellation: cancellation)
+            }
         }
         let fitted = FittedGraphMesh(xs: xs, ys: ys, values: grid, isRegular: regular)
         let output = regular ? try fitted.resampled(x: resolution[0], y: resolution[1], cancellation: cancellation) : fitted
@@ -318,13 +317,9 @@ public struct ContourPlot: Sendable {
                                      options: Settings, cancellation: () throws -> Void) throws -> [[Double]] {
         let ordered = points.keys.sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
         let spanX = xs.last! - xs[0], spanY = ys.last! - ys[0]
-        func deviation(_ values: [Double], span: Double, start: Double) throws -> Double {
-            let scaled = values.map { ($0 - start) / span }
-            return max(sqrt(try Statistics.sampleVariance(scaled, center: Statistics.center(scaled))) * span,
-                       Double.leastNormalMagnitude)
-        }
-        let dx = try options.standardize ? deviation(ordered.map(\.x), span: spanX, start: xs[0]) : max(spanX, spanY)
-        let dy = try options.standardize ? deviation(ordered.map(\.y), span: spanY, start: ys[0]) : max(spanX, spanY)
+        // Scaling both axes from [0, 1] to Minitab's [-1, 1] cancels in the distance weights.
+        let dx = options.standardize ? spanX : max(spanX, spanY)
+        let dy = options.standardize ? spanY : max(spanX, spanY)
         let power = Double(options.distancePower)
         let samples = ordered.map { point in
             (x: (point.x - xs[0]) / dx, y: (point.y - ys[0]) / dy, z: points[point]!.mean)

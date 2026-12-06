@@ -7,6 +7,8 @@ struct TimeSeriesPlotView: View {
     let result: TimeSeriesPlot.Result
     var store: (([Column]) -> Void)? = nil
     var allowExport = true
+    var brushing: GraphBrushing? = nil
+    @State private var brushingEnabled = false
     @State private var facetIndex = 0
     @State private var seriesPage = 0
     @State private var exportIssue: String?
@@ -28,6 +30,7 @@ struct TimeSeriesPlotView: View {
     }
 
     var body: some View {
+        let brushing = result.supportsBrushing ? self.brushing : nil
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if comparesFacets, result.facets.count > facetsPerPage {
@@ -62,10 +65,15 @@ struct TimeSeriesPlotView: View {
                 if allowExport { Button("Сохранить PNG", action: save) }
             }
             if let exportIssue { Text(exportIssue).foregroundStyle(.red).font(.callout) }
+            if let brushing {
+                let panels = comparesFacets ? Array(visibleFacets) : [facet]
+                let rows = result.observedRows(in: panels, series: comparesFacets ? [0] : charts.flatMap { $0 })
+                GraphBrushControls(brushing: brushing, sourceRows: rows, active: $brushingEnabled)
+            }
             if comparesFacets {
-                TimeSeriesFacetGrid(result: result, facets: visibleFacets)
+                TimeSeriesFacetGrid(result: result, facets: visibleFacets, brushing: brushing, brushingEnabled: brushingEnabled)
             } else {
-                TimeSeriesFigure(result: result, facet: facet, charts: charts)
+                TimeSeriesFigure(result: result, facet: facet, charts: charts, brushing: brushing, brushingEnabled: brushingEnabled)
                     .id(facetIndex * result.series.count + seriesPage)
             }
         }
@@ -140,6 +148,8 @@ struct TimeSeriesPlotView: View {
 struct TimeSeriesFacetGrid: View {
     let result: TimeSeriesPlot.Result
     let facets: ArraySlice<TimeSeriesPlot.Facet>
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     var body: some View {
         let indices = result.options.area == nil ? [0] : Array(result.series.indices)
@@ -149,7 +159,8 @@ struct TimeSeriesFacetGrid: View {
                 ForEach(facets) { facet in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(facet.title).font(.headline).accessibilityAddTraits(.isHeader)
-                        TimeSeriesPanel(result: result, facet: facet, indices: indices, showTime: true)
+                        TimeSeriesPanel(result: result, facet: facet, indices: indices, showTime: true,
+                                        brushing: brushing, brushingEnabled: brushingEnabled)
                             .frame(height: 172)
                     }
                 }
@@ -174,6 +185,8 @@ struct TimeSeriesFigure: View {
     let result: TimeSeriesPlot.Result
     let facet: TimeSeriesPlot.Facet
     let charts: [[Int]]
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     private static let colors: [Color] = [.blue, .purple, .teal, .pink, .indigo, .orange, .brown, .green]
 
@@ -188,10 +201,12 @@ struct TimeSeriesFigure: View {
             if !facet.title.isEmpty { Text(facet.title).font(.headline) }
             ForEach(charts.indices, id: \.self) { index in
                 let columns = charts[index]
+                let height: CGFloat = result.options.area != nil ? 235 : charts.count > 1 ? 238 : brushing == nil ? 320 : 264
                 if columns.count == 1 { Text(result.series[columns[0]].name).font(.headline) }
                 TimeSeriesPanel(result: result, facet: facet, indices: columns,
-                                showTime: result.options.layout != .panels || index == charts.count - 1)
-                    .frame(height: result.options.area != nil ? 235 : charts.count > 1 ? 238 : 320)
+                                showTime: result.options.layout != .panels || index == charts.count - 1,
+                                brushing: brushing, brushingEnabled: brushingEnabled)
+                    .frame(height: height)
             }
             if result.options.showLegend, let overlaid = charts.first, overlaid.count > 1 {
                 let names = result.series.enumerated().map { index, column in
@@ -306,6 +321,8 @@ private struct TimeSeriesPanel: View {
     let facet: TimeSeriesPlot.Facet
     let indices: [Int]
     let showTime: Bool
+    let brushing: GraphBrushing?
+    let brushingEnabled: Bool
     @State private var selected: Int?
 
     private var length: Int { result.usesOriginalIndex ? result.rowCount : facet.rows.count }
@@ -320,6 +337,11 @@ private struct TimeSeriesPanel: View {
                     let fraction = max(0, min(1, (event.location.x - frame.minX) / frame.width))
                     selected = Int((fraction * Double(length - 1)).rounded())
                 })
+                .allowsHitTesting(!brushingEnabled || brushing == nil)
+            if brushingEnabled, let brushing {
+                let frame = plotFrame(geometry.size)
+                GraphBrushOverlay(frame: frame, points: { brushPoints(in: frame) }, update: brushing.update)
+            }
         }
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityLabel(indices.map { result.series[$0].name }.joined(separator: ", "))
@@ -363,6 +385,26 @@ private struct TimeSeriesPanel: View {
         return CGRect(x: left, y: top, width: max(1, size.width - left - right), height: max(1, size.height - top - bottom))
     }
 
+    private func position(_ offset: Int, _ row: Int) -> Int { result.usesOriginalIndex ? row + 1 : offset + 1 }
+
+    private func xCoordinate(_ position: Int, in frame: CGRect) -> CGFloat {
+        if length == 1 && (result.options.categoricalLinePlot == true || result.options.area != nil) { return frame.midX }
+        return frame.minX + frame.width * CGFloat(position - 1) / CGFloat(max(1, length - 1))
+    }
+
+    private func brushPoints(in frame: CGRect) -> [(row: Int, position: CGPoint)] {
+        let left = result.yDomain(indices: indices, facet: facet, secondary: false).map(YProjection.init)
+        let right = result.yDomain(indices: indices, facet: facet, secondary: true).map(YProjection.init)
+        return indices.flatMap { index -> [(Int, CGPoint)] in
+            guard let scale = result.usesSecondaryScale(index) ? right : left else { return [] }
+            let values = result.series[index].values
+            return facet.rows.enumerated().compactMap { offset, row in
+                guard row < values.count, let value = values[row].number else { return nil }
+                return (row + 1, CGPoint(x: xCoordinate(position(offset, row), in: frame), y: scale.y(value, in: frame)))
+            }
+        }
+    }
+
     private func draw(_ context: GraphicsContext, size: CGSize) {
         let options = result.options
         let frame = plotFrame(size)
@@ -373,11 +415,7 @@ private struct TimeSeriesPanel: View {
                          at: CGPoint(x: size.width / 2, y: size.height / 2))
             return
         }
-        func x(_ position: Int) -> CGFloat {
-            if length == 1 && (options.categoricalLinePlot == true || options.area != nil) { return frame.midX }
-            return frame.minX + frame.width * CGFloat(position - 1) / CGFloat(max(1, length - 1))
-        }
-        func position(_ offset: Int, _ row: Int) -> Int { result.usesOriginalIndex ? row + 1 : offset + 1 }
+        func x(_ position: Int) -> CGFloat { xCoordinate(position, in: frame) }
         func vertical(_ coordinate: CGFloat) -> Path {
             Path { path in
                 path.move(to: CGPoint(x: coordinate, y: frame.minY))
@@ -486,6 +524,8 @@ private struct TimeSeriesPanel: View {
         }
         let groupedRows = Dictionary(grouping: facet.rows.enumerated()) { result.groupIDs?[$0.element] ?? 0 }
         let visibleGroups = groupedRows.keys.sorted()
+        let selectedRows = brushing?.rows ?? []
+        var highlights = Path()
         for index in indices where options.area == nil {
             guard let yScale = result.usesSecondaryScale(index) ? right : left else { continue }
             let data = result.series[index].values
@@ -520,7 +560,12 @@ private struct TimeSeriesPanel: View {
                         }
                         onePoint = connected ? nil : point
                         priorRow = row
-                        if options.symbols { dots.addEllipse(in: CGRect(x: point.x - 2.4, y: point.y - 2.4, width: 4.8, height: 4.8)) }
+                        if options.symbols || brushingEnabled {
+                            dots.addEllipse(in: CGRect(x: point.x - 2.4, y: point.y - 2.4, width: 4.8, height: 4.8))
+                        }
+                        if selectedRows.contains(row + 1) {
+                            highlights.addEllipse(in: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10))
+                        }
                         if options.project {
                             projections.move(to: CGPoint(x: point.x, y: frame.maxY))
                             projections.addLine(to: point)
@@ -566,6 +611,7 @@ private struct TimeSeriesPanel: View {
                 context.fill(isolated, with: .color(color))
             }
         }
+        context.stroke(highlights, with: .color(.orange), lineWidth: 2)
         if let selected {
             let location = x(selected + 1)
             context.stroke(vertical(location), with: .color(.secondary.opacity(0.85)), lineWidth: 1)

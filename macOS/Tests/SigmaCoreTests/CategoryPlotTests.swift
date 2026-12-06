@@ -3,6 +3,34 @@ import XCTest
 @testable import SigmaCore
 
 final class CategoryPlotTests: XCTestCase {
+    func testIndividualPlotSelectsOriginalBrushedRowsAndRecordsReplay() throws {
+        let book = try DelimitedWorkbook.read(Data("Yield,Shift,Weight\n5,A,2\n*,B,1\n5,A,1\n8,B,1\n9,B,0".utf8), name: "Points")
+        let sheet = book.sheets[0]
+        let command = "INDPLOT C1 * C2;\nFREQUENCY C3;\nINCLUDE;\nBRUSHED."
+        let selection = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: IndexSet([1, 2, 4, 5]))
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id, brushedSelections: [sheet.id: selection])
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabGraphs?.first?.individualValuePlots?.first)
+        let groups = try XCTUnwrap(plot.panels.first?.groups)
+        XCTAssertEqual(groups.map(\.values), [[5, 5], [8]])
+        XCTAssertEqual(groups.map(\.sourceRows), [[1, 1], [4]])
+        let history = try XCTUnwrap(result.history.first?.text)
+        XCTAssertTrue(history.contains("ROWS 1:2 4:5"))
+        XCTAssertFalse(history.contains("BRUSHED"))
+
+        let replay = try SessionCommands.execute(history, workbook: book, sheetID: sheet.id)
+        XCTAssertEqual(replay.reports.first?.minitabGraphs?.first?.individualValuePlots?.first, plot)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs, project.runs)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try MinitabProjectWriting.encode(project).write(to: path)
+        let reopened = try WorkbookReading.openProject(path)
+        let recovered = try XCTUnwrap(reopened.runs.first?.minitabGraphs?.first?.individualValuePlots?.first)
+        XCTAssertEqual(recovered.panels.first?.groups.map(\.sourceRows), [[1, 1], [4]])
+        XCTAssertEqual(recovered.panels.first?.groups.map(\.values), groups.map(\.values))
+    }
+
     func testFrequencyColumnsMatchExpandedObservations() throws {
         let columns = [[4, 10, 20, 100], [1, 2, 3, 4], [2, 0, 3, 0], [0, 1, 1, 2]]
         let sheet = Worksheet(id: 1, name: "Frequency", rowCount: 4, columns: columns.enumerated().map { index, values in

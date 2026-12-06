@@ -17,6 +17,12 @@ public enum TimeSeriesAxis: Codable, Equatable, Sendable {
 
         public func index(for period: Int) -> Int { start + (period - 1) * increment }
 
+        func reportColumns(series: String, residuals: [String]) -> [String] {
+            let stamps: [String] = if case .stamps(let columns) = scale { columns.map(\.id) } else { [] }
+            var seen = Set<String>()
+            return ([series] + stamps + residuals).filter { seen.insert($0).inserted }
+        }
+
         func validIndex(through period: Int) -> Bool {
             guard period > 0, increment > 0 else { return false }
             let (delta, overflow) = (period - 1).multipliedReportingOverflow(by: increment)

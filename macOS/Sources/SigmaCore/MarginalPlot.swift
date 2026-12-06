@@ -56,6 +56,7 @@ public struct MarginalPlot {
 
     private enum Section: String, CaseIterable {
         case scatter = "MARGPLOT · Наблюдения"
+        case observationRows = "PLOT · Строки листа"
         case groups = "PLOT · Группы", regression = "PLOT · Линии регрессии"
         case x = "MARGPLOT · Распределение X", y = "MARGPLOT · Распределение Y"
         case xReferences = "MARGPLOT · Опорные линии X", yReferences = "MARGPLOT · Опорные линии Y"
@@ -66,6 +67,7 @@ public struct MarginalPlot {
     private static let referenceHeader = ["Значение"]
     private static let regressionHeaders = ["Группа", "X начала", "Y начала", "X конца", "Y конца"]
     public let points: [Point]
+    public let observationRows: [Int]?
     public let groupLabels: [String]
     public let groupTitle: String?
     public let regressionLines: [RegressionLine]
@@ -118,6 +120,16 @@ public struct MarginalPlot {
             return .init(x: x, y: y, count: count, group: group)
         }
         guard points.count == scatter.rows.count else { return nil }
+        let sourceRows = parts[.observationRows]?.rows.compactMap { row -> Int? in
+            guard row.count == 1, let number = row.first?.number, let index = Int(exactly: number),
+                  (1...WorkbookReading.maxCells).contains(index) else { return nil }
+            return index
+        }
+        observationRows = sourceRows.flatMap { rows in
+            guard parts[.observationRows]?.headers == ["Строка"], parts[.observationRows]?.rows.count == points.count,
+                  rows.count == points.count, zip(rows, rows.dropFirst()).allSatisfy(<) else { return nil }
+            return rows
+        }
         var total = 0
         for point in points {
             guard point.count <= WorkbookReading.maxCells - total else { return nil }
@@ -269,10 +281,11 @@ public struct MarginalPlot {
         let xs = x.sampleNumbers, ys = y.sampleNumbers, counts = frequency?.sampleNumbers
         var total = 0
         var points: [Point] = []
+        var sourceRows: [[Cell]] = []
         var groups: [[Cell]: Int] = [:]
         var labels: [String] = []
         let grouping = !options.groupColumns.isEmpty
-        let width = grouping ? 4 : 3
+        let width = grouping ? 5 : 4
         for row in 0..<length {
             if row.isMultiple(of: 1024) { try cancellation() }
             if let selectedRows, selectedRows.contains(row + 1) == exclude { continue }
@@ -310,6 +323,7 @@ public struct MarginalPlot {
                 }
             }
             points.append(.init(x: x, y: y, count: count, group: group))
+            sourceRows.append([.number(Double(row + 1))])
         }
         guard !points.isEmpty else { throw SigmaError.invalid("Для графика нужна хотя бы одна полная пара X и Y.") }
         if grouping {
@@ -341,6 +355,7 @@ public struct MarginalPlot {
             let row: [Cell] = [.number(point.x), .number(point.y), .number(Double(point.count))]
             return grouping ? row + [.number(Double(point.group))] : row
         })]
+        tables.append(.init(section: Section.observationRows.rawValue, title: nil, headers: ["Строка"], rows: sourceRows))
         if grouping {
             tables.append(.init(section: Section.groups.rawValue, title: options.groupColumns.map(\.name).joined(separator: ", "),
                                 headers: ["Группа"], rows: labels.map { [.text($0)] }))

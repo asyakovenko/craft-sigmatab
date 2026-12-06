@@ -56,6 +56,26 @@ final class DecompositionTests: XCTestCase {
         let restored = try SigmaProject.decode(project.encode())
         XCTAssertEqual(restored, project)
         XCTAssertFalse(restored.isOutdated(report))
+
+        let exchange = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: exchange) }
+        try MinitabProjectWriting.encode(project).write(to: exchange)
+        let imported = try WorkbookReading.openProject(exchange)
+        let saved = try XCTUnwrap(imported.runs.first { $0.decomposition != nil })
+        XCTAssertEqual(saved.decomposition, decomposition)
+        XCTAssertEqual(saved.metrics, report.metrics)
+        XCTAssertEqual(saved.parameters, report.parameters)
+        XCTAssertEqual(saved.minitabSourceColumns, ["C1"])
+        XCTAssertTrue(saved.minitabCommandLines?.contains { $0.contains("FORECASTS 6") } == true)
+        XCTAssertFalse(imported.isOutdated(saved))
+
+        var changed = imported
+        try changed.workbook.sheets[0].editCell(row: 0, columnID: "C1", text: "999")
+        try MinitabProjectWriting.encode(changed).write(to: exchange, options: .atomic)
+        let historical = try WorkbookReading.openProject(exchange)
+        let old = try XCTUnwrap(historical.runs.first { $0.decomposition != nil })
+        XCTAssertEqual(old.decomposition, decomposition)
+        XCTAssertTrue(historical.isOutdated(old))
     }
 
     func testMultiplicativeSeasonOnlyAndFirstPhase() throws {

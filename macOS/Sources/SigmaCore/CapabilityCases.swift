@@ -16,6 +16,8 @@ public struct CapabilityCase: Sendable {
         return Self.subset(column, rows: rows, name: column.name)
     }
 
+    func sourceRow(at index: Int) -> Int { (rows?[index] ?? index) + 1 }
+
     public static func split(_ measurements: [Column], by keys: [Column] = [],
                              cancellation: () throws -> Void = {}) throws -> [Self] {
         guard !measurements.isEmpty, measurements.allSatisfy({ $0.kind == .numeric }),

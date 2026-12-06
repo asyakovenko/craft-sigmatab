@@ -94,9 +94,11 @@ extension ARIMA {
     }
 
     static func estimate(_ series: ArraySlice<Double>, options: Options, inference: Bool = true,
+                         backcastTolerance: Double = 0.001, acceptsParameters: (([Double]) -> Bool)? = nil,
                          cancellation: () throws -> Void) throws -> Fitted {
         let order = options.orders, constant = options.withConstant
         let classicSearch = options.automatic == true
+        let dampedMA2 = order == Orders(ar: 0, difference: 2, ma: 2) && !constant
         if order.isRandomWalk {
             let mean = constant ? try Statistics.center(Array(series)) : 0
             let residuals = series.map { $0 - mean }
@@ -121,6 +123,9 @@ extension ARIMA {
                 throw SigmaError.invalid("Укажите начальные значения для всех коэффициентов AR, SAR, MA и SMA. Константа необязательна.")
             }
         }
+        if dampedMA2 {
+            parameters = parameters.map { abs($0) < 0.005 ? 0.1 : $0 }
+        }
         guard admissible(parameters, order: order) else {
             throw SigmaError.invalid("Начальные коэффициенты ARIMA должны задавать стационарную и обратимую модель.")
         }
@@ -131,11 +136,12 @@ extension ARIMA {
         }
 
         func evaluate(_ values: [Double]) throws -> ErrorRun? {
-            guard values.allSatisfy(\.isFinite), admissible(values, order: order) else { return nil }
+            guard values.allSatisfy(\.isFinite), admissible(values, order: order),
+                  acceptsParameters?(values) ?? true else { return nil }
             let dynamics = Dynamics(values, orders: order)
             let center = constant ? values[order.count] : 0
-            return try errors(data, mean: center, dynamics: dynamics, cutoff: 0.001 / scale,
-                              warmup: classicSearch ? dynamics.padding : 0, cancellation: cancellation)
+            return try errors(data, mean: center, dynamics: dynamics, cutoff: backcastTolerance / scale,
+                              warmup: classicSearch || dampedMA2 ? dynamics.padding : 0, cancellation: cancellation)
         }
         func displayed(_ values: [Double]) -> [Double] {
             guard constant else { return values }
@@ -146,12 +152,24 @@ extension ARIMA {
         guard var best = try evaluate(parameters) else { throw Statistics.rangeError }
         var log = [Iteration(sse: best.sumSquares * scale * scale, parameters: displayed(parameters))]
         var converged = false
+        var maDamping = 0.01
         for _ in 1...25 {
             try cancellation()
-            let jacobian = try sensitivities(at: parameters, residuals: best.residuals, relative: classicSearch ? 0.02 : nil) { trial in
+            let jacobian = try sensitivities(at: parameters, residuals: best.residuals,
+                                             relative: classicSearch || dampedMA2 ? 0.02 : nil) { trial in
                 try evaluate(trial)?.residuals
             }
             let system = normalEquations(jacobian, residuals: best.residuals)
+            if dampedMA2 {
+                guard let accepted = try dampedMAStep(parameters, system: system, sse: best.sumSquares,
+                                                       damping: &maDamping, evaluate: evaluate) else { break }
+                let smallStep = zip(parameters, accepted.values).allSatisfy { abs($0 - $1) < 0.001 * abs($1) + 1e-5 }
+                parameters = accepted.values
+                best = accepted.errors
+                log.append(Iteration(sse: best.sumSquares * scale * scale, parameters: parameters))
+                if smallStep { converged = true; break }
+                continue
+            }
             let gradient = system.gradient
             if gradient.allSatisfy({ abs($0) <= 1e-9 * max(1, best.sumSquares) }) {
                 converged = true
@@ -211,6 +229,52 @@ extension ARIMA {
                       backcast: best.data.dropLast(series.count).suffix(best.backcastCount).map { mean.addingProduct($0, scale) },
                       backcastResiduals: best.residuals.dropLast(series.count).suffix(best.backcastCount).map { $0 * scale },
                       iterations: log, informationInverse: inverse, converged: converged)
+    }
+
+    private static func dampedMAStep(_ parameters: [Double], system: (information: MixedMatrix, gradient: [Double]),
+                                     sse: Double, damping: inout Double, evaluate: ([Double]) throws -> ErrorRun?)
+        throws -> (values: [Double], errors: ErrorRun)? {
+        // Match the damped normal-equation iteration for ARIMA(0,2,2) without a constant.
+        let scales = parameters.indices.map { sqrt(system.information[$0, $0]) }
+        guard scales.allSatisfy({ $0 > 0 && $0.isFinite }) else { return nil }
+        let gradient = zip(system.gradient, scales).map { -$0 / $1 }
+        var normalized = system.information
+        for row in parameters.indices {
+            for column in parameters.indices { normalized[row, column] /= scales[row] * scales[column] }
+        }
+        var fraction = 0.95
+        func trial(_ damping: Double) throws -> (values: [Double], errors: ErrorRun?, step: [Double])? {
+            var matrix = normalized
+            for index in parameters.indices { matrix[index, index] = 1 + damping }
+            guard let inverse = matrix.inversePositiveDefinite()?.matrix else { return nil }
+            let step = inverse.multiply(MixedMatrix(column: gradient)).values
+            let raw = zip(step, scales).map { $0 / $1 }
+            let maximum = raw.lazy.map(abs).max() ?? 0
+            if maximum * fraction > 0.15 { fraction = 0.15 / maximum }
+            let values = zip(parameters, raw).map { $0 + fraction * $1 }
+            return (values, try evaluate(values), step)
+        }
+        if damping >= 1e-5, let candidate = try trial(damping / 10),
+           let errors = candidate.errors, errors.sumSquares <= sse {
+            damping /= 10
+            return (candidate.values, errors)
+        }
+        for _ in 0..<16 {
+            guard let candidate = try trial(damping) else { return nil }
+            if let errors = candidate.errors, errors.sumSquares <= sse { return (candidate.values, errors) }
+            let norm = sqrt(LinearRegression.dot(gradient, gradient)) * sqrt(LinearRegression.dot(candidate.step, candidate.step))
+            let cosine = norm > 0 ? LinearRegression.dot(gradient, candidate.step) / norm : 0
+            let magnitude = min(1, abs(cosine))
+            // The original uses this approximation to decide between increasing damping and halving the step.
+            let angle = sqrt(1 - magnitude) * (((-0.0187293 * magnitude + 0.074261) * magnitude - 0.2121144) * magnitude + 1.5707288)
+            if (cosine < 0 ? 3.141596 - angle : angle) * 57.2958 >= 30 {
+                damping *= 10
+                fraction = 0.95
+            } else {
+                fraction *= 0.5
+            }
+        }
+        return nil
     }
 
     private static func admissible(_ parameters: [Double], order: Orders) -> Bool {

@@ -22,8 +22,9 @@ enum MinitabCategoryPlotWriting {
                 ($0.label, $0.values, try Statistics.center($0.values), nil, nil, nil)
             }
             let piece = try document(kind: .individual, samples: samples, title: title, categoryAxis: plot.categoryAxis,
-                valueAxis: plot.valueAxis, tTest: nil, dateDisplay: plot.valueDateDisplay, valueRange: plot.valueRange,
-                panelIndex: i, panelLabel: panel.label, panelLayout: plot.panelLayout, nodeOffset: nodeOffset, jitter: plot.jitter,
+                valueAxis: plot.valueAxis, tTest: nil, reference: plot.reference, dateDisplay: plot.valueDateDisplay,
+                valueRange: plot.valueRange, panelIndex: i, panelLabel: panel.label, panelLayout: plot.panelLayout,
+                nodeOffset: nodeOffset, jitter: plot.jitter,
                 showMeans: plot.showsMeanSymbols == true, connectMeans: plot.connectsMeans == true, base: base,
                 index: index, worksheetID: worksheetID, worksheetName: worksheetName)
             nodeOffset += samples.count + 1

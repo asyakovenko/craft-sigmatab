@@ -42,8 +42,10 @@ struct GageRunChartFields: View {
 struct GageRunChartView: View {
     let result: GageRunChart.Result
     let accent: Color
+    let brushing: GraphBrushing?
     @State private var page = 0
     @State private var issue: String?
+    @State private var brushingEnabled = false
     private static let pageSize = 12
 
     private var visible: ArraySlice<GageRunChart.Panel> {
@@ -64,8 +66,12 @@ struct GageRunChartView: View {
                 Spacer()
                 Button("Сохранить PNG", action: save)
             }
+            if let brushing {
+                let sourceRows = IndexSet(visible.flatMap(\.series).flatMap(\.points).map(\.id))
+                GraphBrushControls(brushing: brushing, sourceRows: sourceRows, active: $brushingEnabled)
+            }
             if let issue { Text(issue).foregroundStyle(.red).font(.callout) }
-            GageRunChartReport(result: result, panels: visible, accent: accent)
+            GageRunChartReport(result: result, panels: visible, accent: accent, brushing: brushing, brushingEnabled: brushingEnabled)
         }
     }
 
@@ -97,6 +103,8 @@ private struct GageRunChartReport: View {
     let panels: ArraySlice<GageRunChart.Panel>
     let accent: Color
     var forExport = false
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     private var colors: [Color] {
         let palette: [Color] = [accent, .orange, .teal, .purple, .pink, .indigo, .brown]
@@ -151,7 +159,7 @@ private struct GageRunChartReport: View {
                     .foregroundStyle(.secondary).lineStyle(.init(lineWidth: 1, dash: [4, 3]))
                 ForEach(panel.series) { series in
                     ForEach(Array(series.points.enumerated()), id: \.element.id) { index, point in
-                        let x = Double(series.id) + 0.09 + 0.82 * (Double(index) + 0.5) / Double(result.maxTrials)
+                        let x = trialPosition(operatorID: series.id, index: index)
                         LineMark(x: .value("Повтор", x), y: .value("Измерение", point.value),
                                  series: .value("Оператор", seriesKeys[series.id]))
                             .foregroundStyle(by: .value("Оператор", seriesKeys[series.id]))
@@ -159,7 +167,12 @@ private struct GageRunChartReport: View {
                             .foregroundStyle(by: .value("Оператор", seriesKeys[series.id]))
                             .symbol(by: .value("Оператор", seriesKeys[series.id]))
                             .symbolSize(22)
-                            .accessibilityLabel("Оператор \(result.operators[series.id].text), повтор \(number(point.trial))")
+                            .accessibilityLabel("Оператор \(result.operators[series.id].text), повтор \(number(point.trial)), строка \(point.id)")
+                        if brushing?.rows.contains(point.id) == true {
+                            PointMark(x: .value("Повтор", x), y: .value("Измерение", point.value))
+                                .symbol { Circle().strokeBorder(Color.orange, lineWidth: 2).frame(width: 12, height: 12) }
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
             }
@@ -178,10 +191,32 @@ private struct GageRunChartReport: View {
                 }
             }
             .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) }
+            .chartOverlay { proxy in
+                if brushingEnabled, let brushing {
+                    GeometryReader { geometry in
+                        if let anchor = proxy.plotFrame {
+                            let frame = geometry[anchor]
+                            GraphBrushOverlay(frame: frame, points: {
+                                panel.series.flatMap { series in
+                                    series.points.enumerated().compactMap { index, point -> (Int, CGPoint)? in
+                                        let x = trialPosition(operatorID: series.id, index: index)
+                                        guard let position = proxy.position(for: (x: x, y: point.value)) else { return nil }
+                                        return (point.id, CGPoint(x: frame.minX + position.x, y: frame.minY + position.y))
+                                    }
+                                }
+                            }, update: brushing.update)
+                        }
+                    }
+                }
+            }
             .frame(height: 134)
             .accessibilityLabel("Измерения по операторам для детали \(panel.id.text)")
         }
         .padding(10).background(.quaternary.opacity(0.28), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func trialPosition(operatorID: Int, index: Int) -> Double {
+        Double(operatorID) + 0.09 + 0.82 * (Double(index) + 0.5) / Double(result.maxTrials)
     }
 
     private func number(_ value: Double) -> String {

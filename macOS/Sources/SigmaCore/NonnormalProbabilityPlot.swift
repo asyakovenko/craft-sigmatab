@@ -26,12 +26,12 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
     public let percentiles: [DistributionIdentification.Percentile]?
     public let thresholdFixedForIntervals: Bool?
 
-    func valid(count: Int) -> Bool {
+    func valid(count: Int, pointLimit: Int = 600) -> Bool {
         (statistic.map { $0.isFinite && $0 >= 0 } ?? true)
             && (pValue.map { (0...1).contains($0) && statistic != nil } ?? (pBound == nil))
             && (logOrigin?.isFinite ?? true)
             && (percentiles?.allSatisfy(\.valid) ?? true)
-            && (2...600).contains(points.count) && Set(points.map(\.id)).count == points.count
+            && (2...pointLimit).contains(points.count) && Set(points.map(\.id)).count == points.count
             && points.allSatisfy { (0..<count).contains($0.id) && $0.value.isFinite && $0.score.isFinite }
             && quantiles.count == 41 && Set(quantiles.map(\.score)).count == quantiles.count
             && quantiles.allSatisfy { point in
@@ -74,9 +74,9 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
     static func fit(_ values: [Double], model: CapabilityDistribution.Fit, options: NonnormalCapability.Options,
                     confidence: Double = 0.95, plotIntervals: Bool = true, requestedPercentiles: [Double] = [],
                     gammaLogScale: Bool = false, unadjustedPoints: Bool = false,
-                    position: ReliabilityDistributionID.Position = .medianRank,
+                    position: ReliabilityDistributionID.Position = .medianRank, pointLimit: Int = 600,
                     cancellation: () throws -> Void) throws -> Self {
-        guard values.count >= 2 else { throw SigmaError.invalid("Для вероятностного графика нужны два наблюдения.") }
+        guard values.count >= 2, pointLimit >= 2 else { throw SigmaError.invalid("Для вероятностного графика нужны два наблюдения.") }
         try cancellation()
         let sorted = values.sorted(), count = sorted.count, n = Double(count)
         let logarithmic: [CapabilityDistribution] = [.weibull, .shiftedWeibull, .exponential, .shiftedExponential,
@@ -94,8 +94,9 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
             }
             return try score(probability, model: model)
         }
-        let plotted = min(600, count)
+        let plotted = min(pointLimit, count)
         let points = try (0..<plotted).map { i in
+            if i.isMultiple(of: 8192) { try cancellation() }
             let row = i * (count - 1) / (plotted - 1)
             let value = unadjustedPoints ? sorted[row] : axisValue(sorted[row])
             return Point(id: row, value: value, score: try plotScore(probability(row)))
@@ -157,7 +158,7 @@ public struct NonnormalProbabilityPlot: Codable, Equatable, Sendable {
         let result = Self(statistic: statistic, pValue: significance?.value, pBound: significance?.bound,
                           logOrigin: logOrigin, points: points, quantiles: quantiles,
                           percentiles: percentiles.isEmpty ? nil : percentiles, thresholdFixedForIntervals: thresholdIsFixed ? true : nil)
-        guard result.valid(count: count) else { throw Statistics.rangeError }
+        guard result.valid(count: count, pointLimit: pointLimit) else { throw Statistics.rangeError }
         return result
     }
 

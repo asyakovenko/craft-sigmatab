@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 struct SeasonalDecompositionView: View {
     let result: SeasonalDecomposition.Result
     let store: (([Column]) -> Void)?
+    let brushing: GraphBrushing?
+    @State private var brushingEnabled = false
     @State private var forecastPage = 0
     @State private var phasePage = 0
     @State private var valuesPage = 0
@@ -23,8 +25,13 @@ struct SeasonalDecompositionView: View {
             } else {
                 Text("Средний уровень  \(format(result.intercept))").font(.headline).textSelection(.enabled)
             }
+            if let brushing {
+                let rows = IndexSet(result.actual.indices.lazy.filter { result.actual[$0] != nil }.map { $0 + 1 })
+                GraphBrushControls(brushing: brushing, sourceRows: rows, active: $brushingEnabled)
+            }
             if result.options.showPlot {
-                SeasonalDecompositionPlot(result: result).frame(height: 300)
+                SeasonalDecompositionPlot(result: result, brushing: brushing, brushingEnabled: brushingEnabled)
+                    .frame(height: brushing == nil ? 300 : 270)
             }
             if let exportError { Text(exportError).foregroundStyle(.red).font(.callout) }
             if !result.forecasts.isEmpty {
@@ -35,7 +42,7 @@ struct SeasonalDecompositionView: View {
                     periodCells($0.period) + [format($0.value)]
                 })
             }
-            SeasonalComponentPlots(result: result)
+            SeasonalComponentPlots(result: result, brushing: brushing, brushingEnabled: brushingEnabled)
             Text("Сезонные индексы и разброс").font(.headline)
             SeriesResultPages(count: result.seasons.count, page: $phasePage, pageSize: phasesPerPage)
             let seasons = Array(result.seasons.dropFirst(phasePage * phasesPerPage).prefix(phasesPerPage))
@@ -118,9 +125,12 @@ struct SeasonalDecompositionView: View {
 
 struct SeasonalDecompositionPlot: View {
     let result: SeasonalDecomposition.Result
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     var body: some View {
-        SeriesLineChart(traces: traces, settings: result.options.timeAxis, label: result.options.title)
+        SeriesLineChart(traces: traces, settings: result.options.timeAxis, label: result.options.title,
+                        observations: result.actual, brushing: brushing, brushingEnabled: brushingEnabled)
     }
 
     private var traces: [SeriesLineChart.Trace] {
@@ -155,6 +165,8 @@ struct SeasonalDecompositionPlot: View {
 
 struct SeasonalComponentPlots: View {
     let result: SeasonalDecomposition.Result
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     var body: some View {
         Text("Компоненты ряда").font(.headline)
@@ -170,7 +182,8 @@ struct SeasonalComponentPlots: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.callout.weight(.semibold))
             SeriesLineChart(traces: [.init(title: title, values: values, color: color)],
-                            settings: result.options.timeAxis, showLegend: false, label: title)
+                            settings: result.options.timeAxis, showLegend: false, label: title,
+                            observations: values, brushing: brushing, brushingEnabled: brushingEnabled)
                 .frame(height: 145)
         }
     }

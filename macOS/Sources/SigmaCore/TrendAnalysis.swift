@@ -86,14 +86,24 @@ public enum TrendAnalysis {
                           values: cells, storedRowCount: values.count)
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportMetrics: [AnalysisMetric] {
             var metrics = [AnalysisMetric("Периоды", Double(actual.count)),
                            AnalysisMetric("Пропуски", Double(actual.count(where: { $0 == nil })))]
             if let mape = current.accuracy.mape { metrics.append(AnalysisMetric("MAPE (%)", mape)) }
             metrics += [AnalysisMetric("MAD", current.accuracy.mad), AnalysisMetric("MSD", current.accuracy.msd)]
-            return AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable],
-                               parameters: [options.model.label], metrics: metrics, trendAnalysis: self)
+            return metrics
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           residualColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable],
+                                     parameters: [options.model.label], metrics: reportMetrics, trendAnalysis: self)
+            if let sourceColumn {
+                report.minitabSourceColumns = options.timeAxis.reportColumns(series: sourceColumn, residuals: residualColumns)
+            }
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
 
         func validate() throws {

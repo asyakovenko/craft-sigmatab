@@ -4,6 +4,7 @@ public struct DotPlot {
     public struct Bin {
         public let center: Double
         public let count: Int
+        public let observationRows: [Int]?
     }
 
     public struct Group {
@@ -32,18 +33,39 @@ public struct DotPlot {
     public let panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout?
 
     private static let section = "DOTPLOT · Интервалы"
+    private static let observationHeader = "Строки листа"
+    static let markerLimit = 5000
+
+    public var observationsPerDot: Int {
+        let bins = groups.flatMap(\.bins)
+        let peak: Int
+        if stacked {
+            var totals: [Double: Int] = [:]
+            for bin in bins { totals[bin.center, default: 0] += bin.count }
+            peak = totals.values.max() ?? 1
+        } else {
+            peak = bins.map(\.count).max() ?? 1
+        }
+        return max(1, (peak + 7) / 8, (bins.map(\.count).reduce(0, +) + Self.markerLimit - 1) / Self.markerLimit)
+    }
+
+    public var brushable: Bool {
+        observationsPerDot == 1 && groups.allSatisfy { $0.bins.allSatisfy { $0.observationRows != nil } }
+    }
 
     public static func isDotTable(_ table: MinitabProjectTable) -> Bool { table.section == section }
 
     public init?(table: MinitabProjectTable) {
-        guard Self.isDotTable(table), [10, 11, 14, 15].contains(table.headers.count), let first = table.rows.first,
+        let hasRows = table.headers.last == Self.observationHeader
+        let fields = table.headers.count - (hasRows ? 1 : 0)
+        guard Self.isDotTable(table), [10, 11, 14, 15].contains(fields), let first = table.rows.first,
               first.count == table.headers.count, let low = first[4].number, let high = first[5].number,
               low.isFinite, high.isFinite, high > low, (high - low).isFinite,
               let mode = first[7].number, [0, 1, 2].contains(mode),
               let footnote = first[8].number, [0, 1].contains(footnote),
               (1...WorkbookReading.maxCells / first.count).contains(table.rows.count) else { return nil }
-        let hasAxis = first.count == 11 || first.count == 15
-        let commonFields = first.count - (hasAxis ? 1 : 0)
+        let hasAxis = fields == 11 || fields == 15
+        let commonFields = fields - (hasAxis ? 1 : 0)
         if hasAxis {
             guard case .text(let json) = first[commonFields], json.utf8.count < 1024,
                   let axis = try? JSONDecoder().decode(Axis.self, from: Data(json.utf8)),
@@ -79,14 +101,23 @@ public struct DotPlot {
                   let x = row[2].number, (low...high).contains(x), let c = row[3].number,
                   let count = Int(exactly: c), count > 0, count <= WorkbookReading.maxCells - total,
                   row[4..<commonFields].elementsEqual(first[4..<commonFields]),
-                  !hasAxis || position == 0 || row.last == .missing else { return nil }
+                  !hasAxis || position == 0 || row[commonFields] == .missing else { return nil }
             total += count
             if index == bins.count {
                 bins.append([])
                 labels.append(label)
             }
             guard labels[index] == label, bins[index].last.map({ $0.center < x }) ?? true else { return nil }
-            bins[index].append(.init(center: x, count: count))
+            var observationRows: [Int]?
+            if hasRows, count <= Self.markerLimit, case .text(let text) = row[fields], text.utf8.count <= count * 12 {
+                let parts = text.split(separator: " ")
+                let values = parts.compactMap { Int($0) }
+                if parts.count == count, values.count == count, values.allSatisfy({ (1...WorkbookReading.maxCells).contains($0) }),
+                   zip(values, values.dropFirst()).allSatisfy(<=) {
+                    observationRows = values
+                }
+            }
+            bins[index].append(.init(center: x, count: count, observationRows: observationRows))
         }
         let ordered = zip(labels, bins).map { Group(label: $0, bins: $1) }
         self.title = table.title ?? ""
@@ -297,6 +328,7 @@ public struct DotPlot {
     static func table(title: String, axis: String, category: String, date: Column.DateDisplay?,
                       groups: [(label: String, values: [Double])], edges: [Double], options: Options,
                       panelIndex: Int = 0, panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? = nil,
+                      observationRows: [[Int]] = [],
                       cancellation: () throws -> Void) throws -> MinitabProjectTable {
         guard let low = edges.first, let high = edges.last, (high - low).isFinite,
               (1...512).contains(groups.count), (2...1001).contains(edges.count),
@@ -309,17 +341,28 @@ public struct DotPlot {
             suffix += [.number(Double(panelIndex)), .number(Double(rows)), .number(Double(columns)), panelLayout.margin.map(Cell.number) ?? .missing]
         }
         var rows: [[Cell]] = []
+        let hasRows = observationRows.count == groups.count
+            && groups.reduce(0, { $0 + $1.values.count }) <= Self.markerLimit
+            && zip(groups, observationRows).allSatisfy { $0.values.count == $1.count }
+        var rowCells: [Cell] = []
+        let matchesBoundary: (Double, Double) -> Bool = { value, edge in
+            if date == .time || date == .dateTime { return abs(value - edge) <= 2 * max(value.ulp, edge.ulp) }
+            return HistogramAutomaticIntervals.matchesBoundary(value, edge)
+        }
         for (index, group) in groups.enumerated() {
             try cancellation()
-            let bins = try Statistics.histogram(group.values.map(Optional.some), cutpoints: edges, matchingBoundary: { value, edge in
-                if date == .time || date == .dateTime {
-                    return abs(value - edge) <= 2 * max(value.ulp, edge.ulp)
+            let bins = try Statistics.histogram(group.values.map(Optional.some), cutpoints: edges, matchingBoundary: matchesBoundary)
+            var source: [Int: [Int]] = [:]
+            if hasRows {
+                for (value, row) in zip(group.values, observationRows[index]) {
+                    let bin = Statistics.histogramBinIndex(for: value, edges: edges, matchingBoundary: matchesBoundary)
+                    source[bin, default: []].append(row)
                 }
-                return HistogramAutomaticIntervals.matchesBoundary(value, edge)
-            })
-            for bin in bins where bin.count > 0 {
+            }
+            for (offset, bin) in bins.enumerated() where bin.count > 0 {
                 let center = bin.lower + (bin.upper - bin.lower) / 2
                 rows.append([.number(Double(index)), .text(group.label), .number(center), .number(Double(bin.count))] + suffix)
+                if hasRows { rowCells.append(.text((source[offset] ?? []).map(String.init).joined(separator: " "))) }
             }
         }
         var headers = ["Номер группы", "Группа", axis, "Частота", "Нижняя граница", "Верхняя граница",
@@ -329,6 +372,10 @@ public struct DotPlot {
             let json = String(decoding: try JSONEncoder().encode(axis), as: UTF8.self)
             headers.append("Шкала оси")
             for index in rows.indices { rows[index].append(index == 0 ? .text(json) : .missing) }
+        }
+        if hasRows {
+            headers.append(Self.observationHeader)
+            for index in rows.indices { rows[index].append(rowCells[index]) }
         }
         let result = MinitabProjectTable(section: Self.section, title: title, headers: headers, rows: rows)
         guard Self(table: result) != nil else { throw Statistics.rangeError }

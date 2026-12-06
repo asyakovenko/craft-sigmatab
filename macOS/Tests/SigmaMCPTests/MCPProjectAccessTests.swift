@@ -30,6 +30,12 @@ final class MCPProjectAccessTests: XCTestCase {
         XCTAssertEqual(page["nextRow"] as? Int, 6)
         let revision = try XCTUnwrap(page["revision"] as? String)
 
+        let deniedGage = await access.call(try call("run_analysis", identity.merging([
+            "method": "gage_run_chart", "column": "C3", "partColumn": "C1", "operatorColumn": "C2",
+            "expectedRevision": revision, "requestId": "without-gage-permission"
+        ]) { _, new in new }))
+        XCTAssertEqual(try object(deniedGage.body)["code"] as? String, "access_denied")
+
         let arguments = identity.merging([
             "method": "one_sample_t", "column": "C3", "nullMean": 10,
             "expectedRevision": revision, "requestId": "delivery-time"
@@ -96,6 +102,64 @@ final class MCPProjectAccessTests: XCTestCase {
         currentID = UUID()
         let expired = await access.call(describe)
         XCTAssertEqual(try object(expired.body)["code"] as? String, "access_denied")
+    }
+
+    func testGageRunChartUsesVisibleStudyColumnsAndPublishesOnce() async throws {
+        let folder = ProcessInfo.processInfo.environment["MINITAB_GAGE_RR_SAMPLES"]
+            ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/crossed-gage-rr"
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("GageData.MWX")
+        guard FileManager.default.fileExists(atPath: file.path) else { throw XCTSkip("Provide GageData.MWX.") }
+        var project = try WorkbookReading.openProject(file)
+        let sheetID = try XCTUnwrap(project.workbook.sheets.first?.id)
+        var hidden = Column(id: "C99", name: "Private", kind: .numeric, values: [.number(1)])
+        hidden.isHidden = true
+        project.workbook.sheets[0].columns.append(hidden)
+        let projectID = UUID()
+        let access = MCPProjectAccess(projectID: projectID, sheetID: sheetID, canRun: false, canRunGage: true) {
+            (projectID, project)
+        } publish: { run, history in
+            project.runs.append(run)
+            project.sessionHistory += history
+        }
+
+        let identity: [String: Any] = ["projectId": projectID.uuidString, "sheetId": sheetID]
+        let catalog = await access.call(try call("list_analyses", identity))
+        let methods = try XCTUnwrap(try object(catalog.body)["analyses"] as? [[String: Any]])
+        XCTAssertEqual(methods.compactMap { $0["id"] as? String }, ["gage_run_chart"])
+        XCTAssertEqual(methods.first?["requiredParameters"] as? [String], ["partColumn", "operatorColumn"])
+        let described = await access.call(try call("describe_project", identity))
+        var arguments = identity
+        arguments["method"] = "gage_run_chart"
+        arguments["column"] = "C3"
+        arguments["partColumn"] = "C1"
+        arguments["operatorColumn"] = "C2"
+        arguments["expectedRevision"] = try XCTUnwrap(try object(described.body)["revision"] as? String)
+        arguments["requestId"] = "gage-data"
+        let forbiddenTrial = await access.call(try call(
+            "run_analysis", arguments.merging(["trialColumn": "C99"]) { _, new in new }
+        ))
+        XCTAssertEqual(try object(forbiddenTrial.body)["code"] as? String, "invalid_arguments")
+        let forbiddenTest = await access.call(try call(
+            "run_analysis", arguments.merging(["method": "one_sample_t", "nullMean": 0]) { _, new in new }
+        ))
+        XCTAssertEqual(try object(forbiddenTest.body)["code"] as? String, "access_denied")
+        XCTAssertTrue(project.runs.isEmpty)
+        let request = try call("run_analysis", arguments)
+        let execution = await access.call(request)
+        let result = try object(execution.body)
+        XCTAssertFalse(execution.isError, "\(result)")
+        XCTAssertEqual(result["count"] as? Int, 90)
+        XCTAssertEqual(result["partCount"] as? Int, 10)
+        XCTAssertEqual(result["operatorCount"] as? Int, 3)
+        XCTAssertEqual(try XCTUnwrap(result["center"] as? Double), 0.001444444444444434, accuracy: 1e-13)
+        let replay = await access.call(request)
+        XCTAssertEqual(replay, execution)
+        let resultID = try XCTUnwrap(result["resultId"] as? String)
+        let lookup = await access.call(try call("get_result", ["projectId": projectID.uuidString, "resultId": resultID]))
+        XCTAssertEqual(lookup, execution)
+        XCTAssertEqual(project.runs.count, 1)
+        XCTAssertEqual(project.runs.first?.gageRunChart?.panels.first?.series.first?.points.map(\.id), [1, 2, 3])
+        XCTAssertEqual(project.sessionHistory.last?.agentOrigin?.method, "gage_run_chart")
     }
 
     private func call(_ name: String, _ arguments: [String: Any]) throws -> MCPToolCall {

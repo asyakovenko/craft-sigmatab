@@ -31,6 +31,8 @@ final class VariabilityChartTests: XCTestCase {
         let report = try XCTUnwrap(result.reports.first)
         let tables = try XCTUnwrap(report.minitabTables)
         let chart = try XCTUnwrap(VariabilityChart(tables: tables))
+        XCTAssertEqual(chart.brushableRows, [1, 2, 3, 4, 6])
+        XCTAssertEqual(chart.groups.map { $0.observations.map(\.row) }, [[1, 2], [3], [4, 6]])
         XCTAssertEqual(chart.bands(at: 0).map(\.mean), [5, 12])
         XCTAssertEqual(chart.overallMean, 7.8, accuracy: 1e-12)
         XCTAssertTrue(chart.settings.deviations)
@@ -53,7 +55,9 @@ final class VariabilityChartTests: XCTestCase {
             try data.write(to: url)
             let reopened = try WorkbookReading.openProject(url)
             XCTAssertEqual(reopened.runs.first?.minitabTables, tables)
-            XCTAssertEqual(VariabilityChart(tables: try XCTUnwrap(reopened.runs.first?.minitabTables))?.settings, chart.settings)
+            let restored = try XCTUnwrap(VariabilityChart(tables: try XCTUnwrap(reopened.runs.first?.minitabTables)))
+            XCTAssertEqual(restored.settings, chart.settings)
+            XCTAssertEqual(restored.brushableRows, chart.brushableRows)
             XCTAssertEqual(reopened.workbook.sheets[0].columns.map(\.values), book.sheets[0].columns.map(\.values))
         }
     }
@@ -86,5 +90,12 @@ final class VariabilityChartTests: XCTestCase {
         XCTAssertTrue(charts.allSatisfy {
             $0.settings.logarithmic && $0.settings.spread == .box && !$0.settings.deviations && $0.jitterSeed > 0
         })
+        XCTAssertEqual(charts.map(\.brushableRows), [[1, 3, 5], [2, 4], [1, 2], [3, 4, 5]])
+
+        input.variability.points = false
+        let averages = try XCTUnwrap(input.command(for: .variability, in: sheet))
+        let resultWithoutPoints = try SessionCommands.execute(averages, workbook: book, sheetID: sheet.id)
+        let chartWithoutPoints = try XCTUnwrap(resultWithoutPoints.reports.first?.minitabTables.flatMap(VariabilityChart.init))
+        XCTAssertTrue(chartWithoutPoints.brushableRows.isEmpty)
     }
 }

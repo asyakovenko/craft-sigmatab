@@ -85,7 +85,7 @@ public enum HoltWinters {
                           storedRowCount: observations.count)
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportMetrics: [AnalysisMetric] {
             var metrics = [AnalysisMetric("Периоды", Double(actual.count)),
                            AnalysisMetric("Длина сезона", Double(options.length)),
                            AnalysisMetric("α (уровень)", options.weights.level),
@@ -93,11 +93,25 @@ public enum HoltWinters {
                            AnalysisMetric("δ (сезонность)", options.weights.seasonal)]
             if let mape { metrics.append(AnalysisMetric("MAPE (%)", mape)) }
             metrics += [AnalysisMetric("MAD", mad), AnalysisMetric("MSD", msd)]
+            return metrics
+        }
+
+        var reportParameters: [String] {
             var parameters = ["\(options.model.label) модель", "Начальная фаза \(options.first)"]
             if !forecasts.isEmpty { parameters.append("Прогноз после периода \(origin)") }
-            return AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: parameters,
-                               metrics: metrics, holtWinters: self)
+            return parameters
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           residualColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: reportParameters,
+                                     metrics: reportMetrics, holtWinters: self)
+            if let sourceColumn {
+                report.minitabSourceColumns = options.timeAxis.reportColumns(series: sourceColumn, residuals: residualColumns)
+            }
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
 
         func validate() throws {

@@ -49,6 +49,7 @@ struct WorksheetEditor: View {
     }
 
     var body: some View {
+        let brushed = workspace.brushedRows(for: sheet)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
@@ -63,6 +64,9 @@ struct WorksheetEditor: View {
                     Text("\(sheet.rowCount.formatted()) строк · \(sheet.columns.count.formatted()) столбцов")
                     if !validSelection.isEmpty {
                         Text("· Выбрано строк: \(validSelection.count.formatted())")
+                    }
+                    if !brushed.isEmpty {
+                        Text("· Выделено на графике: \(brushed.count.formatted())")
                     }
                 }
                 .font(.callout)
@@ -91,7 +95,7 @@ struct WorksheetEditor: View {
                 worksheetToolbar
             }
             Divider()
-            SheetTable(sheet: sheet, models: workspace.project?.runs ?? [],
+            SheetTable(sheet: sheet, models: workspace.project?.runs ?? [], brushedRows: brushed,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
                        zoom: workspace.zoom(for: .sheet(sheet.id)),

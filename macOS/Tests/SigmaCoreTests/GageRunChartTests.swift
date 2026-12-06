@@ -68,6 +68,26 @@ final class GageRunChartTests: XCTestCase {
         XCTAssertEqual(chart.panels[0].series[0].points.map(\.trial), [10, 20])
         XCTAssertEqual(chart.panels[0].series[0].points.map(\.id), [4, 2])
         XCTAssertEqual(chart.panels[0].series[1].points.map(\.value), [10, 12])
+        let project = SigmaProject(workbook: commands.workbook, runs: commands.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        let report = try XCTUnwrap(restored.runs.first)
+        XCTAssertEqual(report.gageRunChart, chart)
+        XCTAssertEqual(report.worksheetID, restored.workbook.sheets.first?.id)
+        XCTAssertEqual(report.minitabSourceColumns, ["C1", "C2", "C3", "C4"])
+        XCTAssertTrue(report.minitabCommandLines?.contains { $0.contains("TRIALS C4") } == true)
+        XCTAssertFalse(restored.isOutdated(report))
+        XCTAssertTrue(report.minitabTables?.contains(where: GageRunChart.isExportSummary) == true)
+
+        var edited = restored
+        try edited.workbook.sheets[0].editCell(row: 0, columnID: "C3", text: "99")
+        try MinitabProjectWriting.encode(edited).write(to: url, options: .atomic)
+        let historical = try WorkbookReading.openProject(url)
+        let oldReport = try XCTUnwrap(historical.runs.first)
+        XCTAssertEqual(oldReport.gageRunChart, chart)
+        XCTAssertTrue(historical.isOutdated(oldReport))
         trials.values[2] = .number(2)
         XCTAssertThrowsError(try GageRunChart.fit(parts: parts, operators: operators, measurements: measures, trials: trials))
     }

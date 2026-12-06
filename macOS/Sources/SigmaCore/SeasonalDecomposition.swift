@@ -95,16 +95,29 @@ public enum SeasonalDecomposition {
                           storedRowCount: observations.count)
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportMetrics: [AnalysisMetric] {
             var metrics = [AnalysisMetric("Периоды", Double(actual.count)),
                            AnalysisMetric("Пропуски", Double(actual.count(where: { $0 == nil })))]
             if let mape { metrics.append(AnalysisMetric("MAPE (%)", mape)) }
             metrics += [AnalysisMetric("MAD", mad), AnalysisMetric("MSD", msd)]
-            let parameters = [options.model.label, options.withTrend ? "Тренд и сезонность" : "Только сезонность",
-                              "Цикл \(options.length) периодов"]
-            return AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable],
-                               parameters: parameters, metrics: metrics, decomposition: self)
+            return metrics
+        }
+
+        var reportParameters: [String] {
+            [options.model.label, options.withTrend ? "Тренд и сезонность" : "Только сезонность",
+             "Цикл \(options.length) периодов"]
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           residualColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable],
+                                     parameters: reportParameters, metrics: reportMetrics, decomposition: self)
+            if let sourceColumn {
+                report.minitabSourceColumns = options.timeAxis.reportColumns(series: sourceColumn, residuals: residualColumns)
+            }
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
 
         func validate() throws {

@@ -5,46 +5,82 @@ import SwiftUI
 struct SymmetryPlotView: View {
     let distances: MinitabProjectTable
     let histogram: MinitabProjectTable
+    let brushing: GraphBrushing?
+    @State private var brushingEnabled = false
 
     var body: some View {
-        let points = distances.rows.compactMap { row -> (Double, Double)? in
-            guard row.count == 2, let x = row[0].number, let y = row[1].number else { return nil }
-            return (x, y)
+        let points = SymmetryPlot.points(in: distances)
+        let sourceRows = IndexSet(points.flatMap(\.sourceRows))
+        let activeBrush = sourceRows.isEmpty ? nil : brushing
+        VStack(alignment: .leading, spacing: 10) {
+            if let activeBrush {
+                GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: $brushingEnabled)
+            }
+            HStack(alignment: .top, spacing: 12) {
+                symmetryChart(points, brushing: activeBrush)
+                histogramChart
+            }
+            .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
         }
-        let maxDistance = points.reduce(0.0) { max($0, $1.0, $1.1) }
+    }
+
+    private func symmetryChart(_ points: [SymmetryPlot.Point], brushing: GraphBrushing?) -> some View {
+        let maxDistance = points.reduce(0.0) { max($0, $1.upper, $1.lower) }
         let upper = maxDistance > 0 ? maxDistance : 1.0
-        HStack(alignment: .top, spacing: 12) {
-            Chart {
-                ForEach([0.0, upper], id: \.self) { value in
-                    LineMark(x: .value("Выше медианы", value), y: .value("Ниже медианы", value))
-                        .foregroundStyle(Color(red: 0.50, green: 0.12, blue: 0.15)).lineStyle(StrokeStyle(lineWidth: 1.6))
-                }
-                ForEach(points.indices, id: \.self) { i in
-                    PointMark(x: .value("Выше медианы", points[i].0), y: .value("Ниже медианы", points[i].1))
-                        .symbolSize(16)
+        return Chart {
+            ForEach([0.0, upper], id: \.self) { value in
+                LineMark(x: .value("Выше медианы", value), y: .value("Ниже медианы", value))
+                    .foregroundStyle(Color(red: 0.50, green: 0.12, blue: 0.15)).lineStyle(StrokeStyle(lineWidth: 1.6))
+            }
+            ForEach(points.indices, id: \.self) { i in
+                let point = points[i]
+                PointMark(x: .value("Выше медианы", point.upper), y: .value("Ниже медианы", point.lower))
+                    .symbolSize(16)
+                if let brushing, point.sourceRows.contains(where: brushing.rows.contains) {
+                    PointMark(x: .value("Выше медианы", point.upper), y: .value("Ниже медианы", point.lower))
+                        .foregroundStyle(Color.orange).symbolSize(45)
                 }
             }
-            .chartXScale(domain: 0...upper).chartYScale(domain: 0...upper)
-            .chartXAxisLabel("Расстояние выше медианы")
-            .chartYAxis { AxisMarks(position: .leading) }
-            .chartYAxisLabel("Расстояние ниже медианы", position: .leading)
-            .aspectRatio(1.27, contentMode: .fit)
-            VStack(alignment: .leading) {
-                Text("Гистограмма").font(.caption)
-                Chart {
-                    ForEach(histogram.rows.indices, id: \.self) { i in
-                        let row = histogram.rows[i]
-                        if row.count == 3, let lo = row[0].number, let hi = row[1].number, let n = row[2].number {
-                            RectangleMark(xStart: .value("От", lo), xEnd: .value("До", hi),
-                                          yStart: .value("Основание", 0), yEnd: .value("Частота", n))
-                                .foregroundStyle(Color.accentColor.opacity(0.65))
-                        }
+        }
+        .chartXScale(domain: 0...upper).chartYScale(domain: 0...upper)
+        .chartXAxisLabel("Расстояние выше медианы")
+        .chartYAxis { AxisMarks(position: .leading) }
+        .chartYAxisLabel("Расстояние ниже медианы", position: .leading)
+        .chartOverlay { proxy in
+            if brushingEnabled, let brushing {
+                GeometryReader { geometry in
+                    if let anchor = proxy.plotFrame {
+                        let frame = geometry[anchor]
+                        GraphBrushOverlay(frame: frame, points: {
+                            points.flatMap { point -> [(Int, CGPoint)] in
+                                guard let position = proxy.position(for: (x: point.upper, y: point.lower)) else { return [] }
+                                let location = CGPoint(x: frame.minX + position.x, y: frame.minY + position.y)
+                                return point.sourceRows.map { ($0, location) }
+                            }
+                        }, update: brushing.update)
                     }
                 }
-                .chartXScale(domain: .automatic(includesZero: false))
-                .frame(height: 90)
-            }.frame(width: 145)
-        }.frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
+            }
+        }
+        .aspectRatio(1.27, contentMode: .fit)
+    }
+
+    private var histogramChart: some View {
+        VStack(alignment: .leading) {
+            Text("Гистограмма").font(.caption)
+            Chart {
+                ForEach(histogram.rows.indices, id: \.self) { i in
+                    let row = histogram.rows[i]
+                    if row.count == 3, let lo = row[0].number, let hi = row[1].number, let n = row[2].number {
+                        RectangleMark(xStart: .value("От", lo), xEnd: .value("До", hi),
+                                      yStart: .value("Основание", 0), yEnd: .value("Частота", n))
+                            .foregroundStyle(Color.accentColor.opacity(0.65))
+                    }
+                }
+            }
+            .chartXScale(domain: .automatic(includesZero: false))
+            .frame(height: 90)
+        }.frame(width: 145)
     }
 }
 

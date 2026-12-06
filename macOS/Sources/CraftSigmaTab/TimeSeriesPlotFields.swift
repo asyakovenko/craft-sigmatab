@@ -19,7 +19,8 @@ struct TimeSeriesPlotFields: View {
             return settings
         }()
 
-        func run(primary: Column, in sheet: Worksheet, cancellation: () throws -> Void) throws -> AnalysisRun {
+        func run(primary: Column, in sheet: Worksheet, subset: TimeSeriesPlot.Subset?,
+                 cancellation: () throws -> Void) throws -> AnalysisRun {
             let additional = sheet.columns.filter { $0.id != primary.id && $0.kind != .text && additionalSeries.contains($0.id) }
             func selected(_ ids: [String?]) -> [Column] {
                 ids.compactMap { id in sheet.columns.first { $0.id == id } }
@@ -30,6 +31,9 @@ struct TimeSeriesPlotFields: View {
                 settings.title = "График временного ряда"
             }
             let plotted = [primary] + additional
+            let length = plotted.map(\.dataRowCount).max() ?? 0
+            let inRange = subset.map { TimeSeriesPlot.Subset(include: $0.include, rows: $0.rows.filter { $0 <= length }) }
+            settings.preserveGaps = settings.preserveGaps && inRange != nil
             if settings.layout == .overlay {
                 let ids = plotted.map(\.id).filter { secondary.contains($0) }
                 if !ids.isEmpty {
@@ -47,7 +51,7 @@ struct TimeSeriesPlotFields: View {
                 smoothers.append(.init(options: .init(fraction: amount, steps: count), grouping: smoothGroups ? groups : []))
             }
             return try TimeSeriesPlot.build(plotted, options: settings, grouping: groups, panels: selected(panels),
-                                           smoothing: smoothers, cancellation: cancellation).report(in: sheet)
+                                           subset: inRange, smoothing: smoothers, cancellation: cancellation).report(in: sheet)
         }
     }
 

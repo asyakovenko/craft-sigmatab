@@ -104,6 +104,53 @@ public enum GraphBuilder {
         public var showsStatistic: Bool { [.bar, .line, .heatmap].contains(self) }
     }
 
+    public struct TableSummary: Codable, Hashable, Sendable {
+        public static let available: [WaferPlot.Statistic] = [
+            .mean, .sum, .median, .deviation, .minimum, .maximum, .missing, .count, .percentile, .between, .equal
+        ]
+        public var statistics: Set<WaferPlot.Statistic>
+        public var percentile = ""
+        public var first = ""
+        public var second = ""
+        public var equalValues = ""
+
+        public init(statistics: Set<WaferPlot.Statistic> = [.mean]) {
+            self.statistics = statistics
+        }
+
+        public static func label(for statistic: WaferPlot.Statistic) -> String {
+            switch statistic {
+            case .between: "Процент в интервале"
+            case .equal: "Процент заданных значений"
+            default: statistic.label
+            }
+        }
+
+        func arguments(for statistic: WaferPlot.Statistic) -> [String]? {
+            func number(_ input: some StringProtocol) -> Double? {
+                let text = input.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+                guard let value = Double(text), value.isFinite else { return nil }
+                return value
+            }
+            let values: [Double]
+            switch statistic {
+            case .percentile:
+                guard let value = number(percentile), (0...100).contains(value) else { return nil }
+                values = [value]
+            case .between:
+                guard let lower = number(first), let upper = number(second), lower <= upper else { return nil }
+                values = [lower, upper]
+            case .equal:
+                let parts = equalValues.split { $0.isWhitespace || $0 == ";" }
+                values = parts.compactMap { number($0) }
+                guard !values.isEmpty, values.count == parts.count else { return nil }
+            default:
+                return []
+            }
+            return values.map { String($0) }
+        }
+    }
+
     public struct Input: Codable, Hashable, Sendable {
         public var columns: [Field: [String]] = [:]
         public var statistic = HeatmapAnalysis.Statistic.mean
@@ -115,6 +162,7 @@ public enum GraphBuilder {
         public var confidence = 95.0
         public var variability = VariabilityChart.Settings()
         public var tableStatistics: Set<HeatmapAnalysis.Statistic> = [.mean]
+        public var tableSummaries: [String: TableSummary]?
         public var tableLayers: [String] = []
         public var tableFrequency: String?
         public var tableCounts = true
@@ -122,11 +170,18 @@ public enum GraphBuilder {
         public var tableRowPercent = false
         public var tableColumnPercent = false
         public var tableTotalPercent = false
-        public var tableDisplayMissing = false
+        public var tableDisplayMissing = true
         public var tableCountMissing = false
         public var wafer = WaferPlot.Options()
 
         public init() {}
+
+        public func tableSummary(for id: String) -> TableSummary {
+            if let summary = tableSummaries?[id] { return summary }
+            return TableSummary(statistics: Set(TableSummary.available.filter { statistic in
+                statistic.summary.map(tableStatistics.contains) ?? false
+            }))
+        }
 
         public func command(for kind: Kind, in sheet: Worksheet) -> String? {
             let known = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
@@ -205,28 +260,40 @@ public enum GraphBuilder {
                 guard Set(axes).count == axes.count, tableLayers.allSatisfy({ known[$0] != nil }) else { return nil }
                 lines = ["TABLE " + axes.joined(separator: " "), "ITABLE", "LAYOUT \(rows.count) \(cols.count)"]
                 guard tableCounts || tableRowPercent || tableColumnPercent || tableTotalPercent
-                    || (!summary.isEmpty && !tableStatistics.isEmpty) else { return nil }
+                    || !summary.isEmpty else { return nil }
                 if let tableFrequency {
                     guard known[tableFrequency]?.kind == .numeric else { return nil }
                     lines.append("FREQUENCIES " + tableFrequency)
                 }
-                if tableCounts { lines.append("COUNTS") }
-                if tableRowPercent { lines.append("ROWPERCENTS") }
-                if tableColumnPercent { lines.append("COLPERCENTS") }
-                if tableTotalPercent { lines.append("TOTPERCENTS") }
+                if !tableMargins { lines.append("NOALL") }
                 if tableDisplayMissing {
                     let categories = axes.joined(separator: " ")
                     lines.append("DMISSING " + categories)
                     if tableCountMissing { lines.append("CMISSING " + categories) }
                 }
-                if !tableMargins { lines.append("NOALL") }
-                for statistic in HeatmapAnalysis.Statistic.allCases where !summary.isEmpty && tableStatistics.contains(statistic) {
-                    let key: String = switch statistic {
-                    case .mean, .median, .sum, .minimum, .maximum: statistic.rawValue + "S"
-                    default: statistic.rawValue
+                let summaries = ids(.summary).map { (id: $0, options: tableSummary(for: $0)) }
+                for statistic in TableSummary.available {
+                    let selected = summaries.filter { entry in
+                        entry.options.statistics.isEmpty ? statistic == .count : entry.options.statistics.contains(statistic)
                     }
-                    lines.append(key + " " + summary)
+                    guard !selected.isEmpty else { continue }
+                    if let basic = statistic.summary {
+                        let key: String = switch basic {
+                        case .mean, .median, .sum, .minimum, .maximum: basic.rawValue + "S"
+                        default: basic.rawValue
+                        }
+                        lines.append(([key] + selected.map(\.id)).joined(separator: " "))
+                    } else {
+                        for entry in selected {
+                            guard let arguments = entry.options.arguments(for: statistic) else { return nil }
+                            lines.append(([statistic.rawValue] + arguments + [entry.id]).joined(separator: " "))
+                        }
+                    }
                 }
+                if tableCounts { lines.append("COUNTS") }
+                if tableRowPercent { lines.append("ROWPERCENTS") }
+                if tableColumnPercent { lines.append("COLPERCENTS") }
+                if tableTotalPercent { lines.append("TOTPERCENTS") }
             case .wafer:
                 guard let commands = wafer.commandLines(response: list(.value), x: x, y: list(.response),
                                                          group: ids(.group).first) else { return nil }

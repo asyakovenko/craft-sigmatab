@@ -143,6 +143,7 @@ public enum SessionCommands {
         public let workbook: Workbook
         public let worksheet: Worksheet
         public let reports: [AnalysisRun]
+        public let updatedReports: [AnalysisRun]
         public let history: [Record]
         public let graphExports: [GraphExport]
         public let lastColumnID: String?
@@ -168,6 +169,15 @@ public enum SessionCommands {
         case friedman = "FRIEDMAN", mood = "MOOD"
         case binaryFittedLine = "BFIT", generalizedLinear = "GZLM", prediction = "PREDICT"
         case regression = "REGRESS", generalLinearModel = "GLM", bestSubsets = "BREG"
+        case automaticRegression = "ATREGRESS", predictAutomaticRegression = "ARTPREDICT", alternativeAutomaticRegression = "ARTMODEL"
+        case predictMultipleRegression = "MRPREDICT"
+        case cartRegression = "RTREE", alternativeCARTRegression = "IERTREE", predictCARTRegression = "RTPREDICT"
+        case treeNetRegression = "BRTREE", alternativeTreeNetRegression = "BRTMODEL", predictTreeNetRegression = "BRPREDICT"
+        case randomForestRegression = "RRFOREST", predictRandomForestRegression = "RRPREDICT"
+        case marsRegression = "MARS", alternativeMARS = "SAMARS", predictMARS = "MSPREDICT"
+        case randomForestClassification = "RCFOREST", predictRandomForestClassification = "RCPREDICT"
+        case treeNetClassification = "BCTREE", alternativeTreeNetClassification = "BCTMODEL", predictTreeNetClassification = "BCPREDICT"
+        case cartClassification = "CTREE", alternativeCARTClassification = "IECTREE", predictCARTClassification = "CTPREDICT"
         case mixedEffects = "REML"
         case meanComparisons = "COMPARE"
         case oneWayANOVA = "ONEWAY"
@@ -364,11 +374,22 @@ public enum SessionCommands {
         }
     }
 
+    public struct BrushedSelection: Sendable {
+        public let revision: UUID?
+        public let rows: IndexSet
+
+        public init(revision: UUID?, rows: IndexSet) {
+            self.revision = revision
+            self.rows = rows
+        }
+    }
+
     public static func executeInBackground(_ source: String, workbook: Workbook, sheetID: Int,
                                            availableModels: [AnalysisRun] = [],
                                            precedingHistory: [Record] = [],
                                            initialRandomState: MinitabRandomState? = nil,
-                                           execDirectory: URL? = nil) async throws -> Result {
+                                           execDirectory: URL? = nil,
+                                           brushedSelections: [Int: BrushedSelection] = [:]) async throws -> Result {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -377,7 +398,8 @@ public enum SessionCommands {
                     do {
                         let result = try execute(source, workbook: workbook, sheetID: sheetID,
                                                  availableModels: availableModels, precedingHistory: precedingHistory,
-                                                 initialRandomState: initialRandomState, execDirectory: execDirectory) {
+                                                 initialRandomState: initialRandomState, execDirectory: execDirectory,
+                                                 brushedSelections: brushedSelections) {
                             if cancelled.withLock({ $0 }) { throw CancellationError() }
                         }
                         continuation.resume(returning: result)
@@ -385,8 +407,8 @@ public enum SessionCommands {
                         continuation.resume(throwing: error)
                     }
                 }
-                // The optimized dispatcher exceeds the stack of Swift's cooperative workers.
-                worker.stackSize = 4 * 1024 * 1024
+                // The dispatcher copies large reports in debug builds. Reserve a main-thread-sized stack.
+                worker.stackSize = 8 * 1024 * 1024
                 worker.qualityOfService = .userInitiated
                 worker.start()
             }
@@ -398,7 +420,7 @@ public enum SessionCommands {
     public static func execute(_ source: String, workbook: Workbook, sheetID initialSheetID: Int,
                                availableModels: [AnalysisRun] = [], precedingHistory: [Record] = [],
                                initialRandomState: MinitabRandomState? = nil,
-                               execDirectory: URL? = nil,
+                               execDirectory: URL? = nil, brushedSelections: [Int: BrushedSelection] = [:],
                                cancellation: () throws -> Void = {}) throws -> Result {
         var sheetID = initialSheetID
         guard var sheet = workbook.sheets.first(where: { $0.id == sheetID }) else {
@@ -406,6 +428,7 @@ public enum SessionCommands {
         }
         var working = workbook
         var reports: [AnalysisRun] = []
+        var updatedReports: [AnalysisRun] = []
         var history: [Record] = []
         var graphExports: [GraphExport] = []
         var lastColumnID: String?
@@ -546,10 +569,208 @@ public enum SessionCommands {
             if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
             history.append(Record(text: historyText, worksheet: sheet.name))
         }
-        func apply(_ command: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil,
+        func applyTreeNet(_ command: Command, followup: Bool) throws {
+            let known = (availableModels + reports).compactMap(\.treeNetRegressionObjectID).max() ?? 0
+            let created = (precedingHistory + history).count { record in
+                let name = record.text.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
+                return ["BRTREE", "BRTR", "BRTMODEL", "BRTM"].contains(name)
+            }
+            let lastID = max(known, created)
+            guard lastID < Int.max else { throw SigmaError.invalid("Слишком много моделей TreeNet Regression.") }
+            var source = sheet
+            var trainingCommand = command
+            var alternative: (number: Int, report: AnalysisRun)?
+            var tuning: (settings: TreeNetRegression.Tuning, model: TreeNetRegression.StoredModel)?
+            if followup {
+                let model: AnalysisRun
+                if command.subcommands.contains(where: { ["PEMODEL", "PEMO"].contains($0.verb) }) {
+                    let request = try treeNetAlternative(command, sheet: sheet, models: availableModels + reports)
+                    trainingCommand = request.training
+                    alternative = (request.number, request.report)
+                    model = request.report
+                } else {
+                    let request = try treeNetTuning(command, sheet: sheet, models: availableModels + reports)
+                    trainingCommand = request.training
+                    tuning = (request.settings, request.model)
+                    model = request.report
+                }
+                guard let original = working.sheets.first(where: { $0.id == model.worksheetID }),
+                      original.dataRevision == model.worksheetRevision else {
+                    throw SigmaError.invalid("Исходный лист модели TreeNet изменился. Обучите модель повторно.")
+                }
+                source = original
+            }
+            var draft = source
+            var (result, stored) = try treeNetRegression(trainingCommand, objectID: lastID + 1, sheet: &draft,
+                                                         alternative: alternative, tuning: tuning, cancellation: cancellation)
+            if draft != source {
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                if source.id == sheetID {
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                } else { updatesFormulaModeOrAllSheets = true }
+            }
+            if followup {
+                for i in result.indices {
+                    result[i].minitabCommandLines = command.text.components(separatedBy: .newlines)
+                }
+            }
+            reports += result
+            history.append(Record(text: command.text, worksheet: source.name))
+        }
+
+        func apply(_ original: Command, inline: ArraySlice<Substring>? = nil, historyText: String? = nil,
                    sourceDirectory: URL? = nil) throws {
-            currentLine = command.main.number
-            let verb = command.main.tokens.first?.quoted == false ? Verb(command.main.verb) : nil
+            currentLine = original.main.number
+            let verb = original.main.tokens.first?.quoted == false ? Verb(original.main.verb) : nil
+            var command = original
+            switch verb {
+            case .timeSeriesPlot:
+                if original.subcommands.contains(where: { ["BRUSHED", "BRUS"].contains($0.verb) }) {
+                    let series = try expandColumns(Array(original.main.tokens.dropFirst())).map { try column($0, in: sheet) }
+                    command = try usingBrushedRows(original, selection: brushedSelections[sheetID], sheet: sheet,
+                                                   maximumRow: series.map(\.dataRowCount).max() ?? 0)
+                }
+            case .copy, .scatterPlot, .marginalPlot, .bubblePlot, .binnedScatterPlot, .linePlot,
+                 .areaGraph, .contourPlot, .scatter3D, .surfacePlot3D, .pieChart, .dotPlot, .individualPlot,
+                 .empiricalCDF, .probabilityPlot:
+                command = try usingBrushedRows(original, selection: brushedSelections[sheetID], sheet: sheet)
+            default:
+                if ["SUBSET", "SUBS"].contains(original.main.verb), original.main.tokens.first?.quoted == false {
+                    command = try usingBrushedRows(original, selection: brushedSelections[sheetID], sheet: sheet)
+                }
+            }
+            var nextRandomState: MinitabRandomState?
+            var bootstrapSeed: Int?
+            if verb == .randomForestRegression || verb == .randomForestClassification || verb == .automaticRegression,
+               !command.subcommands.contains(where: { $0.verb == "BRANDOMIZE" }) {
+                var next = randomState ?? MinitabRandomState.starting()
+                bootstrapSeed = max(1, Int(next.uniform() * 2_147_483_647))
+                nextRandomState = next
+            }
+            if verb == .treeNetRegression || verb == .alternativeTreeNetRegression {
+                // Keep TreeNet's nested fits off the large general command frame.
+                try applyTreeNet(command, followup: verb == .alternativeTreeNetRegression)
+            } else if let verb, [.treeNetClassification, .alternativeTreeNetClassification, .predictTreeNetClassification].contains(verb) {
+                try applyTreeNetClass(command, verb: verb)
+            } else if let verb, [.randomForestRegression, .predictRandomForestRegression,
+                                  .randomForestClassification, .predictRandomForestClassification].contains(verb) {
+                try applyRandomForest(command, verb: verb, bootstrapSeed: bootstrapSeed)
+            } else {
+                try applyGeneral(command, verb: verb, inline: inline, historyText: historyText,
+                                 sourceDirectory: sourceDirectory, bootstrapSeed: bootstrapSeed)
+            }
+            if let nextRandomState { randomState = nextRandomState }
+        }
+
+        func applyRandomForest(_ command: Command, verb: Verb, bootstrapSeed: Int?) throws {
+            let models = availableModels + reports
+            let classification = verb == .randomForestClassification || verb == .predictRandomForestClassification
+            let predicts = verb == .predictRandomForestClassification || verb == .predictRandomForestRegression
+            var draft = sheet
+            let report: AnalysisRun?, stored: String?
+            if predicts {
+                guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Для \(verb.rawValue) укажите ID модели.") }
+                let id = try seriesInteger(command.main.tokens[1], sheet: sheet)
+                if classification {
+                    guard let model = models.first(where: { $0.randomForestClassificationObjectID == id })?.storedRandomForestClassification else {
+                        throw SigmaError.invalid("В проекте нет модели Random Forests Classification, сохранённой через SCTREE.")
+                    }
+                    (report, stored) = try predictTreeNetClass(command, model: model, sheet: &draft, forest: true, cancellation: cancellation)
+                } else {
+                    guard let model = models.first(where: { $0.randomForestRegressionObjectID == id })?.storedRandomForestRegression else {
+                        throw SigmaError.invalid("В проекте нет модели Random Forests Regression, сохранённой через SRRTREE.")
+                    }
+                    (report, stored) = try predictTreeNet(command, model: model, sheet: &draft, forest: true, cancellation: cancellation)
+                }
+            } else {
+                let known = models.compactMap { classification ? $0.randomForestClassificationObjectID : $0.randomForestRegressionObjectID }.max() ?? 0
+                let created = (precedingHistory + history).count { record in
+                    let name = record.text.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
+                    return [verb.rawValue, String(verb.rawValue.prefix(4))].contains(name)
+                }
+                let last = max(known, created)
+                guard last < Int.max else { throw SigmaError.invalid("Слишком много моделей Random Forests.") }
+                (report, stored) = try fitRandomForest(command, objectID: last + 1, classification: classification,
+                                                      sheet: &draft, bootstrapSeed: bootstrapSeed, cancellation: cancellation)
+            }
+            if draft != sheet {
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: predicts,
+                                         cancellation: cancellation)
+                if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                lastColumnID = stored
+            }
+            if let report { reports.append(report) }
+            history.append(Record(text: command.text, worksheet: sheet.name))
+        }
+
+        func applyTreeNetClass(_ command: Command, verb: Verb) throws {
+            let models = availableModels + reports
+            var source = sheet, draft = sheet
+            var report: AnalysisRun?
+            let stored: String?
+            if verb == .predictTreeNetClassification {
+                guard command.main.tokens.count == 2 else { throw SigmaError.invalid("Для BCPREDICT укажите ID модели.") }
+                let id = try seriesInteger(command.main.tokens[1], sheet: sheet)
+                guard let model = models.first(where: { $0.treeNetClassificationObjectID == id })?.storedTreeNetClassification else {
+                    throw SigmaError.invalid("В проекте нет модели классификации TreeNet, сохранённой через SBCTREE.")
+                }
+                (report, stored) = try predictTreeNetClass(command, model: model, sheet: &draft, cancellation: cancellation)
+            } else {
+                let known = models.compactMap(\.treeNetClassificationObjectID).max() ?? 0
+                let recorded = (precedingHistory + history).count { record in
+                    let name = record.text.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
+                    return ["BCTREE", "BCTR", "BCTMODEL", "BCTM"].contains(name)
+                }
+                let last = max(known, recorded)
+                guard last < Int.max else { throw SigmaError.invalid("Слишком много моделей классификации TreeNet.") }
+                if verb == .alternativeTreeNetClassification {
+                    let originalReport: AnalysisRun
+                    let training: Command
+                    var alternative: (number: Int, report: AnalysisRun)?
+                    var tuning: (settings: TreeNetRegression.Tuning, model: TreeNetClassification.Model)?
+                    if command.subcommands.contains(where: { ["PEMODEL", "PEMO"].contains($0.verb) }) {
+                        let request = try treeNetClassAlternative(command, sheet: sheet, models: models)
+                        originalReport = request.report
+                        training = request.training
+                        alternative = (request.number, request.report)
+                    } else {
+                        let request = try treeNetTuningRequest(command, sheet: sheet)
+                        let invalid = SigmaError.invalid("Для BCTMODEL нужна сохранённая модель классификации TreeNet с исходной командой.")
+                        guard let report = models.first(where: { $0.treeNetClassificationObjectID == request.object }),
+                              let model = report.storedTreeNetClassification, let lines = report.treeNetClassificationTrainingSource
+                        else { throw invalid }
+                        originalReport = report
+                        training = try treeNetTrainingCommand(lines, verbs: ["BCTREE", "BCTR"], error: invalid)
+                        tuning = (request.settings, model)
+                    }
+                    guard let original = working.sheets.first(where: { $0.id == originalReport.worksheetID }),
+                          original.dataRevision == originalReport.worksheetRevision else {
+                        throw SigmaError.invalid("Исходный лист модели TreeNet изменился. Обучите модель повторно.")
+                    }
+                    source = original
+                    draft = original
+                    (report, stored) = try fitTreeNetClass(training, objectID: last + 1, sheet: &draft,
+                                                           alternative: alternative, tuning: tuning, cancellation: cancellation)
+                    report?.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                } else {
+                    (report, stored) = try fitTreeNetClass(command, objectID: last + 1, sheet: &draft, cancellation: cancellation)
+                }
+            }
+            if draft != source {
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: verb == .predictTreeNetClassification,
+                                         cancellation: cancellation)
+                if source.id == sheetID {
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                } else { updatesFormulaModeOrAllSheets = true }
+            }
+            if let report { reports.append(report) }
+            history.append(Record(text: command.text, worksheet: source.name))
+        }
+
+        func applyGeneral(_ command: Command, verb: Verb?, inline: ArraySlice<Substring>?, historyText: String?,
+                          sourceDirectory: URL?, bootstrapSeed: Int?) throws {
             if command.main.verb == "ODBC", command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let result = try databaseQuery(command, sheet: &draft, relativeTo: sourceDirectory, cancellation: cancellation)
@@ -1069,7 +1290,7 @@ public enum SessionCommands {
                 return
             }
             if verb == .gageRunChart {
-                reports.append(try gageChart(command, sheet: sheet, cancellation: cancellation).report(in: sheet))
+                reports.append(try gageChart(command, sheet: sheet, cancellation: cancellation))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -1665,6 +1886,60 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: source.name))
                 return
             }
+            if verb == .alternativeMARS {
+                guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                    throw SigmaError.invalid("Для SAMARS укажите ID подбора и индекс модели.")
+                }
+                let object = try seriesInteger(command.main.tokens[1], sheet: sheet)
+                let index = try seriesInteger(command.main.tokens[2], sheet: sheet)
+                guard object > 0, let report = (availableModels + reports).first(where: { $0.marsObjectID == object }),
+                      var original = working.sheets.first(where: { $0.id == report.worksheetID }) else {
+                    throw SigmaError.invalid("В проекте нет указанной исходной модели MARS.")
+                }
+                guard original.dataRevision == report.worksheetRevision else {
+                    throw SigmaError.invalid("Данные исходного листа изменились. Повторите расчёт MARS.")
+                }
+                let followup: AnalysisRun
+                let outputs: [Column]
+                if let model = report.nativeMARS,
+                   let data = working.minitabDOEModelRegistry?.nativeMARSData(object) {
+                    (followup, outputs) = try MinitabMARSScoring.alternative(
+                        data: data, original: model, index: index, report: report, sheet: original,
+                        command: command.text, cancellation: cancellation
+                    )
+                } else if let model = report.fittedMARS, let sourceColumns = report.minitabSourceColumns {
+                    let sources = try sourceColumns.prefix(1 + model.inputs.count).map { id in
+                        guard let column = original.columns.first(where: { $0.id == id }) else {
+                            throw SigmaError.invalid("В проекте отсутствуют исходные столбцы модели MARS.")
+                        }
+                        return column
+                    }
+                    guard let response = sources.first else {
+                        throw SigmaError.invalid("В проекте отсутствует исходный отклик модели MARS.")
+                    }
+                    let weights = model.weightColumnID.flatMap { id in original.columns.first { $0.id == id } }
+                    let result = try model.alternative(index, response: response, predictors: Array(sources.dropFirst()), weights: weights,
+                                                       cancellation: cancellation)
+                    followup = result.report(in: original, sourceColumns: sourceColumns, command: command.text)
+                    outputs = try (model.storedOutputs ?? []).map { output in
+                        try output.column(for: result, response: response, name: "\(output.baseName)[\(index)]")
+                    }
+                } else {
+                    throw SigmaError.invalid("В проекте нет исходных данных для выбора модели MARS.")
+                }
+                if !outputs.isEmpty {
+                    try original.storeNumericColumns(outputs)
+                    try working.replaceSheet(original, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if original.id == sheetID {
+                        if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                        lastColumnID = original.columns.last?.id
+                    } else { updatesFormulaModeOrAllSheets = true }
+                }
+                reports.append(followup)
+                history.append(Record(text: command.text, worksheet: original.name))
+                return
+            }
             if verb == .alternativeARIMA {
                 guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
                     throw SigmaError.invalid("Для AAMODEL укажите ID подбора и номер альтернативной модели.")
@@ -1676,8 +1951,12 @@ public enum SessionCommands {
                       var original = working.sheets.first(where: { $0.id == report.worksheetID }) else {
                     throw SigmaError.invalid("В проекте нет указанного подбора ARIMA, сохранённого через SMODEL.")
                 }
+                guard original.dataRevision == report.worksheetRevision else {
+                    throw SigmaError.invalid("Данные исходного листа изменились. Повторите подбор модели.")
+                }
                 let result = try AutomaticARIMA.select(rank: rank, result: selection, model: model, cancellation: cancellation)
-                let followup = result.report(in: original)
+                var followup = result.report(in: original, command: command.text)
+                followup.minitabSourceColumns = report.minitabSourceColumns ?? followup.minitabSourceColumns
                 let outputs = result.alternativeColumns(selection.destinations, in: original)
                 if !outputs.isEmpty {
                     try original.storeNumericColumns(outputs)
@@ -1692,6 +1971,132 @@ public enum SessionCommands {
                 history.append(Record(text: command.text, worksheet: original.name))
                 return
             }
+            if verb == .predictTreeNetRegression {
+                guard command.main.tokens.count == 2 else {
+                    throw SigmaError.invalid("Для BRPREDICT укажите ID модели TreeNet Regression.")
+                }
+                let objectID = try seriesInteger(command.main.tokens[1], sheet: sheet)
+                guard let model = (availableModels + reports).first(where: { $0.treeNetRegressionObjectID == objectID })?.storedTreeNetRegression else {
+                    throw SigmaError.invalid("В проекте нет указанной модели TreeNet Regression, сохранённой через SBRTREE.")
+                }
+                var draft = sheet
+                let (report, stored) = try predictTreeNet(command, model: model, sheet: &draft, cancellation: cancellation)
+                if draft != sheet {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if let report { reports.append(report) }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, verb == .cartRegression || verb == .cartClassification {
+                let classification = verb == .cartClassification
+                let knownID = (availableModels + reports).filter { $0.isCARTClassification == classification }
+                    .compactMap(\.cartObjectID).max() ?? 0
+                let historyCount = (precedingHistory + history).count { record in
+                    let name = record.text.prefix { !$0.isWhitespace && $0 != ";" && $0 != "." }.uppercased()
+                    return name == verb.rawValue || name == verb.rawValue.prefix(4)
+                }
+                let lastID = max(knownID, historyCount)
+                guard lastID < Int.max else { throw SigmaError.invalid("Слишком много сохранённых деревьев CART.") }
+                var draft = sheet
+                let (result, stored) = try classification
+                    ? cartClassification(command, objectID: lastID + 1, sheet: &draft, cancellation: cancellation)
+                    : cartRegression(command, objectID: lastID + 1, sheet: &draft, cancellation: cancellation)
+                if draft != sheet {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                reports += result
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if let verb, verb == .alternativeCARTRegression || verb == .alternativeCARTClassification {
+                let classification = verb == .alternativeCARTClassification
+                guard command.main.tokens.count == 3, command.subcommands.allSatisfy({ $0.tokens.isEmpty }) else {
+                    throw SigmaError.invalid("Для \(verb.rawValue) укажите ID дерева CART и смещение варианта.")
+                }
+                let objectID = try seriesInteger(command.main.tokens[1], sheet: sheet)
+                let offset = try seriesInteger(command.main.tokens[2], sheet: sheet)
+                guard let source = (availableModels + reports).first(where: { $0.cartObjectID == objectID && $0.isCARTClassification == classification }),
+                      let model = source.cartModelForPrediction,
+                      var original = working.sheets.first(where: { $0.id == source.worksheetID }) else {
+                    throw SigmaError.invalid("В проекте нет указанного дерева CART или его исходного листа.")
+                }
+                let (alternative, output) = try model.alternative(offset, of: source, in: original, cancellation: cancellation)
+                var report = alternative
+                report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                if !output.isEmpty {
+                    try original.storeAnalysisColumns(output)
+                    try working.replaceSheet(original, preservingRevisionWhenAppending: true, cancellation: cancellation)
+                    if original.id == sheetID {
+                        if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                        lastColumnID = original.columns.last?.id
+                    } else { updatesFormulaModeOrAllSheets = true }
+                }
+                reports.append(report)
+                history.append(Record(text: command.text, worksheet: original.name))
+                return
+            }
+            if let verb, verb == .predictCARTRegression || verb == .predictCARTClassification {
+                let classification = verb == .predictCARTClassification
+                let args = Array(command.main.tokens.dropFirst())
+                guard (2...3).contains(args.count) else {
+                    throw SigmaError.invalid("Для \(verb.rawValue) укажите ID дерева CART, смещение и при необходимости номер отчёта.")
+                }
+                let objectID = try seriesInteger(args[0], sheet: sheet)
+                let offset = try seriesInteger(args[1], sheet: sheet)
+                let known = (availableModels + reports).filter { $0.isCARTClassification == classification }
+                guard let model = known.first(where: { $0.cartObjectID == objectID })?.cartModelForPrediction else {
+                    throw SigmaError.invalid("В проекте нет указанного дерева CART.")
+                }
+                let reference = CARTRegression.PredictionTarget(objectID: objectID, offset: offset)
+                let matching = known.filter { $0.cartPredictionTarget == reference }
+                let target: AnalysisRun?
+                if args.count == 3 {
+                    let number = try seriesInteger(args[2], sheet: sheet)
+                    guard number > 0, number <= matching.count else {
+                        throw SigmaError.invalid("В проекте нет указанного отчёта для этого варианта дерева CART.")
+                    }
+                    target = matching[number - 1]
+                } else {
+                    target = matching.last
+                }
+                let reportTarget = target?.nativeCARTClassification == nil ? target : nil
+                var draft = sheet
+                let (table, stored) = try predictCART(command, model: model, offset: offset, sheet: &draft,
+                                                      cancellation: cancellation)
+                if draft != sheet {
+                    try working.replaceSheet(draft, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true,
+                                             cancellation: cancellation)
+                    if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
+                    lastColumnID = stored
+                }
+                if let table {
+                    if let target = reportTarget, let index = reports.firstIndex(where: { $0.id == target.id }) {
+                        reports[index].minitabTables = (reports[index].minitabTables ?? []) + [table]
+                    } else if let target = reportTarget, let index = updatedReports.firstIndex(where: { $0.id == target.id }) {
+                        updatedReports[index].minitabTables = (updatedReports[index].minitabTables ?? []) + [table]
+                    } else if var target = reportTarget {
+                        target.minitabTables = (target.minitabTables ?? []) + [table]
+                        updatedReports.append(target)
+                    } else {
+                        let title = classification ? "Прогноз по дереву классификации (CART)" : "Прогноз по дереву регрессии (CART)"
+                        var prediction = AnalysisRun(title: title, worksheet: sheet.name,
+                                                     worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+                                                     inputs: [], metrics: [])
+                        prediction.minitabTables = [table]
+                        prediction.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                        prediction.setCARTPredictionTarget(reference, classification: classification)
+                        reports.append(prediction)
+                    }
+                }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if let verb, [.analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube, .fittedFactorialCube].contains(verb) {
                 let models = verb == .fittedFactorialCube ? availableModels + reports : []
                 let (report, export) = try anovaGraph(command, verb: verb, sheet: sheet, models: models, cancellation: cancellation)
@@ -1703,22 +2108,58 @@ public enum SessionCommands {
             let previous = sheet
             var draft = sheet
             let usesModel = verb == .mixtureContour || verb == .mixtureSurface || verb == .mixtureOverlay || verb == .mixtureOptimization || verb == .mixtureTrace || verb == .prediction || verb == .automaticARIMA || verb == .meanComparisons || verb == .factorialPlots || verb == .overlaidContour || verb == .modelOptimization
-            let models = usesModel ? availableModels + reports : []
-            let effect = try evaluate(command, sheet: &draft, models: models, includeRegressionConstant: includeRegressionConstant,
-                                      cancellation: cancellation)
+            let models = usesModel || verb == .automaticRegression || verb == .predictAutomaticRegression
+                || verb == .alternativeAutomaticRegression || verb == .predictMultipleRegression
+                || verb == .marsRegression || verb == .predictMARS ? availableModels + reports : []
+            let effect = if verb == .automaticRegression {
+                try automaticRegression(command, sheet: &draft, models: models, bootstrapSeed: bootstrapSeed,
+                                        lastSavedID: working.lastAutomaticRegressionModelID ?? 0,
+                                        cancellation: cancellation)
+            } else if verb == .predictAutomaticRegression || verb == .predictMultipleRegression {
+                try predictAutomaticRegression(command, sheet: &draft, models: models, multiple: verb == .predictMultipleRegression,
+                                               cancellation: cancellation)
+            } else if verb == .alternativeAutomaticRegression {
+                try alternativeAutomaticRegression(command, sheet: &draft, models: models,
+                                                   lastMultipleID: working.lastMultipleRegressionModelID ?? 0,
+                                                   lastMARSID: working.lastMARSModelID ?? 0, cancellation: cancellation)
+            } else {
+                try evaluate(command, sheet: &draft, models: models, lastMARSModelID: working.lastMARSModelID ?? 0,
+                             includeRegressionConstant: includeRegressionConstant, cancellation: cancellation)
+            }
             if draft != sheet {
                 let preserve = verb.map {
-                    [.mixtureRegression, .mixtureOptimization, .taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
+                    [.mixtureRegression, .mixtureOptimization, .taguchiAnalysis, .taguchiPrediction, .modelOptimization, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .tally, .correlation, .prediction, .regression, .cartRegression, .generalLinearModel, .mixedEffects, .principalComponents, .factorAnalysis, .responseSurface, .definitiveScreening, .eigen, .invert, .defineMatrix, .diagonal, .copy, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .correspondence, .multipleCorrespondence].contains($0)
                 } ?? false
                 let preserveSeries = verb?.seriesMethod != nil || verb == .movingAverage || verb == .trend
                     || verb == .singleExponential || verb == .doubleExponential || verb == .decomposition || verb == .holtWinters || verb == .arima
                     || verb == .automaticARIMA || verb == .boxCoxTimeSeries || verb == .responseSurface || verb == .definitiveScreening
                 let meanTest = verb.map { [.oneT, .pairT, .twoT, .separateT, .oneZ].contains($0) } ?? false
-                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power || verb == .convert,
+                let preserveAutomatic = verb.map {
+                    [Verb.automaticRegression, .predictAutomaticRegression, .alternativeAutomaticRegression, .predictMultipleRegression].contains($0)
+                } ?? false
+                try working.replaceSheet(draft, preservingRevisionWhenAppending: preserve || preserveSeries || meanTest || verb == .power || verb == .convert || preserveAutomatic || verb == .marsRegression || verb == .predictMARS,
                                          preservingRevisionWhenPadding: verb == .mixtureRegression || verb == .taguchiAnalysis || verb == .taguchiPrediction || verb == .correspondence || verb == .multipleCorrespondence || preserveSeries || meanTest,
                                          preservingRevisionWhenAddingConstants: verb == .regression || verb == .ordinalLogistic || verb == .nominalLogistic, cancellation: cancellation)
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
+            }
+            if verb == .marsRegression, let identifier = effect.reports.first?.marsObjectID {
+                working.lastMARSModelID = identifier
+                updatesFormulaModeOrAllSheets = true
+            }
+            if verb == .automaticRegression, let identifier = effect.reports.last?.automaticRegressionObjectID {
+                working.lastAutomaticRegressionModelID = identifier
+                updatesFormulaModeOrAllSheets = true
+            }
+            if verb == .alternativeAutomaticRegression, let report = effect.reports.first {
+                if let id = report.multipleRegressionObjectID {
+                    working.lastMultipleRegressionModelID = id
+                    updatesFormulaModeOrAllSheets = true
+                }
+                if let id = report.marsObjectID {
+                    working.lastMARSModelID = id
+                    updatesFormulaModeOrAllSheets = true
+                }
             }
             if let boxCox = effect.reports.first?.boxCoxTimeSeries, boxCox.inputsAreUnchanged(from: previous, to: sheet) {
                 reports.append(boxCox.report(in: sheet))
@@ -1847,14 +2288,16 @@ public enum SessionCommands {
         }
         do {
             try interpret(source)
-            return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
+            return Result(workbook: working, worksheet: sheet, reports: reports, updatedReports: updatedReports,
+                          history: history, graphExports: graphExports, lastColumnID: lastColumnID,
                           issue: nil, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             let issue = (error as? AtLine)?.localizedDescription
                 ?? AtLine(number: currentLine, detail: error.localizedDescription).localizedDescription
-            return Result(workbook: working, worksheet: sheet, reports: reports, history: history, graphExports: graphExports, lastColumnID: lastColumnID,
+            return Result(workbook: working, worksheet: sheet, reports: reports, updatedReports: updatedReports,
+                          history: history, graphExports: graphExports, lastColumnID: lastColumnID,
                           issue: issue, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         }
     }
@@ -2331,7 +2774,7 @@ public enum SessionCommands {
     }
 
     private static func evaluate(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
-                                 includeRegressionConstant: Bool,
+                                 lastMARSModelID: Int, includeRegressionConstant: Bool,
                                  cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
         if command.main.tokens.first?.quoted == false, ["PDF", "CDF", "INVCDF", "INVC"].contains(command.main.verb) {
             return try probabilityDistribution(command, sheet: &sheet, cancellation: cancellation)
@@ -2675,7 +3118,8 @@ public enum SessionCommands {
                     default: options.equality = numbers
                     }
                     guard options.isValid, source.kind == .numeric else { throw invalid }
-                    let label = statistic.label + " (" + numbers.map { String($0) }.joined(separator: ", ") + ") · " + source.name
+                    let label = GraphBuilder.TableSummary.label(for: statistic) + " ("
+                        + numbers.map { String($0) }.joined(separator: ", ") + ") · " + source.name
                     measures.append(.init(label: label, column: source, statistic: nil, special: options))
                 case "ITABLE", "NOALL", "COUNTS":
                     guard args.isEmpty else { throw invalid }
@@ -2808,6 +3252,10 @@ public enum SessionCommands {
         if verb == .bestSubsets {
             return ([try bestSubsets(command, sheet: sheet, defaultConstant: includeRegressionConstant, cancellation: cancellation)], nil)
         }
+        if verb == .marsRegression {
+            return try marsRegression(command, sheet: &sheet, models: models, lastModelID: lastMARSModelID, cancellation: cancellation)
+        }
+        if verb == .predictMARS { return try predictMARS(command, sheet: &sheet, models: models, cancellation: cancellation) }
         if verb == .decomposition { return try decomposition(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .arima { return try arima(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .automaticARIMA { return try automaticARIMA(command, sheet: &sheet, models: models, cancellation: cancellation) }
@@ -2824,7 +3272,7 @@ public enum SessionCommands {
             try sheet.storeAnalysisColumns([column], replacing: [id])
             return ([], id)
         }
-        let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .principalComponents, .factorAnalysis,
+        let alternative = [.binaryFittedLine, .generalizedLinear, .prediction, .cartRegression, .principalComponents, .factorAnalysis,
                            .add, .subtract, .multiply, .printData, .name, .eigen, .invert, .defineMatrix, .diagonal, .copy, .convert, .clusterObservations, .clusterVariables, .kMeans, .discriminant, .itemAnalysis, .correspondence, .multipleCorrespondence].contains(verb) ? .twoSided
             : try parseAlternative(command, sheet: sheet, allowed: [.sign, .wilcoxon, .mannWhitney].contains(verb))
         var scalar: Double?
@@ -2844,7 +3292,8 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .power, .equivalenceTest, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .describe, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
+        case .automaticRegression, .predictAutomaticRegression, .alternativeAutomaticRegression, .predictMultipleRegression,
+             .power, .equivalenceTest, .empiricalCDF, .probabilityPlot, .distributionPlot, .marginalPlot, .scatterPlot, .binnedScatterPlot, .bubblePlot, .pieChart, .dotPlot, .matrixPlot, .correlogram, .parallelCoordinates, .variabilityChart, .multiVari, .symmetry, .controlBoxCox, .shortRun, .betweenWithinChart, .acceptXR, .acceptXS, .acceptXbar, .acceptIMR, .acceptI, .storeStats, .describe, .categoricalGoodness, .poissonGoodness, .graphicalSummary, .table, .waferPlot, .contourPlot, .scatter3D, .surfacePlot3D, .correlation, .transpose, .oneT, .pairT, .twoT, .separateT, .oneZ, .oneProportion, .twoProportions, .oneVariance, .onePoissonRate, .twoPoissonRates, .twoVariances, .equalVariances, .outlierTest, .normality, .stem, .tally, .crossTabulation,
              .regression, .generalLinearModel, .mixedEffects, .meanComparisons, .bestSubsets, .fittedLine, .regressionConstant, .noRegressionConstant, .histogram, .intervalPlot, .boxplot, .individualPlot, .heatmap, .barChart, .classicBarChart, .pareto, .fishbone, .processRunChart, .imrChart, .individualsChart, .movingRangeChart, .xbarRangeChart, .xbarDeviationChart, .xbarChart, .rangeChart, .deviationChart, .cChart, .pChart, .npChart, .uChart, .pPrimeChart, .uPrimeChart, .cusum, .vMask, .ewma, .movingAverageChart, .zoneChart, .generalizedVarianceChart, .hotellingChart, .combinedMultivariateChart, .multivariateEWMAChart,
              .factorialAnalysis, .variabilityFactorialAnalysis, .variabilityPreprocessing, .responseSurface, .definitiveScreening, .binaryDefinitiveScreening, .binaryFactorialAnalysis, .coxRegression, .lifeRegression, .toleranceIntervals, .nonnormalToleranceIntervals, .estimationSampleSize, .toleranceSampleSize, .acceptanceSampling, .variableAcceptanceSampling, .acceptanceDecision, .demonstrationTestPlan, .estimationTestPlan, .acceleratedTestPlan, .reliabilityDistributionID, .intervalDistributionID, .intervalDistributionOverview, .warrantyData, .reliabilityDistributionOverview, .reliabilityLifeTest, .intervalLifeTest, .warrantyPrediction, .nonparametricGrowth, .parametricGrowth, .probit:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
@@ -2864,6 +3313,11 @@ public enum SessionCommands {
             return try generalizedModel(command, fittedLine: verb == .binaryFittedLine, sheet: &sheet, cancellation: cancellation)
         case .shelfLife, .nominalLogistic, .ordinalLogistic, .nonlinearRegression, .partialLeastSquares, .orthogonalRegression, .generalMANOVA, .balancedANOVA, .analysisOfMeans, .mainEffects, .interactionEffects, .factorialCube, .fittedFactorialCube, .generalFactorialDesign, .generalFactorialAnalysis, .generalBinaryFactorialAnalysis, .overlaidContour, .modelContour, .modelSurface, .modelOptimization, .factorialPlots, .oneWayANOVA,
              .boxBehnkenDesign, .centralCompositeDesign, .definitiveScreeningDesign, .binaryResponseSurface:
+            throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
+        case .treeNetRegression, .alternativeTreeNetRegression, .predictTreeNetRegression, .cartRegression, .alternativeCARTRegression, .predictCARTRegression,
+             .treeNetClassification, .alternativeTreeNetClassification, .predictTreeNetClassification,
+             .randomForestRegression, .predictRandomForestRegression, .randomForestClassification, .predictRandomForestClassification,
+             .cartClassification, .alternativeCARTClassification, .predictCARTClassification, .marsRegression, .alternativeMARS, .predictMARS:
             throw SigmaError.invalid("Не удалось выполнить команду \(verb.rawValue).")
         case .prediction:
             return try predict(command, sheet: &sheet, models: models, cancellation: cancellation)
@@ -3583,7 +4037,8 @@ public enum SessionCommands {
         var referenceRequests: [EmpiricalCDF.ReferenceRequest] = []
         var referenceIndex: Int?
         var seen = Set<String>()
-        for clause in command.subcommands where !clause.tokens.isEmpty {
+        let subset = try distributionGraphSubset(command, sheet: sheet, cancellation: cancellation)
+        for clause in subset.options {
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ECDF.")
             let tokens = Array(clause.tokens.dropFirst())
             guard !clause.tokens[0].quoted else { throw invalid }
@@ -3660,6 +4115,7 @@ public enum SessionCommands {
             run.minitabTables = try EmpiricalCDF.tables(columns: columns, groups: groups, frequency: frequency,
                                                         scale: scale ?? .percent, fit: hasFit ? family ?? .normal : nil,
                                                         parameters: parameters, omitMissing: omitMissing,
+                                                        selectedRows: subset.rows,
                                                         referenceRequests: referenceRequests, cancellation: cancellation)
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
             run.minitabSourceColumns = (columns + groups + (frequency.map { [$0] } ?? [])).map(\.id)
@@ -4365,7 +4821,7 @@ public enum SessionCommands {
                     "VASPECT", "VBOX", "VFIELD", "VPOSITION", "VUP", "DATA", "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE",
                     "NODTITLE", "NODSUBTITLE", "NODFOOTNOTE", "LEGEND", "NOLEGEND", "INCLUDE", "EXCLUDE", "ROWS",
                     "WHERE", "NOEMPTY", "NOMISS", "GSAVE", "PNGC"]
-        let surfaceKeys = ["APOLYNOMIAL", "DISTANCE", "NOSTANDARDIZE", "POWER", "NMESH", "WIREFRAME",
+        let surfaceKeys = ["APOLYNOMIAL", "DISTANCE", "NOSTANDARDIZE", "POWER", "NMESH", "BOUNDARY", "WIREFRAME",
                            "SFIT", "ESIZE", "ECOLOR", "LBRIGHT", "LIGHT", "VISIBILITY"]
         let allowed = surface ? keys + surfaceKeys : keys
         for clause in command.subcommands where !clause.tokens.isEmpty {
@@ -4422,6 +4878,8 @@ public enum SessionCommands {
                 let power = try integer()
                 guard (1...12).contains(power) else { throw invalid }
                 mesh.distancePower = power
+            case "BOUNDARY":
+                mesh.boundary = try only()
             case "NMESH":
                 guard args.count == 2, let count = Int(exactly: try number(args[1])), (2...200).contains(count) else { throw invalid }
                 let axis = try direction(args[0])
@@ -4620,7 +5078,7 @@ public enum SessionCommands {
         var settings = ContourPlot.Settings()
         var include: Bool?, selection: Set<Int>?, axis: Int?, path: String?
         var display = false
-        let keys = ["DISTANCE", "APOLYNOMIAL", "POWER", "NOSTANDARDIZE", "NMESH", "LEVELS", "NLEVELS",
+        let keys = ["DISTANCE", "APOLYNOMIAL", "POWER", "NOSTANDARDIZE", "NMESH", "BOUNDARY", "LEVELS", "NLEVELS",
                     "AREA", "CONNECT", "SYMBOL", "COLOR", "SCALE", "MIN", "MAX", "LOGS", "LOGE",
                     "AXLABEL", "REFERENCE", "MGRID", "NOGRID", "NOMGRID", "LEGEND", "NOLEGEND", "NOFRAME",
                     "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE", "INCLUDE", "EXCLUDE", "ROWS", "WHERE", "GSAVE", "PNGC"]
@@ -4642,6 +5100,9 @@ public enum SessionCommands {
                 return try values.map(number)
             }
             switch key {
+            case "BOUNDARY":
+                guard args.count == 1 else { throw invalid }
+                settings.boundary = try number(args[0])
             case "POWER", "NLEVELS", "SCALE":
                 guard args.count == 1 else { throw invalid }
                 let value = try seriesInteger(args[0], sheet: sheet)
@@ -5331,7 +5792,8 @@ public enum SessionCommands {
         var groups: [Column] = []
         var frequencies: [Column] = []
         var options = GroupedProbabilityPlot.Options()
-        for line in command.subcommands where !line.tokens.isEmpty {
+        let subset = try distributionGraphSubset(command, sheet: sheet, cancellation: cancellation)
+        for line in subset.options {
             let args = Array(line.tokens.dropFirst())
             let error = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для PPLOT.")
             guard !line.tokens[0].quoted, let keyword = keys.first(where: { $0 == line.verb || $0.prefix(4) == line.verb }),
@@ -5397,8 +5859,46 @@ public enum SessionCommands {
         }
         if used.contains("NOCI") { options.confidence = nil }
         return try GroupedProbabilityPlot.reports(in: sheet, responses: responses, by: groups, frequencies: frequencies, options: options,
+                                                  selectedRows: subset.rows,
                                                   command: command.text.components(separatedBy: .newlines),
                                                   cancellation: cancellation)
+    }
+
+    private static func distributionGraphSubset(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
+        throws -> (options: [SessionSyntax.Line], rows: IndexSet?) {
+        var options: [SessionSyntax.Line] = []
+        var include: Bool?
+        var selection: (include: Bool, clause: SessionSyntax.Line)?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Для отбора строк укажите INCLUDE или EXCLUDE, затем ROWS или WHERE.")
+            switch clause.verb {
+            case "INCLUDE", "INCL", "EXCLUDE", "EXCL":
+                guard include == nil, !clause.tokens[0].quoted, clause.tokens.count == 1 else { throw error }
+                include = clause.verb.hasPrefix("INCL")
+            case "ROWS", "WHERE", "WHER":
+                guard let current = include, !clause.tokens[0].quoted, clause.tokens.count > 1 else { throw error }
+                let normalized = clause.verb == "WHER"
+                    ? SessionSyntax.Line(number: clause.number, tokens: [Token(value: "WHERE")] + clause.tokens.dropFirst(), ending: clause.ending)
+                    : clause
+                selection = (current, normalized)
+                include = nil
+            default:
+                guard include == nil else { throw error }
+                options.append(clause)
+            }
+        }
+        guard include == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
+        guard let selection else { return (options, nil) }
+        let clause = selection.clause
+        let rows: IndexSet
+        if clause.verb == "ROWS" {
+            let error = AtLine(number: clause.number, detail: "Проверьте номера и диапазоны строк графика.")
+            rows = IndexSet(try plotRows(Array(clause.tokens.dropFirst()), length: sheet.rowCount, in: sheet, invalid: error)
+                .map { $0 - 1 })
+        } else {
+            rows = try worksheetSelectionRows(clause, source: sheet, count: sheet.rowCount, cancellation: cancellation)
+        }
+        return (options, selection.include ? rows : IndexSet(integersIn: 0..<sheet.rowCount).subtracting(rows))
     }
 
     static func archivedProbabilityPlotInputCount(_ lines: [String]) -> Int? {
@@ -6389,6 +6889,2021 @@ public enum SessionCommands {
             if used.contains("GDPLOT") { settings.plots.insert(.differenced) }
         }
         return try AugmentedDickeyFuller.test(source, options: settings, cancellation: cancellation).report(in: sheet)
+    }
+
+    static func cartPredictorRoles(_ commandLines: [String]) -> [Bool]? {
+        var roles: [Bool] = []
+        for (offset, source) in commandLines.dropFirst().enumerated() {
+            guard let line = try? SessionSyntax.read(source[...], number: offset + 2) else { return nil }
+            let categorical: Bool
+            switch line.verb {
+            case "CONTINUOUS", "CONT": categorical = false
+            case "CATEGORICAL", "CATE": categorical = true
+            default: continue
+            }
+            guard let columns = try? expandColumns(Array(line.tokens.dropFirst())) else { return nil }
+            roles += Array(repeating: categorical, count: columns.count)
+        }
+        return roles.isEmpty ? nil : roles
+    }
+
+    private static func predictCART(_ command: Command, model: CARTRegression.StoredSequence, offset: Int,
+                                    sheet: inout Worksheet, cancellation: () throws -> Void) throws -> (MinitabProjectTable?, String?) {
+        let classification = model.classification
+        let keys = ["CPREDICTORS", "KPREDICTORS", "SPCLASS", "STNID", "TPREDICTION", "NODEFAULT"]
+            + (classification == nil ? [] : ["SEPROB"])
+        let verb = classification == nil ? "RTPREDICT" : "CTPREDICT"
+        var seen = Set<String>()
+        var inputColumns: [Column] = []
+        var scenarios: [[Cell]] = []
+        var storage: [(CARTRegression.ClassOutput, Token)] = []
+        let inputs = model.predictionInputs
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted || key == "KPREDICTORS" else { throw error }
+            switch key {
+            case "CPREDICTORS":
+                guard scenarios.isEmpty else { throw error }
+                inputColumns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard inputColumns.count == inputs.count,
+                      zip(inputColumns, inputs).allSatisfy({ $0.0.kind != .dateSerial && ($0.1.kind == nil || $0.0.kind == $0.1.kind) }) else { throw error }
+                guard Set(inputColumns.map(\.dataRowCount)).count == 1 else {
+                    throw AtLine(number: clause.number, detail: "Столбцы предикторов CART должны иметь одинаковую длину.")
+                }
+            case "KPREDICTORS":
+                guard inputColumns.isEmpty, args.count == inputs.count else { throw error }
+                scenarios.append(try zip(args, inputs).map { token, input in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    if let index = try SessionCalculator.constantID(token) {
+                        guard let constant = sheet.resolvedConstant(index) else { throw error }
+                        return constant.cell
+                    }
+                    if !token.quoted, let number = try scalarArgument(token, sheet: sheet) { return .number(number) }
+                    guard input.kind != .numeric else { throw error }
+                    return .text(token.value)
+                })
+            case "SPCLASS", "STNID":
+                guard args.count == 1 else { throw error }
+                storage.append((key == "SPCLASS" ? .predicted : .leaf, args[0]))
+            case "SEPROB":
+                guard let classification else { throw error }
+                let columns = try expandColumns(args)
+                guard columns.count == classification.classes.count else { throw error }
+                storage += zip(classification.probabilityOrder, columns).map { (.probability($0), $1) }
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard !inputColumns.isEmpty || !scenarios.isEmpty else {
+            throw SigmaError.invalid("Для \(verb) укажите CPREDICTORS или KPREDICTORS.")
+        }
+        if !inputColumns.isEmpty, seen.contains("NODEFAULT"), !seen.contains("TPREDICTION"), storage.isEmpty {
+            throw SigmaError.invalid("Для CPREDICTORS укажите столбец прогноза или номера конечного узла.")
+        }
+        let byColumn = inputColumns.isEmpty ? inputs.indices.map { index in scenarios.map { $0[index] } }
+            : inputColumns.map { Array($0.values.prefix($0.dataRowCount)) }
+        let predictions = try model.predict(byColumn, at: offset, cancellation: cancellation)
+        let levels = classification?.probabilityOrder ?? []
+        func forecast(_ output: CARTRegression.ClassOutput, result: CARTRegression.Prediction) -> Cell {
+            classification?.cell(output, prediction: result) ?? (output == .predicted ? result.fit : result.terminalNode)
+        }
+        let showTable = seen.contains("TPREDICTION") || (inputColumns.isEmpty && !seen.contains("NODEFAULT"))
+        let table: MinitabProjectTable?
+        if showTable {
+            guard predictions.count <= WorkbookReading.maxCells / (inputs.count + 2 + levels.count) else {
+                throw SigmaError.invalid("Таблица прогнозов CART превышает допустимый размер.")
+            }
+            table = .init(section: "Дерево \(model.objectID) · вариант \(offset) · \(sheet.name)",
+                          title: "Прогноз CART", headers: inputs.map(\.name) + ["Конечный узел", "Прогноз"]
+                            + levels.map { "P(\(classification?.classes[$0].text ?? ""))" },
+                          rows: predictions.enumerated().map { row, result in
+                              byColumn.map { $0[row] } + [result.terminalNode, result.fit]
+                                  + levels.map { forecast(.probability($0), result: result) }
+                          })
+        } else { table = nil }
+        var ids: [String] = []
+        if !storage.isEmpty {
+            let output = try storage.map { key, token in
+                let id = try destination(token, in: &sheet)
+                guard !ids.contains(id) else { throw SigmaError.invalid("Укажите отдельный столбец для каждого результата CART.") }
+                ids.append(id)
+                let kind = key == .predicted ? classification?.responseKind ?? .numeric : .numeric
+                return Column(id: id, name: id, kind: kind, values: predictions.map { forecast(key, result: $0) })
+            }
+            try sheet.storeAnalysisColumns(output, replacing: ids)
+        } else if !inputColumns.isEmpty && !seen.contains("NODEFAULT") {
+            var names = Set(sheet.columns.map { $0.name.lowercased() })
+            let variant = "[\(offset)]"
+            let fields: [(String, CARTRegression.ClassOutput)] = classification.map { archive in
+                [("TNodeId" + variant, .leaf), ("TClass" + variant, .predicted)]
+                    + levels.map { (archive.probabilityName($0, offset: offset), .probability($0)) }
+            } ?? [("Terminal Node Id" + variant, .leaf), ("Fits" + variant, .predicted)]
+            let output = fields.map { stem, key in
+                var name = stem, suffix = 2
+                while !names.insert(name.lowercased()).inserted {
+                    name = "\(stem)_\(suffix)"
+                    suffix += 1
+                }
+                let kind = key == .predicted ? classification?.responseKind ?? .numeric : .numeric
+                return Column(id: "", name: name, kind: kind, values: predictions.map { forecast(key, result: $0) })
+            }
+            try sheet.storeAnalysisColumns(output)
+            ids = Array(sheet.columns.suffix(output.count)).map(\.id)
+        }
+        return (table, ids.last)
+    }
+
+    private static func cartClassification(_ command: Command, objectID: Int, sheet: inout Worksheet,
+                                           cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let syntax = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для CTREE.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let storage = ["SPCLASS", "SEPROB", "STNID", "SSAMPLE", "SODDS"]
+        let tables = ["TMETHOD": ["Метод"], "TRESPONSE": ["Отклик"], "TSUMMARY": ["Сводка модели"],
+                      "GTDIAG": ["Узлы дерева"], "GCOST": ["Выбор дерева", CARTRegression.classificationCostPlotTitle],
+                      "TCONFUSION": [ClassificationErrors.confusion, ClassificationErrors.statistics],
+                      "TMISSCLASS": [ClassificationErrors.inputCosts, ClassificationErrors.misclassification]]
+        let priorKeys = ["EPRIOR", "FPRIOR", "PRIOR"]
+        let criteria = CARTRegression.ClassificationCriterion.allCases.map(\.rawValue)
+        let growth = ["RANDOMIZE", "NOSPLIT", "NOTERMINAL", "MAXTDEPTH", "NLIMIT", "SURROGATE", "SCTREES"]
+        var keys = ["RESPONSE", "EVENT", "WEIGHT", "CONTINUOUS", "CATEGORICAL", "NTEST", "CVTEST", "TEST", "COST",
+                    "MINCOST", "STERROR", "MPENALTY", "CPENALTY", "NODEFAULT", "GROC", "GGAIN", "GLIFT", "GIMPORTANCE",
+                    "TNTYPE", "TEFFECTIVE", "TCRITERIA"]
+            + priorKeys + criteria + growth + storage + tables.keys.sorted()
+        keys.append(contentsOf: ClassificationErrors.Rate.allCases.map(\.rawValue))
+        var options = CARTRegression.Options(), prior = CARTRegression.ClassPrior.equal
+        var liftCurve = CARTClassificationCurve.cumulativeLift
+        var importancePercent = 100.0
+        var terminalCount: Int?, terminalCriteriaCount: Int?
+        var rates = Set<ClassificationErrors.Rate>()
+        var terminalSelection = CARTRegression.TerminalStatisticsOptions.Selection.best
+        var response: Column?, weight: Column?, eventToken: Token?
+        var predictors: [CARTRegression.Predictor] = []
+        var costs: [CARTRegression.ClassCost] = []
+        var seen = Set<String>(), outputs: [(String, [Token])] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для CTREE.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || (clause.verb.count == 4 && $0.hasPrefix(clause.verb)) }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "RESPONSE", "WEIGHT", "EVENT":
+                guard args.count == 1 else { throw error }
+                if key == "EVENT" { eventToken = args[0] }
+                else if key == "RESPONSE" { response = try column(args[0], in: sheet) }
+                else { weight = try column(args[0], in: sheet) }
+            case "CONTINUOUS", "CATEGORICAL":
+                guard !args.isEmpty else { throw error }
+                predictors += try expandColumns(args).map {
+                    CARTRegression.Predictor(column: try column($0, in: sheet), categorical: key == "CATEGORICAL")
+                }
+            case "NTEST", "CVTEST", "TEST":
+                guard seen.intersection(["NTEST", "CVTEST", "TEST"]).count == 1 else { throw error }
+                options.validation = try cartValidation(key, args, sheet: sheet, error: error)
+            case "GINI", "ENTROPY", "TWOING", "CPROB":
+                guard args.isEmpty, seen.intersection(criteria).count == 1,
+                      let criterion = CARTRegression.ClassificationCriterion(rawValue: key) else { throw error }
+                options.classificationCriterion = criterion
+            case "COST":
+                guard !args.isEmpty, args.count.isMultiple(of: 3) else { throw error }
+                for i in stride(from: 0, to: args.count, by: 3) {
+                    guard let predicted = try scalarArgument(args[i], sheet: sheet).flatMap(Int.init(exactly:)),
+                          let actual = try scalarArgument(args[i + 1], sheet: sheet).flatMap(Int.init(exactly:)),
+                          let value = try scalarArgument(args[i + 2], sheet: sheet), value > 0, value.isFinite else { throw error }
+                    costs.append(.init(predicted: predicted, actual: actual, value: value))
+                }
+            case "EPRIOR", "FPRIOR", "PRIOR":
+                guard seen.intersection(priorKeys).count == 1 else { throw error }
+                if key == "PRIOR" {
+                    prior = .specified(try args.map {
+                        guard let value = try scalarArgument($0, sheet: sheet) else { throw error }
+                        return value
+                    })
+                } else {
+                    guard args.isEmpty else { throw error }
+                    prior = key == "EPRIOR" ? .equal : .observed
+                }
+            case "MINCOST", "STERROR", "MPENALTY", "CPENALTY":
+                guard seen.intersection(["MINCOST", "STERROR"]).count <= 1 else { throw error }
+                if key == "MINCOST" {
+                    guard args.isEmpty else { throw error }
+                    options.standardErrors = 0
+                } else {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value >= 0 else { throw error }
+                    switch key {
+                    case "STERROR": options.standardErrors = value
+                    case "MPENALTY" where value <= 2: options.missingValuePenalty = value
+                    case "CPENALTY" where value <= 5: options.categoryPenalty = value
+                    default: throw error
+                    }
+                }
+            case "RANDOMIZE", "NOSPLIT", "NOTERMINAL", "MAXTDEPTH", "NLIMIT", "SURROGATE", "SCTREES":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      value >= 0 else { throw error }
+                switch key {
+                case "RANDOMIZE":
+                    guard value > 0 else { throw error }
+                    options.seed = value
+                case "NOSPLIT": options.minimumParent = value
+                case "NOTERMINAL": options.minimumLeaf = value
+                case "MAXTDEPTH": options.maximumDepth = value
+                case "NLIMIT": options.maximumLeaves = value
+                case "SCTREES":
+                    guard value <= 1024 else { throw error }
+                    options.additionalTrees = value
+                default: options.surrogateCount = value
+                }
+            case "TNTYPE", "TEFFECTIVE", "TCRITERIA":
+                let value: Int
+                if key != "TNTYPE", args.isEmpty { value = 5 }
+                else {
+                    guard args.count == 1, let parsed = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                          parsed > 0 else { throw error }
+                    value = parsed
+                }
+                switch key {
+                case "TEFFECTIVE": terminalCount = value
+                case "TCRITERIA": terminalCriteriaCount = value
+                default:
+                    guard let selection = CARTRegression.TerminalStatisticsOptions.Selection(rawValue: value) else { throw error }
+                    terminalSelection = selection
+                }
+            case "TPOSITIVE", "FPOSITIVE", "FNEGATIVE", "TNEGATIVE":
+                guard seen.contains("TCONFUSION"), args.isEmpty, let rate = ClassificationErrors.Rate(rawValue: key) else { throw error }
+                rates.insert(rate)
+            case "GIMPORTANCE":
+                importancePercent = try cartImportancePercent(args, sheet: sheet, error: error)
+            case "GLIFT":
+                guard args.count == 1, let mode = try scalarArgument(args[0], sheet: sheet), mode == 1 || mode == 2 else { throw error }
+                liftCurve = mode == 1 ? .cumulativeLift : .lift
+            default:
+                if storage.contains(key) {
+                    let tokens = try expandColumns(args)
+                    guard key == "SEPROB" ? tokens.count >= 2 : tokens.count == 1 else { throw error }
+                    outputs.append((key, tokens))
+                } else { guard args.isEmpty else { throw error } }
+            }
+        }
+        guard let response, !predictors.isEmpty, options.surrogateCount.map({ $0 < predictors.count }) ?? true else { throw syntax }
+        if seen.contains("SSAMPLE"), case .none = options.validation { throw syntax }
+        switch options.validation {
+        case .automatic: break
+        case .folds, .holdout:
+            if options.seed == nil { options.seed = Int.random(in: 1...Int(Int32.max)) }
+        default:
+            if options.seed != nil { throw AtLine(number: command.main.number, detail: "RANDOMIZE применяется только при случайном разбиении.") }
+        }
+        let event: Cell?
+        if let token = eventToken {
+            if response.kind == .text { event = .text(token.value) }
+            else {
+                guard let number = try scalarArgument(token, sheet: sheet) else { throw syntax }
+                event = .number(number)
+            }
+        } else { event = nil }
+        let graphOptions: [String: CARTClassificationCurve] = ["GROC": .roc, "GGAIN": .gain, "GLIFT": liftCurve]
+        let curves = Set(graphOptions.filter { !seen.contains("NODEFAULT") || seen.contains($0.key) }.values)
+        let result = try withoutActuallyEscaping(cancellation) { check in
+            try CARTRegression.classify(response: response, predictors: predictors, weight: weight, event: event, prior: prior, costs: costs,
+                                        options: options, sheet: sheet, storeProbabilities: seen.contains("SEPROB"),
+                                        storeOdds: seen.contains("SODDS"), retainRowOutputs: outputs.contains { $0.0 != "SSAMPLE" },
+                                        storeSample: seen.contains("SSAMPLE"), curves: curves,
+                                        importancePercent: !seen.contains("NODEFAULT") || seen.contains("GIMPORTANCE") ? importancePercent : nil,
+                                        terminalReports: terminalCount != nil || terminalCriteriaCount != nil
+                                            ? .init(count: terminalCount, criteriaCount: terminalCriteriaCount, selection: terminalSelection)
+                                            : nil,
+                                        errorReports: .init(confusion: !seen.contains("NODEFAULT") || seen.contains("TCONFUSION"),
+                                                            misclassification: !seen.contains("NODEFAULT") || seen.contains("TMISSCLASS"),
+                                                            rates: rates.isEmpty ? Set(ClassificationErrors.Rate.allCases) : rates),
+                                        cancellation: check)
+        }
+        var report = result.report
+        guard let archive = report.storedCARTClassification?.classification else { throw syntax }
+        report.storedCARTClassification?.objectID = objectID
+        var stored: [Column] = [], reserved = Set<String>()
+        var storedOutputs: [CARTRegression.ClassOutput] = []
+        for (key, tokens) in outputs {
+            let columns: [(CARTRegression.ClassOutput, String, Column.Kind, [Cell])] = switch key {
+            case "SPCLASS": [(.predicted, "Predicted Class", response.kind, result.predictions)]
+            case "STNID": [(.leaf, "Terminal Node", .numeric, result.leafIDs)]
+            case "SSAMPLE": [(.sample, "Sample_Id", result.sampleKind, result.sample)]
+            case "SODDS": result.odds.map { [(.odds, "Odds", .numeric, $0)] } ?? []
+            default: archive.probabilityOrder.map { (.probability($0), archive.probabilityName($0), .numeric, result.probabilities[$0]) }
+            }
+            guard columns.count == tokens.count else { throw syntax }
+            for (token, output) in zip(tokens, columns) {
+                let id = try destination(token, in: &sheet)
+                guard reserved.insert(id).inserted else { throw syntax }
+                stored.append(.init(id: id, name: output.1, kind: output.2, values: output.3))
+                storedOutputs.append(output.0)
+            }
+        }
+        if !stored.isEmpty { try sheet.storeAnalysisColumns(stored, replacing: stored.map(\.id)) }
+        report.storedCARTClassification?.classification?.destinations = zip(storedOutputs, stored).map { output, column in
+            .init(output: output, name: sheet.columns.first { $0.id == column.id }?.name ?? column.name)
+        }
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        if seen.contains("NODEFAULT") {
+            var selected = Set(tables.filter { seen.contains($0.key) }.values.flatMap { $0 }).union(curves.map(\.rawValue))
+            if seen.contains("GIMPORTANCE") { selected.insert(CARTRegression.importancePlotTitle) }
+            report.minitabTables = report.minitabTables?.filter { table in
+                table.title.map { selected.contains($0) || CARTRegression.isClassificationTerminalTable($0) } == true
+            }
+        }
+        return ([report], stored.last?.id)
+    }
+
+    private typealias AutomaticAlternative = (selection: AutomaticRegression.Alternative, training: AutomaticRegression.Training,
+                                              request: Command, objectID: Int)
+
+    private static func automaticRegression(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                            bootstrapSeed: Int?, lastSavedID: Int, alternative: AutomaticAlternative? = nil,
+                                            cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let syntax = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для ATREGRESS.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        var options = AutomaticRegression.Options()
+        let source = alternative?.training.sheet ?? sheet
+        if let bootstrapSeed { options.forest.seed = bootstrapSeed }
+        var response: Column?
+        var outputs: [(key: String, destination: Token)] = []
+        var predictors: [CARTRegression.Predictor] = []
+        var seen = Set<String>()
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let key = clause.verb
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(key) для ATREGRESS.")
+            guard !clause.tokens[0].quoted, seen.insert(key).inserted else { throw error }
+            func numbers(_ count: ClosedRange<Int>, in range: ClosedRange<Double>) throws -> [Double] {
+                guard count.contains(args.count) else { throw error }
+                return try args.map {
+                    guard let value = try scalarArgument($0, sheet: source), range.contains(value) else { throw error }
+                    return value
+                }
+            }
+            func integers(_ count: ClosedRange<Int>, in range: ClosedRange<Int>) throws -> [Int] {
+                try numbers(count, in: Double(range.lowerBound)...Double(range.upperBound)).map {
+                    guard let value = Int(exactly: $0) else { throw error }
+                    return value
+                }
+            }
+            switch key {
+            case "RESPONSE":
+                guard args.count == 1 else { throw error }
+                response = try column(args[0], in: source)
+            case "SSAMPLE", "SFIT", "SRESID":
+                guard args.count == 1 else { throw error }
+                outputs.append((key, args[0]))
+            case "SMODEL":
+                guard args.isEmpty else { throw error }
+            case "CONTINUOUS", "CATEGORICAL":
+                guard !args.isEmpty else { throw error }
+                predictors += try expandColumns(args).map {
+                    .init(column: try column($0, in: source), categorical: key == "CATEGORICAL")
+                }
+            case "TEST", "CVTEST":
+                guard options.validation == nil else { throw error }
+                options.validation = key == "TEST" ? .holdout(try numbers(1...1, in: 0...1)[0])
+                    : .folds(try integers(1...1, in: 2...1000)[0])
+            case "LSE", "LAD":
+                guard args.isEmpty, !seen.isSuperset(of: ["LSE", "LAD"]) else { throw error }
+                options.cart.criterion = key == "LAD" ? .absolute : .squared
+            case "HUBER":
+                guard !seen.contains("LAD"), args.count <= 1 else { throw error }
+                options.treeNet.loss = .huber(args.isEmpty ? 0.9 : try numbers(1...1, in: 0.01...0.99)[0])
+            case "LRATE": options.rates = try numbers(1...10, in: 0.0001...1)
+            case "SUBSAMPLE":
+                options.fractions = try numbers(1...10, in: Double.leastNonzeroMagnitude...1)
+            case "MAXNODE", "MAXTDEPTH":
+                guard !seen.isSuperset(of: ["MAXNODE", "MAXTDEPTH"]) else { throw error }
+                if key == "MAXNODE" { options.leafCounts = try integers(1...3, in: 2...2000) }
+                else { options.depths = try integers(1...3, in: 2...1000) }
+            case "NOSPLIT": options.forestSplitSizes = try integers(1...3, in: 2...WorkbookReading.maxCells)
+            case "BSIZE": options.forest.sampleSize = try integers(1...1, in: 5...WorkbookReading.maxCells)[0]
+            case "RNOSPLIT": options.cart.minimumParent = try integers(1...1, in: 2...WorkbookReading.maxCells)[0]
+            case "NOTERMINAL": options.cart.minimumLeaf = try integers(1...1, in: 1...WorkbookReading.maxCells)[0]
+            case "MINERROR", "STERROR":
+                guard !seen.isSuperset(of: ["MINERROR", "STERROR"]) else { throw error }
+                if key == "MINERROR" {
+                    guard args.isEmpty else { throw error }
+                    options.cart.standardErrors = 0
+                } else { options.cart.standardErrors = try numbers(1...1, in: 0...Double.greatestFiniteMagnitude)[0] }
+            case "NTREE", "NPRED":
+                if key == "NTREE" {
+                    let trees = try integers(2...2, in: 1...5000)
+                    guard (3...3000).contains(trees[1]) else { throw error }
+                    options.treeNet.trees = trees[0]
+                    options.forest.trees = trees[1]
+                } else {
+                    let counts = try integers(2...2, in: 0...100)
+                    options.treeNet.predictorPercentage = counts[0]
+                    options.forest.predictorPercentage = counts[1] == 0 ? -1 : counts[1]
+                }
+            case "RANDOMIZE", "BRANDOMIZE":
+                let seed = try integers(1...1, in: 1...2_147_483_646)[0]
+                if key == "RANDOMIZE" { options.seed = seed }
+                else { options.treeNet.boostingSeed = seed; options.forest.seed = seed }
+            case "BFUNCTIONS": options.mars.maximumTerms = try integers(1...1, in: 1...200)[0]
+            case "MINOBS": options.mars.minimumObservations = try integers(1...1, in: 0...WorkbookReading.maxCells)[0]
+            case "NINTERACT", "SINTERACT":
+                guard !seen.isSuperset(of: ["NINTERACT", "SINTERACT"]) else { throw error }
+                if key == "NINTERACT" {
+                    guard args.isEmpty else { throw error }
+                } else { options.mars.interactionOrder = try integers(1...1, in: 2...2)[0] }
+            case "TERMS": options.terms = try modelTerms(args, sheet: source, error: error)
+            case "NONE", "FVALIDATION", "STEPWISE":
+                guard args.isEmpty, seen.intersection(["NONE", "FVALIDATION", "STEPWISE"]).count == 1,
+                      let method = AutomaticRegression.TermSelection(rawValue: key) else { throw error }
+                options.termSelection = method
+            default: throw error
+            }
+        }
+        guard let response, !predictors.isEmpty, !seen.isSuperset(of: ["LAD", "HUBER"]) else { throw syntax }
+        if let alternative { try automaticAlternativeOptions(alternative, sheet: sheet, predictorCount: predictors.count, options: &options) }
+        let lastID = models.flatMap { [$0.cartObjectID, $0.treeNetRegressionObjectID, $0.randomForestRegressionObjectID, $0.marsObjectID].compactMap { $0 } }.max() ?? 0
+        guard lastID < Int.max else { throw syntax }
+        let lastAutomaticID = max(lastSavedID, models.compactMap(\.automaticRegressionObjectID).max() ?? 0)
+        guard !seen.contains("SMODEL") || lastAutomaticID < Int(Int32.max) else { throw Statistics.rangeError }
+        let savedObjectID = alternative == nil && seen.contains("SMODEL") ? lastAutomaticID + 1 : nil
+        let outputKeys = alternative?.training.outputs.map(\.key) ?? outputs.map(\.key)
+        let result = try withoutActuallyEscaping(cancellation) { check in
+            try AutomaticRegression.fit(response: response, predictors: predictors, sheet: source, options: options,
+                                        command: alternative?.request.text ?? command.text, modelID: alternative?.objectID ?? lastID + 1,
+                                        savedObjectID: savedObjectID,
+                                        storesRowStatistics: outputKeys.contains { $0 != "SSAMPLE" },
+                                        alternative: alternative?.selection, cancellation: check)
+        }
+        var columns = try outputKeys.map { key -> Column in
+            if key == "SSAMPLE" { return result.sample }
+            guard let statistics = result.rowStatistics else { throw Statistics.rangeError }
+            let isFit = key == "SFIT"
+            let name = isFit ? "Fit" : "Resi"
+            return Column(id: name, name: name, kind: .numeric, values: isFit ? statistics.fits : statistics.residuals,
+                          storedRowCount: response.dataRowCount)
+        }
+        var reports = result.reports
+        if let alternative {
+            var names = Set(sheet.columns.map { $0.name.lowercased() })
+            for (index, output) in alternative.training.outputs.enumerated() {
+                var suffix = 1
+                while !names.insert("\(output.name)_\(suffix)".lowercased()).inserted { suffix += 1 }
+                columns[index].name = "\(output.name)_\(suffix)"
+            }
+            if !columns.isEmpty { try sheet.storeAnalysisColumns(columns) }
+            reports[0].minitabCommandLines = alternative.request.text.components(separatedBy: .newlines)
+            if case .linear = alternative.selection { reports[0].multipleRegressionObjectID = alternative.objectID }
+            return (reports, columns.isEmpty ? nil : sheet.columns.last?.id)
+        }
+        let destinations = try outputs.map { try destination($0.destination, in: &sheet) }
+        if !columns.isEmpty { try sheet.storeAnalysisColumns(columns, replacing: destinations) }
+        if savedObjectID != nil {
+            var trainingSheet = Worksheet(id: source.id, name: source.name, rowCount: source.rowCount,
+                                          columns: [response] + predictors.map(\.column))
+            trainingSheet.constants = source.constants
+            trainingSheet.dataRevision = source.dataRevision
+            let savedOutputs = zip(zip(outputKeys, destinations), columns).map { source, column in
+                let existing = sheet.columns.first { $0.id == source.1 }?.name ?? column.name
+                return AutomaticRegression.Training.Output(key: source.0, name: existing == source.1 ? column.name : existing)
+            }
+            reports[reports.count - 1].automaticRegressionTraining =
+                .init(sheet: trainingSheet, command: command.text, bootstrapSeed: options.forest.seed, outputs: savedOutputs,
+                      alternativeTables: result.alternativeTables)
+        }
+        return (reports, destinations.last)
+    }
+
+    private static func alternativeAutomaticRegression(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                                       lastMultipleID: Int, lastMARSID: Int,
+                                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let invalid = AtLine(number: command.main.number, detail: "Для ARTMODEL укажите номер модели ATREGRESS и вариант CART, TN, RF или MARS.")
+        guard command.main.tokens.count == 2 else { throw invalid }
+        let id = try seriesInteger(command.main.tokens[1], sheet: sheet)
+        guard id > 0, let root = models.first(where: { $0.automaticRegressionObjectID == id }),
+              let training = root.automaticRegressionTraining else {
+            throw SigmaError.invalid("Альтернативы для этой модели недоступны. Выполните ATREGRESS с SMODEL.")
+        }
+        try training.validate()
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        let selection: AutomaticRegression.Alternative
+        let highest: Int
+        if let clause = clauses.first {
+            guard !clause.tokens[0].quoted, clause.tokens.count <= 2 else { throw invalid }
+            let index = try clause.tokens.dropFirst().first.map { try seriesInteger($0, sheet: sheet) }
+            guard index.map({ $0 > 0 }) ?? true, index == nil || clauses.count == 1 else { throw invalid }
+            switch clause.verb {
+            case "CART" where index == nil && clauses.count == 1:
+                selection = .cart
+                highest = models.filter { !$0.isCARTClassification }.compactMap(\.cartObjectID).max() ?? 0
+            case "TN":
+                selection = .treeNet(index)
+                highest = models.compactMap(\.treeNetRegressionObjectID).max() ?? 0
+            case "RF":
+                selection = .forest(index)
+                highest = models.compactMap(\.randomForestRegressionObjectID).max() ?? 0
+            case "MARS":
+                selection = .mars(index)
+                highest = max(lastMARSID, models.compactMap(\.marsObjectID).max() ?? 0)
+            default: throw invalid
+            }
+        } else {
+            selection = .linear
+            highest = max(lastMultipleID, models.compactMap(\.multipleRegressionObjectID).max() ?? 0)
+        }
+        guard highest >= 0, highest < Int(Int32.max) else { throw Statistics.rangeError }
+        let lines = try training.command.split(whereSeparator: \.isNewline).enumerated().map {
+            try SessionSyntax.read($0.element, number: $0.offset + 1)
+        }
+        guard let first = lines.first, first.verb == "ATREGRESS", first.tokens.first?.quoted == false else { throw invalid }
+        let original = Command(main: first, subcommands: Array(lines.dropFirst()))
+        let alternative = (selection: selection, training: training, request: command, objectID: highest + 1)
+        return try automaticRegression(original, sheet: &sheet, models: [], bootstrapSeed: training.bootstrapSeed,
+                                       lastSavedID: 0, alternative: alternative, cancellation: cancellation)
+    }
+
+    private static func automaticAlternativeOptions(_ alternative: AutomaticAlternative, sheet: Worksheet, predictorCount: Int,
+                                                     options: inout AutomaticRegression.Options) throws {
+        let clauses = alternative.request.subcommands.filter { !$0.tokens.isEmpty }.dropFirst()
+        let allowed: Set<String>
+        switch alternative.selection {
+        case .treeNet(nil): allowed = ["LRATE", "SUBSAMPLE", "MAXNODE", "MAXTDEPTH", "NTREE", "NPRED"]
+        case .forest(nil): allowed = ["NTREE", "NPRED", "NOSPLIT", "BSIZE"]
+        case .mars(nil):
+            allowed = ["BFUNCTIONS", "MINOBS", "NINTERACT", "SINTERACT"]
+            options.mars.maximumTerms = 30
+            options.mars.minimumObservations = 0
+            options.mars.interactionOrder = 1
+        default: return
+        }
+        var seen = Set<String>()
+        for clause in clauses {
+            let key = clause.verb
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте настройку \(key) для ARTMODEL.")
+            guard !clause.tokens[0].quoted, allowed.contains(key), seen.insert(key).inserted else { throw error }
+            func numbers(_ count: ClosedRange<Int>, _ range: ClosedRange<Double>) throws -> [Double] {
+                guard count.contains(args.count) else { throw error }
+                return try args.map {
+                    guard let value = try scalarArgument($0, sheet: sheet), range.contains(value) else { throw error }
+                    return value
+                }
+            }
+            func integers(_ count: ClosedRange<Int>, _ range: ClosedRange<Int>) throws -> [Int] {
+                try numbers(count, Double(range.lowerBound)...Double(range.upperBound)).map {
+                    guard let value = Int(exactly: $0) else { throw error }
+                    return value
+                }
+            }
+            switch key {
+            case "LRATE": options.rates = try numbers(1...10, 0.0001...1)
+            case "SUBSAMPLE": options.fractions = try numbers(1...10, Double.leastNonzeroMagnitude...1)
+            case "MAXNODE":
+                guard !seen.contains("MAXTDEPTH") else { throw error }
+                options.leafCounts = try integers(1...3, 2...2000)
+                options.depths = nil
+            case "MAXTDEPTH":
+                guard !seen.contains("MAXNODE") else { throw error }
+                options.depths = try integers(1...3, 2...1000)
+            case "NTREE":
+                if case .treeNet = alternative.selection { options.treeNet.trees = try integers(1...1, 1...5000)[0] }
+                else { options.forest.trees = try integers(1...1, 3...3000)[0] }
+            case "NPRED":
+                let count = try integers(1...1, 1...WorkbookReading.maxCells)[0]
+                if case .treeNet = alternative.selection {
+                    options.treeNet.predictorsPerSplit = min(predictorCount, count)
+                } else {
+                    options.forest.predictorsPerSplit = min(predictorCount, count)
+                }
+            case "NOSPLIT": options.forestSplitSizes = try integers(1...3, 2...WorkbookReading.maxCells)
+            case "BSIZE": options.forest.sampleSize = try integers(1...1, 5...WorkbookReading.maxCells)[0]
+            case "BFUNCTIONS": options.mars.maximumTerms = try integers(1...1, 1...200)[0]
+            case "MINOBS": options.mars.minimumObservations = try integers(1...1, 0...WorkbookReading.maxCells)[0]
+            case "NINTERACT": guard args.isEmpty, !seen.contains("SINTERACT") else { throw error }
+            case "SINTERACT":
+                guard !seen.contains("NINTERACT") else { throw error }
+                options.mars.interactionOrder = try integers(1...1, 2...2)[0]
+            default: throw error
+            }
+        }
+        let valid: Bool
+        switch alternative.selection {
+        case .treeNet: valid = seen.isSuperset(of: ["LRATE", "SUBSAMPLE", "NTREE", "NPRED"])
+                && (seen.contains("MAXNODE") || seen.contains("MAXTDEPTH"))
+        case .forest: valid = seen.isSuperset(of: ["NTREE", "NPRED", "NOSPLIT"])
+        default: valid = true
+        }
+        guard valid else { throw SigmaError.invalid("Укажите гиперпараметры новой модели для ARTMODEL.") }
+    }
+
+    private static func predictAutomaticRegression(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                                   multiple: Bool, cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let verb = multiple ? "MRPREDICT" : "ARTPREDICT"
+        let invalid = AtLine(number: command.main.number, detail: "Для \(verb) укажите номер модели и данные для прогноза.")
+        guard command.main.tokens.count == 2 else { throw invalid }
+        let id = try seriesInteger(command.main.tokens[1], sheet: sheet)
+        guard id > 0, let source = models.first(where: { (multiple ? $0.multipleRegressionObjectID : $0.automaticRegressionObjectID) == id }),
+              let model = AutomaticRegression.ForecastModel(source) else {
+            throw SigmaError.invalid(multiple ? "В проекте нет линейной модели с таким номером. Создайте её через ARTMODEL."
+                : "В проекте нет модели ATREGRESS с таким номером. Сохраните её через SMODEL.")
+        }
+        let inputs = model.inputs
+        var headings = ["Прогноз"]
+        var fields = ["SFIT": 0..<1]
+        var linear: LinearRegressionResult?
+        switch model {
+        case .linear(let fit):
+            linear = fit
+            headings += ["SE Fit", "ДИ, нижняя", "ДИ, верхняя", "ПИ, нижняя", "ПИ, верхняя"]
+            fields["SSEFIT"] = 1..<2
+            fields["SCLIMITS"] = 2..<4
+            fields["SPLIMITS"] = 4..<6
+        case .cart:
+            headings.append("Конечный узел")
+            fields["STNID"] = 1..<2
+        default: break
+        }
+        let keys = ["CPREDICTORS", "KPREDICTORS", "TPREDICTION", "TEQUATION"] + fields.keys.sorted()
+        var seen = Set<String>()
+        var columns: [Column] = []
+        var scenarios: [[Cell]] = []
+        var destinations: [(Int, Token)] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
+            let arguments = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted || key == "KPREDICTORS" else { throw error }
+            switch key {
+            case "CPREDICTORS":
+                guard scenarios.isEmpty else { throw error }
+                columns = try expandColumns(arguments).map { try column($0, in: sheet) }
+                guard !columns.isEmpty, columns.count == inputs.count, Set(columns.map(\.dataRowCount)).count == 1,
+                      zip(columns, inputs).allSatisfy({ $0.0.kind != .dateSerial && ($0.1.kind == nil || $0.1.kind == $0.0.kind) }) else { throw error }
+            case "KPREDICTORS":
+                guard columns.isEmpty, arguments.count == inputs.count else { throw error }
+                scenarios.append(try zip(arguments, inputs).map { token, input in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    if let index = try SessionCalculator.constantID(token) {
+                        guard let value = sheet.resolvedConstant(index) else { throw error }
+                        return value.cell
+                    }
+                    if let value = try scalarArgument(token, sheet: sheet) { return .number(value) }
+                    guard input.kind != .numeric else { throw error }
+                    return .text(token.value)
+                })
+            case "TPREDICTION", "TEQUATION":
+                guard arguments.isEmpty, key != "TEQUATION" || linear != nil else { throw error }
+            default:
+                guard let field = fields[key] else { throw error }
+                let targets = try expandColumns(arguments)
+                guard targets.count == field.count else { throw error }
+                destinations += zip(field, targets).map { ($0, $1) }
+            }
+        }
+        let rowCount = columns.first?.dataRowCount ?? scenarios.count
+        guard rowCount > 0, rowCount <= WorkbookReading.maxCells / (inputs.count + headings.count),
+              !columns.isEmpty || destinations.isEmpty else { throw invalid }
+        let rows = columns.isEmpty ? scenarios : (0..<rowCount).map { row in columns.map { $0.values[row] } }
+        let estimates = try model.predict(rows, cancellation: cancellation)
+        var report = AnalysisRun(title: "Прогноз лучшей модели", worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name),
+                                 parameters: ["\(multiple ? "Линейная модель" : "Модель ATREGRESS") \(id)"], metrics: [])
+        var tables: [MinitabProjectTable] = []
+        if columns.isEmpty || seen.contains("TPREDICTION") {
+            tables.append(.init(section: nil, title: "Прогноз", headers: inputs.map(\.name) + headings,
+                                rows: zip(rows, estimates).map(+)))
+        }
+        if let linear, seen.contains("TEQUATION") {
+            tables += try linear.glmTables(in: sheet, requested: ["NODEFAULT", "TEQUATION"], diagnostics: nil, tests: [], means: [])
+        }
+        report.minitabTables = tables
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        report.minitabSourceColumns = columns.map(\.id)
+        var outputIDs = try destinations.map { try destination($0.1, in: &sheet) }
+        if !outputIDs.isEmpty {
+            let output = zip(outputIDs, destinations).map { name, field in
+                Column(id: name, name: name, kind: .numeric, values: estimates.map { $0[field.0] })
+            }
+            try sheet.storeAnalysisColumns(output, replacing: outputIDs)
+        } else if tables.isEmpty {
+            let names = Set(sheet.columns.map { $0.name.lowercased() })
+            var name = "Fit", suffix = 1
+            while names.contains(name.lowercased()) {
+                name = "Fit_\(suffix)"
+                suffix += 1
+            }
+            try sheet.storeAnalysisColumns([.init(id: "", name: name, kind: .numeric, values: estimates.map { $0[0] })])
+            outputIDs = sheet.columns.last.map { [$0.id] } ?? []
+        }
+        return (tables.isEmpty ? [] : [report], outputIDs.last)
+    }
+
+    private static func cartValidation(_ key: String, _ args: [Token], sheet: Worksheet, error: AtLine) throws -> CARTRegression.Validation {
+        switch (key, args.count) {
+        case ("NTEST", 0): return .none
+        case ("CVTEST", 1):
+            if let number = try scalarArgument(args[0], sheet: sheet) {
+                guard let folds = Int(exactly: number) else { throw error }
+                return .folds(folds)
+            }
+            return .foldIDs(try column(args[0], in: sheet))
+        case ("TEST", 1):
+            guard let fraction = try scalarArgument(args[0], sheet: sheet) else { throw error }
+            return .holdout(fraction)
+        case ("TEST", 2):
+            let source = try column(args[0], in: sheet)
+            if source.kind == .text { return .testIDs(source, .text(args[1].value)) }
+            guard let value = try scalarArgument(args[1], sheet: sheet) else { throw error }
+            return .testIDs(source, .number(value))
+        default: throw error
+        }
+    }
+
+    private static func fitRandomForest(_ command: Command, objectID: Int, classification: Bool, sheet: inout Worksheet,
+                                        bootstrapSeed: Int?, cancellation: () throws -> Void) throws -> (AnalysisRun?, String?) {
+        let verb = classification ? "RCFOREST" : "RRFOREST"
+        let invalid = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для \(verb).")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        let common = ["RESPONSE", "CONTINUOUS", "CATEGORICAL", "OOB", "TEST", "RANDOMIZE", "SSAMPLE", "NTREE",
+                      "NPRED", "BRANDOMIZE", "NOSPLIT", "MPENALTY", "CPENALTY", "GIMPORTANCE", "NODEFAULT", "TMETHOD", "TRESPONSE", "TSUMMARY"]
+        let keys = common + (classification
+            ? ["EVENT", "CWEIGHT", "GMISCLASSIFICATION", "GINI", "PERMUTE", "GROC", "GGAIN", "GLIFT", "TCONFUSION", "TMISSCLASS",
+               "SCTREE", "SEPROB", "SPCLASS", "SODDS"]
+            : ["GRSQ", "GFIT", "GRBOX", "RTYPE", "TPERROR", "SRRTREE", "SFIT", "SRESID", "SPRESID"])
+        var options = RandomForestRegression.Options(), classifier = RandomForestClassification.Options(), seen = Set<String>()
+        if let bootstrapSeed { options.seed = bootstrapSeed }
+        var response: Column?, event: Token?, predictors: [CARTRegression.Predictor] = [], storage: [(String, [Token])] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func integer(_ token: Token) throws -> Int {
+                guard let value = try scalarArgument(token, sheet: sheet).flatMap(Int.init(exactly:)) else { throw error }
+                return value
+            }
+            switch key {
+            case "RESPONSE":
+                guard args.count == 1 else { throw error }
+                response = try column(args[0], in: sheet)
+            case "EVENT":
+                guard args.count == 1 else { throw error }
+                event = args[0]
+            case "CWEIGHT":
+                if args.count == 1 {
+                    let mode = try integer(args[0])
+                    guard mode == 1 || mode == 2 else { throw error }
+                    classifier.balancesClasses = mode == 2
+                } else {
+                    guard (2...200).contains(args.count), args.count.isMultiple(of: 2) else { throw error }
+                    for index in stride(from: 0, to: args.count, by: 2) {
+                        let level = try integer(args[index])
+                        guard classifier.weights[level] == nil, let weight = try scalarArgument(args[index + 1], sheet: sheet),
+                              weight > 0, weight.isFinite else { throw error }
+                        classifier.weights[level] = weight
+                    }
+                }
+            case "GINI", "PERMUTE":
+                guard args.isEmpty, classifier.giniImportance == nil, seen.contains("GIMPORTANCE") else { throw error }
+                classifier.giniImportance = key == "GINI"
+            case "GLIFT":
+                guard args.count <= 1 else { throw error }
+                let kind = try args.first.map(integer) ?? 1
+                guard kind == 1 || kind == 2 else { throw error }
+                classifier.curves.subtract([.cumulativeLift, .lift])
+                classifier.curves.insert(kind == 1 ? .cumulativeLift : .lift)
+            case "SEPROB":
+                guard !args.isEmpty else { throw error }
+                storage.append((key, try expandColumns(args)))
+            case "CONTINUOUS", "CATEGORICAL":
+                guard !args.isEmpty else { throw error }
+                predictors += try expandColumns(args).map { .init(column: try column($0, in: sheet), categorical: key == "CATEGORICAL") }
+            case "TEST":
+                guard !seen.contains("OOB") else { throw error }
+                options.tree.validation = try cartValidation(key, args, sheet: sheet, error: error)
+            case "OOB":
+                guard args.isEmpty, !seen.contains("TEST") else { throw error }
+            case "NTREE":
+                guard (1...2).contains(args.count), (3...3000).contains(try integer(args[0])) else { throw error }
+                options.trees = try integer(args[0])
+                if args.count == 2 {
+                    let size = try integer(args[1])
+                    guard size >= 5 else { throw error }
+                    options.sampleSize = size
+                }
+            case "SRRTREE":
+                guard args.count <= 1 else { throw error }
+                let count = try args.first.map(integer) ?? 300
+                guard (1...3000).contains(count) else { throw error }
+                options.storedTrees = count
+            case "NPRED", "BRANDOMIZE", "RANDOMIZE", "NOSPLIT":
+                guard args.count == 1 else { throw error }
+                let value = try integer(args[0])
+                switch key {
+                case "NPRED" where (-1...100).contains(value): options.predictorPercentage = value
+                case "NOSPLIT" where value >= 2: options.minimumParent = value
+                case "BRANDOMIZE" where (1..<2_147_483_647).contains(value): options.seed = value
+                case "RANDOMIZE" where (1..<2_147_483_647).contains(value): options.tree.seed = value
+                default: throw error
+                }
+            case "MPENALTY", "CPENALTY":
+                let upper = key == "MPENALTY" ? 2.0 : 5.0
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), (0...upper).contains(value) else { throw error }
+                if key == "MPENALTY" { options.tree.missingValuePenalty = value }
+                else { options.tree.categoryPenalty = value }
+            case "GIMPORTANCE", "TPERROR":
+                guard args.count <= 1 else { throw error }
+                let value: Double
+                if let token = args.first {
+                    guard let number = try scalarArgument(token, sheet: sheet), (0...100).contains(number) else { throw error }
+                    value = number
+                } else {
+                    value = key == "GIMPORTANCE" ? 100 : 20
+                }
+                if key == "GIMPORTANCE" { options.importancePercent = value }
+                else {
+                    guard value > 0 else { throw error }
+                    options.largestResidualPercent = value
+                }
+            case "RTYPE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value == 1 || value == 2 else { throw error }
+                options.percentResiduals = value == 2
+            case "SFIT", "SRESID", "SPRESID", "SSAMPLE", "SPCLASS", "SODDS":
+                guard args.count == 1 else { throw error }
+                storage.append((key, args))
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard let response, !predictors.isEmpty else { throw invalid }
+        if seen.contains("SSAMPLE") || seen.contains("RANDOMIZE") {
+            guard seen.contains("TEST") else { throw invalid }
+        }
+        if seen.contains("NODEFAULT") {
+            options.method = seen.contains("TMETHOD")
+            options.response = seen.contains("TRESPONSE")
+            options.summary = seen.contains("TSUMMARY")
+            options.performance = seen.contains(classification ? "GMISCLASSIFICATION" : "GRSQ")
+            options.fits = seen.contains("GFIT")
+            options.residuals = seen.contains("GRBOX")
+            if !seen.contains("GIMPORTANCE") { options.importancePercent = nil }
+        }
+        guard !seen.contains("RTYPE") || options.residuals else { throw invalid }
+        if classification {
+            classifier.forest = options
+            if let event {
+                classifier.event = response.kind == .text ? .text(event.value) : try scalarArgument(event, sheet: sheet).map(Cell.number)
+                guard classifier.event != nil else { throw invalid }
+            }
+            classifier.misclassification = seen.contains("TMISSCLASS")
+            if seen.contains("NODEFAULT") {
+                classifier.confusion = seen.contains("TCONFUSION")
+                if !seen.contains("GROC") { classifier.curves.remove(.roc) }
+                if !seen.contains("GGAIN") { classifier.curves.remove(.gain) }
+                if !seen.contains("GLIFT") { classifier.curves.subtract([.cumulativeLift, .lift]) }
+            }
+            var result = try withoutActuallyEscaping(cancellation) { check in
+                try RandomForestClassification.fit(response: response, predictors: predictors, options: classifier, sheet: sheet,
+                    objectID: objectID, retainsTrees: seen.contains("SCTREE"), cancellation: check)
+            }
+            let fields = try treeNetClassOutputs(storage, model: result.model)
+            let last = try storeTreeNetClass(fields, model: result.model, fitted: result.fitted, assignment: result.assignment, sheet: &sheet)
+            result.report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            let visible = result.report.minitabTables != nil || result.report.minitabGraphs != nil || result.report.storedRandomForestClassification != nil
+            return (visible ? result.report : nil, last)
+        }
+        var result = try withoutActuallyEscaping(cancellation) { check in
+            try RandomForestRegression.fit(response: response, predictors: predictors, options: options, sheet: sheet,
+                                           objectID: objectID, cancellation: check)
+        }
+        var ids: [String] = []
+        let columns: [Column] = try storage.map { key, value in
+            let id = try destination(value[0], in: &sheet)
+            guard !ids.contains(id) else { throw invalid }
+            ids.append(id)
+            switch key {
+            case "SFIT": return .init(id: id, name: "Fit", kind: .numeric, values: result.fits)
+            case "SRESID": return .init(id: id, name: "Resid", kind: .numeric, values: result.residuals)
+            case "SPRESID": return .init(id: id, name: "Percent Resid", kind: .numeric, values: result.percentResiduals)
+            default: return .init(id: id, name: "Sample_Id", kind: result.assignment.kind, values: result.assignment.column)
+            }
+        }
+        if !columns.isEmpty { try sheet.storeAnalysisColumns(columns, replacing: ids) }
+        result.report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        let visible = result.report.minitabTables != nil || result.report.minitabGraphs != nil || result.report.storedRandomForestRegression != nil
+        return (visible ? result.report : nil, ids.last)
+    }
+
+    private static func marsRegression(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun], lastModelID: Int,
+                                       cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let source = sheet
+        var response: Column?, weights: Column?, validationColumn: Column?
+        var validationSeed: Int?
+        var continuous: [Column] = [], categorical: [Column] = []
+        var options = MARSRegression.Options()
+        var destinations: [(String, Token)] = []
+        var seen = Set<String>()
+        guard command.main.tokens.count == 1 else { throw SigmaError.invalid("В MARS задайте отклик через RESPONSE.") }
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let verb = String(line.verb.prefix(4))
+            let args = Array(line.tokens.dropFirst())
+            let invalid = AtLine(number: line.number, detail: "Проверьте подкоманду \(line.verb) для MARS.")
+            guard line.tokens.first?.quoted == false, seen.insert(verb).inserted else { throw invalid }
+            switch verb {
+            case "RESP", "WEIG":
+                guard args.count == 1, let token = args.first else { throw invalid }
+                let item = try column(token, in: source)
+                if verb == "RESP" { response = item } else { weights = item }
+            case "CONT", "CATE":
+                let inputs = try expandColumns(args).map { try column($0, in: source) }
+                guard !inputs.isEmpty else { throw invalid }
+                if verb == "CONT" { continuous = inputs } else { categorical = inputs }
+            case "NTRA":
+                let inputs = try expandColumns(args).map { try column($0, in: source).id }
+                guard !inputs.isEmpty else { throw invalid }
+                options.linearPredictors = Set(inputs)
+            case "BFUN", "MINO", "RAND":
+                guard args.count == 1, let token = args.first else { throw invalid }
+                let value = try seriesInteger(token, sheet: source)
+                switch verb {
+                case "BFUN": options.maximumTerms = value
+                case "MINO": options.minimumObservations = value
+                default:
+                    guard value > 0 else { throw invalid }
+                    validationSeed = value
+                }
+            case "MPEN", "CPEN":
+                let upperBound = verb == "MPEN" ? 2.0 : 5.0
+                guard args.count == 1, let token = args.first, let value = try scalarArgument(token, sheet: source),
+                      (0...upperBound).contains(value) else { throw invalid }
+                if verb == "MPEN" { options.missingValuePenalty = value }
+                else { options.categoryPenalty = value }
+            case "SINT":
+                guard let order = args.first else { throw invalid }
+                options.interactionOrder = try seriesInteger(order, sheet: source)
+                if args.count > 1 {
+                    let columns = try expandColumns(Array(args.dropFirst())).map { try column($0, in: source).id }
+                    let selected = Set(columns)
+                    guard columns.count >= 2, selected.count == columns.count else { throw invalid }
+                    options.interactionColumns = selected
+                }
+            case "NINT", "NTES", "MAXR", "MAD", "GRSQ", "GFIT", "GRBO", "GPLO", "NODE",
+                 "TMET", "TRES", "TSUM", "TEQU", "SMAR":
+                guard args.isEmpty else { throw invalid }
+                if verb == "MAD" { options.minimizeMAD = true }
+            case "RTYP":
+                guard args.count == 1, let token = args.first else { throw invalid }
+                let kind = try seriesInteger(token, sheet: source)
+                guard (1...2).contains(kind) else { throw invalid }
+                options.diagnosticPlots.percentResiduals = kind == 2
+            case "TPER":
+                if let token = args.first {
+                    guard args.count == 1, let percent = try scalarArgument(token, sheet: source),
+                          percent > 0, percent <= 100 else { throw invalid }
+                    options.diagnosticPlots.errorPercent = percent
+                } else {
+                    options.diagnosticPlots.errorPercent = 20
+                }
+            case "GIMP":
+                if let token = args.first {
+                    guard args.count == 1, let percent = try scalarArgument(token, sheet: source),
+                          (0...100).contains(percent) else { throw invalid }
+                    options.importancePercent = percent
+                }
+            case "TEST":
+                guard let token = args.first else { throw invalid }
+                if args.count == 1, let fraction = try scalarArgument(token, sheet: source) {
+                    options.validation = .testRandom(fraction: fraction, seed: MARSRegression.defaultValidationSeed)
+                } else if args.count == 2 {
+                    let partition = try column(token, in: source)
+                    let value = try scalarArgument(args[1], sheet: source).map(Cell.number) ?? .text(args[1].value)
+                    options.validation = .testColumn(partition, testLevel: value)
+                    validationColumn = partition
+                } else { throw invalid }
+            case "CVTE":
+                guard args.count == 1, let token = args.first else { throw invalid }
+                if try scalarArgument(token, sheet: source) != nil {
+                    options.validation = .foldsRandom(count: try seriesInteger(token, sheet: source),
+                                                      seed: MARSRegression.defaultValidationSeed)
+                } else {
+                    let partition = try column(token, in: source)
+                    options.validation = .foldsColumn(partition)
+                    validationColumn = partition
+                }
+            case "SFIT", "SRES", "SPRE", "SSAM":
+                guard args.count == 1, let token = args.first else { throw invalid }
+                destinations.append((verb, token))
+            default: throw invalid
+            }
+        }
+        guard !seen.contains("NINT") || !seen.contains("SINT") else {
+            throw SigmaError.invalid("В MARS можно задать только одну настройку взаимодействий.")
+        }
+        let requestedValidation = seen.intersection(["NTES", "TEST", "CVTE"])
+        guard let response, requestedValidation.count <= 1,
+              !(seen.contains("MAD") && seen.contains("MAXR")) else {
+            throw SigmaError.invalid("Укажите отклик и один способ проверки и выбора модели.")
+        }
+        if requestedValidation.isEmpty {
+            options.validation = MARSRegression.defaultValidation(response: response, weights: weights)
+        }
+        if seen.contains("NODE") {
+            options.reportTables = Set(seen.compactMap(MARSRegression.ReportTable.init(rawValue:)))
+            if !seen.contains("GIMP") { options.importancePercent = nil }
+            options.diagnosticPlots.fits = seen.contains("GFIT")
+            options.diagnosticPlots.residuals = seen.contains("GRBO")
+            options.plotsDependence = seen.contains("GPLO")
+        }
+        if validationSeed != nil || seen.contains("SSAM") {
+            switch options.validation {
+            case .testRandom(let fraction, let seed):
+                options.validation = .testRandom(fraction: fraction, seed: validationSeed ?? seed)
+            case .foldsRandom(let count, let seed):
+                options.validation = .foldsRandom(count: count, seed: validationSeed ?? seed)
+            default: throw SigmaError.invalid("RANDOMIZE и SSAMPLE требуют случайного разделения через TEST или CVTEST.")
+            }
+        }
+        var objectID = 0
+        if seen.contains("SMAR") {
+            let previousID = max(lastModelID, models.compactMap(\.marsObjectID).max() ?? 0)
+            guard previousID < Int(Int32.max) else { throw Statistics.rangeError }
+            objectID = previousID + 1
+        }
+        var assignments: [Cell] = []
+        let storeAssignments: (([Cell]) -> Void)? = seen.contains("SSAM") ? { assignments = $0 } : nil
+        let requestedOutputs = destinations.compactMap { MARSRegression.Output(rawValue: $0.0) }
+        var result = try MARSRegression.fit(response: response, continuous: continuous, categorical: categorical,
+                                            weights: weights, options: options, objectID: objectID,
+                                            storedOutputs: requestedOutputs, storeAssignments: storeAssignments,
+                                            cancellation: cancellation)
+        if seen.contains("NODE") { result.suppressDefaultOutput = true }
+        if result.suppressDefaultOutput != true || seen.contains("GRSQ") {
+            result.selectionGraphUsesMAD = options.minimizeMAD
+        }
+        let stored = try destinations.map { verb, _ -> Column in
+            if verb == "SSAM" {
+                return Column(id: verb, name: "Sample_Id", kind: result.foldCount == nil ? .text : .numeric, values: assignments)
+            }
+            guard let output = MARSRegression.Output(rawValue: verb) else { throw Statistics.rangeError }
+            return try output.column(for: result, response: response, name: verb)
+        }
+        let ids = try destinations.map { try destination($0.1, in: &sheet) }
+        if !ids.isEmpty { try sheet.storeAnalysisColumns(stored, replacing: ids) }
+        let dependencies = [response] + continuous + categorical + [weights, validationColumn].compactMap { $0 }
+        return ([result.report(in: source, sourceColumns: dependencies.map(\.id), command: command.text)], ids.last)
+    }
+
+    private static func predictMARS(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
+                                    cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let invalid = SigmaError.invalid("Для MSPREDICT укажите номер модели MARS и значения всех предикторов.")
+        let source = sheet
+        guard command.main.tokens.count == 2,
+              let id = try command.main.tokens.last.map({ try seriesInteger($0, sheet: source) }), id > 0 else { throw invalid }
+        guard let saved = models.first(where: { $0.marsObjectID == id })
+            ?? models.first(where: { $0.marsPredictionObjectID == id }) else {
+            throw SigmaError.invalid("В проекте нет указанной модели. Сохраните модель командой SMARS.")
+        }
+        let names: [String]
+        let response: String
+        let predict: ([Cell]) throws -> Double?
+        if let native = saved.nativeMARS {
+            names = native.inputs.map(\.name)
+            response = native.response
+            predict = native.predict
+        } else if let model = saved.fittedMARS {
+            names = model.inputs
+            response = model.response
+            predict = { try model.predict($0) }
+        } else { throw invalid }
+        var predictors: [Column] = [], observations: [[Cell]] = []
+        var destination: Token?
+        var showsPredictionTable = false
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            guard line.tokens.first?.quoted == false else { throw invalid }
+            switch String(line.verb.prefix(4)) {
+            case "CPRE":
+                guard predictors.isEmpty, observations.isEmpty else { throw invalid }
+                predictors = try expandColumns(args).map { try column($0, in: source) }
+                guard predictors.count == names.count, let count = predictors.first?.dataRowCount, count > 0,
+                      predictors.allSatisfy({ $0.dataRowCount == count }) else { throw invalid }
+                observations = (0..<count).map { row in predictors.map { $0.values[row] } }
+            case "KPRE":
+                guard predictors.isEmpty, observations.count < 3, args.count == names.count else { throw invalid }
+                observations.append(try args.map { token in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    return try scalarArgument(token, sheet: source).map(Cell.number) ?? .text(token.value)
+                })
+            case "SFIT":
+                guard destination == nil, args.count == 1 else { throw invalid }
+                destination = args.first
+            case "TPRE":
+                guard !showsPredictionTable, args.isEmpty else { throw invalid }
+                showsPredictionTable = true
+            default: throw invalid
+            }
+        }
+        guard !observations.isEmpty else { throw invalid }
+        let values = try observations.map { row in
+            try cancellation()
+            return try predict(row).map(Cell.number) ?? .missing
+        }
+        var idWritten: String?
+        if let destination {
+            let output = Column(id: "SFIT", name: "Прогноз MARS", kind: .numeric, values: values)
+            idWritten = try store([output], in: &sheet, at: [destination][...]).first
+        } else if !predictors.isEmpty, !showsPredictionTable {
+            let names = Set(source.columns.map { $0.name.lowercased() })
+            var name = "Fit", suffix = 1
+            while names.contains(name.lowercased()) {
+                name = "Fit_\(suffix)"
+                suffix += 1
+            }
+            try sheet.storeNumericColumns([.init(id: "", name: name, kind: .numeric, values: values)])
+            idWritten = sheet.columns.last?.id
+        }
+        guard predictors.isEmpty || showsPredictionTable else { return ([], idWritten) }
+        var report = AnalysisRun(title: "Прогноз MARS", worksheet: source.name, worksheetID: source.id,
+                                 worksheetRevision: source.dataRevision, inputs: names, parameters: [], metrics: [])
+        report.minitabTables = [.init(section: nil, title: response, headers: ["Строка", "Прогноз"],
+                                      rows: values.enumerated().map { [.number(Double($0.offset + 1)), $0.element] })]
+        report.minitabSourceColumns = predictors.isEmpty ? nil : predictors.map(\.id)
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        return ([report], idWritten)
+    }
+
+    private static func predictTreeNet(_ command: Command, model: TreeNetRegression.StoredModel, sheet: inout Worksheet,
+                                       forest: Bool = false, cancellation: () throws -> Void) throws -> (AnalysisRun?, String?) {
+        let verb = forest ? "RRPREDICT" : "BRPREDICT"
+        let inputs = model.predictionOrder.map { model.inputs[$0] }
+        let keys = ["CPREDICTORS", "KPREDICTORS", "SFIT", "TPREDICTION"]
+        var seen = Set<String>()
+        var columns: [Column] = []
+        var scenarios: [[Cell]] = []
+        var output: Token?
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted || key == "KPREDICTORS" else { throw error }
+            switch key {
+            case "CPREDICTORS":
+                guard scenarios.isEmpty else { throw error }
+                columns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard columns.count == inputs.count,
+                      zip(columns, inputs).allSatisfy({ $0.0.kind == $0.1.kind }),
+                      Set(columns.map(\.dataRowCount)).count == 1 else { throw error }
+            case "KPREDICTORS":
+                guard columns.isEmpty, args.count == inputs.count, !forest || scenarios.count < 3 else { throw error }
+                scenarios.append(try zip(args, inputs).map { token, input in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    if let index = try SessionCalculator.constantID(token) {
+                        guard let constant = sheet.resolvedConstant(index) else { throw error }
+                        return constant.cell
+                    }
+                    if !token.quoted, let value = try scalarArgument(token, sheet: sheet) { return .number(value) }
+                    guard input.kind == .text else { throw error }
+                    return .text(token.value)
+                })
+            case "SFIT":
+                guard args.count == 1 else { throw error }
+                output = args[0]
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard !columns.isEmpty || !scenarios.isEmpty else {
+            throw SigmaError.invalid("Для \(verb) укажите CPREDICTORS или KPREDICTORS.")
+        }
+        let values = columns.isEmpty ? inputs.indices.map { index in scenarios.map { $0[index] } }
+            : columns.map { Array($0.values.prefix($0.dataRowCount)) }
+        let predictions = try model.predict(values, cancellation: cancellation)
+        var report: AnalysisRun?
+        if seen.contains("TPREDICTION") || columns.isEmpty && output == nil {
+            guard predictions.count <= WorkbookReading.maxCells / (inputs.count + 1) else { throw Statistics.rangeError }
+            report = AnalysisRun(title: "Прогноз " + (forest ? RandomForestRegression.title : TreeNetRegression.title), worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), metrics: [])
+            report?.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            report?.minitabTables = [.init(section: nil, title: "Прогноз", headers: inputs.map(\.name) + ["Прогноз"],
+                rows: predictions.enumerated().map { row, fit in values.map { $0[row] } + [fit] })]
+            report?.minitabSourceColumns = columns.map(\.id)
+        }
+        if let output {
+            let id = try destination(output, in: &sheet)
+            try sheet.storeAnalysisColumns([.init(id: id, name: id, kind: .numeric, values: predictions)], replacing: [id])
+            return (report, id)
+        }
+        if !columns.isEmpty && report == nil {
+            let names = Set(sheet.columns.map { $0.name.lowercased() })
+            var name = "Fit", suffix = 1
+            while names.contains(name.lowercased()) {
+                name = "Fit_\(suffix)"
+                suffix += 1
+            }
+            try sheet.storeAnalysisColumns([.init(id: "", name: name, kind: .numeric, values: predictions)])
+            return (nil, sheet.columns.first(where: { $0.name == name })?.id)
+        }
+        return (report, nil)
+    }
+
+    private static func treeNetClassAlternative(_ command: Command, sheet: Worksheet, models: [AnalysisRun]) throws
+        -> (number: Int, report: AnalysisRun, training: Command) {
+        let invalid = SigmaError.invalid("Для BCTMODEL укажите ID отбора TreeNet Classification и строку через PEMODEL.")
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard command.main.tokens.count == 2, clauses.count == 1, let clause = clauses.first,
+              ["PEMODEL", "PEMO"].contains(clause.verb), !clause.tokens[0].quoted, clause.tokens.count == 2 else { throw invalid }
+        let id = try seriesInteger(command.main.tokens[1], sheet: sheet)
+        let number = try seriesInteger(clause.tokens[1], sheet: sheet)
+        guard let report = models.first(where: { $0.treeNetClassificationObjectID == id }),
+              let saved = report.storedTreeNetClassification?.elimination, saved.isValid,
+              (1...saved.removedColumns.count + 1).contains(number) else { throw invalid }
+        let lines = try saved.source.enumerated().map { try SessionSyntax.read($0.element[...], number: $0.offset + 1) }
+        guard let first = lines.first, ["BCTREE", "BCTR"].contains(first.verb), !first.tokens[0].quoted,
+              lines.dropFirst().contains(where: { ["BOTTOM", "BOTT"].contains($0.verb) }) else { throw invalid }
+        return (number, report, Command(main: first, subcommands: Array(lines.dropFirst())))
+    }
+
+    private static func treeNetDependenceOptions(_ key: String, _ args: [Token], sheet: Worksheet,
+                                                 options: inout TreeNetRegression.Options, error: AtLine) throws {
+        guard (1...2).contains(args.count),
+              let count = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+              (1...2048).contains(count) else { throw error }
+        var centered = true
+        if args.count == 2 {
+            guard let centering = try scalarArgument(args[1], sheet: sheet), centering == 1 || centering == 2 else { throw error }
+            centered = centering == 1
+        }
+        if key == "GOPART" {
+            options.partialDependenceCount = count
+            options.centersPartialDependence = centered
+        } else {
+            options.pairedDependenceCount = count
+            options.centersPairedDependence = centered
+        }
+    }
+
+    private static func fitTreeNetClass(_ command: Command, objectID: Int, sheet: inout Worksheet,
+                                        alternative: (number: Int, report: AnalysisRun)? = nil,
+                                        tuning: (settings: TreeNetRegression.Tuning, model: TreeNetClassification.Model)? = nil,
+                                        cancellation: () throws -> Void) throws -> (AnalysisRun?, String?) {
+        let invalid = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для BCTREE.")
+        guard command.main.tokens.count == 1 else { throw invalid }
+        let keys = ["RESPONSE", "EVENT", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "CWEIGHT", "NTEST", "CVTEST", "TEST",
+                    "RANDOMIZE", "AINTERACT", "MAXLKH", "ROC", "MISCLASS", "NTREE", "MAXNODE", "MAXTDEPTH",
+                    "NOTERMINAL", "NPRED", "BRANDOMIZE", "LRATE", "SUBSAMPLE", "STSAMPLE", "MPENALTY", "CPENALTY",
+                    "CTHRESHOLD", "GIMPORTANCE", "GLIKELIHOOD", "GROC", "GGAIN", "GLIFT", "NODEFAULT", "TMETHOD",
+                    "TRESPONSE", "TSUMMARY", "TCONFUSION", "TMISSCLASS", "SBCTREE", "SPCLASS", "SEPROB", "SODDS", "SFIT", "SSAMPLE",
+                    "BOTTOM", "TOP", "PCOUNT", "NSTEP", "CORE", "BOTH", "GOPART", "GTPART", "SURFACE", "GCONTOUR"]
+        var settings = TreeNetClassification.Options(), seen = Set<String>()
+        var elimination: TreeNetRegression.Elimination?
+        var response: Column?, weight: Column?, event: Token?
+        var predictors: [CARTRegression.Predictor] = []
+        var storage: [(String, [Token])] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для BCTREE.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = Array(clause.tokens.dropFirst())
+            func number(_ token: Token) throws -> Double {
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            switch key {
+            case "RESPONSE", "WEIGHT", "EVENT":
+                guard args.count == 1 else { throw error }
+                if key == "EVENT" { event = args[0] }
+                else if key == "RESPONSE" { response = try column(args[0], in: sheet) }
+                else { weight = try column(args[0], in: sheet) }
+            case "CONTINUOUS", "CATEGORICAL":
+                guard !args.isEmpty else { throw error }
+                predictors += try expandColumns(args).map {
+                    .init(column: try column($0, in: sheet), categorical: key == "CATEGORICAL")
+                }
+            case "NTEST", "CVTEST", "TEST":
+                guard seen.intersection(["NTEST", "CVTEST", "TEST"]).count == 1 else { throw error }
+                settings.growth.tree.validation = try cartValidation(key, args, sheet: sheet, error: error)
+                if case .folds(let count) = settings.growth.tree.validation, !(2...100).contains(count) { throw error }
+            case "MAXLKH", "ROC", "MISCLASS":
+                guard args.isEmpty, settings.criterion == nil else { throw error }
+                settings.criterion = key == "MAXLKH" ? .likelihood : key == "ROC" ? .roc : .misclassification
+            case "BOTTOM", "TOP":
+                guard elimination == nil, args.isEmpty else { throw error }
+                elimination = .init(importantFirst: key == "TOP")
+            case "PCOUNT", "NSTEP":
+                guard elimination != nil, args.count == 1, let count = Int(exactly: try number(args[0])), count > 0 else { throw error }
+                if key == "PCOUNT" { elimination?.count = count }
+                else { elimination?.maximumSteps = count }
+            case "CORE":
+                guard elimination != nil, !args.isEmpty else { throw error }
+                let ids = try expandColumns(args).map { try column($0, in: sheet).id }
+                guard Set(ids).count == ids.count else { throw error }
+                elimination?.retainedIDs = Set(ids)
+            case "BOTH":
+                guard elimination != nil, args.isEmpty else { throw error }
+                elimination?.includesTraining = true
+            case "NTREE", "MAXNODE", "MAXTDEPTH", "NOTERMINAL", "NPRED", "RANDOMIZE", "BRANDOMIZE":
+                guard args.count == 1, let value = Int(exactly: try number(args[0])), value >= (key == "NPRED" ? 0 : 1) else { throw error }
+                switch key {
+                case "NTREE":
+                    guard value <= 4999 else { throw error }
+                    settings.growth.trees = value
+                case "MAXNODE", "MAXTDEPTH":
+                    guard seen.intersection(["MAXNODE", "MAXTDEPTH"]).count == 1 else { throw error }
+                    settings.growth.tree.maximumLeaves = key == "MAXNODE" ? value : 2000
+                    if key == "MAXTDEPTH" { settings.growth.tree.maximumDepth = value }
+                case "NOTERMINAL": settings.growth.tree.minimumLeaf = value
+                case "NPRED": settings.growth.predictorPercentage = value
+                case "RANDOMIZE": settings.growth.tree.seed = value
+                default: settings.growth.boostingSeed = value
+                }
+            case "CWEIGHT":
+                let values = try args.map(number)
+                if values.count == 1, values[0] == 1 || values[0] == 2 {
+                    settings.balancesClasses = values[0] == 2
+                } else {
+                    guard !values.isEmpty, values.count.isMultiple(of: 2) else { throw error }
+                    for index in stride(from: 0, to: values.count, by: 2) {
+                        guard let id = Int(exactly: values[index]), id > 0, values[index + 1] > 0,
+                              settings.classWeights[id] == nil else { throw error }
+                        settings.classWeights[id] = values[index + 1]
+                    }
+                }
+            case "STSAMPLE":
+                guard args.count == 2, !seen.contains("SUBSAMPLE") else { throw error }
+                settings.stratifiedFractions = try args.map(number)
+                guard settings.stratifiedFractions.allSatisfy({ $0 > 0 && $0 <= 1 }) else { throw error }
+            case "GOPART", "GTPART":
+                try treeNetDependenceOptions(key, args, sheet: sheet, options: &settings.growth, error: error)
+            case "LRATE", "SUBSAMPLE", "MPENALTY", "CPENALTY", "CTHRESHOLD", "GIMPORTANCE", "GLIFT":
+                if args.isEmpty, key == "GIMPORTANCE" || key == "GLIFT" { continue }
+                guard args.count == 1 else { throw error }
+                let value = try number(args[0])
+                switch key {
+                case "LRATE": settings.growth.learningRate = value
+                case "SUBSAMPLE" where !seen.contains("STSAMPLE"): settings.growth.fraction = value
+                case "MPENALTY" where (0...2).contains(value): settings.growth.tree.missingValuePenalty = value
+                case "CPENALTY" where (0...5).contains(value): settings.growth.tree.categoryPenalty = value
+                case "CTHRESHOLD": settings.threshold = value
+                case "GIMPORTANCE" where (0...100).contains(value): settings.growth.importancePercent = value
+                case "GLIFT" where value == 1 || value == 2:
+                    if value == 2 { settings.curves.remove(.cumulativeLift); settings.curves.insert(.lift) }
+                default: throw error
+                }
+            case "SPCLASS", "SEPROB", "SODDS", "SFIT", "SSAMPLE":
+                guard !args.isEmpty else { throw error }
+                storage.append((key, try expandColumns(args)))
+            default:
+                guard args.isEmpty else { throw error }
+            }
+        }
+        guard let response, !predictors.isEmpty else { throw invalid }
+        if seen.contains("SURFACE") || seen.contains("GCONTOUR") {
+            guard settings.growth.pairedDependenceCount > 0 else { throw invalid }
+            settings.growth.pairPlotStyles = []
+            if seen.contains("SURFACE") { settings.growth.pairPlotStyles.insert(.surface) }
+            if seen.contains("GCONTOUR") { settings.growth.pairPlotStyles.insert(.contour) }
+        }
+        if let event {
+            settings.event = response.kind == .text ? .text(event.value) : try scalarArgument(event, sheet: sheet).map(Cell.number)
+            guard settings.event != nil else { throw invalid }
+        }
+        if seen.contains("NODEFAULT") {
+            settings.method = seen.contains("TMETHOD")
+            settings.responseInformation = seen.contains("TRESPONSE")
+            settings.summary = seen.contains("TSUMMARY")
+            settings.confusion = !seen.isDisjoint(with: ["TCONFUSION", "TMISSCLASS"])
+            settings.performance = seen.contains("GLIKELIHOOD")
+            settings.importance = seen.contains("GIMPORTANCE")
+            if !seen.contains("GLIFT") { settings.curves.subtract([.cumulativeLift, .lift]) }
+            if !seen.contains("GROC") { settings.curves.remove(.roc) }
+            if !seen.contains("GGAIN") { settings.curves.remove(.gain) }
+        }
+        let source = command.text.components(separatedBy: .newlines)
+        settings.discovery = elimination != nil
+        let result = try withoutActuallyEscaping(cancellation) { check in
+            if let tuning {
+                return try TreeNetClassification.tune(tuning.settings, from: tuning.model, source: source, response: response,
+                    predictors: predictors, weight: weight, options: settings, usesDepth: seen.contains("MAXTDEPTH"),
+                    sheet: sheet, objectID: objectID, cancellation: check)
+            }
+            if let alternative {
+                return try TreeNetClassification.selectDiscoveredModel(alternative.number, from: alternative.report,
+                    response: response, predictors: predictors, weight: weight, options: settings, sheet: sheet,
+                    objectID: objectID, cancellation: check)
+            }
+            let retainsTrees = seen.contains("SBCTREE")
+            if let elimination {
+                return try TreeNetClassification.discover(response: response, predictors: predictors, weight: weight,
+                    options: settings, elimination: elimination, sheet: sheet, objectID: objectID, retainTrees: retainsTrees,
+                    source: source, cancellation: check)
+            }
+            return try TreeNetClassification.fit(response: response, predictors: predictors, weight: weight, options: settings,
+                                                 sheet: sheet, objectID: objectID, retainTrees: retainsTrees, cancellation: check)
+        }
+        let fields = try treeNetClassOutputs(storage, model: result.model)
+        if fields.contains(where: { $0.0 == .sample }), result.assignment.groups.isEmpty { throw invalid }
+        let last = try storeTreeNetClass(fields, model: result.model, fitted: result.fitted, assignment: result.assignment,
+                                         append: alternative != nil || tuning != nil, sheet: &sheet)
+        var report = result.report
+        report.minitabCommandLines = source
+        if report.storedTreeNetClassification == nil && report.minitabTables == nil && report.minitabGraphs?.isEmpty != false {
+            return (nil, last)
+        }
+        return (report, last)
+    }
+
+    private static func treeNetClassOutputs(_ clauses: [(String, [Token])], model: any TreeClassificationScoring) throws
+        -> [(TreeNetClassification.Output, Token)] {
+        try clauses.flatMap { key, tokens in
+            let outputs: [TreeNetClassification.Output]
+            switch key {
+            case "SEPROB": outputs = model.probabilityOrder.map(TreeNetClassification.Output.probability)
+            case "SFIT": outputs = (0..<model.fitCount).map(TreeNetClassification.Output.fit)
+            case "SPCLASS": outputs = [.predicted]
+            case "SODDS": outputs = model.binary ? [.odds] : []
+            default: outputs = [.sample]
+            }
+            guard outputs.count == tokens.count else { throw SigmaError.invalid("Проверьте число столбцов для \(key).") }
+            return Array(zip(outputs, tokens))
+        }
+    }
+
+    private static func storeTreeNetClass(_ fields: [(TreeNetClassification.Output, Token)], model: any TreeClassificationScoring,
+                                          fitted: [TreeNetClassification.Prediction?], assignment: CARTRegression.Assignment? = nil,
+                                          append: Bool = false,
+                                          sheet: inout Worksheet) throws -> String? {
+        guard !fields.isEmpty else { return nil }
+        var ids: [String] = []
+        var names = Set(sheet.columns.map { $0.name.lowercased() })
+        let columns = try fields.map { key, token in
+            let id: String, name: String
+            if append {
+                let stem: String = switch key {
+                case .predicted: "Class"
+                case .fit(let index): model.binary ? "Fit" : "Fit_\(model.classes[index].text)"
+                case .probability(let index): "P(\(model.classes[index].text))"
+                case .odds: "Odds"
+                case .sample: "Sample_Id"
+                }
+                var suffix = 1
+                while !names.insert("\(stem)_\(suffix)".lowercased()).inserted { suffix += 1 }
+                id = ""
+                name = "\(stem)_\(suffix)"
+            } else {
+                id = try destination(token, in: &sheet)
+                guard !ids.contains(id) else { throw SigmaError.invalid("Укажите отдельный столбец для каждого результата классификации.") }
+                ids.append(id)
+                name = id
+            }
+            return Column(id: id, name: name, kind: key == .predicted ? model.kind : key == .sample ? assignment?.kind ?? .numeric : .numeric,
+                          values: key == .sample ? assignment?.column ?? [] : fitted.map { $0.map { model.value(key, $0) } ?? .missing })
+        }
+        try sheet.storeAnalysisColumns(columns, replacing: append ? nil : ids)
+        return append ? sheet.columns.last?.id : ids.last
+    }
+
+    private static func predictTreeNetClass(_ command: Command, model: any TreeClassificationScoring, sheet: inout Worksheet,
+                                            forest: Bool = false, cancellation: () throws -> Void) throws -> (AnalysisRun?, String?) {
+        let verb = forest ? "RCPREDICT" : "BCPREDICT"
+        let inputs = model.order.map { model.inputs[$0] }
+        let keys = ["CPREDICTORS", "KPREDICTORS", "SPCLASS", "SEPROB", "TPREDICTION"] + (forest ? [] : ["SFIT"])
+        var seen = Set<String>(), columns: [Column] = [], scenarios: [[Cell]] = []
+        var storage: [(String, [Token])] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
+            let args = Array(clause.tokens.dropFirst())
+            guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted || key == "KPREDICTORS" else { throw error }
+            switch key {
+            case "CPREDICTORS":
+                guard scenarios.isEmpty else { throw error }
+                columns = try expandColumns(args).map { try column($0, in: sheet) }
+                guard columns.count == inputs.count, zip(columns, inputs).allSatisfy({ $0.0.kind == $0.1.kind }),
+                      Set(columns.map(\.dataRowCount)).count == 1 else { throw error }
+            case "KPREDICTORS":
+                guard columns.isEmpty, args.count == inputs.count, !forest || scenarios.count < 3 else { throw error }
+                scenarios.append(try zip(args, inputs).map { token, input in
+                    if !token.quoted, token.value == "*" { return .missing }
+                    if let index = try SessionCalculator.constantID(token) {
+                        guard let constant = sheet.resolvedConstant(index) else { throw error }
+                        return constant.cell
+                    }
+                    if !token.quoted, let value = try scalarArgument(token, sheet: sheet) { return .number(value) }
+                    guard input.kind == .text else { throw error }
+                    return .text(token.value)
+                })
+            case "TPREDICTION":
+                guard args.isEmpty else { throw error }
+            default:
+                guard !args.isEmpty else { throw error }
+                storage.append((key, try expandColumns(args)))
+            }
+        }
+        guard !columns.isEmpty || !scenarios.isEmpty else { throw SigmaError.invalid("Для \(verb) укажите предикторы прогноза.") }
+        let values = columns.isEmpty ? inputs.indices.map { index in scenarios.map { $0[index] } }
+            : columns.map { Array($0.values.prefix($0.dataRowCount)) }
+        let predictions = try model.score(values, cancellation: cancellation)
+        let outputs = try treeNetClassOutputs(storage, model: model)
+        let last = try storeTreeNetClass(outputs, model: model, fitted: predictions.map(Optional.some), sheet: &sheet)
+        guard seen.contains("TPREDICTION") || outputs.isEmpty else { return (nil, last) }
+        let headers = inputs.map(\.name) + ["Прогноз"] + model.probabilityOrder.map { "P(\(model.classes[$0].text))" }
+        guard predictions.count <= WorkbookReading.maxCells / headers.count else { throw Statistics.rangeError }
+        var report = AnalysisRun(title: "Прогноз " + (forest ? RandomForestClassification.title : TreeNetClassification.title), worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: inputs.map(\.name), metrics: [])
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        report.minitabSourceColumns = columns.map(\.id)
+        let rows = predictions.enumerated().map { index, prediction -> [Cell] in
+            var row = values.map { $0[index] }
+            row.append(model.classes[prediction.index])
+            row += model.probabilityOrder.map { .number(prediction.probabilities[$0]) }
+            return row
+        }
+        report.minitabTables = [.init(section: nil, title: "Прогноз", headers: headers, rows: rows)]
+        return (report, last)
+    }
+
+    private static func treeNetAlternative(_ command: Command, sheet: Worksheet, models: [AnalysisRun]) throws
+        -> (number: Int, report: AnalysisRun, training: Command) {
+        let invalid = SigmaError.invalid("Для BRTMODEL укажите ID сохранённого отбора TreeNet и строку через PEMODEL.")
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard command.main.tokens.count == 2, clauses.count == 1, let clause = clauses.first,
+              ["PEMODEL", "PEMO"].contains(clause.verb), !clause.tokens[0].quoted, clause.tokens.count == 2 else {
+            throw invalid
+        }
+        let object = try seriesInteger(command.main.tokens[1], sheet: sheet)
+        let number = try seriesInteger(clause.tokens[1], sheet: sheet)
+        guard let report = models.first(where: { $0.treeNetRegressionObjectID == object }),
+              let stored = report.storedTreeNetRegression,
+              let table = report.minitabTables?.first(where: {
+                  $0.section == TreeNetRegression.eliminationSection && $0.title == TreeNetRegression.bottomEliminationTitle
+              }),
+              (1...max(table.rows.count, 1)).contains(number), !table.rows.isEmpty,
+              let source = stored.elimination?.source ?? report.minitabCommandLines,
+              (2...128).contains(source.count), source.reduce(0, { $0 + $1.utf8.count }) <= 131_072 else { throw invalid }
+        let lines = try source.enumerated().map { try SessionSyntax.read($0.element[...], number: $0.offset + 1) }
+        guard let first = lines.first, ["BRTREE", "BRTR"].contains(first.verb), !first.tokens[0].quoted,
+              lines.dropFirst().contains(where: { ["BOTTOM", "BOTT"].contains($0.verb) }) else { throw invalid }
+        return (number, report, Command(main: first, subcommands: Array(lines.dropFirst())))
+    }
+
+    private static func treeNetTuning(_ command: Command, sheet: Worksheet, models: [AnalysisRun]) throws
+        -> (settings: TreeNetRegression.Tuning, model: TreeNetRegression.StoredModel, report: AnalysisRun, training: Command) {
+        let invalid = SigmaError.invalid("Для BRTMODEL нужна сохранённая модель TreeNet с исходной командой.")
+        let request = try treeNetTuningRequest(command, sheet: sheet)
+        guard let report = models.first(where: { $0.treeNetRegressionObjectID == request.object }),
+              let stored = report.storedTreeNetRegression, let source = report.treeNetTrainingSource else { throw invalid }
+        let training = try treeNetTrainingCommand(source, verbs: ["BRTREE", "BRTR"], error: invalid)
+        return (request.settings, stored, report, training)
+    }
+
+    private static func treeNetTrainingCommand(_ source: [String], verbs: Set<String>, error: SigmaError) throws -> Command {
+        guard (2...128).contains(source.count), source.reduce(0, { $0 + $1.utf8.count }) <= 131_072 else { throw error }
+        let lines = try source.enumerated().map { try SessionSyntax.read($0.element[...], number: $0.offset + 1) }
+        guard let first = lines.first, verbs.contains(first.verb), !first.tokens[0].quoted else { throw error }
+        return Command(main: first, subcommands: Array(lines.dropFirst()))
+    }
+
+    private static func treeNetTuningRequest(_ command: Command, sheet: Worksheet) throws
+        -> (object: Int, settings: TreeNetRegression.Tuning) {
+        let verb = command.main.verb
+        let invalid = SigmaError.invalid("Для \(verb) укажите ID сохранённой модели TreeNet и параметры подбора.")
+        let clauses = command.subcommands.filter { !$0.tokens.isEmpty }
+        guard command.main.tokens.count == 2, !clauses.isEmpty else { throw invalid }
+        let object = try seriesInteger(command.main.tokens[1], sheet: sheet)
+        let keys = ["LRATE", "SUBSAMPLE", "MAXNODE", "MAXTDEPTH", "NTREE", "NPRED", "FULLCOMB"]
+        var seen = Set<String>(), settings = TreeNetRegression.Tuning()
+        for clause in clauses {
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb).")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
+                  seen.insert(key).inserted else { throw error }
+            let args = clause.tokens.dropFirst()
+            if key == "FULLCOMB" {
+                guard args.isEmpty else { throw error }
+                settings.fullCombinations = true
+                continue
+            }
+            let maxCount = key == "NTREE" ? 1 : (key == "LRATE" || key == "SUBSAMPLE" ? 10 : 3)
+            guard (1...maxCount).contains(args.count) else { throw error }
+            let values = try args.map { token in
+                guard let value = try scalarArgument(token, sheet: sheet), value.isFinite else { throw error }
+                return value
+            }
+            switch key {
+            case "LRATE", "SUBSAMPLE":
+                guard values.allSatisfy({ $0 <= 1 && (key == "LRATE" ? $0 >= 0.0001 : $0 > 0) }) else { throw error }
+                if key == "LRATE" { settings.rates = values }
+                else { settings.fractions = values }
+            default:
+                let integers = values.compactMap(Int.init(exactly:))
+                guard integers.count == values.count, integers.allSatisfy({ $0 > 0 }) else { throw error }
+                switch key {
+                case "NTREE":
+                    guard integers[0] <= 5000 else { throw error }
+                    settings.trees = integers[0]
+                case "NPRED": settings.predictors = integers
+                default:
+                    guard settings.sizes.isEmpty else { throw error }
+                    settings.usesDepth = key == "MAXTDEPTH"
+                    let limit = settings.usesDepth ? 1000 : 2000
+                    guard integers.allSatisfy({ (2...limit).contains($0) }) else { throw error }
+                    settings.sizes = integers
+                }
+            }
+        }
+        return (object, settings)
+    }
+
+    private static func treeNetRegression(_ command: Command, objectID: Int, sheet: inout Worksheet,
+                                          alternative: (number: Int, report: AnalysisRun)? = nil,
+                                          tuning: (settings: TreeNetRegression.Tuning, model: TreeNetRegression.StoredModel)? = nil,
+                                          cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let syntax = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для BRTREE.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let tables = ["TMETHOD": "Метод", "TSUMMARY": "Сводка модели"]
+        let storage: Set<String> = ["SFIT", "SRESID", "SPRESID", "SSAMPLE"]
+        let plots = TreeNetRegression.Plot.allCases.map(\.rawValue)
+        let keys = ["RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "NTEST", "CVTEST", "TEST", "RANDOMIZE",
+                    "LSE", "LAD", "HUBER", "NTREE", "MAXNODE", "MAXTDEPTH", "NOTERMINAL", "LRATE", "SUBSAMPLE", "BRANDOMIZE",
+                    "NPRED", "MPENALTY", "CPENALTY", "SBRTREE", "RTYPE", "GOPART", "GTPART",
+                    "SURFACE", "GCONTOUR", "NODEFAULT", "BOTTOM", "TOP", "PCOUNT", "NSTEP", "CORE", "BOTH"]
+                    + plots + tables.keys.sorted() + storage.sorted()
+        var seen = Set<String>(), options = TreeNetRegression.Options()
+        var elimination: TreeNetRegression.Elimination?
+        var response: Column?, weight: Column?
+        var predictors: [CARTRegression.Predictor] = []
+        var outputs: [(String, Token)] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для BRTREE.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || ($0.prefix(4) == clause.verb && clause.verb.count == 4) }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "RESPONSE", "WEIGHT":
+                guard args.count == 1 else { throw error }
+                let source = try column(args[0], in: sheet)
+                if key == "RESPONSE" { response = source } else { weight = source }
+            case "CONTINUOUS", "CATEGORICAL":
+                guard !args.isEmpty else { throw error }
+                predictors += try expandColumns(args).map {
+                    CARTRegression.Predictor(column: try column($0, in: sheet), categorical: key == "CATEGORICAL")
+                }
+            case "BOTTOM", "TOP":
+                guard elimination == nil, args.isEmpty else { throw error }
+                elimination = .init(importantFirst: key == "TOP")
+            case "PCOUNT", "NSTEP":
+                guard elimination != nil, args.count == 1,
+                      let count = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      count > 0 else { throw error }
+                if key == "PCOUNT" { elimination?.count = count }
+                else { elimination?.maximumSteps = count }
+            case "CORE":
+                guard elimination != nil, !args.isEmpty else { throw error }
+                let ids = try expandColumns(args).map { try column($0, in: sheet).id }
+                guard Set(ids).count == ids.count else { throw error }
+                elimination?.retainedIDs = Set(ids)
+            case "BOTH":
+                guard elimination != nil, args.isEmpty else { throw error }
+                elimination?.includesTraining = true
+            case "NTEST", "CVTEST", "TEST":
+                guard seen.intersection(["NTEST", "CVTEST", "TEST"]).count == 1 else { throw error }
+                options.tree.validation = try cartValidation(key, args, sheet: sheet, error: error)
+                if case let .folds(count) = options.tree.validation, count > 100 { throw error }
+            case "LSE", "LAD", "HUBER":
+                guard seen.intersection(["LSE", "LAD", "HUBER"]).count == 1 else { throw error }
+                if key == "HUBER", let argument = args.first {
+                    guard args.count == 1, let switching = try scalarArgument(argument, sheet: sheet),
+                          TreeNetRegression.huberSwitchRange.contains(switching) else { throw error }
+                    options.loss = .huber(switching)
+                } else {
+                    guard args.isEmpty else { throw error }
+                    switch key {
+                    case "LAD": options.loss = .absolute
+                    case "HUBER": options.loss = .huber(0.9)
+                    default: options.loss = .squared
+                    }
+                }
+            case "GRSQ", "GFIT", "GRBOX", "NODEFAULT", "TMETHOD", "TSUMMARY", "SBRTREE":
+                guard args.isEmpty else { throw error }
+            case "GIMPORTANCE":
+                if let token = args.first {
+                    guard args.count == 1, let percent = try scalarArgument(token, sheet: sheet),
+                          (0...100).contains(percent) else { throw error }
+                    options.importancePercent = percent
+                }
+            case "GOPART", "GTPART":
+                try treeNetDependenceOptions(key, args, sheet: sheet, options: &options, error: error)
+            case "SURFACE", "GCONTOUR":
+                guard args.isEmpty else { throw error }
+            case "RTYPE":
+                guard args.count == 1, let type = try scalarArgument(args[0], sheet: sheet), type == 1 || type == 2 else { throw error }
+                options.percentResidualPlot = type == 2
+            case "NPRED":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      (0...100).contains(value) else { throw error }
+                options.predictorPercentage = value
+            case "NTREE", "MAXNODE", "MAXTDEPTH", "NOTERMINAL", "RANDOMIZE", "BRANDOMIZE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      value > 0 else { throw error }
+                switch key {
+                case "NTREE":
+                    guard value <= 4999 else { throw error }
+                    options.trees = value
+                case "MAXNODE", "MAXTDEPTH":
+                    guard seen.intersection(["MAXNODE", "MAXTDEPTH"]).count == 1 else { throw error }
+                    if key == "MAXNODE" { options.tree.maximumLeaves = value }
+                    else {
+                        options.tree.maximumDepth = value
+                        options.tree.maximumLeaves = 2000
+                    }
+                case "NOTERMINAL":
+                    guard value <= Int.max / 2 else { throw error }
+                    options.tree.minimumLeaf = value
+                    options.tree.minimumParent = 2 * value
+                case "RANDOMIZE": options.tree.seed = value
+                case "BRANDOMIZE": options.boostingSeed = value
+                default: throw error
+                }
+            case "LRATE", "SUBSAMPLE", "MPENALTY", "CPENALTY":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
+                switch key {
+                case "LRATE": options.learningRate = value
+                case "SUBSAMPLE": options.fraction = value
+                case "MPENALTY" where (0...2).contains(value): options.tree.missingValuePenalty = value
+                case "CPENALTY" where (0...5).contains(value): options.tree.categoryPenalty = value
+                default: throw error
+                }
+            default:
+                guard args.count == 1, storage.contains(key) else { throw error }
+                outputs.append((key, args[0]))
+            }
+        }
+        guard let response, !predictors.isEmpty else { throw syntax }
+        if seen.contains("NODEFAULT") {
+            options.plots = Set(TreeNetRegression.Plot.allCases.filter { seen.contains($0.rawValue) })
+        }
+        guard !seen.contains("RTYPE") || options.plots.contains(.residuals) else { throw syntax }
+        if seen.contains("SURFACE") || seen.contains("GCONTOUR") {
+            guard options.pairedDependenceCount > 0 else { throw syntax }
+            options.pairPlotStyles = []
+            if seen.contains("SURFACE") { options.pairPlotStyles.insert(.surface) }
+            if seen.contains("GCONTOUR") { options.pairPlotStyles.insert(.contour) }
+        }
+        let source = command.text.components(separatedBy: .newlines)
+        if elimination != nil { options.automaticFolds = 3 }
+        let result = try withoutActuallyEscaping(cancellation) { check in
+            let storesModel = seen.contains("SBRTREE")
+            if let tuning {
+                return try TreeNetRegression.tune(tuning.settings, from: tuning.model, source: source, response: response,
+                                                 predictors: predictors, weight: weight, options: options,
+                                                 usesDepth: seen.contains("MAXTDEPTH"), sheet: sheet,
+                                                 objectID: objectID, cancellation: check)
+            }
+            if let alternative, alternative.report.storedTreeNetRegression?.elimination != nil {
+                return try TreeNetRegression.selectDiscoveredModel(alternative.number, from: alternative.report,
+                                                                   response: response, predictors: predictors, weight: weight,
+                                                                   options: options, sheet: sheet, objectID: objectID,
+                                                                   cancellation: check)
+            }
+            if let elimination {
+                return try TreeNetRegression.discover(response: response, predictors: predictors, weight: weight,
+                                                      options: options, elimination: elimination, sheet: sheet,
+                                                      objectID: objectID, storesModel: storesModel || alternative != nil,
+                                                      source: source,
+                                                      model: alternative?.number, cancellation: check)
+            }
+            return try TreeNetRegression.fit(response: response, predictors: predictors, weight: weight,
+                                             options: options, sheet: sheet, objectID: objectID,
+                                             storesModel: storesModel, cancellation: check)
+        }
+        var stored: [Column] = []
+        for (key, token) in outputs {
+            let (name, values, kind): (String, [Cell], Column.Kind)
+            switch key {
+            case "SFIT": (name, values, kind) = ("Fit", result.fits, .numeric)
+            case "SRESID": (name, values, kind) = ("Resid", result.residuals, .numeric)
+            case "SPRESID": (name, values, kind) = ("Percent Resid", result.percentResiduals, .numeric)
+            default:
+                guard !result.assignment.groups.isEmpty else { throw syntax }
+                (name, values, kind) = ("Sample_Id", result.assignment.column, result.assignment.kind)
+            }
+            if alternative != nil || tuning != nil {
+                var suffix = 1
+                while sheet.columns.contains(where: { $0.name.caseInsensitiveCompare("\(name)_\(suffix)") == .orderedSame }) {
+                    suffix += 1
+                }
+                let newName = "\(name)_\(suffix)"
+                try sheet.addColumn(name: newName, kind: kind)
+                guard let id = sheet.columns.last?.id else { throw syntax }
+                stored.append(.init(id: id, name: newName, kind: kind, values: values))
+            } else {
+                let id = try destination(token, in: &sheet)
+                guard !stored.contains(where: { $0.id == id }) else { throw syntax }
+                stored.append(.init(id: id, name: name, kind: kind, values: values))
+            }
+        }
+        if !stored.isEmpty { try sheet.storeAnalysisColumns(stored, replacing: stored.map(\.id)) }
+        var report = result.report
+        if let alternative { report.title = "TreeNet Regression · Модель \(alternative.number)" }
+        report.minitabCommandLines = source
+        if seen.contains("NODEFAULT") {
+            let selected = Set(tables.compactMap { seen.contains($0.key) ? $0.value : nil })
+            if selected.isEmpty && elimination == nil && report.storedTreeNetRegression == nil && report.minitabGraphs == nil
+                && result.pairedDependenceTables.isEmpty { return ([], stored.last?.id) }
+            report.minitabTables = report.minitabTables?.filter {
+                $0.section == TreeNetRegression.eliminationSection || $0.section == TreeNetRegression.tuningSection
+                    || $0.title.map(selected.contains) == true
+            }
+        }
+        if !result.pairedDependenceTables.isEmpty {
+            report.minitabTables = (report.minitabTables ?? []) + result.pairedDependenceTables
+        }
+        return ([report], stored.last?.id)
+    }
+
+    private static func cartRegression(_ command: Command, objectID: Int, sheet: inout Worksheet,
+                                       cancellation: () throws -> Void) throws -> ([AnalysisRun], String?) {
+        let syntax = AtLine(number: command.main.number, detail: "Укажите RESPONSE и предикторы для RTREE.")
+        guard command.main.tokens.count == 1 else { throw syntax }
+        let storage = CARTRegression.Output.allCases.map(\.rawValue)
+        let tables = ["TMETHOD": ["Метод"], "TRESPONSE": [CARTRegression.responseTableTitle], "TSUMMARY": ["Сводка модели"], "GTDIAG": ["Узлы дерева"],
+                      "GRSQ": [CARTRegression.regressionRSquaredPlotTitle, CARTRegression.regressionMADPlotTitle],
+                      "GIMPORTANCE": [CARTRegression.importancePlotTitle], "TPERROR": [MARSPercentError.title],
+                      "TRSTAT": [CARTRegression.bestTerminalStatisticsTitle, CARTRegression.worstTerminalStatisticsTitle],
+                      "TCRITERIA": [CARTRegression.bestTerminalCriteriaTitle, CARTRegression.worstTerminalCriteriaTitle]]
+        let keys = ["RESPONSE", "CONTINUOUS", "CATEGORICAL", "WEIGHT", "NTEST", "CVTEST", "TEST", "RANDOMIZE",
+                    "LSE", "LAD", "MAXRSQ", "MINMAD", "STERROR", "NOSPLIT", "NOTERMINAL", "MAXTDEPTH",
+                    "NLIMIT", "MPENALTY", "CPENALTY", "SURROGATE", "SRTREES", "NODEFAULT", "GBOX", "GERROR", "GRESIDUAL", "GFIT", "GRBOX", "RTYPE", "SORT", "TNTYPE"] + storage + tables.keys.sorted()
+        var seen = Set<String>(), options = CARTRegression.Options()
+        var importancePercent = 100.0
+        var largestResidualPercent: Double?
+        var terminalStatisticCount: Int?
+        var terminalCriteriaCount: Int?
+        var terminalSelection = CARTRegression.TerminalStatisticsOptions.Selection.best
+        var residualType = CARTRegression.ResidualType.regular
+        var response: Column?, weight: Column?
+        var predictors: [CARTRegression.Predictor] = []
+        var outputs: [(CARTRegression.Output, Token)] = []
+        for clause in command.subcommands where !clause.tokens.isEmpty {
+            try cancellation()
+            let args = Array(clause.tokens.dropFirst())
+            let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для RTREE.")
+            guard !clause.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == clause.verb || (clause.verb.count == 4 && $0.hasPrefix(clause.verb)) }),
+                  seen.insert(key).inserted else { throw error }
+            switch key {
+            case "RESPONSE", "WEIGHT":
+                guard args.count == 1 else { throw error }
+                let source = try column(args[0], in: sheet)
+                if key == "RESPONSE" { response = source } else { weight = source }
+            case "CONTINUOUS", "CATEGORICAL":
+                guard !args.isEmpty else { throw error }
+                predictors += try expandColumns(args).map {
+                    CARTRegression.Predictor(column: try column($0, in: sheet), categorical: key == "CATEGORICAL")
+                }
+            case "NTEST", "CVTEST", "TEST":
+                guard seen.intersection(["NTEST", "CVTEST", "TEST"]).count == 1 else { throw error }
+                options.validation = try cartValidation(key, args, sheet: sheet, error: error)
+            case "LSE", "LAD":
+                guard args.isEmpty, seen.intersection(["LSE", "LAD"]).count == 1 else { throw error }
+                options.criterion = key == "LSE" ? .squared : .absolute
+            case "MAXRSQ", "MINMAD", "STERROR":
+                guard seen.intersection(["MAXRSQ", "MINMAD", "STERROR"]).count == 1 else { throw error }
+                if key == "STERROR" {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value >= 0 else { throw error }
+                    options.standardErrors = value
+                } else {
+                    guard args.isEmpty else { throw error }
+                    options.standardErrors = 0
+                }
+            case "MPENALTY", "CPENALTY":
+                let upperBound = key == "MPENALTY" ? 2.0 : 5.0
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      (0...upperBound).contains(value) else { throw error }
+                if key == "MPENALTY" { options.missingValuePenalty = value }
+                else { options.categoryPenalty = value }
+            case "RANDOMIZE", "NOSPLIT", "NOTERMINAL", "MAXTDEPTH", "NLIMIT", "SURROGATE", "SRTREES":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      value >= 0 else { throw error }
+                switch key {
+                case "RANDOMIZE":
+                    guard value > 0 else { throw error }
+                    options.seed = value
+                case "NOSPLIT": options.minimumParent = value
+                case "NOTERMINAL": options.minimumLeaf = value
+                case "MAXTDEPTH": options.maximumDepth = value
+                case "NLIMIT": options.maximumLeaves = value
+                case "SRTREES": options.additionalTrees = value
+                default: options.surrogateCount = value
+                }
+            case "GIMPORTANCE":
+                importancePercent = try cartImportancePercent(args, sheet: sheet, error: error)
+            case "TRSTAT", "TCRITERIA", "TNTYPE":
+                let value: Int
+                if key != "TNTYPE", args.isEmpty { value = 5 }
+                else {
+                    guard args.count == 1, let parsed = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                          parsed > 0 else { throw error }
+                    value = parsed
+                }
+                switch key {
+                case "TRSTAT": terminalStatisticCount = value
+                case "TCRITERIA": terminalCriteriaCount = value
+                default:
+                    guard let selection = CARTRegression.TerminalStatisticsOptions.Selection(rawValue: value) else { throw error }
+                    terminalSelection = selection
+                }
+            case "TPERROR":
+                if args.isEmpty { largestResidualPercent = 20 }
+                else {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                          value > 0, value <= 100 else { throw error }
+                    largestResidualPercent = value
+                }
+            case "RTYPE":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet).flatMap(Int.init(exactly:)),
+                      let type = CARTRegression.ResidualType(rawValue: value) else { throw error }
+                residualType = type
+            case "NODEFAULT", "TMETHOD", "TRESPONSE", "TSUMMARY", "GTDIAG", "GRSQ", "GBOX", "GERROR", "GRESIDUAL", "GFIT", "GRBOX", "SORT":
+                guard args.isEmpty else { throw error }
+            default:
+                guard args.count == 1, let output = CARTRegression.Output(rawValue: key) else { throw error }
+                outputs.append((output, args[0]))
+            }
+        }
+        guard let response, !predictors.isEmpty,
+              options.surrogateCount.map({ $0 < predictors.count }) ?? true,
+              !seen.contains("MAXRSQ") || options.criterion == .squared,
+              !seen.contains("MINMAD") || options.criterion == .absolute else { throw syntax }
+        if options.seed == nil {
+            switch options.validation {
+            case .folds, .holdout: options.seed = Int.random(in: 1...Int(Int32.max))
+            default: break
+            }
+        } else {
+            switch options.validation {
+            case .automatic, .folds, .holdout: break
+            default: throw AtLine(number: command.main.number, detail: "RANDOMIZE применяется только при случайном разбиении.")
+            }
+        }
+        let result = try withoutActuallyEscaping(cancellation) { check in
+            try CARTRegression.fit(response: response, predictors: predictors, weight: weight, options: options,
+                                   sheet: sheet, storedOutputs: outputs.map(\.0),
+                                   importancePercent: !seen.contains("NODEFAULT") || seen.contains("GIMPORTANCE") ? importancePercent : nil,
+                                   includesResponseTable: !seen.contains("NODEFAULT") || seen.contains("TRESPONSE"),
+                                   responseBoxplot: seen.contains("GBOX"), terminalErrorPlot: seen.contains("GERROR"),
+                                   residualType: seen.contains("GRESIDUAL") ? residualType : nil, sortNodesByError: seen.contains("SORT"),
+                                   fitsPlot: seen.contains("GFIT"), residualBoxType: seen.contains("GRBOX") ? residualType : nil,
+                                   largestResidualPercent: largestResidualPercent,
+                                   terminalStatistics: terminalStatisticCount != nil || terminalCriteriaCount != nil
+                                       ? .init(count: terminalStatisticCount, criteriaCount: terminalCriteriaCount, selection: terminalSelection)
+                                       : nil,
+                                   cancellation: check)
+        }
+        var stored: [Column] = []
+        for (key, token) in outputs {
+            let id = try destination(token, in: &sheet)
+            guard !stored.contains(where: { $0.id == id }) else { throw syntax }
+            let (name, values): (String, [Cell]) = switch key {
+            case .fit: ("Fit", result.fits)
+            case .residual: ("Resid", result.residuals)
+            case .percentResidual: ("Percent Resid", result.percentResiduals)
+            case .leaf: ("Terminal Node", result.leafIDs)
+            case .sample: ("Sample_Id", result.sample)
+            }
+            if key == .sample, case .none = options.validation { throw syntax }
+            stored.append(.init(id: id, name: name, kind: key == .sample ? result.sampleKind : .numeric, values: values))
+        }
+        if !stored.isEmpty { try sheet.storeAnalysisColumns(stored, replacing: stored.map(\.id)) }
+        var report = result.report
+        report.storedCARTRegression?.objectID = objectID
+        report.storedCARTRegression?.destinations = zip(outputs, stored).map { pair in
+            CARTRegression.Destination(output: pair.0.0,
+                                       name: sheet.columns.first(where: { $0.id == pair.1.id })?.name ?? pair.1.name)
+        }
+        report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+        if seen.contains("NODEFAULT") {
+            let selected = Set(tables.filter { seen.contains($0.key) }.values.flatMap { $0 })
+            report.minitabTables = report.minitabTables?.filter { $0.title.map(selected.contains) == true }
+            if selected.isEmpty, report.minitabGraphs?.isEmpty != false { return ([], stored.last?.id) }
+        }
+        return ([report], stored.last?.id)
+    }
+
+    private static func cartImportancePercent(_ args: [Token], sheet: Worksheet, error: AtLine) throws -> Double {
+        if args.isEmpty { return 100 }
+        guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+              (0...100).contains(value) else { throw error }
+        return value
     }
 
     private static func assistantRegression(_ command: Command, multiple: Bool, sheet: Worksheet,
@@ -7716,7 +10231,7 @@ public enum SessionCommands {
     }
 
     private static func gageChart(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
-        throws -> GageRunChart.Result {
+        throws -> AnalysisRun {
         guard command.main.tokens.count == 1 else { throw SigmaError.invalid("Для RNGAGE задайте столбцы подкомандами.") }
         let keys = ["PARTS", "OPERS", "RESPONSE", "TRIAL", "MU", "GAGE", "DATE", "USER", "GTOL", "MISC", "TITLE"]
         var options = GageRunChart.Options()
@@ -7748,8 +10263,11 @@ public enum SessionCommands {
         guard let parts = columns["PARTS"], let operators = columns["OPERS"], let measurements = columns["RESPONSE"] else {
             throw SigmaError.invalid("Для RNGAGE нужны PARTS, OPERS и RESPONSE.")
         }
-        return try GageRunChart.fit(parts: parts, operators: operators, measurements: measurements, trials: columns["TRIAL"],
-                                    options: options, cancellation: cancellation)
+        let trials = columns["TRIAL"]
+        let result = try GageRunChart.fit(parts: parts, operators: operators, measurements: measurements, trials: trials,
+                                         options: options, cancellation: cancellation)
+        let sourceColumns = [parts.id, operators.id, measurements.id] + [trials?.id].compactMap { $0 }
+        return result.report(in: sheet, sourceColumns: sourceColumns, command: command.text)
     }
 
     private static func linearityStudy(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
@@ -17061,6 +19579,7 @@ public enum SessionCommands {
         var options = ARIMA.Options(orders: model)
         let series = try column(columns[0], in: source)
         var writes = Array(zip([ARIMA.Output.residuals, .fits, .coefficients], columns.dropFirst()))
+        var startingColumn: String?
         var seen = Set<String>()
         var plots = Set<MovingAverage.ResidualPlot>()
         var variables: [Column] = []
@@ -17095,6 +19614,7 @@ public enum SessionCommands {
                 let values = start.sampleNumbers.compactMap { $0 }
                 guard start.kind == .numeric, values.count == start.sampleNumbers.count else { throw error }
                 options.starting = values
+                startingColumn = start.id
             case "BRIEF":
                 guard arguments.count == 1, let token = arguments.first else { throw error }
                 brief = try seriesInteger(token, sheet: source)
@@ -17122,7 +19642,8 @@ public enum SessionCommands {
             item.0.needsForecast ? result.forecasts.count : (item.0 == .coefficients ? result.coefficients.count : result.actual.count)
         }.max()
         let ids = try writes.isEmpty ? [] : store(writes.map { result.output($0.0, rows: rows) }, in: &sheet, at: writes.map(\.1)[...])
-        return ([result.report(in: source)], ids.last)
+        let dependencies = [startingColumn].compactMap { $0 } + variables.map(\.id)
+        return ([result.report(in: source, sourceColumn: series.id, auxiliaryColumns: dependencies, command: command.text)], ids.last)
     }
 
     private static func automaticARIMA(_ command: Command, sheet: inout Worksheet, models: [AnalysisRun],
@@ -17231,7 +19752,7 @@ public enum SessionCommands {
             result.selection.objectID = high + 1
         }
         let ids = try storeAutomaticARIMA(writes, result: &result, sheet: &sheet)
-        return ([result.report(in: source)], ids.last)
+        return ([result.report(in: source, sourceColumn: series.id, auxiliaryColumns: variables.map(\.id), command: command.text)], ids.last)
     }
 
     private static func storeAutomaticARIMA(_ writes: [(AutomaticARIMA.Output, Token)], result: inout AutomaticARIMA.Outcome,
@@ -17414,7 +19935,8 @@ public enum SessionCommands {
             options.timeAxis = timeAxis
             let result = try HoltWinters.fit(series, options: options, residualPlots: residualPlots,
                                              residualVariables: residualVariables, cancellation: cancellation)
-            report = brief == 0 ? nil : result.report(in: source)
+            report = brief == 0 ? nil : result.report(in: source, sourceColumn: series.id,
+                                                       residualColumns: residualVariables.map(\.id), command: command.text)
             output = { name, rows in
                 if let choice = MovingAverage.Output(rawValue: name) { return result.output(choice, rows: rows) }
                 guard let component = HoltWinters.Component(rawValue: name) else {
@@ -17435,7 +19957,8 @@ public enum SessionCommands {
             options.timeAxis = timeAxis
             let result = try MovingAverage.fit(series, options: options, residualPlots: residualPlots,
                                                residualVariables: residualVariables, cancellation: cancellation)
-            report = brief == 0 ? nil : result.report(in: source)
+            report = brief == 0 ? nil : result.report(in: source, sourceColumn: series.id,
+                                                       residualColumns: residualVariables.map(\.id), command: command.text)
             output = { name, rows in
                 guard let choice = MovingAverage.Output(rawValue: name) else { throw SigmaError.invalid("Неизвестный выходной ряд.") }
                 return result.output(choice, rows: rows)
@@ -17453,7 +19976,8 @@ public enum SessionCommands {
             options.timeAxis = timeAxis
             let result = try DoubleExponential.fit(series, options: options, residualPlots: residualPlots,
                                                     residualVariables: residualVariables, cancellation: cancellation)
-            report = brief == 0 ? nil : result.report(in: source)
+            report = brief == 0 ? nil : result.report(in: source, sourceColumn: series.id,
+                                                       residualColumns: residualVariables.map(\.id), command: command.text)
             output = { name, rows in
                 if let choice = MovingAverage.Output(rawValue: name) { return result.output(choice, rows: rows) }
                 guard let component = DoubleExponential.Component(rawValue: name) else {
@@ -17475,7 +19999,8 @@ public enum SessionCommands {
             options.timeAxis = timeAxis
             let result = try SingleExponential.fit(series, options: options, residualPlots: residualPlots,
                                                     residualVariables: residualVariables, cancellation: cancellation)
-            report = brief == 0 ? nil : result.report(in: source)
+            report = brief == 0 ? nil : result.report(in: source, sourceColumn: series.id,
+                                                       residualColumns: residualVariables.map(\.id), command: command.text)
             output = { name, rows in
                 guard let choice = MovingAverage.Output(rawValue: name) else { throw SigmaError.invalid("Неизвестный выходной ряд.") }
                 return result.output(choice, rows: rows)
@@ -17570,7 +20095,8 @@ public enum SessionCommands {
             let rows = writes.map { $0.0 == .forecast ? result.forecasts.count : result.actual.count }.max()
             try sheet.storeNumericColumns(writes.map { result.output($0.0, rows: rows) }, replacing: destinations)
         }
-        return (brief == 0 ? [] : [result.report(in: source)], destinations.last)
+        return (brief == 0 ? [] : [result.report(in: source, sourceColumn: series.id,
+                                                residualColumns: variables.map(\.id), command: command.text)], destinations.last)
     }
 
     private static func decomposition(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
@@ -17640,7 +20166,8 @@ public enum SessionCommands {
             let rows = writes.map { $0.0 == .forecast ? result.forecasts.count : result.actual.count }.max()
             try sheet.storeNumericColumns(writes.map { result.output($0.0, rows: rows) }, replacing: destinations)
         }
-        return (brief == 0 ? [] : [result.report(in: source)], destinations.last)
+        return (brief == 0 ? [] : [result.report(in: source, sourceColumn: series.id,
+                                                residualColumns: variables.map(\.id), command: command.text)], destinations.last)
     }
 
     private struct TimeScaleClauses {
@@ -18513,8 +21040,10 @@ public enum SessionCommands {
         var rowFilter: String?
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE", "VFIRST", "VLAST"]
-        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "INCLUDE", "EXCLUDE", "ROWS", "WHERE", "GSAVE", "RESOLUTION", "EMF"] + Format.allCases.map(\.rawValue)
-        let keys = (dots ? dotKeys : []) + flags + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
+        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "GSAVE", "RESOLUTION", "EMF"] + Format.allCases.map(\.rawValue)
+        let subsetKeys = dots || verb == .individualPlot ? ["INCLUDE", "EXCLUDE", "ROWS", "WHERE"] : []
+        let keys = (dots ? dotKeys : []) + subsetKeys + flags
+            + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
@@ -18599,7 +21128,8 @@ public enum SessionCommands {
                 rowFilter = key
                 options.excludeRows = key == "EXCLUDE"
             case "ROWS", "WHERE":
-                guard rowFilter != nil, !args.isEmpty, let length = responses.map(\.dataRowCount).max() else { throw error }
+                guard rowFilter != nil, !args.isEmpty else { throw error }
+                let length = dots ? (responses.map(\.dataRowCount).max() ?? 0) : sheet.rowCount
                 if key == "WHERE" {
                     guard args.count == 1, args[0].quoted else { throw error }
                     let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
@@ -21348,6 +23878,28 @@ public enum SessionCommands {
         return output
     }
 
+    private static func usingBrushedRows(_ original: Command, selection: BrushedSelection?, sheet: Worksheet,
+                                         maximumRow: Int? = nil) throws -> Command {
+        var command = original
+        for (index, line) in original.subcommands.enumerated() where ["BRUSHED", "BRUS"].contains(line.verb) {
+            guard line.tokens.count == 1, line.tokens[0].quoted == false else {
+                throw AtLine(number: line.number, detail: "Подкоманда BRUSHED не принимает аргументы.")
+            }
+            guard let selection, selection.revision == sheet.dataRevision,
+                  let first = selection.rows.first, let last = selection.rows.last, first > 0, last <= sheet.rowCount else {
+                throw AtLine(number: line.number, detail: "Сначала выделите точки графика для текущего листа.")
+            }
+            // Keep the exact set of source rows when replaying the resulting command in another session.
+            let available = maximumRow.map { selection.rows.intersection(IndexSet(integersIn: 1..<($0 + 1))) } ?? selection.rows
+            let rows = available.rangeView.map { range in
+                Token(value: range.count == 1 ? String(range.lowerBound) : "\(range.lowerBound):\(range.upperBound - 1)")
+            }
+            let tokens = rows.isEmpty ? [Token(value: "WHERE"), Token(value: "0", quoted: true)] : [Token(value: "ROWS")] + rows
+            command.subcommands[index] = .init(number: line.number, tokens: tokens, ending: line.ending)
+        }
+        return command
+    }
+
     private static func worksheetSelectionRows(_ line: SessionSyntax.Line, source: Worksheet, count: Int,
                                           cancellation: () throws -> Void) throws -> IndexSet {
         let invalid = SigmaError.invalid("Укажите допустимые номера строк или условие отбора.")
@@ -21460,8 +24012,6 @@ public enum SessionCommands {
             case "VARNAMES":
                 guard args.isEmpty else { throw invalid }
                 copyNames = true
-            case "BRUSHED":
-                throw SigmaError.invalid("Отбор по точкам, выделенным на графике, пока недоступен для COPY.")
             default: throw invalid
             }
         }

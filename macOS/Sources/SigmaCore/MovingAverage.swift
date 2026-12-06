@@ -139,18 +139,32 @@ public enum MovingAverage {
             choice.column(smoothed: smoothed, fits: fits, residuals: residuals, forecasts: forecasts, rows: rows)
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportMetrics: [AnalysisMetric] {
             var metrics = [AnalysisMetric("Периоды", Double(actual.count)),
                            AnalysisMetric("Пропуски", Double(actual.count(where: { $0 == nil })))]
             if let mape { metrics.append(AnalysisMetric("MAPE (%)", mape)) }
             if let mad { metrics.append(AnalysisMetric("MAD", mad)) }
             if let msd { metrics.append(AnalysisMetric("MSD", msd)) }
+            return metrics
+        }
+
+        var reportParameters: [String] {
             var parameters = ["Окно \(options.length)"]
             if options.centered { parameters.append("Центрированное среднее") }
             if options.horizon > 0 { parameters.append("Начало прогноза после периода \(origin)") }
-            return AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: parameters,
-                               metrics: metrics, movingAverage: self)
+            return parameters
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           residualColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: reportParameters,
+                                     metrics: reportMetrics, movingAverage: self)
+            if let sourceColumn {
+                report.minitabSourceColumns = options.timeAxis.reportColumns(series: sourceColumn, residuals: residualColumns)
+            }
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
 
         public func index(for period: Int) -> Int {

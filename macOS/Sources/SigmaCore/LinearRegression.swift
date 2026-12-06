@@ -614,11 +614,17 @@ public struct LinearRegressionResult: Codable, Equatable, Sendable {
         if let count = excludedZeroWeights, count > 0 { metrics.append(AnalysisMetric("Строк с нулевым весом", Double(count))) }
         if let selection, let validation = selection.validation, selection.steps.indices.contains(selection.selectedStep) {
             let step = selection.steps[selection.selectedStep]
+            let final = selection.modelValidation
             if let count = validation.testRows { metrics.append(AnalysisMetric("Строк тестовой выборки", Double(count))) }
-            if let r = step.validationRSquared {
+            if let r = final?.rSquared ?? step.validationRSquared {
                 metrics.append(AnalysisMetric(validation.holdout ? "R² тестовой выборки, %" : "R² перекрёстной проверки, %", 100 * r))
             }
-            if let s = step.validationS { metrics.append(AnalysisMetric(validation.holdout ? "Тестовое S" : "S перекрёстной проверки", s)) }
+            if let s = final?.rmse ?? step.validationS {
+                metrics.append(AnalysisMetric(validation.holdout ? "Тестовое S" : "S перекрёстной проверки", s))
+            }
+            if let mad = final?.mad ?? step.validationMAD {
+                metrics.append(AnalysisMetric(validation.holdout ? "MAD тестовой выборки" : "MAD перекрёстной проверки", mad))
+            }
         }
         if let press { metrics.append(AnalysisMetric("PRESS", press)) }
         var report = AnalysisRun(title: generalLinear ? "Общая линейная модель" : Self.title, worksheet: sheet.name,
@@ -817,7 +823,7 @@ public enum LinearRegression {
             throw SigmaError.invalid("Укажите числовой отклик, разные предикторы и уровень доверия от 0 до 100%.")
         }
         let splitColumn = validation?.column
-        guard (selection?.method == .validation) == (validation != nil),
+        guard selection?.method == .validation ? validation != nil : (validation == nil || selection?.method == .stepwise),
               splitColumn.map({ $0.values.count == response.values.count }) ?? true else {
             throw SigmaError.invalid("Для отбора с проверкой задайте тестовую выборку или блоки одинаковой длины с откликом.")
         }

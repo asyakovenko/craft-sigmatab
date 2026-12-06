@@ -48,12 +48,29 @@ private struct MCPToolFailure: Error {
     static let revision = Self("revision_conflict", "The project changed. Read the project or worksheet again.")
 }
 
+enum MCPAnalysisMethod: String, CaseIterable {
+    case oneSampleT = "one_sample_t"
+    case gageRunChart = "gage_run_chart"
+
+    var catalogEntry: [String: Any] {
+        switch self {
+        case .oneSampleT:
+            ["id": rawValue, "name": "One-sample t-test",
+             "parameters": ["nullMean", "confidence", "alternative"], "requiredParameters": ["nullMean"]]
+        case .gageRunChart:
+            ["id": rawValue, "name": "Gage Run Chart",
+             "parameters": ["partColumn", "operatorColumn", "trialColumn", "historicalMean"],
+             "requiredParameters": ["partColumn", "operatorColumn"]]
+        }
+    }
+}
+
 @MainActor
 public final class MCPProjectAccess {
     private let projectID: UUID
     private let sheetID: Int
     private let grantID = UUID()
-    private let canRun: Bool
+    private let allowedAnalyses: Set<MCPAnalysisMethod>
     private let canEdit: Bool
     private let exportDirectory: URL?
     private let fileProtection: ProjectFileProtection?
@@ -81,9 +98,13 @@ public final class MCPProjectAccess {
     private struct Analysis: Decodable, Equatable {
         let method: String
         let column: String
-        let nullMean: Double
+        let nullMean: Double?
         let confidence: Double?
         let alternative: String?
+        let partColumn: String?
+        let operatorColumn: String?
+        let trialColumn: String?
+        let historicalMean: Double?
         let expectedRevision: UUID
         let requestId: String
     }
@@ -148,14 +169,18 @@ public final class MCPProjectAccess {
         let result: MCPToolResult
     }
 
-    public init(projectID: UUID, sheetID: Int, canRun: Bool, canEdit: Bool = false, exportDirectory: URL? = nil,
+    public init(projectID: UUID, sheetID: Int, canRun: Bool, canRunGage: Bool = false, canEdit: Bool = false,
+                exportDirectory: URL? = nil,
                 fileProtection: ProjectFileProtection? = nil,
                 commit: ((Workbook?, SessionCommands.Record.AgentOrigin) -> Void)? = nil,
                 project: @escaping () -> (UUID, SigmaProject)?,
                 publish: @escaping (AnalysisRun, [SessionCommands.Record]) -> Void) {
         self.projectID = projectID
         self.sheetID = sheetID
-        self.canRun = canRun
+        var allowedAnalyses = Set<MCPAnalysisMethod>()
+        if canRun { allowedAnalyses.insert(.oneSampleT) }
+        if canRunGage { allowedAnalyses.insert(.gageRunChart) }
+        self.allowedAnalyses = allowedAnalyses
         self.canEdit = canEdit
         self.exportDirectory = exportDirectory?.resolvingSymlinksInPath()
         self.fileProtection = fileProtection
@@ -193,24 +218,25 @@ public final class MCPProjectAccess {
                                                "columns": columns]
                 return try .success(["projectId": projectID.uuidString, "name": current.workbook.name,
                                      "revision": revision.uuidString, "sheets": [summary],
-                                     "canRunAnalysis": canRun, "canEditCells": canEdit && commit != nil,
+                                     "canRunAnalysis": !allowedAnalyses.isEmpty, "canEditCells": canEdit && commit != nil,
                                      "canExport": exportDirectory != nil && commit != nil])
             case "list_analyses":
                 guard scope.projectId != nil else { throw missingScope() }
-                let methods: [[String: Any]] = canRun ? [[
-                    "id": "one_sample_t", "name": "One-sample t-test",
-                    "parameters": ["nullMean", "confidence", "alternative"]
-                ]] : []
+                let methods = MCPAnalysisMethod.allCases.filter(allowedAnalyses.contains).map(\.catalogEntry)
                 return try .success(["analyses": methods])
             case "read_range":
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
                 let range = try JSONDecoder().decode(Range.self, from: request.arguments)
                 return try readRange(range, sheet: sheet)
             case "run_analysis":
-                guard canRun else { throw MCPToolFailure.access }
+                guard !allowedAnalyses.isEmpty else { throw MCPToolFailure.access }
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
                 let arguments = try JSONDecoder().decode(Analysis.self, from: request.arguments)
-                return try await run(arguments, project: current, sheet: sheet, progress: progress)
+                guard let method = MCPAnalysisMethod(rawValue: arguments.method) else {
+                    throw MCPToolFailure("unsupported_analysis", "Use a method returned by list_analyses.")
+                }
+                guard allowedAnalyses.contains(method) else { throw MCPToolFailure.access }
+                return try await run(arguments, method: method, project: current, sheet: sheet, progress: progress)
             case "update_cells":
                 guard canEdit, let commit else { throw MCPToolFailure.access }
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
@@ -479,15 +505,12 @@ public final class MCPProjectAccess {
               resultRevision: UUID(), resultId: UUID())
     }
 
-    private func run(_ arguments: Analysis, project original: SigmaProject, sheet: Worksheet,
-                     progress: MCPProgressSink) async throws -> MCPToolResult {
-        let operation = Operation.analysis(arguments)
-        if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
-            return prior
-        }
-        guard arguments.method == "one_sample_t" else {
-            throw MCPToolFailure("unsupported_analysis", "Use a method returned by list_analyses.")
-        }
+    private func visibleAnalysisColumn(_ id: String, in sheet: Worksheet) -> Column? {
+        guard id.range(of: #"\AC[1-9][0-9]*\z"#, options: .regularExpression) != nil else { return nil }
+        return sheet.visibleColumns.first { $0.id == id }
+    }
+
+    private func oneSampleTCommand(_ arguments: Analysis, sheet: Worksheet) throws -> String {
         let confidence = arguments.confidence ?? 0.95
         let alternative: Int
         switch arguments.alternative ?? "two_sided" {
@@ -496,20 +519,58 @@ public final class MCPProjectAccess {
         case "greater": alternative = 1
         default: throw MCPToolFailure("invalid_arguments", "Use two_sided, less or greater.")
         }
-        guard arguments.nullMean.isFinite, confidence > 0, confidence < 1,
-              arguments.column.range(of: #"\AC[1-9][0-9]*\z"#, options: .regularExpression) != nil,
-              sheet.visibleColumns.contains(where: { $0.kind == .numeric && $0.id == arguments.column }) else {
+        guard let mean = arguments.nullMean, mean.isFinite, confidence > 0, confidence < 1,
+              visibleAnalysisColumn(arguments.column, in: sheet)?.kind == .numeric,
+              arguments.partColumn == nil, arguments.operatorColumn == nil,
+              arguments.trialColumn == nil, arguments.historicalMean == nil else {
             throw MCPToolFailure("invalid_arguments", "Use a visible numeric column, finite nullMean and valid confidence.")
         }
-        running = true
-        defer { running = false }
-        try await checkpoint(1, "Computing one-sample t-test", progress: progress)
-        let command = """
+        return """
             ONET \(arguments.column);
-            TEST \(arguments.nullMean);
+            TEST \(mean);
             CONFIDENCE \(confidence * 100);
             ALTERNATIVE \(alternative).
             """
+    }
+
+    private func gageRunChartCommand(_ arguments: Analysis, sheet: Worksheet) throws -> String {
+        guard arguments.nullMean == nil, arguments.confidence == nil, arguments.alternative == nil,
+              arguments.historicalMean?.isFinite ?? true,
+              let part = arguments.partColumn.flatMap({ visibleAnalysisColumn($0, in: sheet) }), part.kind != .dateSerial,
+              let operatorID = arguments.operatorColumn.flatMap({ visibleAnalysisColumn($0, in: sheet) }), operatorID.kind != .dateSerial,
+              visibleAnalysisColumn(arguments.column, in: sheet)?.kind == .numeric else {
+            throw MCPToolFailure("invalid_arguments", "Use visible part, operator and numeric measurement columns and an optional finite historicalMean.")
+        }
+        var clauses = ["RNGAGE", "PARTS \(part.id)", "OPERS \(operatorID.id)", "RESPONSE \(arguments.column)"]
+        if let trial = arguments.trialColumn {
+            guard visibleAnalysisColumn(trial, in: sheet)?.kind == .numeric else {
+                throw MCPToolFailure("invalid_arguments", "Use a visible numeric trial column.")
+            }
+            clauses.append("TRIALS \(trial)")
+        }
+        if let mean = arguments.historicalMean { clauses.append("MU \(mean)") }
+        return clauses.joined(separator: ";\n") + "."
+    }
+
+    private func run(_ arguments: Analysis, method: MCPAnalysisMethod, project original: SigmaProject, sheet: Worksheet,
+                     progress: MCPProgressSink) async throws -> MCPToolResult {
+        let operation = Operation.analysis(arguments)
+        if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
+            return prior
+        }
+        let command: String
+        let progressMessage: String
+        switch method {
+        case .oneSampleT:
+            command = try oneSampleTCommand(arguments, sheet: sheet)
+            progressMessage = "Computing one-sample t-test"
+        case .gageRunChart:
+            command = try gageRunChartCommand(arguments, sheet: sheet)
+            progressMessage = "Preparing Gage Run Chart"
+        }
+        running = true
+        defer { running = false }
+        try await checkpoint(1, progressMessage, progress: progress)
         let execution = try await SessionCommands.executeInBackground(command, workbook: original.workbook, sheetID: sheetID)
         try Task.checkCancellation()
         guard execution.issue == nil, execution.reports.count == 1, let report = execution.reports.first else {
@@ -525,18 +586,40 @@ public final class MCPProjectAccess {
              "title": table.title.map { $0 as Any } ?? NSNull(),
              "headers": table.headers, "rows": table.rows.map { $0.map(Self.jsonValue) }]
         }
-        let result = try MCPToolResult.success([
+        var output: [String: Any] = [
             "projectId": projectID.uuidString, "sheetId": sheetID, "resultId": report.id.uuidString,
             "method": arguments.method, "column": arguments.column, "title": report.title,
             "inputRevision": arguments.expectedRevision.uuidString, "revision": resultRevision.uuidString,
-            "count": values["Наблюдения (N)"].map { $0 as Any } ?? NSNull(),
-            "mean": values["Оценка"].map { $0 as Any } ?? NSNull(),
-            "pValue": values["p-value"].map { $0 as Any } ?? NSNull(),
-            "lower": values["Нижняя граница ДИ"].map { $0 as Any } ?? NSNull(),
-            "upper": values["Верхняя граница ДИ"].map { $0 as Any } ?? NSNull(),
             "parameters": report.parameters, "metrics": metrics.map { ["name": $0.name, "value": $0.value] },
             "tables": tables, "warnings": [String]()
-        ])
+        ]
+        switch method {
+        case .oneSampleT:
+            output["count"] = values["Наблюдения (N)"].map { $0 as Any } ?? NSNull()
+            output["mean"] = values["Оценка"].map { $0 as Any } ?? NSNull()
+            output["pValue"] = values["p-value"].map { $0 as Any } ?? NSNull()
+            output["lower"] = values["Нижняя граница ДИ"].map { $0 as Any } ?? NSNull()
+            output["upper"] = values["Верхняя граница ДИ"].map { $0 as Any } ?? NSNull()
+        case .gageRunChart:
+            guard let chart = report.gageRunChart else {
+                throw MCPToolFailure("analysis_failed", "The analysis did not produce a Gage Run Chart.")
+            }
+            output["parameters"] = [
+                "partColumn": arguments.partColumn.map { $0 as Any } ?? NSNull(),
+                "operatorColumn": arguments.operatorColumn.map { $0 as Any } ?? NSNull(),
+                "trialColumn": arguments.trialColumn.map { $0 as Any } ?? NSNull(),
+                "historicalMean": chart.options.historicalMean.map { $0 as Any } ?? NSNull()
+            ]
+            output["count"] = chart.count
+            output["partCount"] = chart.panels.count
+            output["operatorCount"] = chart.operators.count
+            output["omittedRows"] = chart.omittedRows
+            output["maxTrials"] = chart.maxTrials
+            output["center"] = chart.center
+            output["minimum"] = chart.minimum
+            output["maximum"] = chart.maximum
+        }
+        let result = try MCPToolResult.success(output)
         let origin = SessionCommands.Record.AgentOrigin(
             grantId: grantID, completedAt: Date(), method: arguments.method,
             inputRevision: arguments.expectedRevision, resultRevision: resultRevision, resultId: report.id

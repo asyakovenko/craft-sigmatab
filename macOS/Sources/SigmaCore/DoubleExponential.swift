@@ -73,7 +73,7 @@ public enum DoubleExponential {
                           storedRowCount: observations.count)
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportMetrics: [AnalysisMetric] {
             var metrics = [AnalysisMetric("Периоды", Double(actual.count)), AnalysisMetric("α (уровень)", weights.level),
                            AnalysisMetric("γ (тренд)", weights.trend), AnalysisMetric("Начальный уровень", initialLevel),
                            AnalysisMetric("Начальный наклон", initialTrend)]
@@ -82,12 +82,26 @@ public enum DoubleExponential {
             if let originWeights {
                 metrics += [AnalysisMetric("α для прогноза", originWeights.level), AnalysisMetric("γ для прогноза", originWeights.trend)]
             }
+            return metrics
+        }
+
+        var reportParameters: [String] {
             var parameters = [weights.equalRoots ? "Метод Брауна" : "Метод Холта"]
             if options.weights == nil { parameters.append("Автоматические веса ARIMA(0,2,2)") }
             if !forecasts.isEmpty { parameters.append("Прогноз после периода \(origin)") }
-            return AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: parameters,
-                               metrics: metrics, doubleExponential: self)
+            return parameters
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           residualColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: reportParameters,
+                                     metrics: reportMetrics, doubleExponential: self)
+            if let sourceColumn {
+                report.minitabSourceColumns = options.timeAxis.reportColumns(series: sourceColumn, residuals: residualColumns)
+            }
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
 
         func validate() throws {
@@ -172,14 +186,23 @@ public enum DoubleExponential {
         }
         let diagnostics = try MovingAverage.diagnostics(accuracy.residuals, plots: residualPlots, variables: residualVariables,
                                                         cancellation: cancellation)
-        return Result(variable: column.name, options: options, weights: model.weights, initialLevel: model.state.level,
-                      initialTrend: model.state.trend, origin: origin, originWeights: originWeights, actual: actual, level: fitted.level,
+        let initial = model.reportedFits.map {
+            initialState(observation: observations[0], firstFit: $0.first, secondFit: $0.second, weights: model.weights)
+        } ?? model.state
+        guard initial.level.isFinite, initial.trend.isFinite else { throw Statistics.rangeError }
+        return Result(variable: column.name, options: options, weights: model.weights, initialLevel: initial.level,
+                      initialTrend: initial.trend, origin: origin, originWeights: originWeights, actual: actual, level: fitted.level,
                       trend: fitted.trend, fits: fitted.fits, residuals: accuracy.residuals, forecasts: forecasts,
                       mape: accuracy.mape, mad: mad, msd: msd, diagnostics: diagnostics)
     }
 
     private typealias State = (level: Double, trend: Double)
-    private typealias Model = (weights: Weights, state: State)
+    private typealias Model = (weights: Weights, state: State, reportedFits: (first: Double, second: Double)?)
+
+    private static func initialState(observation: Double, firstFit: Double, secondFit: Double, weights: Weights) -> State {
+        let trend = secondFit - firstFit - weights.level * (1 + weights.trend) * (observation - firstFit)
+        return (firstFit - trend, trend)
+    }
 
     private static func smooth(_ observations: ArraySlice<Double>, model: Model, cancellation: () throws -> Void)
         throws -> (level: [Double?], trend: [Double?], fits: [Double?], state: State) {
@@ -199,13 +222,30 @@ public enum DoubleExponential {
             trend.append(state.trend)
             fits.append(fit)
         }
+        if let reported = model.reportedFits, let thirdFit = fits[2] {
+            // The first two displayed fits use reverse MA equations. From period 3
+            // onward the fitted values and final forecast state use forward ARIMA innovations.
+            let firstLevel = reported.first.addingProduct(alpha, observations[observations.startIndex] - reported.first)
+            let secondLevel = reported.second.addingProduct(alpha, observations[observations.startIndex + 1] - reported.second)
+            let firstTrend = reported.second - firstLevel
+            let secondTrend = thirdFit - secondLevel
+            guard [reported.first, reported.second, firstLevel, secondLevel, firstTrend, secondTrend].allSatisfy(\.isFinite) else {
+                throw Statistics.rangeError
+            }
+            fits[0] = reported.first
+            fits[1] = reported.second
+            level[0] = firstLevel
+            level[1] = secondLevel
+            trend[0] = firstTrend
+            trend[1] = secondTrend
+        }
         return (level, trend, fits, state)
     }
 
     private static func estimate(_ observations: ArraySlice<Double>, weights: Weights?,
                                  cancellation: () throws -> Void) throws -> Model {
         let scale = observations.lazy.map(abs).max() ?? 0
-        if scale == 0 { return (weights ?? Weights(level: 1, trend: 0), (0, 0)) }
+        if scale == 0 { return (weights ?? Weights(level: 1, trend: 0), (0, 0), nil) }
         let normalized = observations.map { $0 / scale }
         let count = Double(normalized.count)
         if let weights {
@@ -217,7 +257,7 @@ public enum DoubleExponential {
                 numerator += value * (Double(index + 1) - middle)
             }
             let slope = numerator / (count * (count * count - 1) / 12)
-            return (weights, ((mean - middle * slope) * scale, slope * scale))
+            return (weights, ((mean - middle * slope) * scale, slope * scale), nil)
         }
 
         // Subtract before scaling when possible to preserve small changes on a large level.
@@ -228,99 +268,31 @@ public enum DoubleExponential {
         let second = zip(differences.dropFirst(), differences).map { $0 - $1 }
         if second.allSatisfy({ abs($0) <= 16 * Double.ulpOfOne }) {
             let slope = differences[0] * scale
-            return (Weights(level: 1, trend: 0), (observations[observations.startIndex] - slope, slope))
+            return (Weights(level: 1, trend: 0), (observations[observations.startIndex] - slope, slope), nil)
         }
-        let coefficients = try backcastMA(second, cancellation: cancellation)
-        let alpha = 1 + coefficients.second, gamma = (2 - alpha - coefficients.first) / alpha
-        let optimal = Weights(level: alpha, trend: gamma)
-        guard optimal.isValid else { throw SigmaError.invalid("Не удалось оценить допустимые веса ARIMA(0,2,2).") }
-
-        let secondFit = 2 * normalized[2] - normalized[3] - coefficients.first * coefficients.error3 - coefficients.second * coefficients.error4
-        let secondError = normalized[1] - secondFit
-        let firstFit = 2 * normalized[1] - normalized[2] - coefficients.first * secondError - coefficients.second * coefficients.error3
-        let firstError = normalized[0] - firstFit
-        let firstLevel = firstFit + alpha * firstError
-        let firstTrend = secondFit - firstLevel
-        let trendZero = firstTrend - alpha * gamma * firstError
-        let levelZero = firstFit - trendZero
-        return (optimal, (levelZero * scale, trendZero * scale))
+        var arima = ARIMA.Options(orders: .init(ar: 0, difference: 2, ma: 2))
+        arima.automatic = true
+        let fit = try ARIMA.estimate(second[...], options: arima, inference: false,
+                                     backcastTolerance: 0.001 / scale, acceptsParameters: { coefficients in
+            smoothingWeights(for: coefficients).isValid
+        }, cancellation: cancellation)
+        let optimal = smoothingWeights(for: fit.parameters)
+        // The differenced series starts at period 3. The preceding innovations
+        // seed the forward recursion that is equivalent to the fitted ARIMA model.
+        let firstError = fit.backcastResiduals.dropLast().last ?? 0
+        let secondError = fit.backcastResiduals.last ?? 0
+        let firstFit = normalized[0] - firstError
+        let secondFit = normalized[1] - secondError
+        let state = initialState(observation: normalized[0], firstFit: firstFit, secondFit: secondFit, weights: optimal)
+        let ma1 = fit.parameters[0], ma2 = fit.parameters[1]
+        let thirdError = fit.residuals[0], fourthError = fit.residuals[1]
+        let reportedSecond = 2 * normalized[2] - normalized[3] - ma1 * thirdError - ma2 * fourthError
+        let reportedFirst = 2 * normalized[1] - normalized[2] - ma1 * (normalized[1] - reportedSecond) - ma2 * thirdError
+        return (optimal, (state.level * scale, state.trend * scale), (reportedFirst * scale, reportedSecond * scale))
     }
 
-    private static func backcastMA(_ differences: [Double], cancellation: () throws -> Void)
-        throws -> (first: Double, second: Double, error3: Double, error4: Double) {
-        struct Candidate {
-            var x: Double
-            var y: Double
-            var sum: Double
-            var error3: Double
-            var error4: Double
-        }
-        func evaluate(_ x: Double, _ y: Double) throws -> Candidate {
-            try cancellation()
-            let first = x * (1 - y), alpha = 1 + y, gamma = (2 - alpha - first) / alpha
-            guard abs(x) < 1, abs(y) < 1, (0...100).contains(gamma) else {
-                return Candidate(x: x, y: y, sum: .infinity, error3: 0, error4: 0)
-            }
-            // Fit the reversed differenced series to estimate its two past observations.
-            var previous = 0.0, before = 0.0
-            for (index, value) in differences.reversed().enumerated() {
-                if index.isMultiple(of: 4_096) { try cancellation() }
-                let innovation = value + first * previous + y * before
-                before = previous
-                previous = innovation
-            }
-            let firstBackcast = -y * previous
-            let secondBackcast = -first * previous - y * before
-            previous = secondBackcast + first * firstBackcast
-            before = firstBackcast
-            var total = before * before + previous * previous
-            var initialErrors = [0.0, 0.0]
-            for (index, value) in differences.enumerated() {
-                if index.isMultiple(of: 4_096) { try cancellation() }
-                let innovation = value + first * previous + y * before
-                if index < 2 { initialErrors[index] = innovation }
-                before = previous
-                previous = innovation
-                total += innovation * innovation
-            }
-            return Candidate(x: x, y: y, sum: total, error3: initialErrors[0], error4: initialErrors[1])
-        }
-
-        let grid = [-0.9, -0.6, -0.3, 0, 0.3, 0.6, 0.9, 0.97]
-        var best = try evaluate(0, 0)
-        for a in grid {
-            for b in grid {
-                let trial = try evaluate(a, b)
-                if trial.sum < best.sum { best = trial }
-            }
-        }
-        let xStep = best.x > 0.88 ? -0.05 : 0.05
-        let yStep = best.y > 0.88 ? -0.05 : 0.05
-        var simplex = [best, try evaluate(best.x + xStep, best.y), try evaluate(best.x, best.y + yStep)]
-        for _ in 0..<160 {
-            simplex.sort { $0.sum < $1.sum }
-            let a = simplex[0], b = simplex[1], c = simplex[2]
-            if max(abs(a.x - c.x), abs(a.y - c.y), abs(a.x - b.x), abs(a.y - b.y)) < 1e-8 { break }
-            let centerX = (a.x + b.x) / 2, centerY = (a.y + b.y) / 2
-            let reflected = try evaluate(2 * centerX - c.x, 2 * centerY - c.y)
-            if reflected.sum < a.sum {
-                let expanded = try evaluate(3 * centerX - 2 * c.x, 3 * centerY - 2 * c.y)
-                simplex[2] = expanded.sum < reflected.sum ? expanded : reflected
-            } else if reflected.sum < b.sum {
-                simplex[2] = reflected
-            } else {
-                let outside = reflected.sum < c.sum
-                let target = outside ? reflected : c
-                let contracted = try evaluate((centerX + target.x) / 2, (centerY + target.y) / 2)
-                if contracted.sum < target.sum { simplex[2] = contracted }
-                else {
-                    simplex[1] = try evaluate((a.x + b.x) / 2, (a.y + b.y) / 2)
-                    simplex[2] = try evaluate((a.x + c.x) / 2, (a.y + c.y) / 2)
-                }
-            }
-        }
-        if let minimum = simplex.min(by: { $0.sum < $1.sum }), minimum.sum < best.sum { best = minimum }
-        guard best.sum.isFinite else { throw SigmaError.invalid("Не удалось оценить допустимые веса ARIMA(0,2,2).") }
-        return (best.x * (1 - best.y), best.y, best.error3, best.error4)
+    private static func smoothingWeights(for coefficients: [Double]) -> Weights {
+        let alpha = 1 + coefficients[1]
+        return Weights(level: alpha, trend: (2 - alpha - coefficients[0]) / alpha)
     }
 }

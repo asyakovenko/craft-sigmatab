@@ -5,6 +5,8 @@ import SwiftUI
 struct MinitabImportedGraphView: View {
     let graph: MinitabProjectGraph
     var showTitle = true
+    var brushing: GraphBrushing? = nil
+    @State private var individualBrushing = Set<Int>()
 
     var body: some View {
         if showTitle, !graph.title.isEmpty { Text(graph.title).font(.headline).textSelection(.enabled) }
@@ -22,42 +24,33 @@ struct MinitabImportedGraphView: View {
         }
         if let card = graph.reportCard { AssistantReportCardView(card: card) }
         if let scale = graph.detectionScale { DetectionScaleView(scale: scale) }
-        if let series = graph.timeSeries {
-            if let subtitle = series.subtitle { Text(verbatim: subtitle).font(.subheadline) }
-            let chart = Chart(series.values.indices, id: \.self) { i in
-                if series.connected {
-                    LineMark(x: .value(series.timeAxis, series.axes?.positions[i] ?? Double(i)), y: .value(series.valueAxis, series.values[i]))
-                }
-                if series.symbols {
-                    PointMark(x: .value(series.timeAxis, series.axes?.positions[i] ?? Double(i)), y: .value(series.valueAxis, series.values[i]))
-                }
-            }
-            .chartXAxisLabel(series.timeAxis)
-            .chartYAxisLabel(series.valueAxis)
-            .frame(minHeight: 240)
-            if let axes = series.axes {
-                chart.chartXScale(domain: axes.xMin...axes.xMax)
-                    .chartYScale(domain: axes.yMin...axes.yMax)
-                    .chartYAxis { AxisMarks(position: .leading) }
-                    .chartXAxis {
-                        AxisMarks(values: axes.ticks) { tick in
-                            AxisTick()
-                            if let x = tick.as(Double.self), let index = axes.ticks.firstIndex(of: x) {
-                                AxisValueLabel(orientation: .vertical) { Text(verbatim: axes.labels[index]) }
-                            }
-                        }
-                    }
+        if let paired = graph.pairedDependence {
+            TreeNetPairedDependenceView(plot: paired)
+        } else if let xy = graph.xy {
+            if xy.separatePanels == true, xy.series.count > 1 {
+                diagnosticPanels(xy)
             } else {
-                chart.chartXAxis {
-                    AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in
-                        AxisTick()
-                        if let i = tick.as(Int.self), series.stamps.indices.contains(i) {
-                            AxisValueLabel { Text(verbatim: series.stamps[i]) }
+                diagnosticsChart(xy, samples: xy.series)
+            }
+        } else if let series = graph.timeSeries {
+            ImportedTimeSeriesChart(series: series, brushing: brushing)
+        } else if let bars = graph.bars, bars.horizontal == true {
+            Chart {
+                ForEach(bars.categories.indices, id: \.self) { category in
+                    ForEach(bars.labels.indices, id: \.self) { series in
+                        if let value = bars.values[series][category] {
+                            BarMark(x: .value(bars.valueAxis, value), y: .value(bars.categoryAxis, bars.categories[category]))
+                                .foregroundStyle(by: .value(bars.seriesAxis ?? "Ряд", bars.labels[series]))
                         }
                     }
                 }
             }
-            if let footnote = series.footnote { Text(verbatim: footnote).font(.caption) }
+            .chartXScale(domain: 0...100)
+            .chartYScale(domain: bars.categories)
+            .chartXAxisLabel(bars.valueAxis)
+            .chartYAxisLabel(bars.categoryAxis)
+            .chartLegend(bars.labels.count > 1 ? .visible : .hidden)
+            .frame(height: min(640, max(220, 58 + CGFloat(bars.categories.count) * 22)))
         } else if let bars = graph.bars {
             Chart {
                 ForEach(bars.categories.indices, id: \.self) { category in
@@ -111,7 +104,7 @@ struct MinitabImportedGraphView: View {
                 ForEach(boxplots.indices, id: \.self) { index in boxplotCharts(boxplots[index]) }
             }
             if let plots = graph.individualValuePlots {
-                ForEach(plots.indices, id: \.self) { index in individualCharts(plots[index]) }
+                ForEach(plots.indices, id: \.self) { index in individualCharts(plots[index], index: index) }
             }
             if let plots = graph.probabilityPlots {
                 ForEach(plots.indices, id: \.self) { index in probabilityChart(plots[index]) }
@@ -121,6 +114,73 @@ struct MinitabImportedGraphView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func diagnosticPanels(_ plot: MinitabProjectGraph.XY) -> some View {
+        let points = plot.series.flatMap(\.points)
+        let xs = points.map(\.x), ys = points.map(\.y)
+        let xDomain = (xs.min() ?? 0)...(xs.max() ?? 1)
+        let yDomain = (ys.min() ?? 0)...(ys.max() ?? 1)
+        let panels = HStack(alignment: .top, spacing: 16) {
+            ForEach(plot.series, id: \.label) { sample in
+                VStack(alignment: .leading) {
+                    Text(sample.label).font(.subheadline)
+                    if xDomain.lowerBound < xDomain.upperBound, yDomain.lowerBound < yDomain.upperBound {
+                        diagnosticsChart(plot, samples: [sample])
+                            .chartXScale(domain: xDomain)
+                            .chartYScale(domain: yDomain)
+                    } else {
+                        diagnosticsChart(plot, samples: [sample])
+                    }
+                }
+                .frame(minWidth: 220, maxWidth: .infinity)
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            panels
+            ScrollView(.horizontal) { panels }
+        }
+    }
+
+    private func diagnosticsChart(_ plot: MinitabProjectGraph.XY, samples: [MinitabProjectGraph.XY.Series]) -> some View {
+        let points = plot.series.flatMap(\.points)
+        let xMin = points.lazy.map(\.x).min() ?? 0, xMax = points.lazy.map(\.x).max() ?? 0
+        let yMin = points.lazy.map(\.y).min() ?? 0, yMax = points.lazy.map(\.y).max() ?? 0
+        let minimum = plot.separatePanels == true ? max(xMin, yMin) : min(xMin, yMin)
+        let maximum = plot.separatePanels == true ? min(xMax, yMax) : max(xMax, yMax)
+        return Chart {
+            if let value = plot.referenceX {
+                RuleMark(x: .value(plot.xAxis, value)).foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
+            }
+            if let value = plot.referenceY {
+                RuleMark(y: .value(plot.yAxis, value)).foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
+            }
+            if plot.equalityLine == true, minimum < maximum {
+                ForEach([minimum, maximum], id: \.self) { value in
+                    LineMark(x: .value(plot.xAxis, value), y: .value(plot.yAxis, value),
+                             series: .value("Линия", "Точное совпадение"))
+                        .foregroundStyle(.secondary).lineStyle(.init(dash: [4]))
+                }
+            }
+            ForEach(samples, id: \.label) { series in
+                ForEach(series.points.indices, id: \.self) { index in
+                    let point = series.points[index]
+                    if plot.connected && series.points.count > 1 {
+                        LineMark(x: .value(plot.xAxis, point.x), y: .value(plot.yAxis, point.y),
+                                 series: .value("Выборка", series.label))
+                            .foregroundStyle(by: .value("Выборка", series.label))
+                    } else {
+                        PointMark(x: .value(plot.xAxis, point.x), y: .value(plot.yAxis, point.y))
+                            .foregroundStyle(by: .value("Выборка", series.label))
+                            .symbolSize(12)
+                    }
+                }
+            }
+        }
+        .chartXAxisLabel(plot.xAxis)
+        .chartYAxisLabel(plot.yAxis)
+        .chartLegend(samples.count > 1 ? .visible : .hidden)
+        .frame(minHeight: 260)
     }
 
     private func effectParetoChart(_ plot: MinitabProjectGraph.EffectPareto) -> some View {
@@ -220,15 +280,32 @@ struct MinitabImportedGraphView: View {
     }
 
     @ViewBuilder
-    private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot) -> some View {
+    private func individualCharts(_ plot: MinitabProjectGraph.IndividualValuePlot, index: Int) -> some View {
         let seriesNames = Set(plot.panels.flatMap(\.groups).compactMap(\.series)).sorted()
-        panelGrid(count: plot.panels.count, layout: plot.panelLayout) { index in
-            individualChart(plot.panels[index], plot: plot, seriesNames: seriesNames)
+        let sourceRows = plot.panels.reduce(into: IndexSet()) { rows, panel in
+            for group in panel.groups {
+                if let linked = group.sourceRows { rows.formUnion(IndexSet(linked)) }
+            }
+        }
+        let activeBrush = plot.showsIndividualSymbols == false || sourceRows.isEmpty ? nil : brushing
+        if let activeBrush {
+            GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: Binding(
+                get: { individualBrushing.contains(index) },
+                set: { enabled in
+                    if enabled { individualBrushing.insert(index) }
+                    else { individualBrushing.remove(index) }
+                }
+            ))
+        }
+        panelGrid(count: plot.panels.count, layout: plot.panelLayout) { panel in
+            individualChart(plot.panels[panel], plot: plot, seriesNames: seriesNames,
+                            brushing: activeBrush, brushingEnabled: individualBrushing.contains(index))
         }
     }
 
     private func individualChart(_ panel: MinitabProjectGraph.IndividualValuePlot.Panel,
-                                 plot: MinitabProjectGraph.IndividualValuePlot, seriesNames: [String]) -> some View {
+                                 plot: MinitabProjectGraph.IndividualValuePlot, seriesNames: [String],
+                                 brushing: GraphBrushing?, brushingEnabled: Bool) -> some View {
         let showsObservations = plot.showsIndividualSymbols != false
         return Group {
             if !panel.label.isEmpty { Text(panel.label).font(.subheadline).fontWeight(.semibold) }
@@ -309,7 +386,8 @@ struct MinitabImportedGraphView: View {
             .chartOverlay {
                 if showsObservations {
                     ComparisonPlotPoints(groups: panel.groups.map(\.values), scale: scale, accent: .accentColor,
-                                         spread: true, jitter: plot.jitter, proxy: $0)
+                                         spread: true, jitter: plot.jitter, proxy: $0, sourceRows: panel.groups.map(\.sourceRows),
+                                         brushing: brushing, brushingEnabled: brushingEnabled)
                 }
             }
             .frame(minHeight: 240)
@@ -520,5 +598,72 @@ struct MinitabImportedGraphView: View {
         if let center = map.center { return center }
         let midpoint = map.low * 0.5 + map.high * 0.5
         return map.diverging == true && map.low < midpoint && midpoint < map.high ? midpoint : nil
+    }
+}
+
+private struct ImportedTimeSeriesChart: View {
+    let series: MinitabProjectGraph.TimeSeries
+    let brushing: GraphBrushing?
+    @State private var brushingEnabled = false
+
+    private func x(_ index: Int) -> Double { series.axes?.positions[index] ?? Double(index) }
+
+    var body: some View {
+        let rows = series.sourceRows
+        if let subtitle = series.subtitle { Text(verbatim: subtitle).font(.subheadline) }
+        if let brushing, let rows {
+            GraphBrushControls(brushing: brushing, sourceRows: IndexSet(rows), active: $brushingEnabled)
+        }
+        let chart = Chart(series.values.indices, id: \.self) { index in
+            let time = PlottableValue.value(series.timeAxis, x(index))
+            let value = PlottableValue.value(series.valueAxis, series.values[index])
+            if series.connected { LineMark(x: time, y: value) }
+            if series.symbols || brushingEnabled { PointMark(x: time, y: value) }
+            if let brushing, let rows, brushing.rows.contains(rows[index]) {
+                PointMark(x: time, y: value).foregroundStyle(.orange).symbolSize(52)
+            }
+        }
+        .chartXAxisLabel(series.timeAxis)
+        .chartYAxisLabel(series.valueAxis)
+        .frame(minHeight: 240)
+        .chartOverlay { proxy in
+            if brushingEnabled, let brushing, let rows {
+                GeometryReader { geometry in
+                    if let anchor = proxy.plotFrame {
+                        let frame = geometry[anchor]
+                        GraphBrushOverlay(frame: frame, points: {
+                            series.values.indices.compactMap { index in
+                                guard let x = proxy.position(forX: self.x(index)),
+                                      let y = proxy.position(forY: series.values[index]) else { return nil }
+                                return (rows[index], CGPoint(x: frame.minX + x, y: frame.minY + y))
+                            }
+                        }, update: brushing.update)
+                    }
+                }
+            }
+        }
+        if let axes = series.axes {
+            chart.chartXScale(domain: axes.xMin...axes.xMax)
+                .chartYScale(domain: axes.yMin...axes.yMax)
+                .chartYAxis { AxisMarks(position: .leading) }
+                .chartXAxis {
+                    AxisMarks(values: axes.ticks) { tick in
+                        AxisTick()
+                        if let value = tick.as(Double.self), let index = axes.ticks.firstIndex(of: value) {
+                            AxisValueLabel(orientation: .vertical) { Text(verbatim: axes.labels[index]) }
+                        }
+                    }
+                }
+        } else {
+            chart.chartXAxis {
+                AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in
+                    AxisTick()
+                    if let index = tick.as(Int.self), series.stamps.indices.contains(index) {
+                        AxisValueLabel { Text(verbatim: series.stamps[index]) }
+                    }
+                }
+            }
+        }
+        if let footnote = series.footnote { Text(verbatim: footnote).font(.caption) }
     }
 }

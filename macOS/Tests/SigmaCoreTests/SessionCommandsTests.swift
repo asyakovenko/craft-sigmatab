@@ -3,6 +3,47 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testScatterPlotRetainsSourceRowsThroughMissingPairsAndExplicitFilters() throws {
+        let data = "X,Y\n1,10\n2,*\n3,30\n3,30\n5,50"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Brush")
+        let output = try SessionCommands.execute("PLOT C2*C1;\nINCLUDE;\nROWS 2:4.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(output.issue)
+        let mapping = output.reports.first?.minitabTables?.first { $0.section == "PLOT · Строки листа" }
+        XCTAssertEqual(mapping?.rows, [[.number(3)], [.number(4)]])
+    }
+
+    func testBrushedRowsSelectCopySubsetAndGraphAndCanReplayWithoutTheBrush() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,10\n2,20\n3,30\n4,40\n5,50".utf8), name: "Brush")
+        let sheet = book.sheets[0]
+        let brush = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: [2, 4])
+        let text = """
+        PLOT C2*C1;
+          INCLUDE;
+          BRUSHED.
+        COPY C2 C3;
+          INCLUDE;
+          BRUS.
+        SUBSET;
+          EXCLUDE;
+          BRUSHED;
+          NAME 'Remaining'.
+        """
+        let result = try SessionCommands.execute(text, workbook: book, sheetID: sheet.id, brushedSelections: [sheet.id: brush])
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        let plot = try XCTUnwrap(MarginalPlot(tables: tables))
+        XCTAssertEqual(plot.observationRows, [2, 4])
+        XCTAssertEqual(result.workbook.sheets[0].columns[2].sampleNumbers, [20, 40])
+        XCTAssertEqual(result.workbook.sheets[1].columns[0].sampleNumbers, [1, 3, 5])
+        let replay = try SessionCommands.execute(result.history.map(\.text).joined(separator: "\n"), workbook: book, sheetID: sheet.id)
+        XCTAssertNil(replay.issue)
+        XCTAssertEqual(replay.workbook.sheets.map { $0.columns.map(\.values) }, result.workbook.sheets.map { $0.columns.map(\.values) })
+
+        let outdated = SessionCommands.BrushedSelection(revision: UUID(), rows: [2, 4])
+        let rejected = try SessionCommands.execute(text, workbook: book, sheetID: sheet.id, brushedSelections: [sheet.id: outdated])
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertEqual(rejected.workbook, book)
+    }
     func testDescribeDefaultsAndGroupedGraphs() throws {
         let book = try DelimitedWorkbook.read(Data("Torque,Machine\n10,1\n14,1\n18,1\n22,1\n,1\n20,2\n24,2\n28,2\n32,2\n".utf8), name: "Torque")
         let output = try execute("DESCRIBE C1;\nBY C2;\nGHISTOGRAM;\nGNHISTOGRAM;\nGINDPLOT;\nGBOXPLOT.", workbook: book)

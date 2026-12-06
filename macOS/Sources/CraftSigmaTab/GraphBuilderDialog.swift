@@ -106,7 +106,7 @@ struct GraphBuilderDialog: View {
                 if let fieldIssue { Text(fieldIssue).font(.callout).foregroundStyle(.red) }
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(tablesOnly ? "Создать таблицу" : "Создать график", action: create)
+                Button(tablesOnly || kind == .tabulated ? "Создать таблицу" : "Создать график", action: create)
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(kind == nil || selectedReport == nil || drawing || workspace.loading || workspace.sessionTask != nil)
@@ -127,6 +127,7 @@ struct GraphBuilderDialog: View {
                 }
             }
             form.input.tableLayers = form.input.tableLayers.filter { columns[$0] != nil }
+            form.input.tableSummaries = form.input.tableSummaries?.filter { columns[$0.key]?.kind == .numeric }
             if let id = form.input.tableFrequency, columns[id]?.kind != .numeric { form.input.tableFrequency = nil }
         }
         .task(id: request) { await prepare(request) }
@@ -340,6 +341,18 @@ struct GraphBuilderDialog: View {
             }.fixedSize()
         case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
         case .tabulated:
+            ForEach(input.columns[.summary, default: []], id: \.self) { id in
+                if let column = sheet.columns.first(where: { $0.id == id }) {
+                    TabulatedSummaryFields(columnName: column.name, options: Binding(
+                        get: { input.tableSummary(for: id) },
+                        set: { options in
+                            var summaries = input.tableSummaries ?? [:]
+                            summaries[id] = options
+                            input.tableSummaries = summaries
+                        }
+                    ))
+                }
+            }
             if tablesOnly {
                 DisclosureGroup("Слои таблицы") {
                     ForEach(sheet.columns) { column in
@@ -367,14 +380,6 @@ struct GraphBuilderDialog: View {
                 Toggle("Включать пропуски в итоги", isOn: $input.tableCountMissing)
             }
             Toggle("Показывать итоги", isOn: $input.tableMargins)
-            if input.columns[.summary]?.isEmpty == false {
-                ForEach(HeatmapAnalysis.Statistic.allCases, id: \.self) { statistic in
-                    Toggle(statistic.label, isOn: Binding(get: { input.tableStatistics.contains(statistic) }, set: { enabled in
-                        if enabled { input.tableStatistics.insert(statistic) }
-                        else { input.tableStatistics.remove(statistic) }
-                    }))
-                }
-            }
         case .wafer:
             WaferPlotFields(options: $input.wafer, grouped: input.columns[.group]?.isEmpty == false)
         case .variability:
@@ -398,7 +403,6 @@ struct GraphBuilderDialog: View {
         guard kind != newKind else { return }
         kind = newKind
         input = newKind.flatMap { candidates[$0] } ?? GraphBuilder.Input()
-        if tablesOnly { input.tableDisplayMissing = true }
         savedIndex = 0
         editedField = nil
         fieldIssue = nil
@@ -481,5 +485,35 @@ struct GraphBuilderDialog: View {
             workspace.addResult(report)
         }
         dismiss()
+    }
+}
+
+private struct TabulatedSummaryFields: View {
+    let columnName: String
+    @Binding var options: GraphBuilder.TableSummary
+
+    var body: some View {
+        DisclosureGroup("Показатели · \(columnName)") {
+            ForEach(GraphBuilder.TableSummary.available, id: \.self) { statistic in
+                Toggle(GraphBuilder.TableSummary.label(for: statistic), isOn: Binding(
+                    get: { options.statistics.contains(statistic) },
+                    set: { enabled in
+                        if enabled { options.statistics.insert(statistic) }
+                        else { options.statistics.remove(statistic) }
+                    }
+                ))
+                switch statistic {
+                case .percentile where options.statistics.contains(.percentile):
+                    TextField("Уровень процентиля, %", text: $options.percentile, prompt: Text("0–100"))
+                case .between where options.statistics.contains(.between):
+                    TextField("Первое значение", text: $options.first)
+                    TextField("Второе значение", text: $options.second)
+                case .equal where options.statistics.contains(.equal):
+                    TextField("Заданные значения", text: $options.equalValues, prompt: Text("Через пробел"))
+                default:
+                    EmptyView()
+                }
+            }
+        }
     }
 }

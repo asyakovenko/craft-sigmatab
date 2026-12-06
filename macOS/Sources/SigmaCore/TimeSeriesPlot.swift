@@ -155,6 +155,22 @@ public enum TimeSeriesPlot {
             options.preserveGaps || facets.count > 1 || facets.first?.title.isEmpty == false
         }
 
+        public var supportsBrushing: Bool {
+            options.area == nil && options.categoricalLinePlot != true && (options.connect || options.symbols || options.project)
+        }
+
+        public func observedRows(in panels: [Facet], series indices: [Int]) -> IndexSet {
+            guard supportsBrushing else { return [] }
+            let values = indices.map { series[$0].values }
+            var rows = IndexSet()
+            for panel in panels {
+                for row in panel.rows where values.contains(where: { row < $0.count && $0[row].number != nil }) {
+                    rows.insert(row + 1)
+                }
+            }
+            return rows
+        }
+
         public func usesSecondaryScale(_ index: Int) -> Bool {
             options.secondaryY?.columnIDs.contains(series[index].id) ?? false
         }

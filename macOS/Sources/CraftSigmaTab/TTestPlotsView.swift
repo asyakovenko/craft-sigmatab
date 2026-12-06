@@ -169,6 +169,9 @@ struct ComparisonPlotPoints: View {
     let spread: Bool
     var jitter: MinitabProjectGraph.IndividualValuePlot.Jitter? = nil
     let proxy: ChartProxy
+    var sourceRows: [[Int]?]? = nil
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -177,31 +180,55 @@ struct ComparisonPlotPoints: View {
                 let centers = groups.indices.map { proxy.position(forX: Double($0)) ?? 0 }
                 let top = proxy.position(forY: scale.upperBound) ?? 0
                 let bottom = proxy.position(forY: scale.lowerBound) ?? frame.height
-                Canvas { context, size in
-                    let random = GKLinearCongruentialRandomSource(seed: 1)
-                    for (index, values) in groups.enumerated() {
-                        var marks = Path()
-                        let radius = values.count > 500 ? 1.0 : 2.4
-                        let width = jitter.map { size.width * $0.x } ?? min(size.width / CGFloat(groups.count) * 0.13, 24)
-                        let height = size.height * (jitter?.y ?? 0)
-                        let span = scale.upperBound - scale.lowerBound
-                        for value in values {
-                            let offsetX = spread && width > 0 ? (Double(random.nextUniform()) * 2 - 1) * width : 0
-                            let offsetY = height > 0 ? (Double(random.nextUniform()) * 2 - 1) * height : 0
-                            let x = centers[index] + offsetX
-                            let fraction = span > 0 ? (value - scale.lowerBound) / span : 0.5
-                            let y = bottom + (top - bottom) * fraction + offsetY
-                            marks.addEllipse(in: CGRect(x: x - radius, y: y - radius,
-                                                        width: radius * 2, height: radius * 2))
+                let selected = brushing?.rows ?? []
+                ZStack(alignment: .topLeading) {
+                    Canvas { context, size in
+                        var marks = groups.map { _ in Path() }
+                        var highlights = Path()
+                        forEachPoint(size: size, centers: centers, top: top, bottom: bottom) { group, index, point in
+                            let radius = groups[group].count > 500 ? 1.0 : 2.4
+                            let mark = CGRect(x: point.x - radius, y: point.y - radius,
+                                              width: radius * 2, height: radius * 2)
+                            marks[group].addEllipse(in: mark)
+                            if let row = sourceRows?[group]?[index], selected.contains(row) {
+                                highlights.addEllipse(in: mark.insetBy(dx: -1, dy: -1))
+                            }
                         }
-                        context.fill(marks, with: .color(accent.opacity(0.65)))
+                        for group in marks { context.fill(group, with: .color(accent.opacity(0.65))) }
+                        context.fill(highlights, with: .color(.orange))
+                    }
+                    .allowsHitTesting(false)
+                    if brushingEnabled, let brushing, let sourceRows, sourceRows.contains(where: { $0?.isEmpty == false }) {
+                        GraphBrushOverlay(frame: CGRect(origin: .zero, size: frame.size), points: {
+                            var points: [(row: Int, position: CGPoint)] = []
+                            forEachPoint(size: frame.size, centers: centers, top: top, bottom: bottom) { group, index, point in
+                                if let row = sourceRows[group]?[index] { points.append((row, point)) }
+                            }
+                            return points
+                        }, update: brushing.update)
                     }
                 }
                 .clipped()
                 .frame(width: frame.width, height: frame.height)
                 .position(x: frame.midX, y: frame.midY)
-                .allowsHitTesting(false)
+                .allowsHitTesting(brushingEnabled && brushing != nil)
                 .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func forEachPoint(size: CGSize, centers: [CGFloat], top: CGFloat, bottom: CGFloat,
+                              _ visit: (Int, Int, CGPoint) -> Void) {
+        let random = GKLinearCongruentialRandomSource(seed: 1)
+        let width = jitter.map { size.width * $0.x } ?? min(size.width / CGFloat(max(1, groups.count)) * 0.13, 24)
+        let height = size.height * (jitter?.y ?? 0)
+        let span = scale.upperBound - scale.lowerBound
+        for (group, values) in groups.enumerated() {
+            for (index, value) in values.enumerated() {
+                let offsetX = spread && width > 0 ? (Double(random.nextUniform()) * 2 - 1) * width : 0
+                let offsetY = height > 0 ? (Double(random.nextUniform()) * 2 - 1) * height : 0
+                let fraction = span > 0 ? (value - scale.lowerBound) / span : 0.5
+                visit(group, index, CGPoint(x: centers[group] + offsetX, y: bottom + (top - bottom) * fraction + offsetY))
             }
         }
     }

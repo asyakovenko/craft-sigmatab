@@ -44,6 +44,25 @@ final class TrendAnalysisTests: XCTestCase {
         let reopened = try SigmaProject.decode(project.encode())
         XCTAssertEqual(reopened, project)
         XCTAssertFalse(reopened.isOutdated(report))
+
+        let exchange = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: exchange) }
+        try MinitabProjectWriting.encode(project).write(to: exchange)
+        let imported = try WorkbookReading.openProject(exchange)
+        let saved = try XCTUnwrap(imported.runs.first { $0.trendAnalysis != nil })
+        XCTAssertEqual(saved.trendAnalysis, trend)
+        XCTAssertEqual(saved.metrics, report.metrics)
+        XCTAssertEqual(saved.minitabSourceColumns, ["C1"])
+        XCTAssertTrue(saved.minitabCommandLines?.contains { $0.contains("FORECASTS 3") } == true)
+        XCTAssertFalse(imported.isOutdated(saved))
+
+        var changed = imported
+        try changed.workbook.sheets[0].editCell(row: 0, columnID: "C1", text: "999")
+        try MinitabProjectWriting.encode(changed).write(to: exchange, options: .atomic)
+        let historical = try WorkbookReading.openProject(exchange)
+        let old = try XCTUnwrap(historical.runs.first { $0.trendAnalysis != nil })
+        XCTAssertEqual(old.trendAnalysis, trend)
+        XCTAssertTrue(historical.isOutdated(old))
     }
 
     func testHistoricalLinearForecastAndAtomicStorage() throws {

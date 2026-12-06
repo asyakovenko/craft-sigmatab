@@ -24,16 +24,19 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
         return try? fit(sorted: values.sorted(), adjustedScale: true, medianRank: true)
     }
 
-    var valid: Bool {
-        test.valid && mean.isFinite && sigma.isFinite && sigma > 0 && (2...600).contains(points.count)
+    var valid: Bool { valid(pointLimit: 600) }
+
+    private func valid(pointLimit: Int) -> Bool {
+        test.valid && mean.isFinite && sigma.isFinite && sigma > 0 && (2...pointLimit).contains(points.count)
             && Set(points.map(\.id)).count == points.count
             && points.allSatisfy { $0.id >= 0 && $0.quantile.isFinite && $0.value.isFinite }
     }
 
     static func fit(sorted: [Double], test: Test? = nil, adjustedScale: Bool = false, medianRank: Bool = false,
                     position: ReliabilityDistributionID.Position? = nil,
-                    historical: (mean: Double?, sigma: Double)? = nil,
+                    historical: (mean: Double?, sigma: Double)? = nil, pointLimit: Int = 600,
                     cancellation: () throws -> Void = {}) throws -> Self {
+        guard sorted.count >= 2, pointLimit >= 2 else { throw Statistics.rangeError }
         try cancellation()
         let mean = try historical?.mean ?? Statistics.center(sorted)
         let sigma: Double
@@ -44,16 +47,17 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
         }
         let test = try test ?? (historical == nil ? evaluate(sorted: sorted, cancellation: cancellation)
             : evaluate(sorted: sorted, mean: mean, sigma: sigma, cancellation: cancellation))
-        let n = min(600, sorted.count), span = sorted.count - 1
+        let n = min(pointLimit, sorted.count), span = sorted.count - 1
         let pointMethod = position ?? (medianRank ? .medianRank : nil)
-        let points = (0..<n).map { index in
+        let points = try (0..<n).map { index in
+            if index.isMultiple(of: 8192) { try cancellation() }
             let row = index * span / (n - 1)
             let probability = pointMethod?.probability(forIndex: row, count: sorted.count)
                 ?? (Double(row) + 0.625) / (Double(sorted.count) + 0.25)
             return Point(id: row, quantile: Statistics.normalQuantile(probability), value: sorted[row])
         }
         let result = Self(test: test, mean: mean, sigma: sigma, points: points)
-        guard result.valid else { throw Statistics.rangeError }
+        guard result.valid(pointLimit: pointLimit) else { throw Statistics.rangeError }
         return result
     }
 

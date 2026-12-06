@@ -44,17 +44,31 @@ public enum SingleExponential {
                           rows: rows, smoothedName: "Сглаженные значения")
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
+        var reportMetrics: [AnalysisMetric] {
             var metrics = [AnalysisMetric("Периоды", Double(actual.count)), AnalysisMetric("α", weight),
                            AnalysisMetric("Начальное значение", initial)]
             if let mape { metrics.append(AnalysisMetric("MAPE (%)", mape)) }
             metrics += [AnalysisMetric("MAD", mad), AnalysisMetric("MSD", msd)]
             if let originWeight { metrics.append(AnalysisMetric("α для прогноза", originWeight)) }
+            return metrics
+        }
+
+        var reportParameters: [String] {
             var parameters = [options.weight == nil ? "Автоматический вес ARIMA(0,1,1)" : "Заданный вес"]
             if !forecasts.isEmpty { parameters.append("Прогноз после периода \(origin)") }
-            return AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: parameters,
-                               metrics: metrics, singleExponential: self)
+            return parameters
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           residualColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: reportParameters,
+                                     metrics: reportMetrics, singleExponential: self)
+            if let sourceColumn {
+                report.minitabSourceColumns = options.timeAxis.reportColumns(series: sourceColumn, residuals: residualColumns)
+            }
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
         }
 
         func validate() throws {

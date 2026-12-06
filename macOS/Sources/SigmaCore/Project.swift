@@ -18,6 +18,56 @@ public struct HistogramBin: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
+    // Keep the archived tree off the stack when reports are copied during MPX import.
+    indirect enum CARTArchive: Codable, Equatable, Sendable {
+        case tree(CARTRegression.StoredSequence)
+        case variant(CARTRegression.PredictionTarget)
+        case classification(CARTRegression.StoredSequence)
+        case nativeClassification(CARTRegression.StoredSequence)
+        case classificationVariant(CARTRegression.PredictionTarget)
+
+        func validateClassification() throws {
+            switch self {
+            case .classification(let model), .nativeClassification(let model):
+                guard model.classification != nil else { throw SigmaError.invalid("Повреждена сохранённая модель классификации CART.") }
+                try model.validate()
+            case .classificationVariant(let target) where target.objectID > 0 && (-1023...1023).contains(target.offset):
+                break
+            default:
+                throw SigmaError.invalid("Повреждена сохранённая модель классификации CART.")
+            }
+        }
+    }
+
+    // Keep MARS models off the stack when reports are copied during MPX import.
+    private indirect enum MARSArchive: Codable, Equatable, Sendable {
+        case fitted(MARSRegression.Result)
+        case native(MinitabMARSScoring)
+
+        private struct Native: Codable {
+            let nativeMPX: MinitabMARSScoring
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let imported = try? container.decode(Native.self) {
+                self = .native(imported.nativeMPX)
+            } else {
+                self = .fitted(try container.decode(MARSRegression.Result.self))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .fitted(let model):
+                try container.encode(model)
+            case .native(let model):
+                try container.encode(Native(nativeMPX: model))
+            }
+        }
+    }
+
     public var id = UUID()
     public internal(set) var title: String
     public internal(set) var worksheet: String
@@ -28,8 +78,197 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public let metrics: [AnalysisMetric]
     public var tTestPlots: TTestPlots? = nil
     public var minitabTables: [MinitabProjectTable]? = nil
+    public internal(set) var automaticRegressionObjectID: Int? = nil
+    var automaticRegressionTraining: AutomaticRegression.Training? = nil
+    public var hasAutomaticRegressionAlternatives: Bool { automaticRegressionTraining != nil }
+    public var automaticRegressionAlternativeTables: [MinitabProjectTable] { automaticRegressionTraining?.alternativeTables ?? [] }
+    public internal(set) var multipleRegressionObjectID: Int? = nil
+    public var automaticRegressionPredictionInputs: [CARTRegression.PredictionInput]? {
+        guard automaticRegressionObjectID != nil || multipleRegressionObjectID != nil else { return nil }
+        return AutomaticRegression.ForecastModel(self)?.inputs
+    }
+    private var marsRegression: MARSArchive? = nil
+
+    var fittedMARS: MARSRegression.Result? {
+        get {
+            guard case .fitted(let model) = marsRegression else { return nil }
+            return model
+        }
+        set { marsRegression = newValue.map(MARSArchive.fitted) }
+    }
+
+    var nativeMARS: MinitabMARSScoring? {
+        get {
+            guard case .native(let model) = marsRegression else { return nil }
+            return model
+        }
+        set { marsRegression = newValue.map(MARSArchive.native) }
+    }
+
+    public var marsObjectID: Int? {
+        guard automaticRegressionObjectID == nil else { return nil }
+        if let nativeMARS { return nativeMARS.alternativeIndex == nil ? nativeMARS.objectID : nil }
+        guard let model = fittedMARS, model.objectID > 0, model.alternativeIndex == nil else { return nil }
+        return model.objectID
+    }
+    public var marsPredictionObjectID: Int? { nativeMARS?.objectID ?? marsObjectID }
+    public var marsPredictionInputs: [CARTRegression.PredictionInput] {
+        if let nativeMARS { return nativeMARS.predictionInputs }
+        guard marsObjectID != nil, let model = fittedMARS else { return [] }
+        return zip(model.inputs, model.categoricalLevels).map { name, levels in
+            let kind: Column.Kind = levels?.first.map { $0.number == nil ? .text : .numeric } ?? .numeric
+            return .init(name: name, kind: kind, categorical: levels != nil, levels: levels.map(Set.init))
+        }
+    }
+    public var marsAlternativeModelIndices: [Int] {
+        if let nativeMARS { return nativeMARS.alternativeIndices ?? [] }
+        guard marsObjectID != nil, let model = fittedMARS, let path = model.selection else { return [] }
+        return path.candidates.indices.map { $0 + 1 }.filter { $0 != model.factors.count + 1 }
+    }
     public internal(set) var mixtureModel: MixtureRegression.SavedModel? = nil
     public internal(set) var taguchiModels: [TaguchiAnalysis.SavedModel]? = nil
+    var storedTreeNetRegression: TreeNetRegression.StoredModel? = nil
+    var storedTreeNetClassification: TreeNetClassification.Model? = nil
+    var storedRandomForestRegression: TreeNetRegression.StoredModel? = nil
+    var storedRandomForestClassification: RandomForestClassification.Model? = nil
+    public var randomForestClassificationObjectID: Int? { storedRandomForestClassification?.objectID }
+    public var randomForestClassificationPredictionInputs: [CARTRegression.PredictionInput] {
+        guard let model = storedRandomForestClassification else { return [] }
+        return model.order.map { model.inputs[$0] }
+    }
+    public var randomForestRegressionObjectID: Int? { automaticRegressionObjectID == nil ? storedRandomForestRegression?.objectID : nil }
+    public var randomForestRegressionPredictionInputs: [CARTRegression.PredictionInput] {
+        guard let model = storedRandomForestRegression else { return [] }
+        return model.predictionOrder.map { model.inputs[$0] }
+    }
+    public var treeNetClassificationObjectID: Int? { storedTreeNetClassification?.objectID }
+    public var treeNetClassificationPredictionInputs: [CARTRegression.PredictionInput] {
+        guard let model = storedTreeNetClassification else { return [] }
+        return model.order.map { model.inputs[$0] }
+    }
+    public var treeNetRegressionObjectID: Int? { automaticRegressionObjectID == nil ? storedTreeNetRegression?.objectID : nil }
+    var treeNetTrainingSource: [String]? {
+        guard storedTreeNetRegression?.nativePredictionOrder == nil else { return nil }
+        return storedTreeNetRegression?.tuning?.source ?? storedTreeNetRegression?.elimination?.source ?? minitabCommandLines
+    }
+    var treeNetClassificationTrainingSource: [String]? {
+        storedTreeNetClassification?.tuning?.source ?? storedTreeNetClassification?.elimination?.source ?? minitabCommandLines
+    }
+    public var canTuneTreeNetModel: Bool {
+        let classification = storedTreeNetClassification != nil
+        guard classification || storedTreeNetRegression != nil,
+              let source = classification ? treeNetClassificationTrainingSource : treeNetTrainingSource,
+              let first = source.first?.split(whereSeparator: { $0.isWhitespace || $0 == ";" }).first else { return false }
+        return (classification ? ["BCTREE", "BCTR"] : ["BRTREE", "BRTR"]).contains(first.uppercased())
+    }
+    public var treeNetTuningAllowsSubsample: Bool {
+        guard storedTreeNetClassification != nil, let source = treeNetClassificationTrainingSource else { return true }
+        return !source.contains { line in
+            let verb = line.split(whereSeparator: { $0.isWhitespace || $0 == ";" }).first?.uppercased()
+            return verb == "STSAMPLE" || verb == "STSA"
+        }
+    }
+    public var treeNetAlternativeModelNumbers: [Int] {
+        if let saved = storedTreeNetClassification?.elimination, saved.isValid,
+           let table = minitabTables?.first(where: { $0.section == TreeNetClassification.eliminationSection }),
+           table.rows.count == saved.removedColumns.count + 1 {
+            return (1...table.rows.count).filter { $0 != saved.model }
+        }
+        guard let model = storedTreeNetRegression, model.nativePredictionOrder == nil,
+              let table = minitabTables?.first(where: {
+                  $0.section == TreeNetRegression.eliminationSection && $0.title == TreeNetRegression.bottomEliminationTitle
+              }) else { return [] }
+        let selected = model.elimination?.model ?? table.rows.firstIndex { $0.first?.text.hasSuffix("*") == true }.map { $0 + 1 }
+        return table.rows.indices.map { $0 + 1 }.filter { $0 != selected }
+    }
+    func treeNetDependenceSeries(centered: Bool) -> [(model: TreeNetRegression.StoredModel, classLabel: String?, axis: String?)] {
+        if let model = storedTreeNetRegression { return [(model, nil, nil)] }
+        guard let model = storedTreeNetClassification else { return [] }
+        let axis = TreeNetClassification.dependenceAxis(centered, binary: model.binary)
+        return model.dependenceSeries.map { ($0.model, $0.classLabel, axis) }
+    }
+    public var treeNetPartialDependenceColumns: [String] {
+        storedTreeNetRegression?.partialDependenceTraining?.predictorIDs
+            ?? storedTreeNetClassification?.partialDependenceTraining?.predictorIDs ?? []
+    }
+    public var treeNetPredictionInputs: [CARTRegression.PredictionInput] {
+        guard let model = storedTreeNetRegression else { return [] }
+        return model.predictionOrder.map { model.inputs[$0] }
+    }
+    var cartArchive: CARTArchive? = nil
+    var storedCARTRegression: CARTRegression.StoredSequence? {
+        get {
+            guard case .tree(let sequence) = cartArchive else { return nil }
+            return sequence
+        }
+        set { cartArchive = newValue.map(CARTArchive.tree) }
+    }
+    public var cartRegressionObjectID: Int? { automaticRegressionObjectID == nil ? storedCARTRegression?.objectID : nil }
+    public var cartRegressionAlternatives: [CARTRegression.Alternative] { storedCARTRegression?.alternatives ?? [] }
+    var storedCARTClassification: CARTRegression.StoredSequence? {
+        get {
+            guard case .classification(let sequence) = cartArchive else { return nil }
+            return sequence
+        }
+        set { cartArchive = newValue.map(CARTArchive.classification) }
+    }
+    public var isCARTClassification: Bool {
+        switch cartArchive {
+        case .classification, .nativeClassification, .classificationVariant: true
+        default: false
+        }
+    }
+    var nativeCARTClassification: CARTRegression.StoredSequence? {
+        guard case .nativeClassification(let model) = cartArchive else { return nil }
+        return model
+    }
+    public var cartObjectID: Int? { cartRegressionObjectID ?? (storedCARTClassification ?? nativeCARTClassification)?.objectID }
+    public var cartAlternatives: [CARTRegression.Alternative] {
+        (storedCARTRegression ?? storedCARTClassification ?? nativeCARTClassification)?.alternatives ?? []
+    }
+    public var cartClassificationCostPlot: MinitabProjectGraph? {
+        guard isCARTClassification,
+              let table = nativeCARTClassification?.nativeCostPlotTable
+                ?? minitabTables?.first(where: { $0.title == CARTRegression.classificationCostPlotTitle }) else { return nil }
+        return CARTRegression.terminalNodePlot(table)
+    }
+    public var cartRegressionFitPlot: MinitabProjectGraph? {
+        guard let table = minitabTables?.first(where: {
+            $0.title == CARTRegression.regressionRSquaredPlotTitle || $0.title == CARTRegression.regressionMADPlotTitle
+        }) else { return nil }
+        return CARTRegression.terminalNodePlot(table)
+    }
+    public var cartClassificationImportancePlot: MinitabProjectGraph? {
+        isCARTClassification ? cartImportancePlot : nil
+    }
+    public var cartImportancePlot: MinitabProjectGraph? {
+        guard let table = nativeCARTClassification?.nativeImportancePlotTable
+            ?? minitabTables?.first(where: { $0.title == CARTRegression.importancePlotTitle }) else { return nil }
+        return CARTRegression.importancePlot(table)
+    }
+    var cartModelForPrediction: CARTRegression.StoredSequence? {
+        nativeCARTClassification ?? storedCARTClassification
+            ?? storedCARTRegression?.restoringPredictorRoles(SessionCommands.cartPredictorRoles(minitabCommandLines ?? []))
+    }
+    public var cartPredictionInputs: [CARTRegression.PredictionInput] { cartModelForPrediction?.predictionInputs ?? [] }
+    public var cartRegressionPredictionInputs: [CARTRegression.PredictionInput] { isCARTClassification ? [] : cartPredictionInputs }
+    public var cartRegressionPredictionReference: (objectID: Int, offset: Int)? {
+        isCARTClassification ? nil : cartPredictionReference
+    }
+    public var cartPredictionReference: (objectID: Int, offset: Int)? {
+        cartPredictionTarget.map { ($0.objectID, $0.offset) }
+    }
+    var cartPredictionTarget: CARTRegression.PredictionTarget? {
+        switch cartArchive {
+        case .tree(let sequence), .classification(let sequence), .nativeClassification(let sequence):
+            .init(objectID: sequence.objectID, offset: 0)
+        case .variant(let target), .classificationVariant(let target): target
+        case nil: nil
+        }
+    }
+    mutating func setCARTPredictionTarget(_ target: CARTRegression.PredictionTarget, classification: Bool) {
+        cartArchive = classification ? .classificationVariant(target) : .variant(target)
+    }
     public var minitabCommandLines: [String]? = nil
     public internal(set) var offersCollectionForm: Bool?
     public internal(set) var offersExperimentChecklist: Bool?
@@ -478,7 +717,9 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             guard var command = project.runs[index].minitabGraphCommand,
                   (command.previewVersion ?? 0) < MinitabGraphCommand.currentPreviewVersion else { continue }
             try command.validate()
-            let preview = command.rebuildPreview()
+            let run = project.runs[index]
+            let source = project.isOutdated(run) ? nil : project.workbook.sheets.first { $0.id == run.worksheetID }
+            let preview = command.rebuildPreview(source: source)
             if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
             if preview.actions.contains(.printForm) { project.runs[index].offersCollectionForm = true }
             if preview.actions.contains(.checklist) { project.runs[index].offersExperimentChecklist = true }
@@ -487,12 +728,38 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             command.previewVersion = MinitabGraphCommand.currentPreviewVersion
             project.runs[index].minitabGraphCommand = command
         }
+        if let registry = project.workbook.minitabDOEModelRegistry {
+            for index in project.runs.indices {
+                let run = project.runs[index]
+                if let native = run.nativeCARTClassification,
+                   let updated = native.restoringNativeReport(commandID: run.id, read: registry.nativeClassificationTreeData) {
+                    project.runs[index].cartArchive = .nativeClassification(updated)
+                }
+                if let native = run.nativeMARS, native.alternativeIndex == nil,
+                   native.alternativeIndices == nil, let data = registry.nativeMARSData(native.objectID),
+                   let updated = try? MinitabMARSScoring(data: data, objectID: native.objectID, canSelectAlternative: true),
+                   updated.commandID == native.commandID {
+                    project.runs[index].nativeMARS = updated
+                }
+            }
+        }
         for run in project.runs {
+            if run.isCARTClassification { try run.cartArchive?.validateClassification() }
+            if run.storedCARTRegression?.classification != nil {
+                throw SigmaError.invalid("Повреждена сохранённая модель регрессии CART.")
+            }
+            try run.storedCARTRegression?.validate()
+            try run.storedTreeNetRegression?.validate()
+            try run.storedTreeNetClassification?.validate()
+            try run.storedRandomForestClassification?.validate()
+            if let forest = run.storedRandomForestRegression { try RandomForestRegression.validate(forest) }
             try run.surfacePlot?.validate()
             try run.fittedLine?.validate()
             try run.responseOptimization?.validate()
             try run.storedMixedEffectsModel?.validateStored()
             try run.minitabTables?.forEach { try $0.validate() }
+            try run.fittedMARS?.validate()
+            try run.nativeMARS?.validate()
             try run.pareto?.validate()
             try run.processRunChart?.validate()
             try run.tTestPlots?.validate()

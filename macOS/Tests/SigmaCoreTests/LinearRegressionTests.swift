@@ -349,6 +349,347 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(models[1].coefficients.last?.estimate), 4, accuracy: 1e-12)
     }
 
+    func testATREGRESSComparesFiveFamiliesAndStoresSharedFolds() throws {
+        let responses: [Cell] = (0..<48).map { row in
+            let value = 3 + 2 * row + row % 3
+            return .number(Double(value))
+        }
+        let predictors: [Cell] = (0..<48).map { .number(Double($0)) }
+        let sheet = Worksheet(id: 1, name: "Model comparison", rowCount: 50, columns: [
+            Column(id: "C1", name: "Y", kind: .numeric, values: responses + [.missing, .missing], storedRowCount: 50),
+            Column(id: "C2", name: "X", kind: .numeric, values: predictors + [.missing, .missing], storedRowCount: 50)
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let output = try SessionCommands.execute("""
+            ATREGRESS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              CVTEST 3;
+              TERMS C2;
+              NTREE 12 25;
+              LRATE 0.1;
+              SUBSAMPLE 0.7;
+              NOSPLIT 2;
+              BFUNCTIONS 8;
+              SSAMPLE C3;
+              SFIT 'Fit';
+              SRESID 'Resi'.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        let comparison = try XCTUnwrap(output.reports.first?.minitabTables?.first { $0.title == "Выбор модели" })
+        XCTAssertEqual(Set(comparison.rows.compactMap { $0.first?.text }),
+                       ["Линейная регрессия", "CART", "TreeNet", "Random Forests", "MARS"])
+        XCTAssertEqual(comparison.rows.first?.first, .text("Линейная регрессия"))
+        XCTAssertEqual(comparison.rows.first?[3], .text("Да"))
+        XCTAssertTrue(comparison.rows.allSatisfy { $0[1].number != nil && $0[2].number != nil })
+        XCTAssertNotNil(output.reports.last?.regression)
+        let folds = try XCTUnwrap(output.worksheet.columns.first { $0.id == "C3" })
+        XCTAssertEqual(folds.id, "C3")
+        XCTAssertEqual(folds.dataRowCount, 50)
+        XCTAssertEqual(Array(folds.values.suffix(2)), [.missing, .missing])
+        for number in 1...3 {
+            XCTAssertEqual(folds.values.filter { $0 == .number(Double(number)) }.count, 16)
+        }
+
+        let fits = try XCTUnwrap(output.worksheet.columns.first { $0.name == "Fit" })
+        let residuals = try XCTUnwrap(output.worksheet.columns.first { $0.name == "Resi" })
+        let model = try XCTUnwrap(output.reports.last?.regression)
+        let stepwise = try XCTUnwrap(model.selection)
+        XCTAssertEqual(stepwise.settings.method, .stepwise)
+        XCTAssertEqual(stepwise.settings.hierarchy, .none)
+        XCTAssertEqual(stepwise.steps[stepwise.selectedStep].terms, ["X"])
+        let cv = try XCTUnwrap(stepwise.modelValidation)
+        XCTAssertEqual(try XCTUnwrap(comparison.rows.first?[1].number), 100 * cv.rSquared, accuracy: 1e-12)
+        let y = responses.compactMap(\.number)
+        func regressionErrors(test: Set<Int>) -> [Double] {
+            let train = y.indices.filter { !test.contains($0) }
+            let meanX = train.map(Double.init).reduce(0, +) / Double(train.count)
+            let meanY = train.map { y[$0] }.reduce(0, +) / Double(train.count)
+            let cross = train.reduce(0.0) { $0 + (Double($1) - meanX) * (y[$1] - meanY) }
+            let squares = train.reduce(0.0) { $0 + pow(Double($1) - meanX, 2) }
+            let slope = cross / squares
+            return test.sorted().map { y[$0] - (meanY + slope * (Double($0) - meanX)) }
+        }
+        let errors = (1...3).flatMap { fold in
+            regressionErrors(test: Set(y.indices.filter { folds.values[$0] == .number(Double(fold)) }))
+        }
+        XCTAssertEqual(cv.mad, errors.map(abs).reduce(0, +) / Double(y.count), accuracy: 1e-12)
+        XCTAssertEqual(cv.rmse, sqrt(errors.map { $0 * $0 }.reduce(0, +) / Double(y.count)), accuracy: 1e-12)
+        XCTAssertEqual(fits.dataRowCount, 50)
+        XCTAssertEqual(residuals.dataRowCount, 50)
+        for row in model.observations {
+            XCTAssertEqual(fits.values[row.row - 1], .number(row.fitted))
+            XCTAssertEqual(residuals.values[row.row - 1], .number(row.residual))
+        }
+        XCTAssertEqual(Array(fits.values.suffix(2)), [.missing, .missing])
+        XCTAssertEqual(Array(residuals.values.suffix(2)), [.missing, .missing])
+
+        let holdout = try SessionCommands.execute("""
+            ATREGRESS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              TEST 0.25;
+              RANDOMIZE 12345;
+              LAD;
+              TERMS C2;
+              STEPWISE;
+              NTREE 12 25;
+              LRATE 0.1;
+              SUBSAMPLE 0.7;
+              NOSPLIT 2;
+              BFUNCTIONS 8;
+              SSAMPLE 'Sample_Id';
+              SFIT 'Fit';
+              SRESID 'Resi'.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(holdout.issue)
+        let holdoutComparison = try XCTUnwrap(holdout.reports.first?.minitabTables?.first { $0.title == "Выбор модели" })
+        let deviations = holdoutComparison.rows.compactMap { $0[2].number }
+        XCTAssertEqual(deviations.count, 5)
+        XCTAssertEqual(deviations, deviations.sorted())
+        let assignments = try XCTUnwrap(holdout.worksheet.columns.first { $0.name == "Sample_Id" })
+        XCTAssertEqual(assignments.name, "Sample_Id")
+        let testRows: Set<Int> = [4, 6, 8, 12, 13, 20, 22, 23, 24, 26, 31, 32, 34, 38, 42, 45]
+        let errorsOnTest = regressionErrors(test: Set(testRows.map { $0 - 1 }))
+        let linear = try XCTUnwrap(holdoutComparison.rows.first { $0.first == .text("Линейная регрессия") })
+        XCTAssertEqual(try XCTUnwrap(linear[2].number), errorsOnTest.map(abs).reduce(0, +) / Double(testRows.count),
+                       accuracy: 1e-12)
+        let expected = (1...48).map { Cell.text(testRows.contains($0) ? "Test" : "Training") }
+        XCTAssertEqual(assignments.values, expected + [.missing, .missing])
+        let holdoutFits = try XCTUnwrap(holdout.worksheet.columns.first { $0.name == "Fit" })
+        let holdoutResiduals = try XCTUnwrap(holdout.worksheet.columns.first { $0.name == "Resi" })
+        for index in responses.indices {
+            let fit = try XCTUnwrap(holdoutFits.values[index].number)
+            let residual = try XCTUnwrap(holdoutResiduals.values[index].number)
+            XCTAssertEqual(residual, try XCTUnwrap(responses[index].number) - fit, accuracy: 1e-12)
+        }
+    }
+
+    func testATREGRESSReportsCrossValidationOfTheSelectedIllnessModel() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_REGRESSION_SAMPLES"] else {
+            throw XCTSkip("MINITAB_REGRESSION_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("Illness.MWX")
+        let workbook = try WorkbookReading.read(url)
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let output = try SessionCommands.execute("""
+            ATREGRESS;
+              RESPONSE C9;
+              CONTINUOUS C1;
+              CATEGORICAL C2-C8;
+              FVALIDATION;
+              NTREE 3 3;
+              LRATE 0.1;
+              SUBSAMPLE 0.7;
+              NOSPLIT 5.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        let comparison = try XCTUnwrap(output.reports.first?.minitabTables?.first { $0.title == "Выбор модели" })
+        let row = try XCTUnwrap(comparison.rows.first { $0.first?.text == "Линейная регрессия" })
+        XCTAssertEqual(try XCTUnwrap(row[1].number), 91.23, accuracy: 0.005)
+        XCTAssertEqual(try XCTUnwrap(row[2].number), 3.1011, accuracy: 0.00005)
+
+        let report = try XCTUnwrap(output.reports.last)
+        let selection = try XCTUnwrap(report.regression?.selection)
+        XCTAssertEqual(selection.selectedStep, 11)
+        XCTAssertEqual(try XCTUnwrap(selection.steps[selection.selectedStep].validationRSquared),
+                       0.9119275997444632, accuracy: 1e-10)
+        let rmse = try XCTUnwrap(report.metrics.first { $0.name == "S перекрёстной проверки" }?.value)
+        XCTAssertEqual(rmse, 4.1679, accuracy: 0.00005)
+    }
+
+    func testAutomaticRegressionPredictionSurvivesBothProjectFormats() throws {
+        let x = (0..<30).map(Double.init)
+        let y = x.map { 1 + 2 * $0 + (Int($0).isMultiple(of: 2) ? 0.1 : -0.1) }
+        let columns = [Column(id: "C1", name: "Y", kind: .numeric, values: y.map(Cell.number)),
+                       Column(id: "C2", name: "X", kind: .numeric, values: x.map(Cell.number))]
+        let workbook = Workbook(name: "Automatic regression", sheets: [.init(id: 1, name: "Data", rowCount: x.count, columns: columns)])
+        let command = "ATREGRESS;\nRESPONSE C1;\nCONTINUOUS C2;\nTERMS C2;\nNONE;\nCVTEST 3;\nNTREE 3 12;\n"
+            + "SUBSAMPLE 0.7;\nLRATE 0.1;\nNOSPLIT 2;\nBFUNCTIONS 3"
+        let preview = try SessionCommands.execute(command + ".", workbook: workbook, sheetID: 1)
+        XCTAssertNil(preview.issue)
+        let forecastCommand = "ARTPREDICT 1;\nKPREDICTORS 6;\nTPREDICTION;\nTEQUATION."
+        XCTAssertNotNil(try SessionCommands.execute(forecastCommand, workbook: preview.workbook, sheetID: 1,
+                                                   availableModels: preview.reports).issue)
+        let saved = try SessionCommands.execute(command + ";\nSMODEL.", workbook: workbook, sheetID: 1)
+        XCTAssertNil(saved.issue)
+        let model = try XCTUnwrap(saved.reports.last?.regression?.model)
+        let expected = try model.predict([.number(6)])
+        let project = SigmaProject(workbook: saved.workbook, runs: saved.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let fromMPX = try WorkbookReading.openProject(file)
+        for restored in [try SigmaProject.decode(project.encode()), fromMPX] {
+            let sheetID = try XCTUnwrap(restored.workbook.sheets.first?.id)
+            let forecast = try SessionCommands.execute(forecastCommand, workbook: restored.workbook, sheetID: sheetID,
+                                                        availableModels: restored.runs)
+            XCTAssertNil(forecast.issue)
+            XCTAssertEqual(try XCTUnwrap(forecast.reports.first?.minitabTables?.first?.rows.first?[1].number),
+                           expected.value, accuracy: 1e-12)
+            XCTAssertTrue(forecast.reports.first?.minitabTables?.contains { $0.title == "Уравнение регрессии" } == true)
+            let batch = try SessionCommands.execute("ARTPREDICT 1;\nCPREDICTORS C2;\nSFIT C3;\nSSEFIT C4;\nSCLIMITS C5-C6;\nSPLIMITS C7-C8.",
+                                                     workbook: restored.workbook, sheetID: sheetID, availableModels: restored.runs)
+            XCTAssertNil(batch.issue)
+            let stored = Array(batch.worksheet.columns.dropFirst(2))
+            XCTAssertEqual(stored.count, 6)
+            let statistics = [expected.value, expected.standardError, expected.meanLower, expected.meanUpper,
+                              expected.predictionLower, expected.predictionUpper]
+            for (column, value) in zip(stored, statistics) {
+                XCTAssertEqual(try XCTUnwrap(column.values[6].number), value, accuracy: 1e-12)
+            }
+        }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: project.workbook, runs: [])).write(to: file)
+        let empty = try WorkbookReading.openProject(file)
+        let nextSheet = try XCTUnwrap(empty.workbook.sheets.first?.id)
+        let next = try SessionCommands.execute(command + ";\nSMODEL.", workbook: empty.workbook, sheetID: nextSheet)
+        XCTAssertNil(next.issue)
+        XCTAssertNil(try SessionCommands.execute("ARTPREDICT 2;\nKPREDICTORS 6.", workbook: next.workbook, sheetID: nextSheet,
+                                                 availableModels: next.reports).issue)
+    }
+
+    func testAutomaticRegressionPredictionRestoresCARTTerminalNodesInMPX() throws {
+        let values = [5.0, 20, -5]
+        let x: [Cell] = (0..<60).map { .number(Double($0 % 3)) }
+        let y: [Cell] = (0..<60).map { .number(values[$0 % 3]) }
+        let columns = [Column(id: "C1", name: "Y", kind: .numeric, values: y),
+                       Column(id: "C2", name: "X", kind: .numeric, values: x)]
+        let workbook = Workbook(name: "CART comparison", sheets: [.init(id: 1, name: "Data", rowCount: x.count, columns: columns)])
+        let saved = try SessionCommands.execute("""
+            ATREGRESS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              TERMS C2;
+              NONE;
+              CVTEST 3;
+              NTREE 3 3;
+              SUBSAMPLE 0.7;
+              LRATE 0.1;
+              NOSPLIT 2;
+              BFUNCTIONS 1;
+              MINERROR;
+              SMODEL.
+            """, workbook: workbook, sheetID: 1)
+        XCTAssertNil(saved.issue)
+        XCTAssertNotNil(saved.reports.last?.storedCARTRegression)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(.init(workbook: saved.workbook, runs: saved.reports)).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        let sheetID = try XCTUnwrap(restored.workbook.sheets.first?.id)
+        let result = try SessionCommands.execute("ARTPREDICT 1;\nCPREDICTORS C2;\nSFIT C3;\nSTNID C4.",
+                                                 workbook: restored.workbook, sheetID: sheetID, availableModels: restored.runs)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.first { $0.id == "C3" }?.values, y)
+        let nodes = try XCTUnwrap(result.worksheet.columns.first { $0.id == "C4" })
+        XCTAssertEqual(Set(nodes.values).count, 3)
+        XCTAssertFalse(nodes.values.contains(.missing))
+    }
+
+    func testARTMODELReopensAndScoresAlternativesWithoutChangingTheWinner() throws {
+        let x = (0..<54).map(Double.init)
+        let y = x.map { 3 + 2 * $0 + Double(Int($0) % 3) }
+        let columns = [Column(id: "C1", name: "Y", kind: .numeric, values: y.map(Cell.number)),
+                       Column(id: "C2", name: "X", kind: .numeric, values: x.map(Cell.number))]
+        let workbook = Workbook(name: "Alternatives", sheets: [.init(id: 1, name: "Data", rowCount: x.count, columns: columns)])
+        let saved = try SessionCommands.execute("""
+            ATREGRESS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              TERMS C2;
+              NONE;
+              CVTEST 3;
+              NTREE 3 12;
+              SUBSAMPLE 0.5 0.7;
+              LRATE 0.1;
+              NOSPLIT 2 5;
+              BFUNCTIONS 3;
+              SFIT 'Fit';
+              SRESID 'Resi';
+              SMODEL.
+            """, workbook: workbook, sheetID: 1)
+        XCTAssertNil(saved.issue)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(.init(workbook: saved.workbook, runs: saved.reports)).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        let sheetID = try XCTUnwrap(restored.workbook.sheets.first?.id)
+        let savedModel = try XCTUnwrap(restored.runs.first { $0.automaticRegressionObjectID == 1 })
+        XCTAssertTrue(savedModel.hasAutomaticRegressionAlternatives)
+        let pickerTables = savedModel.automaticRegressionAlternativeTables
+        XCTAssertEqual(pickerTables.first { $0.section == "TreeNet" }?.rows.map { $0[0] }, [.number(1), .number(2)])
+        XCTAssertEqual(pickerTables.first { $0.section == "Random Forests" }?.rows.map { $0[0] }, [.number(1), .number(2)])
+        XCTAssertEqual(pickerTables.first { $0.section == "MARS" }?.rows.first?.first, .number(1))
+        var edited = restored.workbook
+        edited.sheets[0].columns[0].values = x.map(Cell.number)
+        edited.sheets[0].dataRevision = UUID()
+        let result = try SessionCommands.execute("""
+            ARTMODEL 1.
+            MRPREDICT 1;
+              KPREDICTORS 6.
+            ARTMODEL 1;
+              CART.
+            ARTMODEL 1;
+              TN 2.
+            ARTMODEL 1;
+              RF 2.
+            ARTMODEL 1;
+              MARS 1.
+            ARTMODEL 1;
+              RF;
+              NTREE 5;
+              NPRED 1;
+              NOSPLIT 2 5.
+            BRPREDICT 1;
+              KPREDICTORS 6.
+            RRPREDICT 1;
+              KPREDICTORS 6.
+            MSPREDICT 1;
+              KPREDICTORS 6.
+            ARTPREDICT 1;
+              KPREDICTORS 6.
+            """, workbook: edited, sheetID: sheetID, availableModels: restored.runs)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 11)
+        guard result.reports.count == 11 else { return }
+        XCTAssertEqual(result.reports.first?.multipleRegressionObjectID, 1)
+        let forecast = try XCTUnwrap(result.reports[1].minitabTables?.first?.rows.first?[1].number)
+        XCTAssertEqual(try XCTUnwrap(result.reports.last?.minitabTables?.first?.rows.first?[1].number), forecast, accuracy: 1e-12)
+        XCTAssertEqual(result.reports.compactMap(\.cartRegressionObjectID), [1])
+        XCTAssertEqual(result.reports.compactMap(\.treeNetRegressionObjectID), [1])
+        XCTAssertEqual(result.reports.compactMap(\.randomForestRegressionObjectID), [1, 2])
+        XCTAssertEqual(result.reports.compactMap(\.marsObjectID), [1])
+        XCTAssertEqual(result.worksheet.columns.first { $0.name == "Fit" }?.values,
+                       result.worksheet.columns.first { $0.name == "Fit_1" }?.values)
+        XCTAssertNotNil(result.worksheet.columns.first { $0.name == "Resi_6" })
+    }
+
+    func testForwardValidationSelectsByWeightedMeanAbsoluteDeviation() throws {
+        let x = [-4.0, -3, -2, -1, 1, 2, 3, 4, 1, 1, 1, 1]
+        let y = [-3.8, -3.2, -2.2, -0.8, 1.2, 1.8, 2.8, 4.2, 1, 1, 1, -20]
+        let predictor = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+        let response = Column(id: "C2", name: "Y", kind: .numeric, values: y.map(Cell.number))
+        let groups = Column(id: "C3", name: "Split", kind: .text,
+                            values: Array(repeating: .text("Train"), count: 8) + Array(repeating: .text("Test"), count: 4))
+        let weights = Column(id: "C4", name: "Weight", kind: .numeric,
+                             values: (Array(repeating: 1.0, count: 8) + [1, 2, 3, 4]).map(Cell.number))
+        let partition = LinearRegression.Validation.testColumn(groups, testLevel: .text("Test"))
+        var selection = RegressionSelection(method: .validation)
+        let leastSquares = try LinearRegression.fit(response: response, predictors: [predictor], weights: weights,
+                                                    selection: selection, validation: partition)
+        selection.validationCriterion = .leastAbsolute
+        let minimumMAD = try LinearRegression.fit(response: response, predictors: [predictor], weights: weights,
+                                                  selection: selection, validation: partition)
+        let steps = try XCTUnwrap(minimumMAD.selection)
+        XCTAssertEqual(leastSquares.selection?.selectedStep, 0)
+        XCTAssertEqual(steps.selectedStep, 1)
+        XCTAssertEqual(try XCTUnwrap(steps.steps.first?.validationMAD), 8.6, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(steps.steps.last?.validationMAD), 8.4, accuracy: 1e-12)
+        let report = minimumMAD.report(in: Worksheet(id: 0, name: "Validation", rowCount: x.count,
+                                                    columns: [predictor, response, groups, weights]))
+        XCTAssertEqual(try XCTUnwrap(report.metrics.first { $0.name == "MAD тестовой выборки" }?.value), 8.4, accuracy: 1e-12)
+    }
+
     func testRegressForwardValidationHoldoutAndCrossValidation() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_REGRESSION_SAMPLES"] else {
             throw XCTSkip("MINITAB_REGRESSION_SAMPLES is not set")
@@ -386,6 +727,7 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertEqual(models[0].errorDF, 21)
         XCTAssertEqual(try XCTUnwrap(holdout.steps[2].validationRSquared), 0.705766410623721, accuracy: 1e-11)
         XCTAssertEqual(try XCTUnwrap(holdout.steps[2].validationS), 0.802698939024424, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(holdout.steps[2].validationMAD), 0.6369948534783194, accuracy: 1e-11)
         XCTAssertEqual(models[0].coefficients[2].estimate, 0.24210886634811526, accuracy: 1e-11)
         XCTAssertEqual(cross.selectedStep, 1)
         XCTAssertEqual(cross.steps.count, 5)
@@ -394,6 +736,7 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertEqual(models[1].model.predictors.map(\.id), ["C2"])
         XCTAssertEqual(models[1].observations.count, 32)
         XCTAssertEqual(try XCTUnwrap(cross.steps[1].validationRSquared), 0.48315023980168803, accuracy: 1e-11)
+        XCTAssertEqual(try XCTUnwrap(cross.steps[1].validationMAD), 0.8741497587172171, accuracy: 1e-11)
         XCTAssertEqual(try XCTUnwrap(cross.steps[4].validationRSquared), 0.23465750163516208, accuracy: 1e-10)
         XCTAssertEqual(try XCTUnwrap(outcome.worksheet.columns[6].values[0].number), 3.324290484140236, accuracy: 1e-10)
 

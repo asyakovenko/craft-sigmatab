@@ -37,9 +37,10 @@ extension Workspace {
         alert.messageText = "Доступ к листу «\(sheet.name)»"
         alert.informativeText = "Агент сможет читать видимые столбцы этого листа. Дополнительные разрешения можно выдать отдельно."
         let analysis = NSButton(checkboxWithTitle: "Запускать t-тесты", target: nil, action: nil)
+        let gage = NSButton(checkboxWithTitle: "Строить графики повторных измерений", target: nil, action: nil)
         let write = NSButton(checkboxWithTitle: "Изменять видимые ячейки", target: nil, action: nil)
         let export = NSButton(checkboxWithTitle: "Экспортировать весь проект в выбранную папку", target: nil, action: nil)
-        let permissions = NSStackView(views: [analysis, write, export])
+        let permissions = NSStackView(views: [analysis, gage, write, export])
         permissions.orientation = .vertical
         permissions.alignment = .leading
         alert.accessoryView = permissions
@@ -59,21 +60,22 @@ extension Workspace {
             exportDirectory = directory
         }
         do {
-            try shareMCPAccess(sheetID: sheet.id, canRun: analysis.state == .on, canEdit: write.state == .on,
-                               exportDirectory: exportDirectory)
+            try shareMCPAccess(sheetID: sheet.id, canRun: analysis.state == .on, canRunGage: gage.state == .on,
+                               canEdit: write.state == .on, exportDirectory: exportDirectory)
             copyMCPConfiguration()
         } catch {
             self.error = "Не удалось выдать доступ через MCP. \(error.localizedDescription)"
         }
     }
 
-    func shareMCPAccess(sheetID: Int, canRun: Bool, canEdit: Bool = false, exportDirectory: URL? = nil) throws {
+    func shareMCPAccess(sheetID: Int, canRun: Bool, canRunGage: Bool = false, canEdit: Bool = false,
+                        exportDirectory: URL? = nil) throws {
         guard let project, project.workbook.sheets.contains(where: { $0.id == sheetID }),
               !loading, sessionTask == nil, commitEditing() else {
             throw SigmaError.invalid("Откройте лист и завершите его редактирование.")
         }
         let grantedProject = projectID
-        let access = MCPProjectAccess(projectID: grantedProject, sheetID: sheetID, canRun: canRun,
+        let access = MCPProjectAccess(projectID: grantedProject, sheetID: sheetID, canRun: canRun, canRunGage: canRunGage,
                                       canEdit: canEdit, exportDirectory: exportDirectory, fileProtection: fileProtection,
                                       commit: { [weak self] book, origin in
             guard let self else { return }

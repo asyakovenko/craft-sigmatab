@@ -4,10 +4,13 @@ import SigmaMCP
 @main
 enum CraftSigmaTabMCP {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--codex" {
+            Foundation.exit(CodexLaunch.run(arguments: Array(CommandLine.arguments.dropFirst(2))))
+        }
         guard CommandLine.arguments.count == 2,
               let secret = ProcessInfo.processInfo.environment["CRAFT_SIGMATAB_MCP_TOKEN"],
               let token = UUID(uuidString: secret) else {
-            let help = "Use the MCP configuration copied from Craft SigmaTab’s Agents menu.\n"
+            let help = "Use the MCP configuration copied from Craft SigmaTab’s Agents menu, or run CraftSigmaTabMCP --codex.\n"
             try FileHandle.standardError.write(contentsOf: Data(help.utf8))
             Foundation.exit(2)
         }

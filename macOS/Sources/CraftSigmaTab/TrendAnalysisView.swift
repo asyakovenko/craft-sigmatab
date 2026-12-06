@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct TrendAnalysisView: View {
     let result: TrendAnalysis.Result
     let store: (([Column]) -> Void)?
+    let brushing: GraphBrushing?
+    @State private var brushingEnabled = false
     @State private var forecastPage = 0
     @State private var valuesPage = 0
     @State private var exportError: String?
@@ -49,7 +51,12 @@ struct TrendAnalysisView: View {
                                      rows: [[format(intercept), format(asymptote), format(p[2])]])
             }
             if result.options.showPlot {
-                TrendAnalysisPlot(result: result, comparison: false).frame(height: 310)
+                if let brushing {
+                    let rows = IndexSet(result.actual.indices.lazy.filter { result.actual[$0] != nil }.map { $0 + 1 })
+                    GraphBrushControls(brushing: brushing, sourceRows: rows, active: $brushingEnabled)
+                }
+                TrendAnalysisPlot(result: result, comparison: false, brushing: brushing,
+                                  brushingEnabled: brushingEnabled).frame(height: brushing == nil ? 310 : 270)
                 if comparison {
                     Text("Сравнение трендов").font(.headline)
                     TrendAnalysisPlot(result: result, comparison: true).frame(height: 310)
@@ -132,11 +139,14 @@ struct TrendAnalysisView: View {
 struct TrendAnalysisPlot: View {
     let result: TrendAnalysis.Result
     let comparison: Bool
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     var body: some View {
         SeriesLineChart(traces: traces, settings: result.options.timeAxis,
                         domainReference: comparison ? result.actual : [],
-                        label: comparison ? "Сравнение трендов" : "График тренда")
+                        label: comparison ? "Сравнение трендов" : "График тренда",
+                        observations: comparison ? [] : result.actual, brushing: brushing, brushingEnabled: brushingEnabled)
             .accessibilityValue("\(result.variable), \(result.actual.count) периодов, \(result.forecasts.count) прогнозов")
     }
 
@@ -195,10 +205,24 @@ struct SeriesLineChart: View {
     var domainReference: [Double?] = []
     var showLegend = true
     let label: String
+    var observations: [Double?] = []
+    var brushing: GraphBrushing? = nil
+    var brushingEnabled = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Canvas { context, size in draw(context, size: size) }
+                .overlay {
+                    if brushingEnabled, let brushing {
+                        GeometryReader { proxy in
+                            if let plot = coordinates(in: proxy.size) {
+                                GraphBrushOverlay(frame: plot.frame, points: {
+                                    plot.observationPoints(observations)
+                                }, update: brushing.update)
+                            }
+                        }
+                    }
+                }
             if showLegend {
                 HStack(spacing: 16) {
                     ForEach(traces.indices, id: \.self) { index in
@@ -216,7 +240,7 @@ struct SeriesLineChart: View {
         .accessibilityLabel(label)
     }
 
-    private func draw(_ context: GraphicsContext, size: CGSize) {
+    private func coordinates(in size: CGSize) -> SeriesPlotCoordinates? {
         let lastPeriod = traces.map { $0.values.count + $0.first - 1 }.max() ?? 1
         let timeAxis = TimeAxisDrawing(settings: settings, length: lastPeriod)
         let frame = CGRect(x: 65, y: 9, width: max(1, size.width - 85),
@@ -225,19 +249,18 @@ struct SeriesLineChart: View {
         let reference = domainReference.lazy.compactMap { $0 }
         let low = min(values.min() ?? .infinity, reference.min() ?? .infinity)
         let high = max(values.max() ?? -.infinity, reference.max() ?? -.infinity)
-        guard low.isFinite, high.isFinite else { return }
+        guard low.isFinite, high.isFinite else { return nil }
         let magnitude = max(abs(low), abs(high), Double.leastNormalMagnitude)
-        let bottom = low / magnitude, top = high / magnitude
-        func x(_ period: Int) -> CGFloat {
-            frame.minX + frame.width * CGFloat(period - 1) / CGFloat(max(1, lastPeriod - 1))
-        }
-        func y(_ value: Double) -> CGFloat {
-            guard top > bottom else { return frame.midY }
-            return frame.maxY - frame.height * (value / magnitude - bottom) / (top - bottom)
-        }
+        return SeriesPlotCoordinates(frame: frame, timeAxis: timeAxis, lastPeriod: lastPeriod,
+                               magnitude: magnitude, bottom: low / magnitude, top: high / magnitude)
+    }
+
+    private func draw(_ context: GraphicsContext, size: CGSize) {
+        guard let plot = coordinates(in: size) else { return }
+        let frame = plot.frame, bottom = plot.bottom, top = plot.top
         for index in 0...(top == bottom ? 0 : 4) {
-            let amount = (bottom + (top - bottom) * Double(index) / 4) * magnitude
-            let vertical = y(amount)
+            let amount = (bottom + (top - bottom) * Double(index) / 4) * plot.magnitude
+            let vertical = plot.y(amount)
             var line = Path()
             line.move(to: CGPoint(x: frame.minX, y: vertical))
             line.addLine(to: CGPoint(x: frame.maxX, y: vertical))
@@ -246,14 +269,14 @@ struct SeriesLineChart: View {
             context.draw(Text(label).font(.caption2).foregroundStyle(.secondary),
                          at: CGPoint(x: frame.minX - 7, y: vertical), anchor: .trailing)
         }
-        timeAxis.draw(context, frame: frame, availableWidth: size.width, x: x)
+        plot.timeAxis.draw(context, frame: frame, availableWidth: size.width, x: plot.x)
 
         for trace in traces {
             var line = Path(), markers = Path()
             var connected = false
             for (row, value) in trace.values.enumerated() {
                 guard let value else { connected = false; continue }
-                let point = CGPoint(x: x(row + trace.first), y: y(value))
+                let point = plot.point(period: row + trace.first, value: value)
                 if connected { line.addLine(to: point) } else { line.move(to: point) }
                 if !connected && (row + 1 == trace.values.count || trace.values[row + 1] == nil) {
                     markers.addEllipse(in: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5))
@@ -263,5 +286,52 @@ struct SeriesLineChart: View {
             context.stroke(line, with: .color(trace.color), style: trace.stroke)
             context.fill(markers, with: .color(trace.color))
         }
+        if let brushing, brushingEnabled || !brushing.rows.isEmpty {
+            plot.drawObservations(observations, in: context, selectedRows: brushing.rows, showAll: brushingEnabled)
+        }
+    }
+}
+
+struct SeriesPlotCoordinates {
+    let frame: CGRect
+    let timeAxis: TimeAxisDrawing
+    let lastPeriod: Int
+    let magnitude: Double
+    let bottom: Double
+    let top: Double
+
+    func x(_ period: Int) -> CGFloat {
+        frame.minX + frame.width * CGFloat(period - 1) / CGFloat(max(1, lastPeriod - 1))
+    }
+
+    func y(_ value: Double) -> CGFloat {
+        guard top > bottom else { return frame.midY }
+        return frame.maxY - frame.height * (value / magnitude - bottom) / (top - bottom)
+    }
+
+    func point(period: Int, value: Double) -> CGPoint {
+        CGPoint(x: x(period), y: y(value))
+    }
+
+    func observationPoints(_ observations: [Double?]) -> [(row: Int, position: CGPoint)] {
+        observations.enumerated().compactMap { index, value in
+            value.map { (row: index + 1, position: point(period: index + 1, value: $0)) }
+        }
+    }
+
+    func drawObservations(_ observations: [Double?], in context: GraphicsContext, selectedRows: IndexSet, showAll: Bool) {
+        var selectable = Path(), selected = Path()
+        for (index, value) in observations.enumerated() {
+            guard let value else { continue }
+            let row = index + 1
+            let location = point(period: row, value: value)
+            if selectedRows.contains(row) {
+                selected.addEllipse(in: CGRect(x: location.x - 4, y: location.y - 4, width: 8, height: 8))
+            } else if showAll {
+                selectable.addEllipse(in: CGRect(x: location.x - 2, y: location.y - 2, width: 4, height: 4))
+            }
+        }
+        context.fill(selectable, with: .color(.blue))
+        context.fill(selected, with: .color(.orange))
     }
 }

@@ -6,6 +6,8 @@ struct DotPlotView: View {
     let plot: DotPlot
     let accent: Color
     var opaqueLines = false
+    var brushing: GraphBrushing? = nil
+    @State private var brushingEnabled = false
 
     private var colors: [Color] { [accent, .orange, .indigo, .green, .pink, .blue] }
     private let axisHeight: CGFloat = 38
@@ -13,10 +15,15 @@ struct DotPlotView: View {
     var body: some View {
         let lanes = plot.stacked ? 1 : plot.groups.count
         let laneHeight: CGFloat = plot.stacked ? 134 : 57
-        let weight = observationsPerDot
+        let weight = plot.observationsPerDot
+        let activeBrush = plot.brushable ? brushing : nil
         VStack(alignment: .leading, spacing: 9) {
             if !plot.title.isEmpty, plot.title != plot.axis { Text(plot.title).font(.headline) }
             if plot.groups.count > 1, !plot.category.isEmpty { Text(plot.category).font(.caption).foregroundStyle(.secondary) }
+            if let activeBrush {
+                let sourceRows = IndexSet(plot.groups.flatMap(\.bins).flatMap { $0.observationRows ?? [] })
+                GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: $brushingEnabled)
+            }
             HStack(alignment: .top, spacing: 10) {
                 if !plot.stacked, plot.groups.count > 1 {
                     VStack(alignment: .trailing, spacing: 0) {
@@ -45,10 +52,22 @@ struct DotPlotView: View {
                     GeometryReader { geometry in
                         if let anchor = proxy.plotFrame {
                             let frame = geometry[anchor]
-                            marks(frame: frame, lanes: lanes, weight: weight)
+                            let marks = markerLayout(frame: frame, lanes: lanes, weight: weight, brushing: activeBrush)
+                            Canvas { context, _ in
+                                context.stroke(marks.separators, with: .color(opaqueLines ? Color(white: 0.90) : .secondary.opacity(0.22)), lineWidth: 1)
+                                for (index, path) in marks.groups.enumerated() {
+                                    context.fill(path, with: .color(plot.stacked ? colors[index % colors.count] : accent))
+                                }
+                                context.stroke(marks.highlight, with: .color(.orange), lineWidth: 2)
+                            }
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                            if brushingEnabled, let activeBrush {
+                                GraphBrushOverlay(frame: frame, points: { marks.points }, update: activeBrush.update)
+                            }
                         }
                     }
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(brushingEnabled && activeBrush != nil)
                 }
                 .frame(height: laneHeight * CGFloat(lanes) + axisHeight)
                 .accessibilityLabel("Точечная диаграмма · " + plot.axis)
@@ -79,56 +98,49 @@ struct DotPlotView: View {
         }
     }
 
-    private var observationsPerDot: Int {
-        let bins = plot.groups.flatMap(\.bins)
-        let peak: Int
+    private func markerLayout(frame: CGRect, lanes: Int, weight: Int, brushing: GraphBrushing?)
+        -> (separators: Path, groups: [Path], highlight: Path, points: [(row: Int, position: CGPoint)]) {
+        let laneHeight = frame.height / CGFloat(lanes)
+        var stackHeights: [Double: Int] = [:]
+        var maximum = 1
         if plot.stacked {
-            var totals: [Double: Int] = [:]
-            for bin in bins { totals[bin.center, default: 0] += bin.count }
-            peak = totals.values.max() ?? 1
-        } else {
-            peak = bins.map(\.count).max() ?? 1
+            for bin in plot.groups.flatMap(\.bins) { stackHeights[bin.center, default: 0] += markerCount(bin, weight) }
+            maximum = stackHeights.values.max() ?? 1
+            stackHeights.removeAll(keepingCapacity: true)
         }
-        return max(1, (peak + 7) / 8, (bins.map(\.count).reduce(0, +) + 4999) / 5000)
-    }
-
-    private func marks(frame: CGRect, lanes: Int, weight: Int) -> some View {
-        Canvas { context, _ in
-            let laneHeight = frame.height / CGFloat(lanes)
-            var stackHeights: [Double: Int] = [:]
-            var maximum = 1
-            if plot.stacked {
-                for bin in plot.groups.flatMap(\.bins) { stackHeights[bin.center, default: 0] += markerCount(bin, weight) }
-                maximum = stackHeights.values.max() ?? 1
-                stackHeights.removeAll(keepingCapacity: true)
-            }
-            let spacing = min(7, (laneHeight - 2) / CGFloat(max(plot.stacked ? 1 : 8, maximum) + 1))
-            let radius = min(2.8, spacing * 0.43)
-            var separators = Path()
-            for index in 1...lanes {
-                let y = frame.minY + CGFloat(index) * laneHeight
-                separators.move(to: CGPoint(x: frame.minX, y: y))
-                separators.addLine(to: CGPoint(x: frame.maxX, y: y))
-            }
-            context.stroke(separators, with: .color(opaqueLines ? Color(white: 0.90) : .secondary.opacity(0.22)), lineWidth: 1)
-            for (index, group) in plot.groups.enumerated() {
-                let baseline = frame.minY + CGFloat(plot.stacked ? 1 : index + 1) * laneHeight
-                var path = Path()
-                for bin in group.bins {
-                    let location = (bin.center - plot.displayedDomain.lowerBound) / (plot.displayedDomain.upperBound - plot.displayedDomain.lowerBound)
-                    let x = frame.minX + frame.width * CGFloat(location)
-                    let start = plot.stacked ? stackHeights[bin.center, default: 0] : 0
-                    let end = start + markerCount(bin, weight)
-                    if plot.stacked { stackHeights[bin.center] = end }
-                    for level in start..<end {
-                        let y = baseline - CGFloat(level + 1) * spacing
-                        path.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
+        let spacing = min(7, (laneHeight - 2) / CGFloat(max(plot.stacked ? 1 : 8, maximum) + 1))
+        let radius = min(2.8, spacing * 0.43)
+        var separators = Path()
+        for index in 1...lanes {
+            let y = frame.minY + CGFloat(index) * laneHeight
+            separators.move(to: CGPoint(x: frame.minX, y: y))
+            separators.addLine(to: CGPoint(x: frame.maxX, y: y))
+        }
+        var groups: [Path] = [], points: [(row: Int, position: CGPoint)] = []
+        var highlight = Path()
+        for (index, group) in plot.groups.enumerated() {
+            let baseline = frame.minY + CGFloat(plot.stacked ? 1 : index + 1) * laneHeight
+            var path = Path()
+            for bin in group.bins {
+                let location = (bin.center - plot.displayedDomain.lowerBound) / (plot.displayedDomain.upperBound - plot.displayedDomain.lowerBound)
+                let x = frame.minX + frame.width * CGFloat(location)
+                let start = plot.stacked ? stackHeights[bin.center, default: 0] : 0
+                let end = start + markerCount(bin, weight)
+                if plot.stacked { stackHeights[bin.center] = end }
+                for level in start..<end {
+                    let y = baseline - CGFloat(level + 1) * spacing
+                    let dot = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+                    path.addEllipse(in: dot)
+                    if let brushing, let rows = bin.observationRows {
+                        let row = rows[level - start]
+                        points.append((row, CGPoint(x: x, y: y)))
+                        if brushing.rows.contains(row) { highlight.addEllipse(in: dot.insetBy(dx: -1, dy: -1)) }
                     }
                 }
-                context.fill(path, with: .color(plot.stacked ? colors[index % colors.count] : accent))
             }
+            groups.append(path)
         }
-        .accessibilityHidden(true)
+        return (separators, groups, highlight, points)
     }
 
     private func markerCount(_ bin: DotPlot.Bin, _ weight: Int) -> Int {

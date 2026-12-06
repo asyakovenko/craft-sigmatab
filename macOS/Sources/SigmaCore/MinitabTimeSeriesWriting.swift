@@ -62,7 +62,7 @@ enum MinitabTimeSeriesWriting {
     }
 
     static func document(_ plot: TimeSeriesPlot.Result, series: Column, title: String, base: String,
-                         index: Int, sheet: String, name: String) throws -> MinitabGraphWriting.Documents {
+                         index: Int, sheet: String, name: String, sourceColumnPath: String? = nil) throws -> MinitabGraphWriting.Documents {
         let export = MinitabGraphWriting(base: base, index: index)
         let graphsheet = export.figureLink + "/GraphModels/0/YCol/Graphsheet"
         let positions = try (1...plot.rowCount).map { row in
@@ -90,9 +90,24 @@ enum MinitabTimeSeriesWriting {
             }
             return column
         }
-        let yRef = MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(yIndex), index: yIndex + 1)
+        var yRef = MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(yIndex), index: yIndex + 1)
+        var data = try MinitabGraphWriting.graphsheet(columns, rows: plot.rowCount)
+        if let sourceColumnPath {
+            func link(_ variable: inout [String: Any]) {
+                var identifier = variable["VarId"] as? [String: Any] ?? [:]
+                identifier["Copy"] = true
+                variable["VarId"] = identifier
+                variable["WorksheetVar"] = sourceColumnPath
+            }
+            guard var snapshot = data["Columns"] as? [[String: Any]], snapshot.indices.contains(yIndex) else {
+                throw WorkbookReading.archiveError
+            }
+            link(&yRef)
+            link(&snapshot[yIndex])
+            data["Columns"] = snapshot
+        }
         var y = MinitabGraphWriting.emptyAxis
-        y["Graphsheet"] = try MinitabGraphWriting.graphsheet(columns, rows: plot.rowCount)
+        y["Graphsheet"] = data
         y["WorksheetVar"] = yRef
         var x = MinitabGraphWriting.emptyAxis
         let xColumn = Column(id: "C1", name: "", kind: .numeric, values: positions.map(Cell.number))

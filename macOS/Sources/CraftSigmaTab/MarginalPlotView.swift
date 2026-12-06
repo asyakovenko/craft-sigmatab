@@ -6,6 +6,10 @@ struct MarginalPlotView: View {
     let plot: MarginalPlot
     let accent: Color
     var bubbles: BubblePlot? = nil
+    var brushing: GraphBrushing? = nil
+    @State private var brushingEnabled = false
+
+    private var sourceRows: [Int]? { bubbles?.points.map(\.row) ?? plot.observationRows }
 
     private var top: Margin { Margin(axis: plot.x, style: plot.style, horizontal: true, accent: accent) }
     private var right: Margin { Margin(axis: plot.y, style: plot.style, horizontal: false, accent: accent) }
@@ -17,6 +21,9 @@ struct MarginalPlotView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let subtitle = bubbles?.subtitle { Text(subtitle).font(.subheadline) }
             if let bubbles { Text("Размер · \(bubbles.sizeLabel)").font(.caption).foregroundStyle(.secondary) }
+            if let brushing, let sourceRows, plot.showsSymbols || bubbles != nil {
+                GraphBrushControls(brushing: brushing, sourceRows: IndexSet(sourceRows), active: $brushingEnabled)
+            }
             Chart {
                 grid
                 if top.visible { top }
@@ -54,11 +61,20 @@ struct MarginalPlotView: View {
                        let left = proxy.position(forX: 0.0), let right = proxy.position(forX: 1.0),
                        let top = proxy.position(forY: 1.0), let bottom = proxy.position(forY: 0.0) {
                         let frame = geometry[anchor]
-                        scatter(in: CGRect(x: frame.minX + left, y: frame.minY + top,
-                                           width: right - left, height: bottom - top))
+                        let chart = CGRect(x: frame.minX + left, y: frame.minY + top,
+                                           width: right - left, height: bottom - top)
+                        scatter(in: chart)
+                            .allowsHitTesting(false)
+                        if brushingEnabled, let brushing, let sourceRows {
+                            GraphBrushOverlay(frame: chart, points: {
+                                zip(sourceRows, plot.points).map { row, point in
+                                    (row, Self.position(x: point.x, y: point.y, in: chart, plot: plot, bubbles: bubbles))
+                                }
+                            }, update: brushing.update)
+                        }
                     }
                 }
-                .allowsHitTesting(false)
+                .allowsHitTesting(brushingEnabled)
             }
             .frame(height: top.visible ? 325 : 275)
             .accessibilityLabel("\(plot.y.name) по оси Y, \(plot.x.name) по оси X")
@@ -81,6 +97,12 @@ struct MarginalPlotView: View {
                 if right.dotsPerMarker > 1 { Text("По оси Y до \(right.dotsPerMarker)").font(.caption) }
             }
         }
+    }
+
+    nonisolated private static func position(x: Double, y: Double, in frame: CGRect,
+                                             plot: MarginalPlot, bubbles: BubblePlot?) -> CGPoint {
+        CGPoint(x: frame.minX + frame.width * (bubbles?.x.position(x) ?? marginalCoordinate(x, in: plot.x.domain)),
+                y: frame.maxY - frame.height * (bubbles?.y.position(y) ?? marginalCoordinate(y, in: plot.y.domain)))
     }
 
     @ChartContentBuilder
@@ -134,12 +156,23 @@ struct MarginalPlotView: View {
     }
 
     private func scatter(in frame: CGRect) -> some View {
-        let xDomain = plot.x.domain, yDomain = plot.y.domain
+        let plot = self.plot
         let bubbles = self.bubbles
+        let sourceRows = self.sourceRows
+        let brushedRows = brushing?.rows ?? []
         return Canvas { context, _ in
             func position(_ x: Double, _ y: Double) -> CGPoint {
-                CGPoint(x: frame.minX + frame.width * (bubbles?.x.position(x) ?? marginalCoordinate(x, in: xDomain)),
-                        y: frame.maxY - frame.height * (bubbles?.y.position(y) ?? marginalCoordinate(y, in: yDomain)))
+                Self.position(x: x, y: y, in: frame, plot: plot, bubbles: bubbles)
+            }
+            func drawBrush(_ context: GraphicsContext) {
+                guard !brushedRows.isEmpty, let sourceRows, sourceRows.count == plot.points.count else { return }
+                var outline = Path()
+                for (row, point) in zip(sourceRows, plot.points) where brushedRows.contains(row) {
+                    let center = position(point.x, point.y)
+                    guard center.x.isFinite, center.y.isFinite else { continue }
+                    outline.addEllipse(in: CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10))
+                }
+                context.stroke(outline, with: .color(.orange), lineWidth: 2)
             }
             if let bubbles {
                 var context = context
@@ -160,6 +193,7 @@ struct MarginalPlotView: View {
                     guard center.x.isFinite, center.y.isFinite else { continue }
                     context.draw(Text(label).font(.caption2), at: center)
                 }
+                drawBrush(context)
                 return
             }
             for line in plot.regressionLines {
@@ -177,6 +211,7 @@ struct MarginalPlotView: View {
             for (group, path) in marks.enumerated() {
                 context.fill(path, with: .color(seriesColor(group).opacity(0.88)))
             }
+            drawBrush(context)
         }
         .accessibilityHidden(true)
     }

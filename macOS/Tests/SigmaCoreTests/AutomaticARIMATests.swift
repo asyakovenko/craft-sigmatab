@@ -34,10 +34,19 @@ final class AutomaticARIMATests: XCTestCase {
         XCTAssertTrue(run.worksheet.columns.contains { $0.name == "Forecasts_1" })
         let project = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
-        var withAnotherSheet = run.workbook
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let exchange = try WorkbookReading.openProject(file)
+        XCTAssertEqual(exchange.runs.compactMap(\.arima), project.runs.compactMap(\.arima))
+        XCTAssertEqual(exchange.runs.compactMap(\.automaticARIMA), project.runs.compactMap(\.automaticARIMA))
+        let source = try XCTUnwrap(workbook.sheets[0].columns.first { $0.name == "Sales" })
+        XCTAssertEqual(exchange.runs.first?.minitabSourceColumns, [source.id])
+        XCTAssertTrue(exchange.runs.allSatisfy { !exchange.isOutdated($0) })
+        var withAnotherSheet = exchange.workbook
         let otherID = try withAnotherSheet.addSheet(name: "Other")
         let alternative = try SessionCommands.execute("AAMODEL 1 2.", workbook: withAnotherSheet, sheetID: otherID,
-                                                      availableModels: project.runs)
+                                                      availableModels: exchange.runs)
         XCTAssertNil(alternative.issue)
         XCTAssertEqual(alternative.reports.first?.worksheetID, report.worksheetID)
         XCTAssertTrue(alternative.workbook.sheets[0].columns.contains { $0.name == "Fits_2" })
@@ -73,6 +82,19 @@ final class AutomaticARIMATests: XCTestCase {
         XCTAssertEqual(run.worksheet.columns.first(where: { $0.name == "Log" })?.sampleNumbers.count, 108)
         let project = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let exchange = try WorkbookReading.openProject(file)
+        let reopened = try XCTUnwrap(exchange.runs.first { $0.automaticARIMA != nil })
+        XCTAssertEqual(reopened.automaticARIMA, result)
+        XCTAssertEqual(reopened.arima, model)
+        XCTAssertEqual(reopened.metrics, report.metrics)
+        XCTAssertEqual(reopened.minitabSourceColumns, [
+            try XCTUnwrap(workbook.sheets[0].columns.first { $0.name == "Number of Passengers" }).id,
+            try XCTUnwrap(workbook.sheets[0].columns.first { $0.name == "Date" }).id
+        ])
+        XCTAssertFalse(exchange.isOutdated(reopened))
     }
 
     func testRandomWalkConfidenceAndForecastOrigin() throws {

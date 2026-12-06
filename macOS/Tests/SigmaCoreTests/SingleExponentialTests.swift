@@ -46,6 +46,32 @@ final class SingleExponentialTests: XCTestCase {
         let reopened = try SigmaProject.decode(stored.encode())
         XCTAssertEqual(reopened, stored)
         XCTAssertFalse(reopened.isOutdated(report))
+
+        let average = try execute("MA 'Sales' 2;\nFORECASTS 6.", result.workbook)
+        XCTAssertNil(average.issue)
+        let averageReport = try XCTUnwrap(average.reports.first)
+        let movingAverage = try XCTUnwrap(averageReport.movingAverage)
+        XCTAssertEqual(movingAverage.forecasts.map(\.period), Array(102...107))
+        for point in movingAverage.forecasts {
+            XCTAssertEqual(point.value, 60, accuracy: 1e-10)
+            XCTAssertEqual(point.lower, 52.7109, accuracy: 0.00005)
+            XCTAssertEqual(point.upper, 67.2891, accuracy: 0.00005)
+        }
+        let combined = SigmaProject(workbook: average.workbook, runs: result.reports + average.reports)
+        let exchange = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: exchange) }
+        try MinitabProjectWriting.encode(combined).write(to: exchange)
+        let imported = try WorkbookReading.openProject(exchange)
+        XCTAssertEqual(imported.runs.compactMap(\.singleExponential), [smoothing])
+        XCTAssertEqual(imported.runs.compactMap(\.movingAverage), [movingAverage])
+        let restoredSES = try XCTUnwrap(imported.runs.first { $0.singleExponential != nil })
+        let restoredMA = try XCTUnwrap(imported.runs.first { $0.movingAverage != nil })
+        XCTAssertEqual(restoredSES.minitabSourceColumns, ["C1", "C2"])
+        XCTAssertEqual(restoredMA.minitabSourceColumns, ["C1"])
+        XCTAssertEqual(restoredSES.metrics, report.metrics)
+        XCTAssertEqual(restoredMA.metrics, averageReport.metrics)
+        XCTAssertFalse(imported.isOutdated(restoredSES))
+        XCTAssertFalse(imported.isOutdated(restoredMA))
     }
 
     func testManualWeightAndHistoricalOrigin() throws {

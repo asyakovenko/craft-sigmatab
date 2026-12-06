@@ -4,17 +4,27 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
     let metadata: Data
     let members: [String: Data]
 
+    private enum FamilyKind: String {
+        case variability = "VariabilityFactorial"
+        case factorial = "FractionalFactorial"
+        case mars = "MarsRegression"
+        case classificationTree = "ClassificationTree"
+        case regressionTreeNet = "RegressionTreeNet"
+        case classificationRandomForest = "ClassificationRandomForest"
+    }
+
     private struct Directory: Decodable {
         struct Family: Decodable {
             struct Entry: Decodable {
                 let Id: Int
                 let Data: String
-                let Columns: [String]
+                let Columns: [String]?
             }
             let type: String
             let Items: [Entry]
+            let NextTreeId: Int?
 
-            private enum CodingKeys: String, CodingKey { case type = "Type", Items }
+            private enum CodingKeys: String, CodingKey { case type = "Type", Items, NextTreeId }
         }
         let Items: [Family]
     }
@@ -25,6 +35,7 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
                 let worksheet_id: UUID
                 let command_id: UUID
                 let model_type: String
+                let model_id: Int?
             }
             struct Variables: Decodable {
                 struct Column: Decodable {
@@ -36,6 +47,8 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
                 }
                 let target: Column
                 let predictors: [Column]
+                let weights: Column?
+                let test: Column?
             }
             struct Analysis: Decodable {
                 struct Model: Decodable {
@@ -68,22 +81,161 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
         let Model: Content
     }
 
-    private static func records(from metadata: Data) throws -> [(path: String, variability: Bool)] {
+    private struct MARSModelDocument: Decodable {
+        struct Content: Decodable {
+            struct PostAnalysis: Decodable {
+                struct Model: Decodable {
+                    let initialized: Bool
+                    let n_true_predictors: Int
+                    let optimal_model_index: Int
+                }
+                let mars_model: Model
+            }
+            let metadata: Document.Content.Metadata
+            let variables: Document.Content.Variables
+            let post_analysis_data: PostAnalysis
+        }
+        let Model: Content
+    }
+
+    private struct EnsembleModelDocument: Decodable {
+        struct Content: Decodable {
+            struct Trees: Decodable { let model_size: Int }
+
+            let metadata: Document.Content.Metadata
+            let variables: Document.Content.Variables
+            let trees: Trees
+        }
+        let Model: Content
+    }
+
+    private struct ClassificationTreeDocument: Decodable {
+        struct Content: Decodable {
+            struct Tree: Decodable {
+                struct Node: Decodable { let index: Int }
+                struct Pruning: Decodable { let terminal_node_indicies: [Int] }
+
+                let nodes: [Node]
+                let pruning_sequence: [Pruning]
+                let optimal_pruning_sequence_index: Int
+            }
+
+            let metadata: Document.Content.Metadata
+            let variables: Document.Content.Variables
+            let tree: Tree
+        }
+        let Model: Content
+    }
+
+    private static func lastNativeMARSModelID(in metadata: Data) -> Int? {
+        guard let directory = try? JSONDecoder().decode(Directory.self, from: metadata),
+              let family = directory.Items.first(where: { $0.type == FamilyKind.mars.rawValue }),
+              let highest = family.Items.map(\.Id).max() else { return nil }
+        let next = family.NextTreeId.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil } ?? 1
+        return max(highest, next - 1)
+    }
+
+    func nativeMARSData(_ objectID: Int) -> Data? {
+        scoringMember(.mars, objectID: objectID)
+    }
+
+    func nativeClassificationTreeData(_ objectID: Int) -> Data? {
+        scoringMember(.classificationTree, objectID: objectID)
+    }
+
+    private func scoringMember(_ kind: FamilyKind, objectID: Int) -> Data? {
+        guard let entries = try? Self.records(from: metadata, scoringOnly: true),
+              let record = entries.first(where: { $0.kind == kind && $0.id == objectID }) else { return nil }
+        return members[record.path]
+    }
+
+    static func attachScoring(metadata: Data, sheets: [Worksheet], to runs: inout [AnalysisRun], canSelectMARS: Bool,
+                              read: (String) throws -> Data) -> Int? {
+        enum Scoring {
+            case mars(MinitabMARSScoring)
+            case cart(CARTRegression.StoredSequence)
+            case treeNet(TreeNetRegression.StoredModel)
+            case forest(RandomForestClassification.Model)
+        }
+        guard let records = try? records(from: metadata, scoringOnly: true) else { return nil }
+        var models: [UUID: Scoring] = [:]
+        var ambiguous = Set<UUID>()
+        for record in records {
+            guard let data = try? read(record.path) else { continue }
+            let commandID: UUID
+            let scoring: Scoring
+            switch record.kind {
+            case .mars:
+                guard (try? validateMARS(data, id: record.id, sheets: sheets, runs: runs)) != nil,
+                      let model = try? MinitabMARSScoring(data: data, objectID: record.id, canSelectAlternative: canSelectMARS) else { continue }
+                commandID = model.commandID
+                scoring = .mars(model)
+            case .classificationTree:
+                guard let sheet = try? validateClassificationTree(data, id: record.id, sheets: sheets, runs: runs),
+                      let (id, model) = try? MinitabCARTClassification.model(from: data, objectID: record.id, rowCount: sheet.rowCount)
+                else { continue }
+                commandID = id
+                scoring = .cart(model)
+            case .regressionTreeNet:
+                guard (try? validateEnsemble(data, id: record.id, family: record.kind, sheets: sheets, runs: runs)) != nil,
+                      let (id, model) = try? MinitabTreeNetRegression.model(from: data, objectID: record.id) else { continue }
+                commandID = id
+                scoring = .treeNet(model)
+            case .classificationRandomForest:
+                guard (try? validateEnsemble(data, id: record.id, family: record.kind, sheets: sheets, runs: runs)) != nil,
+                      let (id, model) = try? MinitabForestClassification.model(from: data, objectID: record.id, commandLines: { id in
+                          runs.first { $0.id == id }?.minitabCommandLines
+                      }) else { continue }
+                commandID = id
+                scoring = .forest(model)
+            default:
+                continue
+            }
+            if models.updateValue(scoring, forKey: commandID) != nil { ambiguous.insert(commandID) }
+        }
+        if !models.isEmpty {
+            for index in runs.indices {
+                let id = runs[index].id
+                guard !ambiguous.contains(id), let model = models[id] else { continue }
+                switch model {
+                case .mars(let source) where runs[index].fittedMARS == nil:
+                    runs[index].nativeMARS = source
+                case .cart(let source) where runs[index].cartArchive == nil:
+                    runs[index].cartArchive = .nativeClassification(source)
+                case .treeNet(let source) where runs[index].storedTreeNetRegression == nil:
+                    runs[index].storedTreeNetRegression = source
+                case .forest(let source) where runs[index].storedRandomForestClassification == nil:
+                    runs[index].storedRandomForestClassification = source
+                default:
+                    break
+                }
+            }
+        }
+        return lastNativeMARSModelID(in: metadata)
+    }
+
+    private static func records(from metadata: Data, scoringOnly: Bool = false)
+        throws -> [(path: String, kind: FamilyKind, id: Int)] {
         guard metadata.count <= WorkbookReading.maxFile else { throw WorkbookReading.archiveError }
         let directory = try JSONDecoder().decode(Directory.self, from: metadata)
         var paths = Set<String>()
-        var records: [(String, Bool)] = []
+        var records: [(String, FamilyKind, Int)] = []
+        var families = Set<FamilyKind>()
         for family in directory.Items where !family.Items.isEmpty {
-            guard ["VariabilityFactorial", "FractionalFactorial"].contains(family.type),
+            if scoringOnly, family.type != FamilyKind.mars.rawValue, family.type != FamilyKind.regressionTreeNet.rawValue,
+               family.type != FamilyKind.classificationRandomForest.rawValue, family.type != FamilyKind.classificationTree.rawValue {
+                continue
+            }
+            guard let kind = FamilyKind(rawValue: family.type), families.insert(kind).inserted,
                   Set(family.Items.map(\.Id)).count == family.Items.count,
                   family.Items.count <= 128 - records.count else { throw WorkbookReading.archiveError }
             for item in family.Items {
-                guard item.Id > 0, item.Columns.isEmpty, item.Data.hasSuffix("/"),
+                guard (1...Int(Int32.max)).contains(item.Id), item.Columns?.isEmpty != false, item.Data.hasSuffix("/"),
                       let path = try? WorkbookReading.archiveKey(item.Data + ".json"),
                       let parts = path.wholeMatch(of: #/models\/[0-9]+\/([^\/]+)\/[0-9]+\/\.json/#),
                       parts.1 == family.type + String(item.Id),
                       paths.insert(path).inserted else { throw WorkbookReading.archiveError }
-                records.append((path, family.type == "VariabilityFactorial"))
+                records.append((path, kind, item.Id))
             }
         }
         guard !records.isEmpty else { throw WorkbookReading.archiveError }
@@ -104,8 +256,22 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
         let records = try Self.records(from: metadata)
         guard members.count == records.count else { throw WorkbookReading.archiveError }
         var nativeRuns = Set<UUID>()
-        for (path, variability) in records {
-            guard let data = members[path], data.count <= WorkbookReading.maxFile else { throw WorkbookReading.archiveError }
+        for record in records {
+            guard let data = members[record.path], data.count <= WorkbookReading.maxFile else { throw WorkbookReading.archiveError }
+            switch record.kind {
+            case .mars:
+                try Self.validateMARS(data, id: record.id, sheets: sheets, runs: runs)
+                continue
+            case .classificationTree:
+                _ = try Self.validateClassificationTree(data, id: record.id, sheets: sheets, runs: runs)
+                continue
+            case .regressionTreeNet, .classificationRandomForest:
+                try Self.validateEnsemble(data, id: record.id, family: record.kind, sheets: sheets, runs: runs)
+                continue
+            case .variability, .factorial:
+                break
+            }
+            let variability = record.kind == .variability
             let document = try JSONDecoder().decode(Document.self, from: data).Model
             let type = variability ? "variability_factorial" : "fractional_factorial"
             let model = document.post_analysis_data.model_object
@@ -126,6 +292,59 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
         }
         guard let object = try JSONSerialization.jsonObject(with: metadata) as? [String: Any] else { throw WorkbookReading.archiveError }
         return (object, nativeRuns)
+    }
+
+    private static func validateMARS(_ data: Data, id: Int, sheets: [Worksheet], runs: [AnalysisRun]) throws {
+        let document = try JSONDecoder().decode(MARSModelDocument.self, from: data).Model
+        let model = document.post_analysis_data.mars_model
+        let variables = document.variables
+        let metadata = document.metadata
+        let invalid = SigmaError.invalid("Сохраните модель MARS вместе с исходным листом и отчётом Minitab.")
+        guard metadata.model_type == "mars_regression", (metadata.model_id ?? id) == id, model.initialized,
+              model.optimal_model_index >= 0, model.n_true_predictors == variables.predictors.count else { throw invalid }
+        try validateSource(metadata, variables: variables, sheets: sheets, runs: runs, invalid: invalid)
+    }
+
+    private static func validateEnsemble(_ data: Data, id: Int, family: FamilyKind,
+                                         sheets: [Worksheet], runs: [AnalysisRun]) throws {
+        let model = try JSONDecoder().decode(EnsembleModelDocument.self, from: data).Model
+        let type = family == .regressionTreeNet ? "regression_treenet" : "classification_random_forest"
+        let invalid = SigmaError.invalid("Сохраните модель «\(family.rawValue)» вместе с исходным листом и отчётом Minitab.")
+        guard model.metadata.model_type == type, model.metadata.model_id == id,
+              model.trees.model_size > 0 else { throw invalid }
+        try validateSource(model.metadata, variables: model.variables, sheets: sheets, runs: runs, invalid: invalid)
+    }
+
+    private static func validateClassificationTree(_ data: Data, id: Int, sheets: [Worksheet], runs: [AnalysisRun]) throws -> Worksheet {
+        let model = try JSONDecoder().decode(ClassificationTreeDocument.self, from: data).Model
+        let tree = model.tree
+        let invalid = SigmaError.invalid("Сохраните модель CART Classification вместе с исходным листом и отчётом Minitab.")
+        let nodes = Set(tree.nodes.map(\.index))
+        guard model.metadata.model_type == "classification_tree", model.metadata.model_id == id,
+              nodes.contains(0), nodes.count == tree.nodes.count,
+              tree.pruning_sequence.indices.contains(tree.optimal_pruning_sequence_index),
+              tree.pruning_sequence.allSatisfy({ !$0.terminal_node_indicies.isEmpty && $0.terminal_node_indicies.allSatisfy(nodes.contains) })
+        else { throw invalid }
+        return try validateSource(model.metadata, variables: model.variables, sheets: sheets, runs: runs, invalid: invalid)
+    }
+
+    @discardableResult
+    private static func validateSource(_ metadata: Document.Content.Metadata, variables: Document.Content.Variables,
+                                       sheets: [Worksheet], runs: [AnalysisRun], invalid: SigmaError) throws -> Worksheet {
+        let predictors = variables.predictors
+        guard !predictors.isEmpty, predictors.count < 2_048,
+              let sheet = sheets.first(where: { $0.minitabIdentity?.id.flatMap(UUID.init(uuidString:)) == metadata.worksheet_id }),
+              let output = runs.first(where: { $0.id == metadata.command_id && $0.worksheetID == sheet.id }),
+              output.worksheetRevision == sheet.dataRevision, output.minitabGraphCommand != nil,
+              let original = sheet.minitabIdentity else { throw invalid }
+        let bindings = [variables.target] + predictors + [variables.weights, variables.test].compactMap { $0 }
+        for variable in bindings {
+            guard variable.variable_id > 0,
+                  original.columns[variable.columnID].flatMap(UUID.init(uuidString:)) == variable.id,
+                  sheet.columns.contains(where: { $0.id == variable.columnID && $0.name == variable.name })
+            else { throw invalid }
+        }
+        return sheet
     }
 
     static func writeVariability(_ record: [String: Any], run: AnalysisRun,

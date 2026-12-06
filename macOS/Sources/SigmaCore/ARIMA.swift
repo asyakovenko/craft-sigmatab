@@ -146,16 +146,35 @@ public enum ARIMA {
                           storedRowCount: values.count)
         }
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
-            let counts = [AnalysisMetric("Наблюдения после разностей", Double(df + coefficients.count)),
-                          AnalysisMetric("Степени свободы", Double(df)), AnalysisMetric("SS остатков", ss),
-                          AnalysisMetric("MS остатков", ms)]
+        var reportMetrics: [AnalysisMetric] {
+            [AnalysisMetric("Наблюдения после разностей", Double(df + coefficients.count)),
+             AnalysisMetric("Степени свободы", Double(df)), AnalysisMetric("SS остатков", ss),
+             AnalysisMetric("MS остатков", ms)]
+        }
+
+        var reportParameters: [String] {
             var parameters = [options.withConstant ? "С константой" : "Без константы"]
             if !forecasts.isEmpty { parameters.append("Прогноз после периода \(origin)") }
             if !converged { parameters.append("Подгонка остановилась до выполнения критерия сходимости.") }
-            return AnalysisRun(title: options.orders.name, worksheet: sheet.name, worksheetID: sheet.id,
-                               worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: parameters,
-                               metrics: counts, arima: self)
+            return parameters
+        }
+
+        public func report(in sheet: Worksheet, sourceColumn: String? = nil,
+                           auxiliaryColumns: [String] = [], command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: options.orders.name, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: [variable], parameters: reportParameters,
+                                     metrics: reportMetrics, arima: self)
+            report.minitabSourceColumns = reportSourceColumns(in: sheet, sourceColumn: sourceColumn, auxiliaryColumns: auxiliaryColumns)
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
+        }
+
+        func reportSourceColumns(in sheet: Worksheet, sourceColumn: String?, auxiliaryColumns: [String]) -> [String]? {
+            let axis = options.timeAxis ?? .init()
+            if let sourceColumn { return axis.reportColumns(series: sourceColumn, residuals: auxiliaryColumns) }
+            let matches = sheet.columns.filter { $0.name == variable && $0.kind == .numeric }
+            guard matches.count == 1, let column = matches.first else { return nil }
+            return axis.reportColumns(series: column.id, residuals: auxiliaryColumns)
         }
 
         func validate() throws {

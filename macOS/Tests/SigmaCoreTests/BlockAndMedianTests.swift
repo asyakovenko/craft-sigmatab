@@ -121,6 +121,10 @@ final class BlockAndMedianTests: XCTestCase {
         let plot = try XCTUnwrap(report.minitabTables.flatMap(GroupedProbabilityPlot.init))
         XCTAssertEqual(plot.groups.map(\.fit), target.groups.map(\.fit))
         XCTAssertEqual(plot.groups.map(\.count), [3, 3, 3, 3])
+        XCTAssertEqual(plot.groups.map(\.sourceRows), [
+            [0: 1, 1: 1, 2: 2], [0: 5, 1: 6, 2: 6],
+            [0: 1, 1: 2, 2: 2], [0: 5, 1: 5, 2: 6]
+        ])
 
         let shared = try SessionCommands.execute(base + ";\nFREQUENCY C4.", workbook: workbook, sheetID: counts.id)
         XCTAssertNil(shared.issue)

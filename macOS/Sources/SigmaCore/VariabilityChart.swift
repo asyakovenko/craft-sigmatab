@@ -122,6 +122,11 @@ public struct VariabilityChart {
     public let jitterSeed: Int
     private let dateFormats: [Column.DateDisplay?]
 
+    public var brushableRows: IndexSet {
+        guard settings.points, !settings.multiVari else { return [] }
+        return IndexSet(groups.flatMap { $0.observations.map(\.row) })
+    }
+
     private static let settingsSection = "NMVARCHART DISPLAY"
     private static let sampleSection = "NMVARCHART VALUES"
     private static let cellSection = "NMVARCHART CELLS"

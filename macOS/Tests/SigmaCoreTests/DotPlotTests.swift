@@ -2,6 +2,34 @@ import XCTest
 @testable import SigmaCore
 
 final class DotPlotTests: XCTestCase {
+    func testBrushingUsesOriginalRowsInEachPanel() throws {
+        let data = "Value,Panel,Weight\n2,B,1\n*,A,1\n1,A,2\n1,B,1\n3,A,0\n2,A,1"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Dot brush")
+        let result = try SessionCommands.execute("DOTPLOT C1;\nPANEL C2;\nFREQ C3;\nCUTPOINT 0 2 4.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        XCTAssertEqual(tables.map { $0.headers.last }, ["Строки листа", "Строки листа"])
+        XCTAssertEqual(tables.map { $0.rows.map { $0.last?.text } }, [["3 3", "6"], ["4", "1"]])
+        XCTAssertTrue(tables.compactMap(DotPlot.init(table:)).allSatisfy(\.brushable))
+
+        let sheet = book.sheets[0]
+        let selected = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: [4, 6])
+        let filtered = try SessionCommands.execute("DOTPLOT C1;\nCUTPOINT 0 2 4;\nINCLUDE;\nBRUSHED.", workbook: book,
+                                                   sheetID: sheet.id, brushedSelections: [sheet.id: selected])
+        XCTAssertNil(filtered.issue)
+        let plot = try XCTUnwrap(filtered.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(plot.groups.first?.bins.compactMap(\.observationRows), [[4], [6]])
+    }
+
+    func testAggregatedDotSymbolsDoNotSupportBrushing() throws {
+        let book = try DelimitedWorkbook.read(Data("Value,Frequency\n1,10\n3,1".utf8), name: "Weighted")
+        let result = try SessionCommands.execute("DOTPLOT C1;\nFREQ C2;\nCUTPOINT 0 2 4.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(plot.observationsPerDot, 2)
+        XCTAssertFalse(plot.brushable)
+    }
+
     func testGraphExportUsesReportPanelsAndRejectsConflictingFormats() throws {
         let book = try DelimitedWorkbook.read(Data("Time,Group\n3,A\n7,B\n9,B".utf8), name: "Time")
         let result = try SessionCommands.execute("DOTPLOT C1;\nPANEL C2;\nGSAV \"Times.tif\";\nRESO 180.", workbook: book, sheetID: 0)
@@ -135,6 +163,7 @@ final class DotPlotTests: XCTestCase {
         let restored = try WorkbookReading.openProject(url)
         let table = try XCTUnwrap(restored.runs.first?.minitabTables?.first)
         XCTAssertEqual(DotPlot(table: table)?.domain, 0...4)
+        XCTAssertEqual(DotPlot(table: table)?.groups.flatMap(\.bins).compactMap(\.observationRows), [[1, 1, 2], [3], [4, 4, 4, 5, 6, 6]])
         let rows = table.rows
         XCTAssertEqual(rows.map { $0[1].text }, ["A", "A", "B"])
         XCTAssertEqual(rows.map { $0[2].number }, [1, 3, 3])

@@ -20,6 +20,10 @@ public struct RegressionSelection: Codable, Equatable, Sendable {
         case always, atEnd, none
     }
 
+    public enum ValidationCriterion: String, Codable, Sendable {
+        case leastSquares, leastAbsolute
+    }
+
     public var method: Method
     public var alphaEnter: Double?
     public var alphaRemove: Double?
@@ -31,6 +35,8 @@ public struct RegressionSelection: Codable, Equatable, Sendable {
     public var useBIC = false
     public var showDetails = false
     public var showValidationPlot: Bool?
+    public var validationCriterion: ValidationCriterion?
+    var scoreFinalModelInFolds: Bool?
 
     public init(method: Method) { self.method = method }
 
@@ -47,6 +53,12 @@ extension LinearRegression {
     public typealias Selection = RegressionSelection
 
     public struct SelectionReport: Codable, Equatable, Sendable {
+        struct ModelValidation: Codable, Equatable, Sendable {
+            let rSquared: Double
+            let rmse: Double
+            let mad: Double
+        }
+
         public struct Coefficient: Codable, Equatable, Sendable {
             public let term: String
             public let estimate: Double
@@ -66,12 +78,14 @@ extension LinearRegression {
             public let coefficients: [Coefficient]?
             public let validationRSquared: Double?
             public let validationS: Double?
+            public let validationMAD: Double?
         }
 
         public let settings: Selection
         public let steps: [Step]
         public let selectedStep: Int
         public let validation: ValidationSummary?
+        let modelValidation: ModelValidation?
     }
 
     static func select(_ options: Selection, design: RegressionDesign, columns: [[Double]], rhs: [Double],
@@ -80,8 +94,9 @@ extension LinearRegression {
                        cancellation: () throws -> Void) throws
         -> (groups: [Int], columns: [Int], total: Double, report: SelectionReport) {
         var settings = options
+        let validatesStepwise = settings.method == .stepwise && validation != nil
         guard settings.valid, settings.method == .stepwise || settings.enter.isEmpty,
-              (settings.method == .validation) == (validation != nil) else {
+              validatesStepwise || (settings.method == .validation) == (validation != nil) else {
             throw SigmaError.invalid("Проверьте метод, пороги и начальные члены пошагового отбора.")
         }
         let terms = design.groups.map(\.predictors)
@@ -130,7 +145,17 @@ extension LinearRegression {
         let constant = design.includeConstant ? [0] : []
         typealias Fit = (indices: [Int], df: Int, sse: Double)
         typealias Entry = (groups: [Int], fit: Fit, change: String, p: Double?)
-        typealias Path = (entries: [Entry], errors: [Double], selected: Int, total: Double, logWeights: Double)
+        typealias ValidationError = (squared: Double, absolute: Double)
+        typealias Path = (entries: [Entry], errors: [ValidationError], selected: Int, total: Double, logWeights: Double)
+        let validationRows = validation?.testing.flatMap { $0 } ?? []
+        let weightScale = validationRows.lazy.map { roots[$0] }.max() ?? 1
+        let validationMass = validationRows.reduce(0.0) {
+            let relativeRoot = roots[$1] / weightScale
+            return $0 + relativeRoot * relativeRoot
+        }
+        func validationCost(_ error: ValidationError) -> Double {
+            settings.validationCriterion == .leastAbsolute ? error.absolute : error.squared
+        }
 
         func squares(_ rows: [Int], centered: Bool) throws -> Double {
             let response = rows.map { rhs[$0] }
@@ -162,7 +187,7 @@ extension LinearRegression {
         func name(_ groups: [Int]) -> [String] { groups.map { design.groups[$0].name } }
 
         func path(training: [Int]? = nil, testing: [Int]? = nil, limit: Int = .max,
-                  patience: Int? = nil) throws -> Path {
+                  patience: Int? = nil, fixedGroups: Set<Int>? = nil) throws -> Path {
             let x = training.map { rows in columns.map { column in rows.map { column[$0] } } } ?? columns
             let y = training.map { rows in rows.map { rhs[$0] } } ?? rhs
             let n = y.count
@@ -186,7 +211,7 @@ extension LinearRegression {
                 return (indices, df, sse)
             }
 
-            func testError(_ fit: Fit, _ rows: [Int]) throws -> Double {
+            func testError(_ fit: Fit, _ rows: [Int]) throws -> ValidationError {
                 let selected = fit.indices.map { x[$0] }
                 let factor = try qrFactor(selected, rhs: y, cancellation: cancellation)
                 var beta = Array(repeating: 0.0, count: selected.count)
@@ -194,27 +219,33 @@ extension LinearRegression {
                     let contribution = ((i + 1)..<beta.count).reduce(0.0) { $0 + factor.columns[$1][i] * beta[$1] }
                     beta[i] = (factor.rhs[i] - contribution) / factor.columns[i][i]
                 }
-                var sse = 0.0
+                var sse = 0.0, mad = 0.0
                 for (index, row) in rows.enumerated() {
                     if index.isMultiple(of: 256) { try cancellation() }
                     let prediction = zip(fit.indices, beta).reduce(0.0) { $0 + columns[$1.0][row] * $1.1 }
                     let error = rhs[row] - prediction
                     sse += error * error
+                    mad += (abs(error) / validationMass) * (roots[row] / weightScale) / weightScale
                 }
-                guard sse.isFinite else { throw Statistics.rangeError }
-                return sse
+                guard sse.isFinite, mad.isFinite else { throw Statistics.rangeError }
+                return (sse, mad)
             }
 
             let information = settings.method == .information
             let unthresholded = information || settings.method == .validation
-            var entries: [Entry] = [], errors: [Double] = []
+            var entries: [Entry] = [], errors: [ValidationError] = []
             var bestIndex = 0, bestCost = Double.infinity, stale = 0
             func push(_ groups: Set<Int>, _ fit: Fit, _ change: String, _ p: Double? = nil) throws {
                 entries.append((groups.sorted(), fit, change, p))
                 let cost: Double
                 if let testing {
-                    cost = try testError(fit, testing)
-                    errors.append(cost)
+                    let error = try testError(fit, testing)
+                    errors.append(error)
+                    if validatesStepwise {
+                        bestIndex = entries.count - 1
+                        return
+                    }
+                    cost = validationCost(error)
                 } else if information {
                     let values = criteria(fit, n: n, logWeights: logWeights)
                     cost = (settings.useBIC ? values.bic : values.aicc) ?? .infinity
@@ -231,31 +262,34 @@ extension LinearRegression {
                 }
             }
 
-            var groups = settings.method == .backward ? all : forced.union(entered)
+            var groups = fixedGroups ?? (settings.method == .backward ? all : forced.union(entered))
             if settings.hierarchy == .always { groups = complete(groups) }
             guard var current = try fitted(groups) else {
+                if fixedGroups != nil { return ([], [], 0, total, logWeights) }
                 throw SigmaError.invalid("Начальная модель для отбора должна иметь полный ранг и степени свободы для ошибки.")
             }
             try push(groups, current, "Начальная модель")
             var visited: Set<Set<Int>> = [groups]
+            func removeTerm() throws -> Bool {
+                var removal: (group: Int, fit: Fit, p: Double)?
+                for group in groups.subtracting(forced).sorted() {
+                    let next = groups.subtracting([group])
+                    guard settings.hierarchy != .always || complete(next) == next else { continue }
+                    guard !visited.contains(next), let reduced = try fitted(next) else { continue }
+                    let p = try probability(reduced: reduced, full: current)
+                    if p > (removal?.p ?? settings.removal) { removal = (group, reduced, p) }
+                }
+                guard let removal else { return false }
+                groups.remove(removal.group)
+                visited.insert(groups)
+                current = removal.fit
+                try push(groups, current, "− \(design.groups[removal.group].name)", removal.p)
+                return true
+            }
             while entries.count - 1 < limit {
                 try cancellation()
-                if settings.method == .backward || settings.method == .stepwise {
-                    var removal: (group: Int, fit: Fit, p: Double)?
-                    for group in groups.subtracting(forced).sorted() {
-                        let next = groups.subtracting([group])
-                        guard settings.hierarchy != .always || complete(next) == next else { continue }
-                        guard !visited.contains(next), let reduced = try fitted(next) else { continue }
-                        let p = try probability(reduced: reduced, full: current)
-                        if p > (removal?.p ?? settings.removal) { removal = (group, reduced, p) }
-                    }
-                    if let removal {
-                        groups.remove(removal.group)
-                        visited.insert(groups)
-                        current = removal.fit
-                        try push(groups, current, "− \(design.groups[removal.group].name)", removal.p)
-                        continue
-                    }
+                if !validatesStepwise, settings.method == .backward || settings.method == .stepwise {
+                    if try removeTerm() { continue }
                     if settings.method == .backward { break }
                 }
                 var addition: (groups: Set<Int>, fit: Fit, p: Double)?
@@ -273,7 +307,10 @@ extension LinearRegression {
                         addition = (next, full, p)
                     }
                 }
-                guard let addition else { break }
+                guard let addition else {
+                    if validatesStepwise, try removeTerm() { continue }
+                    break
+                }
                 let added = name(addition.groups.subtracting(groups).sorted()).joined(separator: ", ")
                 groups = addition.groups
                 visited.insert(groups)
@@ -301,36 +338,61 @@ extension LinearRegression {
         let selected: Int
         let training: [Int]?
         let validationTotal: Double?
-        let validationErrors: [Double]
+        let validationErrors: [ValidationError]
         let summary: ValidationSummary?
         let testCount: Int
+        var modelValidation: SelectionReport.ModelValidation?
         if let validation {
             let tests = validation.testing
             if validation.holdout {
                 testCount = tests[0].count
                 let sample = validation.training(excluding: tests[0], count: rhs.count)
                 training = sample
-                fitted = try path(training: sample, testing: tests[0], patience: 8)
+                fitted = try path(training: sample, testing: tests[0], patience: validatesStepwise ? nil : 8)
                 validationErrors = fitted.errors
                 validationTotal = try squares(tests[0], centered: true)
                 selected = fitted.selected
             } else {
                 testCount = rhs.count
                 training = nil
-                var errors: [Double] = []
-                for (index, test) in tests.enumerated() {
-                    let train = validation.training(excluding: test, count: rhs.count)
-                    let fold = try path(training: train, testing: test, limit: index == 0 ? .max : errors.count - 1,
-                                        patience: 16)
-                    errors = index == 0 ? fold.errors : zip(errors, fold.errors).map(+)
+                if validatesStepwise {
+                    fitted = try path()
+                    selected = fitted.selected
+                    validationErrors = []
+                } else {
+                    var errors: [ValidationError] = []
+                    for (index, test) in tests.enumerated() {
+                        let train = validation.training(excluding: test, count: rhs.count)
+                        let fold = try path(training: train, testing: test, limit: index == 0 ? .max : errors.count - 1,
+                                            patience: 16)
+                        errors = index == 0 ? fold.errors : zip(errors, fold.errors).map {
+                            ($0.squared + $1.squared, $0.absolute + $1.absolute)
+                        }
+                    }
+                    validationErrors = errors
+                    guard let best = errors.indices.min(by: { validationCost(errors[$0]) < validationCost(errors[$1]) }) else {
+                        throw SigmaError.invalid("Нет шага с результатами по всем блокам проверки.")
+                    }
+                    selected = best
+                    fitted = try path(limit: best + 8)
                 }
-                validationErrors = errors
                 validationTotal = try squares(Array(rhs.indices), centered: true)
-                guard let best = errors.indices.min(by: { errors[$0] < errors[$1] }) else {
-                    throw SigmaError.invalid("Нет шага с результатами по всем блокам проверки.")
+                if validatesStepwise || settings.scoreFinalModelInFolds == true, fitted.entries.indices.contains(selected),
+                   let validationTotal, validationTotal > 0 {
+                    let finalGroups = Set(fitted.entries[selected].groups)
+                    let finalErrors = try tests.compactMap { test in
+                        let train = validation.training(excluding: test, count: rhs.count)
+                        return try path(training: train, testing: test, limit: 0, fixedGroups: finalGroups).errors.first
+                    }
+                    // A model chosen on all rows may be unestimable in an individual fold.
+                    if finalErrors.count == tests.count {
+                        let squared = finalErrors.reduce(0.0) { $0 + $1.squared }
+                        let absolute = finalErrors.reduce(0.0) { $0 + $1.absolute }
+                        guard squared.isFinite, absolute.isFinite else { throw Statistics.rangeError }
+                        modelValidation = .init(rSquared: max(0, 1 - squared / validationTotal),
+                                                rmse: sqrt(squared / Double(testCount)), mad: absolute)
+                    }
                 }
-                selected = best
-                fitted = try path(limit: best + 8)
             }
             summary = ValidationSummary(holdout: validation.holdout, testRows: validation.holdout ? testCount : nil,
                                         foldCount: validation.holdout ? nil : tests.count, column: validation.column,
@@ -363,7 +425,7 @@ extension LinearRegression {
             let cp = mallowsMSE.flatMap { $0 > 0 ? fit.sse / $0 - Double(n - 2 * fit.indices.count) : nil }
             let validationError = index < validationErrors.count ? validationErrors[index] : nil
             let rawScore = validationTotal.flatMap { ss in
-                validationError.flatMap { ss > 0 ? 1 - $0 / ss : nil }
+                validationError.flatMap { ss > 0 ? 1 - $0.squared / ss : nil }
             }
             let score = rawScore.map { summary?.holdout == true ? max(0, $0) : $0 }
             return try SelectionReport.Step(terms: name(entry.groups), change: entry.change, p: entry.p, s: s,
@@ -374,10 +436,12 @@ extension LinearRegression {
                                            mallowsCP: cp.flatMap { $0.isFinite ? $0 : nil },
                                            coefficients: settings.showDetails ? details(fit.indices, training, s, fit.df) : nil,
                                            validationRSquared: score.flatMap { $0.isFinite ? $0 : nil },
-                                           validationS: validationError.map { sqrt($0 / Double(testCount)) })
+                                           validationS: validationError.map { sqrt($0.squared / Double(testCount)) },
+                                           validationMAD: validationError?.absolute)
         }
         let model = fitted.entries[selected]
         return (model.groups, model.fit.indices, fitted.total,
-                SelectionReport(settings: settings, steps: steps, selectedStep: selected, validation: summary))
+                SelectionReport(settings: settings, steps: steps, selectedStep: selected, validation: summary,
+                                modelValidation: modelValidation))
     }
 }

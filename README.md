@@ -117,7 +117,7 @@ open 'dist/macOS/Craft SigmaTab.app'
 
 В разделе «Временные ряды» доступны графики временных рядов с группами и панелями, лаги, разности, скользящее среднее, простое и двойное экспоненциальное сглаживание, анализ тренда с прогнозом по четырём моделям, сезонная декомпозиция, оценка ARIMA с заданными порядками, автоматический подбор модели ARIMA, расширенный тест Дики — Фуллера, преобразование Бокса — Кокса, ACF, PACF и CCF.
 
-В разделе «Планирование экспериментов» создаются и анализируются двухуровневые факторные планы. Поддерживаемые определения плана подставляют факторы и служебные столбцы. Двухуровневые и общие полные планы сохраняются при экспорте MWX и MPX. Команды `FFDESIGN` и `FFACTORIAL` создают план и рассчитывают эффекты, коэффициенты, ANOVA и диагностику для непрерывного отклика. Поддерживаемые подогнанные двухуровневые модели тоже сохраняются в MWX и MPX и доступны для `PREDICT`. Прогноз из проекта `.sigmatab` также поддерживает многоуровневые планы, блоки и двоичный отклик. [Проверка прогнозов](/Users/ayakovenko/Documents/REA/Minitab-22/20261125-analysis-components/stored-general-full-factorial/research.md) [Пример и порядок работы](docs/craft-sigmatab-macos.md#анализ-факторного-плана)
+В разделе «Планирование экспериментов» создаются и анализируются двухуровневые факторные планы. Поддерживаемые определения плана подставляют факторы и служебные столбцы. Двухуровневые и общие полные планы сохраняются при экспорте MWX и MPX. Команды `FFDESIGN` и `FFACTORIAL` создают план и рассчитывают эффекты, коэффициенты, ANOVA и диагностику для непрерывного отклика. Поддерживаемые подогнанные двухуровневые модели тоже сохраняются в MWX и MPX и доступны для `PREDICT`. Прогноз из проекта `.sigmatab` также поддерживает многоуровневые планы, блоки и двоичный отклик. [Пример и порядок работы](docs/craft-sigmatab-macos.md#анализ-факторного-плана)
 
 В меню «Статистика → Планирование экспериментов → Быстрый план эксперимента» укажите число и типы факторов и цель эксперимента. Мастер создаёт двухуровневые и общие полные факторные планы, центральные композиционные и определяющие отсеивающие планы, а также split-plot для трудноизменяемых факторов. Задайте уровни, число повторов и имя отклика. На листе появятся план в случайном порядке и пустой столбец для измерений. Мастер также создаёт планы смесей и Тагути.
 
@@ -195,7 +195,7 @@ MINITAB_LEGACY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-compone
 MINITAB_MTW_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mtw-import" \
 MINITAB_LEGACY_OBJECT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-worksheet-objects" \
 MINITAB_LEGACY_DOE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/legacy-factorial-designs/samples" \
-MINITAB_EXERCISES="$HOME/Downloads/Lean 6 Sigma/Упражнения GB" \
+MINITAB_EXERCISES="$HOME/Documents/REA/Minitab-22/fixtures/Упражнения GB" \
 MINITAB_RDD_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/distribution-analysis-routing" \
 MINITAB_CONTROL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/control-charts" \
 MINITAB_ATTRIBUTE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/attribute-charts" \
@@ -204,6 +204,8 @@ MINITAB_ORDINAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-compon
 MINITAB_NOMINAL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nominal-logistic-regression" \
 MINITAB_NONLINEAR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/nonlinear-regression" \
 MINITAB_PLS_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/partial-least-squares" \
+MINITAB_MARS_PROJECT="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mars-regression/InjectionProcessMultipleResponses.MPX" \
+MINITAB_CART_CLASSIFICATION_PROJECT="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/cart-classification/HeartDiseaseBinary-ModelOps.MPX" \
 MINITAB_STABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stability-study" \
 MINITAB_REGRESSION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/linear-regression" \
 MINITAB_FITTED_LINE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/fitted-line" \

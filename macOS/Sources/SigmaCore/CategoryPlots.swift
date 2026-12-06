@@ -42,6 +42,7 @@ enum CategoryPlots {
         let by: [Cell]
         let factorLabel: String
         let observations: [Double]
+        let observationRows: [Int]
     }
 
     static func report(_ kind: Kind, responses: [Column], factors: [Column], by: [Column], frequencies: [Column], options: Options,
@@ -59,10 +60,14 @@ enum CategoryPlots {
         func label(_ values: [Cell], _ columns: [Column]) -> String {
             zip(columns, values).map { $1 == .missing ? "*" : $0.displayText(for: $1) }.joined(separator: " · ")
         }
+        func tracksRows(observations: Int, adding count: Int) -> Bool {
+            kind == .individual || (kind == .dot && observations <= DotPlot.markerLimit - count)
+        }
         var weightedCount = 0
         let samples = try responses.enumerated().flatMap { index, response -> [Sample] in
             let frequency = frequencies.count <= 1 ? frequencies.first : frequencies[index]
             var groups: [[Cell]: [Double]] = [:]
+            var observationRows: [[Cell]: [Int]] = [:]
             for (i, cell) in response.values.enumerated() {
                 if i.isMultiple(of: 1024) { try cancellation() }
                 if let rows = options.filterRows, rows.contains(i + 1) == options.excludeRows { continue }
@@ -82,11 +87,17 @@ enum CategoryPlots {
                         throw SigmaError.invalid("Сумма частот превышает лимит наблюдений проекта.")
                     }
                     weightedCount += weight
+                    if tracksRows(observations: groups[levels]?.count ?? 0, adding: weight) {
+                        observationRows[levels, default: []].append(contentsOf: repeatElement(i + 1, count: weight))
+                    }
                     groups[levels, default: []].append(contentsOf: repeatElement(value, count: weight))
                 } else {
                     if kind == .dot {
                         guard weightedCount < WorkbookReading.maxCells else { throw Statistics.rangeError }
                         weightedCount += 1
+                    }
+                    if tracksRows(observations: groups[levels]?.count ?? 0, adding: 1) {
+                        observationRows[levels, default: []].append(i + 1)
                     }
                     groups[levels, default: []].append(value)
                 }
@@ -94,7 +105,8 @@ enum CategoryPlots {
             guard !groups.isEmpty else { throw SigmaError.invalid("В столбце «\(response.name)» нет наблюдений для графика.") }
             return groups.keys.sorted(by: precedes).map { levels in
                 Sample(response: response, by: Array(levels.prefix(by.count)),
-                       factorLabel: label(Array(levels.dropFirst(by.count)), factors), observations: groups[levels]!)
+                       factorLabel: label(Array(levels.dropFirst(by.count)), factors), observations: groups[levels]!,
+                       observationRows: observationRows[levels] ?? [])
             }
         }
         let range: ClosedRange<Double>?
@@ -192,7 +204,9 @@ enum CategoryPlots {
                     }
                     tables.append(try DotPlot.table(title: panelTitle, axis: value, category: category, date: date,
                                                     groups: groups, edges: edges, options: options.dot, panelIndex: panelIndex,
-                                                    panelLayout: showGrid ? grid : nil, cancellation: cancellation))
+                                                    panelLayout: showGrid ? grid : nil,
+                                                    observationRows: positions.map { samples[indices[$0]].observationRows },
+                                                    cancellation: cancellation))
                 }
                 continue
             }
@@ -220,7 +234,8 @@ enum CategoryPlots {
                         rows.append(identity + [display(box.lowerQuartile), display(box.median), display(box.upperQuartile),
                                                 display(box.low), display(box.high), .number(Double(box.outliers.count))])
                     } else {
-                        individuals.append(.init(label: group, values: values, mean: visibleMean))
+                        individuals.append(.init(label: group, values: values, mean: visibleMean,
+                                                 sourceRows: sample.observationRows))
                         rows.append(identity)
                     }
                 }

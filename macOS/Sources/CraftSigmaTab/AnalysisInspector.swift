@@ -526,6 +526,8 @@ struct AnalysisInspector: View {
     }
 
     let sheet: Worksheet
+    let brushedRows: IndexSet
+    private var hasBrushedRows: Bool { !brushedRows.isEmpty }
     @Binding var analysisRequest: WorkspaceAnalysisRequest?
     let onRun: (AnalysisRun) -> Void
     let onWorksheetCommand: (String, String) -> Void
@@ -603,6 +605,7 @@ struct AnalysisInspector: View {
     @State private var bubbleLogX = false
     @State private var bubbleLogY = false
     @State private var marginalFrequency: String?
+    @State private var graphBrushFilter = ""
     @State private var scatterGroups = Set<String>()
     @State private var scatterRegression = false
     @State private var marginalStyle = MarginalPlot.Style.histogram
@@ -652,6 +655,8 @@ struct AnalysisInspector: View {
     @State private var surface3DMeshX = ""
     @State private var surface3DMeshY = ""
     @State private var surface3DPower = ""
+    @State private var surface3DPolynomial = false
+    @State private var surface3DBoundary = ""
     @State private var surface3DStandardize = true
     @State private var contourX: String?
     @State private var contourY: String?
@@ -661,6 +666,8 @@ struct AnalysisInspector: View {
     @State private var contourMeshX = ""
     @State private var contourMeshY = ""
     @State private var contourPower = ""
+    @State private var contourPolynomial = false
+    @State private var contourBoundary = ""
     @State private var contourStandardize = true
     @State private var contourAreas = true
     @State private var contourLines = false
@@ -1305,6 +1312,7 @@ struct AnalysisInspector: View {
                 }
             }
             if ecdfInputs.count > 1 { Toggle("Совместить переменные", isOn: $ecdfOverlay) }
+            graphBrushPicker
         }
     }
 
@@ -1356,6 +1364,17 @@ struct AnalysisInspector: View {
                 }
             }
             columnPicker("Столбец частот", selection: $marginalFrequency, columns: numeric, emptyLabel: "Без частот")
+            graphBrushPicker
+        }
+    }
+
+    @ViewBuilder private var graphBrushPicker: some View {
+        if hasBrushedRows {
+            Picker("Строки графика", selection: $graphBrushFilter) {
+                Text("Все строки").tag("")
+                Text("Только выделенные").tag("INCLUDE")
+                Text("Кроме выделенных").tag("EXCLUDE")
+            }
         }
     }
 
@@ -1494,8 +1513,18 @@ struct AnalysisInspector: View {
                 DisclosureGroup("Сетка и освещение") {
                     field("Узлы X", text: $surface3DMeshX, hint: "Автоматически")
                     field("Узлы Y", text: $surface3DMeshY, hint: "Автоматически")
-                    field("Степень веса", text: $surface3DPower, hint: "2")
-                    Toggle("Стандартизовать X и Y", isOn: $surface3DStandardize)
+                    Picker("Интерполяция", selection: $surface3DPolynomial) {
+                        Text("Метод расстояний").tag(false)
+                        Text("Метод Акимы").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    if surface3DPolynomial {
+                        field("За границей сетки", text: $surface3DBoundary, hint: "Минимальный Z")
+                    } else {
+                        field("Степень веса", text: $surface3DPower, hint: "2")
+                        Toggle("Стандартизовать X и Y", isOn: $surface3DStandardize)
+                    }
                     if !surface3DWireframe { field("Яркость", text: $surface3DBrightness, hint: "0–100") }
                 }
             }
@@ -1546,8 +1575,18 @@ struct AnalysisInspector: View {
             DisclosureGroup("Нерегулярная сетка") {
                 field("Узлы X", text: $contourMeshX, hint: "15")
                 field("Узлы Y", text: $contourMeshY, hint: "15")
-                field("Степень веса", text: $contourPower, hint: "2")
-                Toggle("Стандартизовать X и Y", isOn: $contourStandardize)
+                Picker("Интерполяция", selection: $contourPolynomial) {
+                    Text("Метод расстояний").tag(false)
+                    Text("Метод Акимы").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if contourPolynomial {
+                    field("За границей сетки", text: $contourBoundary, hint: "Минимальный Z")
+                } else {
+                    field("Степень веса", text: $contourPower, hint: "2")
+                    Toggle("Стандартизовать X и Y", isOn: $contourStandardize)
+                }
             }
         }
     }
@@ -1687,6 +1726,7 @@ struct AnalysisInspector: View {
             }
             if probabilityPlotInputs.count > 1 { Toggle("Совместить измерения", isOn: $probabilityPlotOverlay) }
             Toggle("Доверительные границы 95%", isOn: $probabilityPlotIntervals)
+            graphBrushPicker
         } else if method == .distributionPlot {
             distributionPlotFields
         } else if method == .marginalPlot || method == .scatterPlot {
@@ -4376,8 +4416,10 @@ struct AnalysisInspector: View {
                 if !intervalPlot.groups.isEmpty {
                     Toggle("Наложить группы", isOn: $dotStack)
                 }
+                graphBrushPicker
             } else {
                 if method == .individualPlot {
+                    graphBrushPicker
                     Toggle("Смещать точки", isOn: $intervalPlot.jitterPoints)
                     if intervalPlot.jitterPoints {
                         field("Смещение по X", text: $intervalPlot.jitterX, hint: "Доля ширины от 0 до 1")
@@ -4577,6 +4619,7 @@ struct AnalysisInspector: View {
                 self.error = error.localizedDescription
                 return
             }
+            if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
             runAnalysisCommand(lines)
             return
         }
@@ -4601,6 +4644,7 @@ struct AnalysisInspector: View {
                     if !values.isEmpty { lines += ["PTILES " + values.map { String($0) }.joined(separator: " "), "DVALUE"] }
                 } catch { self.error = error.localizedDescription; return }
             }
+            if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
             runAnalysisCommand(lines)
             return
         }
@@ -4670,6 +4714,9 @@ struct AnalysisInspector: View {
                 if scatterRegression { lines.append("REGRESS" + suffix) }
             }
             if let frequency = marginalFrequency { lines.append("FREQUENCY \(frequency)") }
+            if !graphBrushFilter.isEmpty, hasBrushedRows {
+                lines += [graphBrushFilter, "BRUSHED"]
+            }
             runAnalysisCommand(lines)
             return
         }
@@ -5024,7 +5071,8 @@ struct AnalysisInspector: View {
                 let options = try gageRunChartForm.options()
                 startAnalysis {
                     try GageRunChart.fit(parts: parts, operators: operators, measurements: measurements,
-                                          trials: trials, options: options, cancellation: Task.checkCancellation).report(in: source)
+                                         trials: trials, options: options, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumns: [parts.id, operators.id, measurements.id] + [trials?.id].compactMap { $0 })
                 }
             } catch { self.error = error.localizedDescription }
             return
@@ -5530,6 +5578,7 @@ struct AnalysisInspector: View {
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
             } else if method == .dotPlot {
+                if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
                 switch dotIntervalInput {
                 case .count:
                     let tokens = dotIntervals.split(whereSeparator: { $0.isWhitespace })
@@ -5553,6 +5602,7 @@ struct AnalysisInspector: View {
                 if dotStack, !groups.isEmpty { lines.append("STACK 1") }
             } else {
                 if method == .individualPlot {
+                    if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
                     if input.jitterPoints {
                         let x = try optionalNumber(input.jitterX, name: "Смещение по X")
                         let y = try optionalNumber(input.jitterY, name: "Смещение по Y")
@@ -5855,9 +5905,11 @@ struct AnalysisInspector: View {
     private func runAnalysisCommand(_ lines: [String]) {
         let command = lines.joined(separator: ";\n") + "."
         let source = sheet
+        let selections = hasBrushedRows
+            ? [source.id: SessionCommands.BrushedSelection(revision: source.dataRevision, rows: brushedRows)] : [:]
         startAnalyses {
             let output = try await SessionCommands.executeInBackground(
-                command, workbook: Workbook(name: source.name, sheets: [source]), sheetID: source.id)
+                command, workbook: Workbook(name: source.name, sheets: [source]), sheetID: source.id, brushedSelections: selections)
             if let issue = output.issue { throw SigmaError.invalid(issue) }
             return output.reports
         }
@@ -5912,8 +5964,13 @@ struct AnalysisInspector: View {
                 if surface3DWireframe { lines.append("WIREFRAME") }
                 if let xMesh = try optionalNumber(surface3DMeshX, name: "Узлы X") { lines.append("NMESH 1 \(xMesh)") }
                 if let yMesh = try optionalNumber(surface3DMeshY, name: "Узлы Y") { lines.append("NMESH 2 \(yMesh)") }
-                if let power = try optionalNumber(surface3DPower, name: "Степень веса") { lines.append("POWER \(power)") }
-                if !surface3DStandardize { lines.append("NOSTANDARDIZE") }
+                if surface3DPolynomial {
+                    lines.append("APOLYNOMIAL")
+                    if let value = try optionalNumber(surface3DBoundary, name: "За границей сетки") { lines.append("BOUNDARY \(value)") }
+                } else {
+                    if let power = try optionalNumber(surface3DPower, name: "Степень веса") { lines.append("POWER \(power)") }
+                    if !surface3DStandardize { lines.append("NOSTANDARDIZE") }
+                }
                 if !surface3DWireframe, let value = try optionalNumber(surface3DBrightness, name: "Яркость") {
                     lines.append("LBRIGHT \(value)")
                 }
@@ -5956,8 +6013,13 @@ struct AnalysisInspector: View {
             }
             if let count = try optionalNumber(contourMeshX, name: "Узлы X") { lines.append("NMESH 1 \(count)") }
             if let count = try optionalNumber(contourMeshY, name: "Узлы Y") { lines.append("NMESH 2 \(count)") }
-            if let power = try optionalNumber(contourPower, name: "Степень веса") { lines.append("POWER \(power)") }
-            if !contourStandardize { lines.append("NOSTANDARDIZE") }
+            if contourPolynomial {
+                lines.append("APOLYNOMIAL")
+                if let value = try optionalNumber(contourBoundary, name: "За границей сетки") { lines.append("BOUNDARY \(value)") }
+            } else {
+                if let power = try optionalNumber(contourPower, name: "Степень веса") { lines.append("POWER \(power)") }
+                if !contourStandardize { lines.append("NOSTANDARDIZE") }
+            }
             if contourAreas { lines.append("AREA") }
             if contourLines { lines.append("CONNECT") }
             if contourSymbols { lines.append("SYMBOL") }
@@ -6100,6 +6162,10 @@ struct AnalysisInspector: View {
             columnPicker("Ряд", selection: $firstID, columns: inputColumns)
             switch method {
             case .timeSeriesPlot:
+                graphBrushPicker
+                if hasBrushedRows, !graphBrushFilter.isEmpty {
+                    Toggle("Сохранить промежутки по времени", isOn: $timeSeriesPlotForm.options.preserveGaps)
+                }
                 TimeSeriesPlotFields(sheet: sheet, primaryID: firstID, form: $timeSeriesPlotForm)
             case .seriesLag:
                 let others = sheet.columns.filter { $0.id != firstID }
@@ -6181,7 +6247,9 @@ struct AnalysisInspector: View {
             switch method {
             case .timeSeriesPlot:
                 let form = timeSeriesPlotForm, source = sheet
-                startAnalysis { try form.run(primary: first, in: source, cancellation: Task.checkCancellation) }
+                let subset: TimeSeriesPlot.Subset? = hasBrushedRows && !graphBrushFilter.isEmpty
+                    ? .init(include: graphBrushFilter == "INCLUDE", rows: Set(brushedRows)) : nil
+                startAnalysis { try form.run(primary: first, in: source, subset: subset, cancellation: Task.checkCancellation) }
             case .seriesLag:
                 let columns = [first] + sheet.columns.filter { $0.id != first.id && lagOtherColumns.contains($0.id) }
                 let specifications = lagSpecifications
@@ -6226,42 +6294,49 @@ struct AnalysisInspector: View {
                 let variables = sheet.columns.filter { $0.kind != .text && averageResidualColumns.contains($0.id) }
                 startAnalysis {
                     try MovingAverage.fit(first, options: options, residualPlots: diagnostics,
-                                          residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                          residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, residualColumns: variables.map(\.id))
                 }
             case .singleExponential:
                 let settings = try singleExponential.options(in: sheet), source = sheet, plots = singleExponential.plots
                 let variables = sheet.columns.filter { $0.kind != .text && singleExponential.residualColumns.contains($0.id) }
                 startAnalysis {
                     try SingleExponential.fit(first, options: settings, residualPlots: plots,
-                                              residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                              residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, residualColumns: variables.map(\.id))
                 }
             case .doubleExponential:
                 let settings = try doubleExponential.doubleOptions(in: sheet), source = sheet, plots = doubleExponential.plots
                 let variables = sheet.columns.filter { $0.kind != .text && doubleExponential.residualColumns.contains($0.id) }
                 startAnalysis {
                     try DoubleExponential.fit(first, options: settings, residualPlots: plots,
-                                              residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                              residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, residualColumns: variables.map(\.id))
                 }
             case .holtWinters:
                 let settings = try holtWinters.options(in: sheet), source = sheet, plots = holtWinters.report.plots
                 let variables = sheet.columns.filter { $0.kind != .text && holtWinters.report.residualColumns.contains($0.id) }
                 startAnalysis {
                     try HoltWinters.fit(first, options: settings, residualPlots: plots,
-                                        residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                        residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, residualColumns: variables.map(\.id))
                 }
             case .arima:
                 let settings = try arima.options(in: sheet), source = sheet, plots = arima.plots
                 let variables = sheet.columns.filter { $0.kind != .text && arima.residualColumns.contains($0.id) }
+                let dependencies = [arima.startingColumn].compactMap { $0 } + variables.map(\.id)
                 startAnalysis {
                     try ARIMA.fit(first, options: settings, residualPlots: plots,
-                                  residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                  residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, auxiliaryColumns: dependencies)
                 }
             case .automaticARIMA:
                 let settings = try automaticARIMA.options(in: sheet), source = sheet, plots = automaticARIMA.residualPlots
                 let variables = sheet.columns.filter { $0.kind != .text && automaticARIMA.residualVariables.contains($0.id) }
                 startAnalysis {
                     try AutomaticARIMA.search(first, options: settings, residualPlots: plots,
-                                              residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                              residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, auxiliaryColumns: variables.map(\.id))
                 }
             case .dickeyFuller:
                 let settings = try dickeyFuller.options(), source = sheet
@@ -6282,14 +6357,16 @@ struct AnalysisInspector: View {
                 let variables = sheet.columns.filter { $0.kind != .text && trend.residualColumns.contains($0.id) }
                 startAnalysis {
                     try TrendAnalysis.fit(first, options: settings, residualPlots: plots,
-                                          residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                          residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, residualColumns: variables.map(\.id))
                 }
             case .decomposition:
                 let settings = try decomposition.options(in: sheet), source = sheet, plots = decomposition.plots
                 let variables = sheet.columns.filter { $0.kind != .text && decomposition.residualColumns.contains($0.id) }
                 startAnalysis {
                     try SeasonalDecomposition.fit(first, options: settings, residualPlots: plots,
-                                                    residualVariables: variables, cancellation: Task.checkCancellation).report(in: source)
+                                                    residualVariables: variables, cancellation: Task.checkCancellation)
+                        .report(in: source, sourceColumn: first.id, residualColumns: variables.map(\.id))
                 }
             default: break
             }

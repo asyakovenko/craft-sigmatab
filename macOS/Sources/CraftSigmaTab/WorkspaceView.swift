@@ -16,9 +16,26 @@ extension Color {
 }
 
 struct WorkspaceView: View {
+    private struct AutomaticAlternativeRequest: Identifiable {
+        let id: UUID
+        let projectID: UUID
+    }
+
+    private struct CARTPredictionRequest: Identifiable {
+        let id: UUID
+        let projectID: UUID
+        let command: String
+        let title: String
+        let inputs: [CARTRegression.PredictionInput]
+        let activeSheetID: Int
+        var modelIDs: Set<UUID>? = nil
+    }
+
     @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
     @AppStorage(WorkspaceToolbarLayout.storageKey) private var toolbarData = Data()
     @State private var printRequest: (WorkspacePrintTarget, WorkspacePrintOptions)?
+    @State private var cartPrediction: CARTPredictionRequest?
+    @State private var automaticAlternative: AutomaticAlternativeRequest?
     @Environment(\.openWindow) private var presentWindow
     @Bindable var workspace: Workspace
     private var toolbarLayout: WorkspaceToolbarLayout { .load(toolbarData) }
@@ -57,6 +74,37 @@ struct WorkspaceView: View {
                let sheetID = workspace.project?.runs.first(where: { $0.id == id })?.worksheetID,
                workspace.project?.workbook.sheets.contains(where: { $0.id == sheetID }) == true {
                 workspace.activeSheetID = sheetID
+            }
+        }
+        .sheet(item: $cartPrediction) { request in
+            if let project = workspace.project {
+                CARTPredictionDialog(title: request.title, inputs: request.inputs, sheets: project.workbook.sheets,
+                                     activeSheetID: request.activeSheetID) { sheetID, clauses in
+                    guard workspace.projectID == request.projectID, workspace.commitEditing() else { return }
+                    workspace.activeSheetID = sheetID
+                    workspace.selection = .sheet(sheetID)
+                    workspace.runSession(([request.command] + clauses).joined(separator: ";\n  ") + ".",
+                                         action: request.title, modelIDs: request.modelIDs)
+                }
+            }
+        }
+        .sheet(item: $automaticAlternative) { request in
+            if let run = workspace.project?.runs.first(where: { $0.id == request.id }),
+               let objectID = run.automaticRegressionObjectID {
+                AutomaticRegressionAlternativeDialog(tables: run.automaticRegressionAlternativeTables, workspace: workspace) { clauses in
+                    guard workspace.projectID == request.projectID, workspace.sessionTask == nil, !workspace.loading,
+                          workspace.project?.runs.contains(where: { $0.id == request.id }) == true,
+                          workspace.commitEditing() else { return false }
+                    if let sheetID = run.worksheetID,
+                       workspace.project?.workbook.sheets.contains(where: { $0.id == sheetID }) == true {
+                        workspace.activeSheetID = sheetID
+                    }
+                    guard workspace.activeSheet != nil else { return false }
+                    workspace.paneMode = .dataAndOutput
+                    workspace.runSession((["ARTMODEL \(objectID)"] + clauses).joined(separator: ";\n  ") + ".",
+                                         action: "Выбрать альтернативную модель")
+                    return workspace.sessionTask != nil
+                }
             }
         }
         .sheet(isPresented: $workspace.showsPrint, onDismiss: printWorkspace) {
@@ -150,7 +198,8 @@ struct WorkspaceView: View {
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             if workspace.analysisVisible, let sheet = workspace.activeSheet {
                 let projectID = workspace.projectID
-                AnalysisInspector(sheet: sheet, analysisRequest: $workspace.analysisRequest) { run in
+                AnalysisInspector(sheet: sheet, brushedRows: workspace.brushedRows(for: sheet),
+                                  analysisRequest: $workspace.analysisRequest) { run in
                     guard workspace.projectID == projectID else { return }
                     workspace.addResult(run)
                 } onWorksheetCommand: { command, action in
@@ -368,15 +417,30 @@ struct WorkspaceView: View {
                 if workspace.paneMode == .dataAndOutput, let sheet = workspace.activeSheet ?? source {
                     let attributeReport = run.controlCharts?.contains { $0.kind.attributeCommand != nil } == true
                     let command = run.minitabCommandLines?.first?.split(whereSeparator: \.isWhitespace).first?.uppercased()
-                    let largePlot = command.map {
+                    let timeSeriesPlot = run.timeSeriesPlot?.supportsBrushing == true
+                        || run.minitabGraphs?.contains { $0.timeSeries?.sourceRows != nil } == true
+                    let dotPlot = run.minitabTables?.contains(where: DotPlot.isDotTable) == true
+                    let ecdfPlot = run.minitabTables?.contains(where: EmpiricalCDF.isPlotTable) == true
+                    let probabilityPlot = run.minitabTables?.contains(where: GroupedProbabilityPlot.isPlotTable) == true
+                    let variabilityPlot = run.minitabTables?.contains(where: VariabilityChart.isInternalTable) == true
+                    let symmetryPlot = run.minitabTables?.contains { $0.section == SymmetryPlot.pointsSection } == true
+                    let gageRunChart = run.gageRunChart != nil
+                    let individualPlot = run.minitabGraphs?.contains { graph in
+                        graph.individualValuePlots?.contains { plot in
+                            plot.showsIndividualSymbols != false && plot.panels.contains { panel in
+                                panel.groups.contains { $0.sourceRows?.isEmpty == false }
+                            }
+                        } == true
+                    } == true
+                    let largePlot = dotPlot || ecdfPlot || probabilityPlot || variabilityPlot || symmetryPlot || gageRunChart || individualPlot || (command.map {
                         ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "RMCONTOUR", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "MFFCUBE", "TOST"].contains($0)
-                    } ?? false
+                    } ?? false)
                     let mixturePlot = run.minitabTables?.contains {
                         $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection
                     } == true
                     let comparison = workspace.comparedOutput != nil
-                    let minimumHeight: CGFloat = mixturePlot ? 550 : largePlot ? 390 : comparison ? 380 : attributeReport ? 335 : 150
-                    let idealHeight: CGFloat? = mixturePlot ? 580 : largePlot ? 430 : comparison || attributeReport ? 400 : nil
+                    let minimumHeight: CGFloat = mixturePlot || timeSeriesPlot ? 550 : largePlot ? 390 : comparison ? 380 : attributeReport ? 335 : 150
+                    let idealHeight: CGFloat? = mixturePlot || timeSeriesPlot ? 580 : largePlot ? 430 : comparison || attributeReport ? 400 : nil
                     VSplitView {
                         outputPane(run, project: project)
                             .frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
@@ -461,6 +525,34 @@ struct WorkspaceView: View {
                    storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
                    storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
                    chooseARIMA: { choice in chooseARIMA(choice, from: run) },
+                   chooseCART: { offset in
+                       guard workspace.projectID == projectID, let objectID = run.cartObjectID else { return }
+                       let command = run.isCARTClassification ? "IECTREE" : "IERTREE"
+                       workspace.runSession("\(command) \(objectID) \(offset).", action: "Выбрать дерево CART", modelIDs: [run.id])
+                   },
+                   chooseAlternativeModel: { number in
+                       guard workspace.projectID == projectID, workspace.sessionTask == nil else { return }
+                       if let objectID = run.marsObjectID {
+                           workspace.runSession("SAMARS \(objectID) \(number).", action: "Выбрать модель MARS", modelIDs: [run.id])
+                       } else if let objectID = run.treeNetClassificationObjectID ?? run.treeNetRegressionObjectID {
+                           let command = run.treeNetClassificationObjectID == nil ? "BRTMODEL" : "BCTMODEL"
+                           workspace.runSession("\(command) \(objectID);\n  PEMODEL \(number).",
+                                                action: "Выбрать модель TreeNet")
+                       }
+                   },
+                   chooseAutomaticAlternative: run.hasAutomaticRegressionAlternatives ? {
+                       guard workspace.projectID == projectID, workspace.sessionTask == nil else { return }
+                       automaticAlternative = .init(id: run.id, projectID: projectID)
+                   } : nil,
+                   tuneTreeNetModel: { settings in
+                       guard workspace.projectID == projectID, workspace.sessionTask == nil,
+                             let objectID = run.treeNetClassificationObjectID ?? run.treeNetRegressionObjectID else { return }
+                       let command = run.treeNetClassificationObjectID == nil ? "BRTMODEL" : "BCTMODEL"
+                       workspace.runSession("\(command) \(objectID);\n  " + settings.joined(separator: ";\n  ") + ".",
+                                            action: "Подобрать гиперпараметры TreeNet")
+                   },
+                   predictTree: treePredictionAction(run, project: project),
+                   addTreeNetPartialDependence: treeNetPartialDependenceAction(run, source: source, project: project),
                    editFishbone: { commands, snapshot, sheet in
                        guard workspace.projectID == projectID else {
                            throw SigmaError.invalid("Проект диаграммы изменился.")
@@ -486,7 +578,111 @@ struct WorkspaceView: View {
             guard let source, workspace.commitEditing() else { return }
             if workspace.paneMode == .outputOnly { workspace.paneMode = .dataAndOutput }
             workspace.selection = .sheet(source.id)
-        }, zoom: workspace.zoom(for: .result(run.id)), isPrinting: isPrinting)
+        }, brushing: isPrinting ? nil : graphBrushing(run, source: source, project: project),
+                   zoom: workspace.zoom(for: .result(run.id)), isPrinting: isPrinting)
+    }
+
+    private func graphBrushing(_ run: AnalysisRun, source: Worksheet?, project: SigmaProject) -> GraphBrushing? {
+        guard let source, !project.isOutdated(run) else { return nil }
+        let id = workspace.projectID
+        return .init(rows: workspace.brushedRows(for: source), update: { rows, add in
+            guard workspace.projectID == id else { return }
+            workspace.brushRows(rows, of: source, add: add)
+        }, storeIndicator: {
+            guard workspace.projectID == id, let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == source.id }) else { return }
+            let rows = workspace.brushedRows(for: sheet)
+            guard !rows.isEmpty else { return }
+            let values: [Cell] = (1...sheet.rowCount).map { .number(rows.contains($0) ? 1 : 0) }
+            storeAnalysisColumns([Column(id: "", name: "Выделение на графике", kind: .numeric, values: values)], run: run)
+        }, subset: { include in
+            guard workspace.projectID == id, workspace.sessionTask == nil, workspace.commitEditing() else { return }
+            workspace.activeSheetID = source.id
+            workspace.runSession("SUBSET;\n  \(include ? "INCLUDE" : "EXCLUDE");\n  BRUSHED.", action: "Отбор строк по графику")
+        })
+    }
+
+    private func treeNetPartialDependenceAction(_ run: AnalysisRun, source: Worksheet?,
+                                                project: SigmaProject) -> ((TreeNetPartialDependenceDialog.Request) -> Void)? {
+        guard let source, !project.isOutdated(run), !run.treeNetPartialDependenceColumns.isEmpty else { return nil }
+        let projectID = workspace.projectID
+        return { request in
+            guard workspace.projectID == projectID, workspace.commitEditing(),
+                  workspace.project?.isOutdated(run) == false else { return }
+            Task {
+                do {
+                    let result = try await Task.detached(priority: .userInitiated) {
+                        if let second = request.y {
+                            return try TreeNetRegression.pairedDependence(of: run, xID: request.x, yID: second, in: source,
+                                                                          centered: request.centered, styles: request.display.styles)
+                        }
+                        return try TreeNetRegression.partialDependence(of: run, predictorID: request.x, in: source,
+                                                                       centered: request.centered)
+                    }.value
+                    if workspace.projectID == projectID { workspace.addResult(result) }
+                } catch {
+                    if workspace.projectID == projectID { workspace.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private func treePredictionAction(_ run: AnalysisRun, project: SigmaProject) -> (() -> Void)? {
+        guard let sheetID = workspace.activeSheetID ?? project.workbook.sheets.first?.id else { return nil }
+        if let objectID = run.automaticRegressionObjectID ?? run.multipleRegressionObjectID,
+           let inputs = run.automaticRegressionPredictionInputs {
+            let command = run.multipleRegressionObjectID == nil ? "ARTPREDICT" : "MRPREDICT"
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: "\(command) \(objectID)", title: "Прогноз модели",
+                                                inputs: inputs, activeSheetID: sheetID, modelIDs: [run.id])
+            return { cartPrediction = request }
+        }
+        if let objectID = run.marsPredictionObjectID {
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: "MSPREDICT \(objectID)", title: "Прогноз MARS",
+                                                inputs: run.marsPredictionInputs, activeSheetID: sheetID,
+                                                modelIDs: [run.id])
+            return { cartPrediction = request }
+        }
+        if let objectID = run.treeNetClassificationObjectID {
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: "BCPREDICT \(objectID)", title: "Прогноз TreeNet Classification",
+                                                inputs: run.treeNetClassificationPredictionInputs, activeSheetID: sheetID)
+            return { cartPrediction = request }
+        }
+        if let objectID = run.randomForestClassificationObjectID {
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: "RCPREDICT \(objectID)", title: "Прогноз " + RandomForestClassification.title,
+                                                inputs: run.randomForestClassificationPredictionInputs, activeSheetID: sheetID)
+            return { cartPrediction = request }
+        }
+        if let objectID = run.randomForestRegressionObjectID {
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: "RRPREDICT \(objectID)", title: "Прогноз " + RandomForestRegression.title,
+                                                inputs: run.randomForestRegressionPredictionInputs, activeSheetID: sheetID)
+            return { cartPrediction = request }
+        }
+        if let objectID = run.treeNetRegressionObjectID {
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: "BRPREDICT \(objectID)", title: "Прогноз TreeNet Regression",
+                                                inputs: run.treeNetPredictionInputs, activeSheetID: sheetID)
+            return { cartPrediction = request }
+        }
+        guard let reference = run.cartPredictionReference,
+              let original = project.runs.first(where: {
+                  $0.cartObjectID == reference.objectID && $0.isCARTClassification == run.isCARTClassification
+              }) else { return nil }
+        let matching = project.runs.filter {
+            $0.cartPredictionReference?.objectID == reference.objectID
+                && $0.cartPredictionReference?.offset == reference.offset
+                && $0.isCARTClassification == run.isCARTClassification
+        }
+        guard let index = matching.firstIndex(where: { $0.id == run.id }) else { return nil }
+        let command = run.isCARTClassification ? "CTPREDICT" : "RTPREDICT"
+        let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                            command: "\(command) \(reference.objectID) \(reference.offset) \(index + 1)",
+                                            title: "Прогноз по дереву CART", inputs: original.cartPredictionInputs,
+                                            activeSheetID: sheetID)
+        return { cartPrediction = request }
     }
 
     private func storeAnalysisColumns(_ columns: [Column], run: AnalysisRun, matrixID: Int? = nil) {
@@ -601,6 +797,9 @@ private struct ResultView: View {
     @State private var fishboneIssue: String?
     @State private var printError: String?
     @State private var reportHeight: CGFloat = 0
+    @State private var selectsTreeNetPredictor = false
+    @State private var selectsTreeNetPair = false
+    @State private var tunesTreeNet = false
     let run: AnalysisRun
     let source: Worksheet?
     let outdated: Bool
@@ -612,10 +811,17 @@ private struct ResultView: View {
     let storeAnalysisColumns: ([Column]) -> Void
     let storeAnalysisMatrix: ([Column], Int) -> Void
     let chooseARIMA: (AutomaticARIMA.Outcome) -> Void
+    var chooseCART: ((Int) -> Void)? = nil
+    var chooseAlternativeModel: ((Int) -> Void)? = nil
+    var chooseAutomaticAlternative: (() -> Void)? = nil
+    var tuneTreeNetModel: (([String]) -> Void)? = nil
+    var predictTree: (() -> Void)? = nil
+    var addTreeNetPartialDependence: ((TreeNetPartialDependenceDialog.Request) -> Void)? = nil
     let editFishbone: ([String], AnalysisRun, Worksheet) throws -> Void
     let annotateFishbone: ([Fishbone.Ellipse]) -> Void
     let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
+    var brushing: GraphBrushing? = nil
     var isGraphPreview = false
     var zoom = 100
     var isPrinting = false
@@ -653,7 +859,10 @@ private struct ResultView: View {
             Section { timeSeriesResults }
             Section { multivariateResults }
             Section { regressionResults }
-            if !isPrinting { Section { experimentActions } }
+            if !isPrinting {
+                Section { experimentActions }
+                Section { cartActions }
+            }
             Section { storedGraphsAndTables }
             if !isGraphPreview { Section { metrics } }
         }
@@ -669,6 +878,54 @@ private struct ResultView: View {
             fishboneEdit = FishboneEdit(options: try Fishbone.options(for: run, in: sheet), report: run, source: sheet)
         } catch {
             fishboneIssue = error.localizedDescription
+        }
+    }
+
+    @ViewBuilder
+    private var cartActions: some View {
+        if let chooseCART, source != nil, run.cartAlternatives.count > 1 {
+            Menu("Выбрать альтернативное дерево") {
+                ForEach(run.cartAlternatives.filter { $0.offset != 0 }) { alternative in
+                    Button("Конечных узлов: \(alternative.terminalNodes)") { chooseCART(alternative.offset) }
+                }
+            }
+        }
+        if let predictTree { Button("Прогноз", action: predictTree) }
+        if let chooseAutomaticAlternative {
+            Button("Выбрать альтернативную модель", action: chooseAutomaticAlternative)
+        }
+        if let chooseAlternativeModel, !outdated, !run.marsAlternativeModelIndices.isEmpty {
+            Menu("Выбрать альтернативную модель") {
+                ForEach(run.marsAlternativeModelIndices, id: \.self) { index in
+                    Button("Базисных функций: \(index - 1)") { chooseAlternativeModel(index) }
+                }
+            }
+        }
+        if let chooseAlternativeModel, !outdated, !run.treeNetAlternativeModelNumbers.isEmpty {
+            Menu("Выбрать альтернативную модель") {
+                ForEach(run.treeNetAlternativeModelNumbers, id: \.self) { number in
+                    Button("Модель \(number)") { chooseAlternativeModel(number) }
+                }
+            }
+        }
+        if let tuneTreeNetModel, !outdated, run.canTuneTreeNetModel {
+            Button("Подобрать гиперпараметры") { tunesTreeNet = true }
+                .sheet(isPresented: $tunesTreeNet) {
+                    TreeNetTuningDialog(allowsSubsample: run.treeNetTuningAllowsSubsample, submit: tuneTreeNetModel)
+                }
+        }
+        if let addTreeNetPartialDependence, let source {
+            let columns = run.treeNetPartialDependenceColumns.compactMap { id in source.columns.first { $0.id == id } }
+            Button("Графики одного предиктора") { selectsTreeNetPredictor = true }
+                .sheet(isPresented: $selectsTreeNetPredictor) {
+                    TreeNetPartialDependenceDialog(columns: columns, submit: addTreeNetPartialDependence)
+                }
+            if columns.count > 1 {
+                Button("Графики двух предикторов") { selectsTreeNetPair = true }
+                    .sheet(isPresented: $selectsTreeNetPair) {
+                        TreeNetPartialDependenceDialog(columns: columns, paired: true, submit: addTreeNetPartialDependence)
+                    }
+            }
         }
     }
 
@@ -746,7 +1003,7 @@ private struct ResultView: View {
             GageLinearityView(result: gage, accent: accent).id(run.id)
         }
         if let gage = run.gageRunChart {
-            GageRunChartView(result: gage, accent: accent).id(run.id)
+            GageRunChartView(result: gage, accent: accent, brushing: brushing).id(run.id)
         }
         if let gage = run.attributeGage {
             AttributeGageView(result: gage, accent: accent, store: outdated ? nil : storeAnalysisColumns).id(run.id)
@@ -896,22 +1153,22 @@ private struct ResultView: View {
     private var timeSeriesResults: some View {
         if let timeSeries = run.timeSeriesPlot {
             TimeSeriesPlotView(result: timeSeries, store: outdated || isGraphPreview ? nil : storeAnalysisColumns,
-                               allowExport: !isGraphPreview).id(run.id)
+                               allowExport: !isGraphPreview, brushing: isGraphPreview ? nil : brushing).id(run.id)
         }
         if let average = run.movingAverage {
-            MovingAverageView(result: average, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            MovingAverageView(result: average, store: outdated ? nil : storeAnalysisColumns, brushing: brushing).id(run.id)
         }
         if let exponential = run.singleExponential {
-            SmoothingResultView(result: exponential, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            SmoothingResultView(result: exponential, store: outdated ? nil : storeAnalysisColumns, brushing: brushing).id(run.id)
         }
         if let exponential = run.doubleExponential {
-            SmoothingResultView(result: exponential, store: outdated ? nil : storeAnalysisColumns,
+            SmoothingResultView(result: exponential, store: outdated ? nil : storeAnalysisColumns, brushing: brushing,
                                 componentOutputs: DoubleExponential.Component.allCases.map { component in
                 (component.label, { exponential.output(component: component) })
             }).id(run.id)
         }
         if let winters = run.holtWinters {
-            SmoothingResultView(result: winters, store: outdated ? nil : storeAnalysisColumns,
+            SmoothingResultView(result: winters, store: outdated ? nil : storeAnalysisColumns, brushing: brushing,
                                 componentOutputs: HoltWinters.Component.allCases.map { component in
                 (component.label, { winters.output(component: component) })
             }).id(run.id)
@@ -932,10 +1189,11 @@ private struct ResultView: View {
             TimeSeriesBoxCoxView(result: boxCox, store: outdated ? nil : storeAnalysisColumns).id(run.id)
         }
         if let trend = run.trendAnalysis {
-            TrendAnalysisView(result: trend, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            TrendAnalysisView(result: trend, store: outdated ? nil : storeAnalysisColumns, brushing: brushing).id(run.id)
         }
         if let decomposition = run.decomposition {
-            SeasonalDecompositionView(result: decomposition, store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            SeasonalDecompositionView(result: decomposition, store: outdated ? nil : storeAnalysisColumns,
+                                      brushing: brushing).id(run.id)
         }
         if let series = run.seriesCorrelations {
             SeriesCorrelationsView(result: series, store: outdated ? nil : storeAnalysisColumns)
@@ -1102,6 +1360,14 @@ private struct ResultView: View {
     private var storedGraphsAndTables: some View {
         let varianceSummary = run.twoVarianceSummary
         let normality = run.minitabTables.flatMap(NormalityTest.read)
+        let cartCost = run.cartClassificationCostPlot ?? run.cartRegressionFitPlot
+        if let graph = cartCost {
+            MinitabImportedGraphView(graph: graph)
+        }
+        let cartImportance = run.cartImportancePlot
+        if let graph = cartImportance {
+            MinitabImportedGraphView(graph: graph)
+        }
         if let graphs = run.minitabGraphs {
             let visibleGraphs = graphs.indices.filter { index in
                 let graph = graphs[index]
@@ -1136,7 +1402,7 @@ private struct ResultView: View {
                 } != true
             }
             ForEach(visibleGraphs, id: \.self) { index in
-                MinitabImportedGraphView(graph: graphs[index], showTitle: graphs[index].title != run.title)
+                MinitabImportedGraphView(graph: graphs[index], showTitle: graphs[index].title != run.title, brushing: brushing)
             }
         }
         if let pareto = run.pareto { ParetoChartView(result: pareto) }
@@ -1155,7 +1421,9 @@ private struct ResultView: View {
             TTestPlotsView(plots: plots, accent: accent, showsInference: !equivalence)
         }
         if let tables = run.minitabTables?.filter({
-            (run.attributeAgreement == nil || !AttributeAgreement.isExportTable($0))
+            if let cartImportance, $0.title == cartImportance.title { return false }
+            if let cartCost, $0.title == cartCost.title { return false }
+            return (run.attributeAgreement == nil || !AttributeAgreement.isExportTable($0))
                 && (run.gageLinearity == nil || !GageLinearity.isExportTable($0))
                 && (run.normalCapability == nil || !NormalCapability.isExportTable($0))
                 && (run.moodMedian == nil || !MoodMedianTest.isExportTable($0))
@@ -1182,9 +1450,9 @@ private struct ResultView: View {
                 MixtureGridView(plot: mixtureGrid.plot).id(run.id)
             }
             let ecdf = EmpiricalCDF(tables: tables)
-            if let ecdf { EmpiricalCDFView(plot: ecdf).id(run.id) }
+            if let ecdf { EmpiricalCDFView(plot: ecdf, brushing: brushing).id(run.id) }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
-            if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot).id(run.id) }
+            if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot, brushing: brushing).id(run.id) }
             if let stability = tables.first(where: { $0.section == StabilityStudy.plotSection }) {
                 StabilityShelfLifePlot(table: stability)
             }
@@ -1232,7 +1500,7 @@ private struct ResultView: View {
                 panelGrid(count: bubbles.count, layout: bubbles.count > 1 ? bubbles.first?.plot.layout : nil) { index in
                     let panel = bubbles[index].plot
                     if let title = panel.panel { Text(title).font(.subheadline) }
-                    MarginalPlotView(plot: panel.scatter, accent: accent, bubbles: panel)
+                    MarginalPlotView(plot: panel.scatter, accent: accent, bubbles: panel, brushing: brushing)
                 }
             }
             let assistantScatters = MarginalPlot.assistantPanels(in: tables)
@@ -1241,11 +1509,11 @@ private struct ResultView: View {
                 panelGrid(count: assistantScatters.count, layout: nil) { index in
                     let panel = assistantScatters[index]
                     Text(panel.name).font(.subheadline)
-                    MarginalPlotView(plot: panel.plot, accent: accent)
+                    MarginalPlotView(plot: panel.plot, accent: accent, brushing: brushing)
                 }
             }
             let marginal = bubbles.isEmpty && assistantScatters.isEmpty ? MarginalPlot(tables: tables) : nil
-            if let marginal { MarginalPlotView(plot: marginal, accent: accent).id(run.id) }
+            if let marginal { MarginalPlotView(plot: marginal, accent: accent, brushing: brushing).id(run.id) }
             let binned = BinnedScatterPlot.plots(in: tables)
             let binnedIndices = Set(binned.flatMap { [$0.index, $0.index + 1] })
             ForEach(binned, id: \.index) { BinnedScatterPlotView(plot: $0.plot) }
@@ -1260,7 +1528,7 @@ private struct ResultView: View {
             let parallelIndices = Set(parallelPlots.map(\.index))
             ForEach(parallelPlots, id: \.index) { ParallelCoordinatesView(plot: $0.plot) }
             let variability = VariabilityChart(tables: tables)
-            if let variability { VariabilityChartView(plot: variability, accent: accent).id(run.id) }
+            if let variability { VariabilityChartView(plot: variability, accent: accent, brushing: brushing).id(run.id) }
             let wafer = WaferPlot(tables: tables)
             if let wafer { WaferPlotView(plot: wafer).id(run.id) }
             let contours = ContourPlot.plots(in: tables)
@@ -1324,7 +1592,7 @@ private struct ResultView: View {
             ForEach(dotFigures.keys.sorted(), id: \.self) { key in
                 if let panels = dotFigures[key] {
                     panelGrid(count: panels.count, layout: panels.first?.plot.panelLayout) { index in
-                        DotPlotView(plot: panels[index].plot, accent: accent)
+                        DotPlotView(plot: panels[index].plot, accent: accent, brushing: brushing)
                     }
                 }
             }
@@ -1337,7 +1605,7 @@ private struct ResultView: View {
             let symmetryPoints = tables.first { $0.section == SymmetryPlot.pointsSection }
             let symmetryHistogram = tables.first { $0.section == SymmetryPlot.histogramSection }
             if let symmetryPoints, let symmetryHistogram {
-                SymmetryPlotView(distances: symmetryPoints, histogram: symmetryHistogram)
+                SymmetryPlotView(distances: symmetryPoints, histogram: symmetryHistogram, brushing: brushing).id(run.id)
             }
             let fittedHistograms = tables.indices.compactMap { index in
                 FittedHistogram(table: tables[index]).map { (index: index, plot: $0) }
@@ -1364,6 +1632,9 @@ private struct ResultView: View {
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, verb != "TOST", run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
                 Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
             }
+            if !isPrinting, ["RTREE", "IERTREE", "CTREE", "IECTREE"].contains(verb ?? ""),
+               let table = tables.first(where: { $0.title == "Узлы дерева" }),
+               let diagram = CARTTreeDiagram(table: table) { diagram }
             let standardGLMTables = ["Сводка модели", "ANOVA", "Коэффициенты", "Скорректированные средние"]
             let visible = tables.indices.filter { index in
                 if overlay != nil, [OverlaidContour.limitsSection,OverlaidContour.gridSection,OverlaidContour.holdSection].contains(tables[index].section ?? "") { return false }
@@ -1371,6 +1642,7 @@ private struct ResultView: View {
                 if boxCoxProfile != nil && [ControlBoxCox.section, ControlBoxCox.summarySection].contains(tables[index].section ?? "") { return false }
                 if symmetryPoints != nil && symmetryHistogram != nil,
                    [SymmetryPlot.pointsSection, SymmetryPlot.histogramSection].contains(tables[index].section ?? "") { return false }
+                if run.gageRunChart != nil, GageRunChart.isExportSummary(tables[index]) { return false }
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
                 if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
@@ -1417,17 +1689,22 @@ private struct ResultView: View {
             }
             ForEach(visible, id: \.self) { index in
                 let table = tables[index]
-                if variability == nil, let section = table.section { Text(section).font(.headline).textSelection(.enabled) }
-                if let title = table.title { Text(title).font(.subheadline).textSelection(.enabled) }
-                if displayed {
-                    DisplayedDataTable(table: table).id("\(run.id)-\(index)")
+                if (run.isCARTClassification || run.title == RandomForestClassification.title), !isPrinting,
+                   let chart = CARTClassificationChart(table: table) {
+                    chart
                 } else {
-                    AnalysisResultsTable(header: table.headers, rows: table.rows.enumerated().map { row, values in
-                        values.enumerated().map { column, cell in
-                            let triangle = covariance || (correlation && table.section == "Матрица корреляций")
-                            return triangle && column > row + 1 ? "" : cell.text
-                        }
-                    })
+                    if variability == nil, let section = table.section { Text(section).font(.headline).textSelection(.enabled) }
+                    if let title = table.title { Text(title).font(.subheadline).textSelection(.enabled) }
+                    if displayed {
+                        DisplayedDataTable(table: table).id("\(run.id)-\(index)")
+                    } else {
+                        AnalysisResultsTable(header: table.headers, rows: table.rows.enumerated().map { row, values in
+                            values.enumerated().map { column, cell in
+                                let triangle = covariance || (correlation && table.section == "Матрица корреляций")
+                                return triangle && column > row + 1 ? "" : cell.text
+                            }
+                        })
+                    }
                 }
             }
             if !curves.isEmpty { TestPowerChart(curves: curves, results: run.minitabTables?.first).id(run.id) }

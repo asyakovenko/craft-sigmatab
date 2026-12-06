@@ -295,20 +295,21 @@ public enum Statistics {
                                       matchingBoundary: ((Double, Double) -> Bool)? = nil) -> [HistogramBin] {
         var counts = Array(repeating: 0, count: edges.count - 1)
         for value in values {
-            var left = 0
-            var right = counts.count
-            // A value on the final cutpoint belongs to the last bin.
-            while right - left > 1 {
-                let middle = left + (right - left) / 2
-                if value < edges[middle] { right = middle } else { left = middle }
-            }
-            let next = left + 1
-            if next < counts.count, matchingBoundary?(value, edges[next]) == true {
-                left = next
-            }
-            counts[left] += 1
+            counts[histogramBinIndex(for: value, edges: edges, matchingBoundary: matchingBoundary)] += 1
         }
         return counts.indices.map { HistogramBin(lower: edges[$0], upper: edges[$0 + 1], count: counts[$0]) }
+    }
+
+    static func histogramBinIndex(for value: Double, edges: [Double], matchingBoundary: ((Double, Double) -> Bool)?) -> Int {
+        var left = 0
+        var right = edges.count - 1
+        // A value on the final cutpoint belongs to the last bin.
+        while right - left > 1 {
+            let middle = left + (right - left) / 2
+            if value < edges[middle] { right = middle } else { left = middle }
+        }
+        let next = left + 1
+        return next < edges.count - 1 && matchingBoundary?(value, edges[next]) == true ? next : left
     }
 
     private static let variationError = SigmaError.invalid("Для расчёта требуется ненулевая выборочная вариация.")

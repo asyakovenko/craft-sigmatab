@@ -133,6 +133,13 @@ public struct GroupedProbabilityPlot {
         public let label: String
         public let count: Int
         public let fit: Fit
+        public let sourceRows: [Int: Int]
+    }
+
+    private struct Observation {
+        let value: Double
+        let row: Int
+        let frequency: Int
     }
 
     public enum PercentileLabels: Int {
@@ -181,6 +188,9 @@ public struct GroupedProbabilityPlot {
 
     private static let summary = "PPLOT · Параметры"
     private static let coordinates = "PPLOT · Точки"
+    private static let sourceRowHeader = "Строка листа"
+    private static let linkedCoordinateWidth = 5
+    private static let archiveSizeError = SigmaError.invalid("Все точки PPLOT вместе с таблицами превышают допустимый размер отчёта.")
     private static let labels = "PPLOT · Столбцы"
     private static let labelHeaders = ["Роль", "Столбец"]
     private static let percentiles = "PPLOT · Процентили"
@@ -196,8 +206,12 @@ public struct GroupedProbabilityPlot {
             || table.section == percentiles || table.section == fittedLine
     }
 
+    private static func hasSourceRows(_ table: MinitabProjectTable) -> Bool {
+        table.headers.count == linkedCoordinateWidth && table.headers.last == sourceRowHeader
+    }
+
     static func reports(in sheet: Worksheet, responses: [Column], by keys: [Column], frequencies: [Column], options: Options,
-                        command: [String], cancellation: () throws -> Void) throws -> [AnalysisRun] {
+                        selectedRows: IndexSet?, command: [String], cancellation: () throws -> Void) throws -> [AnalysisRun] {
         guard !responses.isEmpty, responses.allSatisfy({ $0.kind == .numeric }),
               Set(responses.map(\.id)).count == responses.count, keys.count <= 3 else {
             throw SigmaError.invalid("Выберите числовые измерения и до трёх столбцов группировки для PPLOT.")
@@ -226,9 +240,15 @@ public struct GroupedProbabilityPlot {
         return try batches.map { batch in
             let columns = batch.map(\.column)
             var groups: [Group] = []
+            var remainingPoints = WorkbookReading.maxCells / Self.linkedCoordinateWidth
             for (column, frequency) in batch {
                 for sample in try CapabilityCase.split([column], by: keys, cancellation: cancellation) {
-                    let values = try observations(sample, frequencies: frequency, cancellation: cancellation)
+                    let observations = try observations(sample, frequencies: frequency, selectedRows: selectedRows,
+                                                        cancellation: cancellation)
+                    let count = observations.reduce(0) { $0 + $1.frequency }
+                    guard count <= remainingPoints else { throw Self.archiveSizeError }
+                    remainingPoints -= count
+                    let values = observations.flatMap { repeatElement($0.value, count: $0.frequency) }
                     if values.isEmpty { continue }
                     let label = columns.count > 1 && !keys.isEmpty
                         ? column.name + " · " + sample.column.name : sample.column.name
@@ -246,6 +266,7 @@ public struct GroupedProbabilityPlot {
                         let plot = try NonnormalProbabilityPlot.fit(values, model: model, options: intervalOptions,
                             confidence: confidence ?? 0.95, plotIntervals: confidence != nil,
                             gammaLogScale: distribution.usesGammaScale, unadjustedPoints: unadjustedX, position: options.position,
+                            pointLimit: count,
                             cancellation: cancellation)
                         guard !logarithmic || plot.logOrigin != nil else {
                             throw SigmaError.invalid("Для ряда «\(label)» измерения должны превышать порог распределения.")
@@ -264,6 +285,7 @@ public struct GroupedProbabilityPlot {
                         let specifiedScale = historical.historical?.last ?? historical.fixed
                         let plot = try NormalProbabilityPlot.fit(sorted: input.sorted(), adjustedScale: true,
                             position: options.position, historical: specifiedScale.map { (historical.historical?.first, $0) },
+                            pointLimit: count,
                             cancellation: cancellation)
                         let historicalP = specifiedScale.map { _ in
                             NonnormalProbabilityPlot.historicalSignificance(plot.test.statistic, allKnown: allKnown)
@@ -284,7 +306,20 @@ public struct GroupedProbabilityPlot {
                                       .init(id: $0.id, value: $0.value, score: $0.quantile)
                                   }, quantiles: curve)
                     }
-                    groups.append(Group(label: label, count: values.count, fit: fit))
+                    var sorted = observations.sorted {
+                        $0.value == $1.value ? $0.row < $1.row : $0.value < $1.value
+                    }.makeIterator()
+                    var endRank = 0
+                    var sourceRow = 0
+                    var sourceRows: [Int: Int] = [:]
+                    for point in fit.points {
+                        while point.id >= endRank, let observation = sorted.next() {
+                            endRank += observation.frequency
+                            sourceRow = observation.row
+                        }
+                        if point.id < endRank { sourceRows[point.id] = sourceRow }
+                    }
+                    groups.append(Group(label: label, count: values.count, fit: fit, sourceRows: sourceRows))
                     guard groups.count <= 512 else { throw Statistics.rangeError }
                 }
             }
@@ -305,7 +340,8 @@ public struct GroupedProbabilityPlot {
             }
             let points = groups.enumerated().flatMap { index, group in
                 group.fit.points.map { point -> [Cell] in
-                    [.number(Double(index)), .number(Double(point.id)), .number(point.value), .number(point.score)]
+                    [.number(Double(index)), .number(Double(point.id)), .number(point.value), .number(point.score),
+                     group.sourceRows[point.id].map { .number(Double($0)) } ?? .missing]
                 }
             }
             var seenFrequencies = Set<String>()
@@ -320,7 +356,7 @@ public struct GroupedProbabilityPlot {
                         + keys.map { [.text("Группировка"), .text($0.name)] }
                         + frequencyColumns.map { [.text("Частота"), .text($0.name)] }),
                 MinitabProjectTable(section: coordinates, title: nil,
-                    headers: ["Номер группы", "Ранг", axis, "Квантиль"], rows: points)
+                    headers: ["Номер группы", "Ранг", axis, "Квантиль", Self.sourceRowHeader], rows: points)
             ]
             if groups.contains(where: { !$0.fit.quantiles.isEmpty }) {
                 let curve = groups.enumerated().flatMap { index, group in
@@ -358,6 +394,9 @@ public struct GroupedProbabilityPlot {
                 }
                 tables.append(.init(section: percentiles, title: nil, headers: percentileHeaders, rows: references))
             }
+            guard tables.reduce(0, { $0 + $1.rows.count * $1.headers.count }) <= WorkbookReading.maxCells else {
+                throw Self.archiveSizeError
+            }
             guard Self(tables: tables) != nil else {
                 throw SigmaError.invalid("Для вероятностного графика нужны группы с ненулевым разбросом.")
             }
@@ -372,22 +411,34 @@ public struct GroupedProbabilityPlot {
         }
     }
 
-    private static func observations(_ sample: CapabilityCase, frequencies: Column?,
-                                     cancellation: () throws -> Void) throws -> [Double] {
+    private static func observations(_ sample: CapabilityCase, frequencies: Column?, selectedRows: IndexSet?,
+                                     cancellation: () throws -> Void) throws -> [Observation] {
         let measurements = sample.column.sampleNumbers
-        guard let frequencies else { return try Statistics.observations(measurements) }
-        let weights = sample.companion(frequencies).sampleNumbers
-        var values: [Double] = []
-        for (row, pair) in zip(measurements, weights).enumerated() {
+        let weights = frequencies.map { sample.companion($0).sampleNumbers }
+        var values: [Observation] = []
+        var count = 0
+        for (row, measurement) in measurements.enumerated() {
             if row.isMultiple(of: 8192) { try cancellation() }
-            guard let measurement = pair.0, let frequency = pair.1 else { continue }
-            guard measurement.isFinite, frequency.isFinite else { throw Statistics.rangeError }
-            // Minitab takes the absolute frequency before truncating it to an integer.
-            guard let count = Int(exactly: abs(frequency).rounded(.towardZero)),
-                  count <= WorkbookReading.maxCells - values.count else {
-                throw SigmaError.invalid("Сумма частот превышает лимит наблюдений для PPLOT.")
+            let sourceRow = sample.sourceRow(at: row)
+            guard selectedRows?.contains(sourceRow - 1) != false, let measurement else { continue }
+            let frequency: Int
+            if let weights {
+                guard weights.indices.contains(row), let weight = weights[row] else { continue }
+                guard measurement.isFinite, weight.isFinite else { throw Statistics.rangeError }
+                // Minitab takes the absolute frequency before truncating it to an integer.
+                guard let integer = Int(exactly: abs(weight).rounded(.towardZero)),
+                      integer <= WorkbookReading.maxCells - count else {
+                    throw SigmaError.invalid("Сумма частот превышает лимит наблюдений для PPLOT.")
+                }
+                frequency = integer
+            } else {
+                guard measurement.isFinite else { throw Statistics.rangeError }
+                frequency = 1
             }
-            values.append(contentsOf: repeatElement(measurement, count: count))
+            if frequency > 0 {
+                values.append(.init(value: measurement, row: sourceRow, frequency: frequency))
+                count += frequency
+            }
         }
         return values
     }
@@ -460,7 +511,7 @@ public struct GroupedProbabilityPlot {
                             source: Worksheet?, sourceColumns: [String]) -> (inputs: [String], parameters: [String])? {
         guard let summary = tables.first(where: { $0.section == Self.summary }), !summary.rows.isEmpty,
               let coordinates = tables.first(where: { $0.section == Self.coordinates }),
-              coordinates.headers.count == 4 else { return nil }
+              coordinates.headers.count == 4 || Self.hasSourceRows(coordinates) else { return nil }
         if let labelTable = tables.first(where: { $0.section == labels && $0.headers == labelHeaders }) {
             var inputs: [String] = [], grouping: [String] = [], frequencies: [String] = []
             for row in labelTable.rows {
@@ -490,9 +541,12 @@ public struct GroupedProbabilityPlot {
 
     public init?(tables: [MinitabProjectTable]) {
         guard let summary = tables.first(where: { $0.section == Self.summary }),
-              let coordinates = tables.first(where: { $0.section == Self.coordinates }), coordinates.headers.count == 4,
-              (1...512).contains(summary.rows.count), coordinates.rows.count <= summary.rows.count * 600,
+              let coordinates = tables.first(where: { $0.section == Self.coordinates }),
+              (1...512).contains(summary.rows.count),
               let first = summary.rows.first, summary.headers.count == first.count else { return nil }
+        let linked = Self.hasSourceRows(coordinates)
+        guard linked || coordinates.headers.count == 4 else { return nil }
+        guard coordinates.rows.count <= WorkbookReading.maxCells / coordinates.headers.count else { return nil }
         let hasPosition = summary.headers.last == Self.positionHeader
         let position: ReliabilityDistributionID.Position
         if hasPosition {
@@ -512,12 +566,17 @@ public struct GroupedProbabilityPlot {
         let scaleIndex = distribution.parameterTitle == nil ? 2 : 3
         let hasNonnormalFit = distribution.hasNonnormalFit
         var points = Array(repeating: [NonnormalProbabilityPlot.Point](), count: summary.rows.count)
+        var sourceRows = Array(repeating: [Int: Int](), count: summary.rows.count)
         for row in coordinates.rows {
-            guard row.count == 4, let group = row[0].number.flatMap(Int.init(exactly:)), points.indices.contains(group),
+            guard row.count == coordinates.headers.count,
+                  let group = row[0].number.flatMap(Int.init(exactly:)), points.indices.contains(group),
                   let rank = row[1].number.flatMap(Int.init(exactly:)), rank > (points[group].last?.id ?? -1),
                   let x = row[2].number, x.isFinite, unadjustedX || !distribution.logarithmic || exp(x).isFinite,
                   let y = row[3].number, y.isFinite, y > (points[group].last?.score ?? -.infinity) else { return nil }
             points[group].append(.init(id: rank, value: x, score: y))
+            if linked, let source = row[4].number.flatMap(Int.init(exactly:)), (1...WorkbookReading.maxCells).contains(source) {
+                sourceRows[group][rank] = source
+            }
         }
         let logarithmicX = distribution.logarithmic && (!unadjustedX || points.joined().allSatisfy { $0.value > 0 })
         var curves = Array(repeating: [NonnormalProbabilityPlot.Quantile](), count: summary.rows.count)
@@ -543,8 +602,11 @@ public struct GroupedProbabilityPlot {
                   case .text(let name) = row[0], !name.isEmpty,
                   let count = row[1].number.flatMap(Int.init(exactly:)), (2...WorkbookReading.maxCells).contains(count),
                   let scaleParameter = row[scaleIndex].number, scaleParameter.isFinite, scaleParameter > 0,
-                  points[i].first?.id == 0, points[i].last?.id == count - 1,
-                  points[i].count == min(600, count) else { return nil }
+                  points[i].first?.id == 0, points[i].last?.id == count - 1 else { return nil }
+            let plotted = points[i]
+            // Older projects stored 600 evenly spaced ranks.
+            guard plotted.count == count || (count > 600 && plotted.count == 600
+                  && plotted.enumerated().allSatisfy { $0.element.id == $0.offset * (count - 1) / 599 }) else { return nil }
             let firstParameter = distribution.parameterTitle == nil ? nil : row[2].number
             let threshold = distribution.hasThreshold ? row[scaleIndex + 1].number : nil
             let usesShape = distribution.capabilityDistribution?.parameters.first == .shape
@@ -563,7 +625,7 @@ public struct GroupedProbabilityPlot {
             } : points[i]
             let fit = Fit(firstParameter: firstParameter, scale: scaleParameter, threshold: threshold, statistic: statistic,
                           pValue: p, pBound: bound, points: plotPoints, quantiles: curves[i])
-            groups.append(Group(label: name, count: count, fit: fit))
+            groups.append(Group(label: name, count: count, fit: fit, sourceRows: sourceRows[i]))
         }
         var references: [PercentileLine] = []
         if let table = tables.first(where: { $0.section == Self.percentiles }) {

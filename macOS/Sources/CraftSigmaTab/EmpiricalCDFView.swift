@@ -4,10 +4,13 @@ import SwiftUI
 
 struct EmpiricalCDFView: View {
     let plot: EmpiricalCDF
+    let brushing: GraphBrushing?
+    @State private var brushingEnabled = false
 
     private struct Curve: Identifiable {
         let id: Int
         let name: String
+        let observations: [EmpiricalCDF.Point]
         let step: [EmpiricalCDF.Point]
         let fit: [EmpiricalCDF.Point]
         let references: [EmpiricalCDF.Reference]
@@ -28,7 +31,8 @@ struct EmpiricalCDFView: View {
                 previous = point.probability
             }
             step.append(.init(x: maximum, probability: 1))
-            return .init(id: index, name: series.name, step: step, fit: series.fit, references: series.references)
+            return .init(id: index, name: series.name, observations: series.points.filter { !$0.sourceRows.isEmpty },
+                         step: step, fit: series.fit, references: series.references)
         }
     }
 
@@ -38,7 +42,12 @@ struct EmpiricalCDFView: View {
         let maximum = displayed.first?.step.last?.x ?? 1
         let factor = plot.scale == .percent ? 100.0 : 1.0
         let title = plot.scale == .percent ? "Накопленный процент" : "Накопленная вероятность"
+        let activeBrush = displayed.contains { !$0.observations.isEmpty } ? brushing : nil
         VStack(alignment: .leading, spacing: 10) {
+            if let activeBrush {
+                let sourceRows = IndexSet(displayed.flatMap(\.observations).flatMap(\.sourceRows))
+                GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: $brushingEnabled)
+            }
             Chart {
                 ForEach(displayed) { curve in
                     ForEach(curve.step.indices, id: \.self) { index in
@@ -71,6 +80,17 @@ struct EmpiricalCDFView: View {
                                 if let label = label(reference) { Text(label).font(.caption2).monospacedDigit() }
                             }
                     }
+                    if let activeBrush {
+                        ForEach(curve.observations.indices, id: \.self) { index in
+                            let point = curve.observations[index]
+                            let selected = point.sourceRows.contains(where: activeBrush.rows.contains)
+                            if selected || brushingEnabled {
+                                PointMark(x: .value("Значение", point.x), y: .value(title, point.probability * factor))
+                                    .foregroundStyle(selected ? Color.orange : Color.primary.opacity(0.6))
+                                    .symbolSize(selected ? 45 : 18)
+                            }
+                        }
+                    }
                 }
             }
             .chartXScale(domain: minimum...maximum)
@@ -78,6 +98,23 @@ struct EmpiricalCDFView: View {
             .chartXAxisLabel("Значение")
             .chartYAxisLabel(title)
             .chartLegend(position: .bottom)
+            .chartOverlay { proxy in
+                if brushingEnabled, let activeBrush {
+                    GeometryReader { geometry in
+                        if let anchor = proxy.plotFrame {
+                            let frame = geometry[anchor]
+                            GraphBrushOverlay(frame: frame, points: {
+                                displayed.flatMap(\.observations).flatMap { point -> [(Int, CGPoint)] in
+                                    guard let x = proxy.position(forX: point.x),
+                                          let y = proxy.position(forY: point.probability * factor) else { return [] }
+                                    let position = CGPoint(x: frame.minX + x, y: frame.minY + y)
+                                    return point.sourceRows.map { ($0, position) }
+                                }
+                            }, update: activeBrush.update)
+                        }
+                    }
+                }
+            }
             .frame(height: 280)
             .accessibilityLabel("График эмпирической функции распределения")
             if plot.series.contains(where: { !$0.fit.isEmpty }) {

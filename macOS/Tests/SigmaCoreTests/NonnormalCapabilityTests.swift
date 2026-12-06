@@ -90,8 +90,60 @@ final class NonnormalCapabilityTests: XCTestCase {
         let saved = try WorkbookReading.openProject(url)
         XCTAssertEqual(saved.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
         let restored = try saved.runs.map { try XCTUnwrap($0.minitabTables.flatMap(GroupedProbabilityPlot.init)) }
+        for run in saved.runs {
+            let table = try XCTUnwrap(run.minitabTables?.first { $0.section == "PPLOT · Точки" })
+            XCTAssertEqual(table.rows.map { $0.last?.number }, [2, 2, 3, 1])
+        }
         XCTAssertEqual(restored.map(\.position), plots.map(\.position))
+        XCTAssertEqual(restored.map { $0.groups[0].sourceRows }, plots.map { $0.groups[0].sourceRows })
+        let legacy = try XCTUnwrap(saved.runs.first?.minitabTables).map { table in
+            guard table.section == "PPLOT · Точки" else { return table }
+            return MinitabProjectTable(section: table.section, title: table.title,
+                                       headers: Array(table.headers.dropLast()), rows: table.rows.map { Array($0.dropLast()) })
+        }
+        let legacyGroup = try XCTUnwrap(GroupedProbabilityPlot(tables: legacy)?.groups.first)
+        XCTAssertEqual(legacyGroup.fit, restored[0].groups[0].fit)
+        XCTAssertTrue(legacyGroup.sourceRows.isEmpty)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testProbabilityPlotIncludesAllRanksAndKeepsOriginalWorksheetRows() throws {
+        let rows = 601
+        let measurements = Column(id: "C1", name: "Time", kind: .numeric,
+                                  values: (1...rows).reversed().map { .number(Double($0)) })
+        let frequencies = Column(id: "C2", name: "Count", kind: .numeric,
+                                  values: Array(repeating: .number(2), count: rows))
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: rows, columns: [measurements, frequencies])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("PPLOT C1.\nPPLOT C1;\nEXPONENTIAL;\nFREQUENCY C2.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: workbook, runs: result.reports)
+        let native = try SigmaProject.decode(project.encode())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(native).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(reopened.runs.count, 2)
+        for (index, run) in reopened.runs.enumerated() {
+            let frequency = index + 1
+            let count = rows * frequency
+            let group = try XCTUnwrap(run.minitabTables.flatMap(GroupedProbabilityPlot.init)?.groups.first)
+            XCTAssertEqual(group.fit.points.count, count)
+            XCTAssertEqual(group.sourceRows.count, count)
+            for (rank, point) in group.fit.points.enumerated() {
+                XCTAssertEqual(point.id, rank)
+                XCTAssertEqual(group.sourceRows[rank], rows - rank / frequency)
+            }
+        }
+
+        let previous = try XCTUnwrap(native.runs.first?.minitabTables).map { table in
+            guard table.section == "PPLOT · Точки" else { return table }
+            let points = (0..<600).map { table.rows[$0 * (rows - 1) / 599] }
+            return MinitabProjectTable(section: table.section, title: table.title, headers: table.headers, rows: points)
+        }
+        let previousGroup = try XCTUnwrap(GroupedProbabilityPlot(tables: previous)?.groups.first)
+        XCTAssertEqual(previousGroup.fit.points.count, 600)
+        XCTAssertEqual(previousGroup.sourceRows[rows - 1], 1)
     }
 
     func testProbabilityPlotHistoricalParametersAndConditionalFitsRestoreMPX() throws {

@@ -19,6 +19,15 @@ struct MinitabCategoryPlotDocument: Decodable {
         }
 
         let WorksheetVarBody: Body?
+        let WorksheetVar: String?
+
+        private enum CodingKeys: CodingKey { case WorksheetVarBody, WorksheetVar }
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            WorksheetVarBody = try fields.decodeIfPresent(Body.self, forKey: .WorksheetVarBody)
+            WorksheetVar = try? fields.decode(String.self, forKey: .WorksheetVar)
+        }
     }
 
     private struct GraphModel: Decodable {
@@ -81,7 +90,7 @@ struct MinitabCategoryPlotDocument: Decodable {
 
     private struct Node: Decodable {
         struct Branch: Decodable { let Value: Node }
-        struct PanelModel: Decodable { let PanelIndex: Int; let ModelIndex: Int }
+        struct PanelModel: Decodable, Hashable { let PanelIndex: Int; let ModelIndex: Int }
 
         let ClassId: Int
         let Leaf: Bool
@@ -263,6 +272,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             let StampVars: StampVariables?
             let JitterAttr: JitterAttributes?
             let RegionMgr: RegionManager?
+            let NoBrush: RegionManager.PanelAttributes.Option?
         }
 
         let ClassId: Int
@@ -279,7 +289,8 @@ struct MinitabCategoryPlotDocument: Decodable {
 
     private let Figure: FigureData
 
-    func timeSeries(path: String, command: String, read: (String) -> Data?, subtitle: String?, footnotes: [String]) -> MinitabProjectGraph.TimeSeries? {
+    func timeSeries(path: String, command: String, read: (String) -> Data?, sourceWorksheet: Worksheet?,
+                    subtitle: String?, footnotes: [String]) -> MinitabProjectGraph.TimeSeries? {
         let footnote = footnotes.isEmpty ? nil : footnotes.joined(separator: "\n")
         guard Figure.GraphModels.count == 1, Figure.Panels.count == 1,
               Figure.DataRepList.count == 1, let layer = Figure.DataRepList.first, layer.GraphType == 8,
@@ -300,6 +311,17 @@ struct MinitabCategoryPlotDocument: Decodable {
               let values = sales.VarData.VarDataBody.NumericData, values.count <= WorkbookReading.maxCells,
               let rows = model.Rows?.indices(in: values.count, allowingAllRows: true),
               let horizontal = Figure.AxisLabelStates?.first else { return nil }
+        let sourceRows: [Int]?
+        if Figure.FigureState?.NoBrush?.Value != 1, let sourceWorksheet, let uri = sourceWorksheet.minitabIdentity?.uri,
+           let link = model.YCol?.variable?.WorksheetVar,
+           let target = link.wholeMatch(of: #/(\/sheets\/[0-9]+\/sheet)\/Data\/Columns\/([0-9]+)/#),
+           target.1 == uri, let offset = Int(target.2), sourceWorksheet.columns.indices.contains(offset) {
+            let column = sourceWorksheet.columns[offset]
+            if column.kind != .text, column.dataRowCount == values.count, column.values.count >= values.count,
+               zip(column.values, values).allSatisfy({ ($0.number ?? WorkbookReading.minitabMissingNumber) == $1 }) {
+                sourceRows = rows.map { $0 + 1 }
+            } else { sourceRows = nil }
+        } else { sourceRows = nil }
         let axis = horizontal.enteredText ?? horizontal.text
         let valueAxis = Figure.AxisLabelStates?.dropFirst().first?.enteredText ?? sales.name ?? ""
         let stamps: [FigureStorage.Column.Body]
@@ -328,7 +350,7 @@ struct MinitabCategoryPlotDocument: Decodable {
            let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
             let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: valueAxis,
                 stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
-                connected: layer.shows(50), symbols: layer.shows(33))
+                connected: layer.shows(50), symbols: layer.shows(33), sourceRows: sourceRows)
             return result.isValid ? result : nil
         }
         guard !stamps.isEmpty, stamps.allSatisfy({ stamp in
@@ -346,7 +368,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         }
         var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: valueAxis,
             stamps: rows.compactMap(label), values: rows.map { values[$0] },
-            connected: layer.shows(50), symbols: layer.shows(33))
+            connected: layer.shows(50), symbols: layer.shows(33), sourceRows: sourceRows)
         let frame = Figure.Panels.first?.Frame
         if let x = frame?.XScale?.CalcScale, let y = frame?.YScale?.CalcScale,
            let xMin = x.AdjScaleMin, let xMax = x.AdjScaleMax, let yMin = y.AdjScaleMin, let yMax = y.AdjScaleMax,
@@ -396,7 +418,8 @@ struct MinitabCategoryPlotDocument: Decodable {
         return plot.isValid ? plot : nil
     }
 
-    func individualValuePlot(path: String, reference: Double? = nil) -> MinitabProjectGraph.IndividualValuePlot? {
+    func individualValuePlot(path: String, reference: Double? = nil, source: Worksheet? = nil,
+                             savedRows: MinitabProjectGraph.IndividualValuePlot.SourceRows? = nil) -> MinitabProjectGraph.IndividualValuePlot? {
         let figure = Figure
         guard figure.ClassId == 248, (1...32).contains(figure.Panels.count), (1...64).contains(figure.GraphModels.count),
               figure.GraphModels.allSatisfy({ $0.ClassId == 249 }), figure.ScaleStates?.map(\.CalcScaleType) == [7, 2],
@@ -414,10 +437,12 @@ struct MinitabCategoryPlotDocument: Decodable {
         let level = errors ? 0.95 : (hasConfidence ? intervalState?.CICoeff?.Value : nil)
         guard individuals || level != nil else { return nil }
         var remaining = WorkbookReading.maxCells
+        var directLinks: [Node.PanelModel: Bool] = [:]
         var panels: [MinitabProjectGraph.IndividualValuePlot.Panel] = []
-        for panel in categories {
+        for (panelIndex, panel) in categories.enumerated() {
             var groups: [MinitabProjectGraph.IndividualValuePlot.Group] = []
-            for (label, node) in panel.leaves {
+            for (groupIndex, leaf) in panel.leaves.enumerated() {
+                let (label, node) = leaf
                 let interval = level.flatMap { node.confidenceInterval(level: $0, side: intervalState?.Side?.Value ?? 0) }
                 if !individuals {
                     guard let estimate = node.mean else { continue }
@@ -438,8 +463,19 @@ struct MinitabCategoryPlotDocument: Decodable {
                 let observations = rows.map { column[$0] }
                 guard observations.allSatisfy({ $0 != WorkbookReading.minitabMissingNumber }) else { return nil }
                 remaining -= observations.count
+                var sourceRows: [Int]?
+                if let source, let savedRows, savedRows.count == categories.count,
+                   savedRows[panelIndex].count == panel.leaves.count,
+                   let saved = savedRows[panelIndex][groupIndex], saved.count == observations.count,
+                   saved.allSatisfy({ $0 <= source.rowCount }) {
+                    sourceRows = saved
+                } else if let source, Figure.FigureState?.NoBrush?.Value != 1 {
+                    let linked = directLinks[assignment] ?? matchesSourceColumn(assignment, values: column, source: source)
+                    directLinks[assignment] = linked
+                    if linked { sourceRows = rows.map { $0 + 1 } }
+                }
                 groups.append(.init(label: label, values: observations, mean: symbols || connect ? node.mean : nil,
-                                    confidenceInterval: interval))
+                                    confidenceInterval: interval, sourceRows: sourceRows))
             }
             if !groups.isEmpty { panels.append(.init(label: panel.label, groups: groups)) }
         }
@@ -526,14 +562,28 @@ struct MinitabCategoryPlotDocument: Decodable {
         columnBody(panel: panel, model: index, path: path, allowingUnmodified: allowingUnmodified)?.VarData.VarDataBody.NumericData
     }
 
+    private func graphModel(panel: Int, index: Int) -> GraphModel? {
+        guard Figure.Panels.indices.contains(panel), let links = Figure.Panels[panel].GraphModels,
+              links.indices.contains(index), Figure.GraphModels.indices.contains(links[index]) else { return nil }
+        return Figure.GraphModels[links[index]]
+    }
+
+    private func matchesSourceColumn(_ assignment: Node.PanelModel, values: [Double], source: Worksheet) -> Bool {
+        let model = graphModel(panel: assignment.PanelIndex, index: assignment.ModelIndex)
+        guard let uri = source.minitabIdentity?.uri,
+              let link = model?.NewModifiedYCol?.WorksheetVar ?? model?.YCol?.variable?.WorksheetVar,
+              let target = link.wholeMatch(of: #/(\/sheets\/[0-9]+\/sheet)\/Data\/Columns\/([0-9]+)/#), target.1 == uri,
+              let offset = Int(target.2), source.columns.indices.contains(offset) else { return false }
+        let column = source.columns[offset]
+        return column.kind != .text && column.dataRowCount == values.count && column.values.count >= values.count
+            && zip(column.values, values).allSatisfy { ($0.number ?? WorkbookReading.minitabMissingNumber) == $1 }
+    }
+
     private func columnBody(panel: Int, model index: Int, path: String,
                             allowingUnmodified: Bool) -> FigureStorage.Column.Body? {
         let models = Figure.GraphModels
         let root = "/" + path + "/Figure/GraphModels/"
-        guard Figure.Panels.indices.contains(panel), let modelLinks = Figure.Panels[panel].GraphModels,
-              modelLinks.indices.contains(index), models.indices.contains(modelLinks[index]) else { return nil }
-        let model = models[modelLinks[index]]
-        guard let body = model.NewModifiedYCol?.WorksheetVarBody
+        guard let model = graphModel(panel: panel, index: index), let body = model.NewModifiedYCol?.WorksheetVarBody
             ?? (allowingUnmodified ? model.YCol?.variable?.WorksheetVarBody : nil) else { return nil }
         switch body {
         case .embedded(let column): return column

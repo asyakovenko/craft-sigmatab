@@ -2,6 +2,18 @@ import XCTest
 @testable import SigmaCore
 
 final class TabulatedStatisticsTests: XCTestCase {
+    func testAssociatedPercentagesUsePercentUnitsAndExcludeMissingValues() throws {
+        let data = "Group,Response\nA,1\nA,2\nA,4\nA,*"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Associated percentages")
+        let command = "TABLE C1;\nLAYOUT 1 0;\nPERCENTILE 25 C2;\nPBETWEEN 1 2 C2;\nPEQUAL 4 C2."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let measures = try XCTUnwrap(result.reports.first?.minitabTables)
+        XCTAssertEqual(measures[0].rows.first?[1], .number(1))
+        XCTAssertEqual(try XCTUnwrap(measures[1].rows.first?[1].number), 200 / 3.0, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(measures[2].rows.first?[1].number), 100 / 3.0, accuracy: 1e-12)
+    }
+
     func testDisplayedMissingCategoryAndPercentagesWithHiddenMargins() throws {
         let book = try DelimitedWorkbook.read(Data("Group,Shift,Height\nA,Day,1\nA,Night,3\nA,,5\nB,Day,7".utf8), name: "Table")
         let sheet = book.sheets[0]

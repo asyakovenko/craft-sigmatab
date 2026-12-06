@@ -2,6 +2,11 @@ import Foundation
 
 public enum GageRunChart {
     public static let title = "График повторных измерений"
+    private static let summarySection = "RNGAGE SUMMARY"
+
+    public static func isExportSummary(_ table: MinitabProjectTable) -> Bool {
+        table.section == summarySection
+    }
 
     public struct Options: Codable, Equatable, Sendable {
         public var historicalMean: Double?
@@ -40,9 +45,25 @@ public enum GageRunChart {
         public let maximum: Double
         public let explicitTrials: Bool
 
-        public func report(in sheet: Worksheet) -> AnalysisRun {
-            AnalysisRun(title: GageRunChart.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        worksheetRevision: sheet.dataRevision, inputs: inputs, metrics: [], gageRunChart: self)
+        public func report(in sheet: Worksheet, sourceColumns: [String]? = nil, command: String? = nil) -> AnalysisRun {
+            var report = AnalysisRun(title: GageRunChart.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                     worksheetRevision: sheet.dataRevision, inputs: inputs, metrics: [], gageRunChart: self)
+            report.minitabSourceColumns = sourceColumns
+            report.minitabCommandLines = command?.components(separatedBy: .newlines)
+            return report
+        }
+
+        var exportSummary: MinitabProjectTable {
+            MinitabProjectTable(section: GageRunChart.summarySection, title: options.graphTitle ?? GageRunChart.title,
+                                headers: ["Показатель", "Значение"], rows: [
+                [.text("Детали"), .number(Double(panels.count))],
+                [.text("Операторы"), .number(Double(operators.count))],
+                [.text("Измерения"), .number(Double(count))],
+                [.text("Строки с пропусками"), .number(Double(omittedRows))],
+                [.text("Опорная линия"), .number(center)],
+                [.text("Минимум"), .number(minimum)],
+                [.text("Максимум"), .number(maximum)]
+            ])
         }
 
         func validate() throws {

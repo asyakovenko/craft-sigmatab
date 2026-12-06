@@ -124,11 +124,11 @@ struct RegressionResultView: View {
     private func selectionTable(_ selection: LinearRegression.SelectionReport) -> some View {
         let validation = selection.validation
         let headers = ["Шаг", "Изменение", "p", "S", "R²", "Скорр. R²", "AICc", "BIC", "Cp"]
-            + (validation == nil ? [] : ["R² проверки", "S проверки"]) + ["Модель"]
+            + (validation == nil ? [] : ["R² проверки", "S проверки", "MAD проверки"]) + ["Модель"]
         let rows = selection.steps.enumerated().map { index, step in
             let values = [String(index), step.change, show(step.p), show(step.s), percent(step.rSquared),
                           percent(step.adjustedRSquared), show(step.aicc), show(step.bic), show(step.mallowsCP)]
-            let scores = validation == nil ? [] : [step.validationRSquared.map(percent) ?? "—", show(step.validationS)]
+            let scores = validation == nil ? [] : [step.validationRSquared.map(percent) ?? "—", show(step.validationS), show(step.validationMAD)]
             return values + scores + [index == selection.selectedStep ? "Итоговая" : ""]
         }
         let details = selection.steps.enumerated().flatMap { index, step in

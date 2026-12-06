@@ -72,14 +72,77 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let values: [Double]
         public let connected: Bool
         public let symbols: Bool
+        public internal(set) var sourceRows: [Int]? = nil
 
         var isValid: Bool {
             (connected || symbols) && !values.isEmpty && values.count <= WorkbookReading.maxCells
                 && axes?.valid(count: values.count) != false && stamps.count == values.count && values.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }
+                && (sourceRows.map { rows in
+                    rows.count == values.count && rows.allSatisfy { (1...WorkbookReading.maxCells).contains($0) }
+                        && zip(rows, rows.dropFirst()).allSatisfy(<)
+                } ?? true)
+        }
+    }
+
+    public struct XY: Codable, Equatable, Sendable {
+        public struct Series: Codable, Equatable, Sendable {
+            public let label: String
+            public let points: [ResidualScatter.Point]
+        }
+
+        public let xAxis: String
+        public let yAxis: String
+        public let series: [Series]
+        public let connected: Bool
+        public var referenceX: Double? = nil
+        public var referenceY: Double? = nil
+        public var equalityLine: Bool? = nil
+        public var separatePanels: Bool? = nil
+
+        var isValid: Bool {
+            guard !xAxis.isEmpty, !yAxis.isEmpty, (1...2).contains(series.count),
+                  Set(series.map(\.label)).count == series.count,
+                  referenceX?.isFinite != false, referenceY?.isFinite != false else { return false }
+            let missing = WorkbookReading.minitabMissingNumber
+            var remaining = WorkbookReading.maxCells
+            for sample in series {
+                guard !sample.label.isEmpty, !sample.points.isEmpty, sample.points.count <= remaining,
+                      sample.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x) != missing && abs($0.y) != missing }),
+                      !connected || zip(sample.points, sample.points.dropFirst()).allSatisfy({ $0.x < $1.x }) else { return false }
+                remaining -= sample.points.count
+            }
+            return true
+        }
+    }
+
+    public struct PairedDependence: Codable, Equatable, Sendable {
+        public struct Point: Codable, Equatable, Sendable {
+            public let x: Cell
+            public let level: Cell
+            public let fit: Double
+        }
+
+        public let xAxis: String
+        public let levelAxis: String
+        public let responseAxis: String
+        public let categoricalX: Bool
+        public let centered: Bool
+        public let points: [Point]
+
+        var isValid: Bool {
+            !xAxis.isEmpty && !levelAxis.isEmpty && !responseAxis.isEmpty
+                && (1...WorkbookReading.maxCells / 3).contains(points.count)
+                && points.allSatisfy {
+                    $0.x != .missing && $0.level != .missing && $0.fit.isFinite
+                        && $0.x.number?.isFinite != false && $0.level.number?.isFinite != false
+                        && (categoricalX || $0.x.number != nil)
+                }
         }
     }
 
     public let title: String
+    public internal(set) var pairedDependence: PairedDependence? = nil
+    public internal(set) var xy: XY? = nil
     public internal(set) var timeSeries: TimeSeries?
     public internal(set) var reportCard: ReportCard?
     public internal(set) var detectionScale: DetectionScale?
@@ -94,7 +157,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var effectPareto: EffectPareto? = nil
 
     var isValid: Bool {
-        timeSeries?.isValid != false && reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
+        pairedDependence?.isValid != false && xy?.isValid != false && timeSeries?.isValid != false && reportCard?.isValid != false && detectionScale?.isValid != false && tables?.allSatisfy { (try? $0.validate()) != nil } != false
             && bars?.isValid != false && heatmap?.isValid != false
             && histograms?.allSatisfy(\.isValid) != false && (histograms?.count ?? 0) <= 16
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
@@ -118,6 +181,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 
     public struct IndividualValuePlot: Codable, Equatable, Sendable {
         public typealias ConfidenceInterval = MinitabProjectGraph.ConfidenceInterval
+        typealias SourceRows = [[[Int]?]]
 
         public struct Group: Codable, Equatable, Sendable {
             public let label: String
@@ -125,6 +189,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public var mean: Double? = nil
             public var confidenceInterval: ConfidenceInterval? = nil
             public var series: String? = nil
+            public internal(set) var sourceRows: [Int]? = nil
         }
 
         public struct Panel: Codable, Equatable, Sendable {
@@ -179,7 +244,10 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
                 for group in panel.groups {
                     guard group.values.count <= WorkbookReading.maxCells - total,
                           group.values.allSatisfy(\.isFinite), group.mean?.isFinite != false,
-                          group.confidenceInterval?.isValid != false else { return false }
+                          group.confidenceInterval?.isValid != false,
+                          group.sourceRows.map({ rows in
+                              rows.count == group.values.count && rows.allSatisfy { (1...WorkbookReading.maxCells).contains($0) }
+                          }) != false else { return false }
                     total += group.values.count
                     let bounds = [group.confidenceInterval?.lower, group.confidenceInterval?.upper].compactMap { $0 }
                     minimum = min(minimum, group.values.min() ?? .infinity, bounds.min() ?? .infinity)
@@ -252,6 +320,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let valueAxis: String
         public let stacked: Bool
         public var seriesAxis: String? = nil
+        public var horizontal: Bool? = nil
 
         var isValid: Bool {
             !categories.isEmpty && !labels.isEmpty && labels.count == values.count
@@ -340,7 +409,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 23
+    static let currentPreviewVersion = 24
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -360,7 +429,7 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
               }) else { throw WorkbookReading.archiveError }
     }
 
-    func rebuildPreview() -> (graphs: [MinitabProjectGraph], text: [String], actions: Set<MinitabProjectOutput.AssistantAction>) {
+    func rebuildPreview(source: Worksheet? = nil) -> (graphs: [MinitabProjectGraph], text: [String], actions: Set<MinitabProjectOutput.AssistantAction>) {
         let command = try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata)
         var budget = 0
         var graphs: [MinitabProjectGraph] = []
@@ -371,7 +440,7 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
                   key.hasPrefix(prefix + "/groups/"), let bytes = members[key],
                   let output = try? MinitabProjectOutput.decode(bytes) else { continue }
             let preview = output.results(budget: &budget) { uri in
-                MinitabProjectOutput.linkedGraph(uri, in: prefix) { members[$0] }
+                MinitabProjectOutput.linkedGraph(uri, in: prefix, source: source) { members[$0] }
             }
             actions.formUnion(output.assistantActions)
             graphs += preview.graphs
@@ -387,6 +456,17 @@ final class MinitabProjectOutput: Decodable {
         case fittedLine = "CraftSigmaTab.FittedLine.v1"
         case attributeAgreement = "CraftSigmaTab.AttributeAgreement.v1"
         case gageLinearity = "CraftSigmaTab.GageLinearity.v1"
+        case gageRunChart = "CraftSigmaTab.GageRunChart.v1"
+        case trendAnalysis = "CraftSigmaTab.TrendAnalysis.v1"
+        case seasonalDecomposition = "CraftSigmaTab.SeasonalDecomposition.v1"
+        case doubleExponential = "CraftSigmaTab.DoubleExponential.v1"
+        case movingAverage = "CraftSigmaTab.MovingAverage.v1"
+        case singleExponential = "CraftSigmaTab.SingleExponential.v1"
+        case holtWinters = "CraftSigmaTab.HoltWinters.v1"
+        case arima = "CraftSigmaTab.ARIMA.v1"
+        case marsRegression = "CraftSigmaTab.MARSRegression.v1"
+        case automaticRegression = "CraftSigmaTab.AutomaticRegression.v1"
+        case nativeMARSAlternative = "CraftSigmaTab.NativeMARSAlternative.v1"
         case stratifiedTimeSeries = "CraftSigmaTab.StratifiedTimeSeries.v1"
         case normalCapability = "CraftSigmaTab.NormalCapability.v1"
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
@@ -396,6 +476,13 @@ final class MinitabProjectOutput: Decodable {
         case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
         case responseOptimization = "CraftSigmaTab.ResponseOptimization.v1"
         case mixedEffectsModel = "CraftSigmaTab.MixedEffectsModel.v1"
+        case cartClassification = "CraftSigmaTab.CARTClassification.v1"
+        case treeNetRegression = "CraftSigmaTab.TreeNetRegression.v1"
+        case treeNetClassification = "CraftSigmaTab.TreeNetClassification.v1"
+        case randomForestRegression = "CraftSigmaTab.RandomForestRegression.v1"
+        case randomForestClassification = "CraftSigmaTab.RandomForestClassification.v1"
+        case treeNetGraphs = "CraftSigmaTab.TreeNetGraphs.v1"
+        case individualPlotRows = "CraftSigmaTab.IndividualPlotRows.v1"
         case reliability = "CraftSigmaTab.Reliability.v1"
     }
 
@@ -407,6 +494,47 @@ final class MinitabProjectOutput: Decodable {
             let data = try JSONEncoder().encode(self)
             guard data.count <= WorkbookReading.maxFile else { throw Statistics.rangeError }
             return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    struct ARIMASnapshot: Codable {
+        let model: ARIMA.Result
+        let selection: AutomaticARIMA.Result?
+
+        func validate() throws {
+            try model.validate()
+            try selection?.validate(model: model)
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            var tables: [MinitabProjectTable] = []
+            if let selection, selection.options.tables.contains(.selection) {
+                let rows: [[Cell]] = selection.candidates.prefix(30).enumerated().map { index, candidate in
+                    [.number(Double(index + 1)), .text(candidate.orders.name), .number(candidate.logLikelihood),
+                     candidate.aicc.map(Cell.number) ?? .missing, .number(candidate.aic), .number(candidate.bic)]
+                }
+                tables.append(.init(section: nil, title: "Подбор моделей", headers: ["№", "Модель", "LogLikelihood", "AICc", "AIC", "BIC"], rows: rows))
+            }
+            if !model.coefficients.isEmpty, selection?.options.tables.contains(.parameters) != false {
+                let rows: [[Cell]] = model.coefficients.map { coefficient in
+                    [.text(coefficient.name), .number(coefficient.value), coefficient.standardError.map(Cell.number) ?? .missing,
+                     coefficient.t.map(Cell.number) ?? .missing, coefficient.p.map(Cell.number) ?? .missing]
+                }
+                tables.append(.init(section: nil, title: "Оценки параметров", headers: ["Параметр", "Оценка", "Ст. ошибка", "T", "P"], rows: rows))
+            }
+            if !model.forecasts.isEmpty, selection?.options.tables.contains(.forecasts) != false {
+                let headers = ["Период", "Прогноз", "Нижняя граница", "Верхняя граница"]
+                let rows: [[Cell]] = model.forecasts.map { [.number(Double($0.period)), .number($0.value), .number($0.lower), .number($0.upper)] }
+                tables.append(.init(section: nil, title: "Прогноз", headers: headers, rows: rows))
+                if let box = selection?.boxCox {
+                    let original: [[Cell]] = box.forecasts.map {
+                        [.number(Double($0.period)), $0.value.map(Cell.number) ?? .missing,
+                         $0.lower.map(Cell.number) ?? .missing, $0.upper.map(Cell.number) ?? .missing]
+                    }
+                    tables.append(.init(section: nil, title: "Прогноз в исходных единицах", headers: headers, rows: original))
+                }
+            }
+            return tables
         }
     }
 
@@ -940,6 +1068,30 @@ final class MinitabProjectOutput: Decodable {
     let fittedLine: Snapshot<FittedLine.Result>?
     let attributeAgreement: Snapshot<AttributeAgreement.Result>?
     let gageLinearity: Snapshot<GageLinearity.Result>?
+    let gageRunChart: Snapshot<GageRunChart.Result>?
+    let trendAnalysis: Snapshot<TrendAnalysis.Result>?
+    let seasonalDecomposition: Snapshot<SeasonalDecomposition.Result>?
+    let doubleExponential: Snapshot<DoubleExponential.Result>?
+    let movingAverage: Snapshot<MovingAverage.Result>?
+    let singleExponential: Snapshot<SingleExponential.Result>?
+    let holtWinters: Snapshot<HoltWinters.Result>?
+    let arima: Snapshot<ARIMASnapshot>?
+    struct NativeMARSAlternative: Codable {
+        let model: MinitabMARSScoring
+        let graphs: [MinitabProjectGraph]?
+        let parameters: [String]
+        let metrics: [AnalysisMetric]
+
+        func validate() throws {
+            guard model.alternativeIndex != nil, graphs?.allSatisfy(\.isValid) != false,
+                  metrics.allSatisfy({ $0.value.isFinite }) else { throw WorkbookReading.archiveError }
+            try model.validate()
+        }
+    }
+
+    let marsRegression: Snapshot<MARSRegression.Result>?
+    let automaticRegression: Snapshot<AutomaticRegression.Archive>?
+    let nativeMARSAlternative: Snapshot<NativeMARSAlternative>?
     let stratifiedTimeSeries: Snapshot<TimeSeriesPlot.Result>?
     let normalCapability: Snapshot<NormalCapability.Result>?
     let moodMedian: Snapshot<MoodMedianTest.Result>?
@@ -948,11 +1100,68 @@ final class MinitabProjectOutput: Decodable {
     let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
     let responseOptimization: Snapshot<ResponseOptimizer.Result>?
     let mixedEffectsModel: Snapshot<MixedEffectsModel.PredictionModel>?
+    let cartClassification: Snapshot<AnalysisRun.CARTArchive>?
+    let treeNetRegression: Snapshot<TreeNetRegression.StoredModel>?
+    let treeNetClassification: Snapshot<TreeNetClassification.Model>?
+    let randomForestRegression: Snapshot<TreeNetRegression.StoredModel>?
+    let randomForestClassification: Snapshot<RandomForestClassification.Model>?
+    let treeNetGraphs: Snapshot<[MinitabProjectGraph]>?
+    let individualPlotRows: Snapshot<[String: MinitabProjectGraph.IndividualValuePlot.SourceRows]>?
     let reliability: Snapshot<ReliabilitySnapshot>?
+    var timeSeriesMetadata: (title: String, variable: String, actual: [Double?], parameters: [String],
+                             metrics: [AnalysisMetric], historical: Bool)? {
+        if let trendAnalysis {
+            let result = trendAnalysis.result
+            return (result.options.title, result.variable, result.actual, [result.options.model.label],
+                    result.reportMetrics, trendAnalysis.historical)
+        }
+        if let seasonalDecomposition {
+            let result = seasonalDecomposition.result
+            return (result.options.title, result.variable, result.actual, result.reportParameters,
+                    result.reportMetrics, seasonalDecomposition.historical)
+        }
+        if let doubleExponential {
+            let result = doubleExponential.result
+            return (result.options.title, result.variable, result.actual, result.reportParameters,
+                    result.reportMetrics, doubleExponential.historical)
+        }
+        if let movingAverage {
+            let result = movingAverage.result
+            return (result.options.title, result.variable, result.actual, result.reportParameters,
+                    result.reportMetrics, movingAverage.historical)
+        }
+        if let singleExponential {
+            let result = singleExponential.result
+            return (result.options.title, result.variable, result.actual, result.reportParameters,
+                    result.reportMetrics, singleExponential.historical)
+        }
+        if let holtWinters {
+            let result = holtWinters.result
+            return (result.options.title, result.variable, result.actual, result.reportParameters,
+                    result.reportMetrics, holtWinters.historical)
+        }
+        if let arima {
+            let model = arima.result.model
+            if let selection = arima.result.selection {
+                let outcome = AutomaticARIMA.Outcome(selection: selection, model: model)
+                return (outcome.reportTitle, model.variable, selection.boxCox?.actual ?? model.actual, outcome.reportParameters,
+                        outcome.reportMetrics, arima.historical)
+            }
+            return (model.options.orders.name, model.variable, model.actual, model.reportParameters,
+                    model.reportMetrics, arima.historical)
+        }
+        return nil
+    }
+
     var hasSnapshot: Bool {
-        fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || stratifiedTimeSeries != nil
+        fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || gageRunChart != nil
+            || trendAnalysis != nil || seasonalDecomposition != nil || doubleExponential != nil || stratifiedTimeSeries != nil
+            || movingAverage != nil || singleExponential != nil || holtWinters != nil || arima != nil || marsRegression != nil
+            || nativeMARSAlternative != nil || automaticRegression != nil
             || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
             || responseOptimization != nil || mixedEffectsModel != nil || binaryDesign != nil || reliability != nil
+            || cartClassification != nil || treeNetRegression != nil || treeNetClassification != nil || treeNetGraphs != nil
+            || randomForestRegression != nil || randomForestClassification != nil
     }
     private let damagedSnapshot: Bool
     private let listSeparator: String
@@ -975,6 +1184,17 @@ final class MinitabProjectOutput: Decodable {
         fittedLine = decode(.fittedLine) { try $0.validate() }
         attributeAgreement = decode(.attributeAgreement) { try $0.validate() }
         gageLinearity = decode(.gageLinearity) { try $0.validate() }
+        gageRunChart = decode(.gageRunChart) { try $0.validate() }
+        trendAnalysis = decode(.trendAnalysis) { try $0.validate() }
+        seasonalDecomposition = decode(.seasonalDecomposition) { try $0.validate() }
+        doubleExponential = decode(.doubleExponential) { try $0.validate() }
+        movingAverage = decode(.movingAverage) { try $0.validate() }
+        singleExponential = decode(.singleExponential) { try $0.validate() }
+        holtWinters = decode(.holtWinters) { try $0.validate() }
+        arima = decode(.arima) { try $0.validate() }
+        marsRegression = decode(.marsRegression) { try $0.validate() }
+        automaticRegression = decode(.automaticRegression) { try $0.validate() }
+        nativeMARSAlternative = decode(.nativeMARSAlternative) { try $0.validate() }
         stratifiedTimeSeries = decode(.stratifiedTimeSeries) { try $0.validate() }
         normalCapability = decode(.normalCapability) { try $0.validate() }
         moodMedian = decode(.moodMedian) { try $0.validate() }
@@ -990,10 +1210,45 @@ final class MinitabProjectOutput: Decodable {
         oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
         responseOptimization = decode(.responseOptimization) { try $0.validate() }
         mixedEffectsModel = decode(.mixedEffectsModel) { try $0.validateStored() }
+        cartClassification = decode(.cartClassification) { try $0.validateClassification() }
+        treeNetRegression = decode(.treeNetRegression) { try $0.validate() }
+        treeNetClassification = decode(.treeNetClassification) { try $0.validate() }
+        randomForestRegression = decode(.randomForestRegression) { try RandomForestRegression.validate($0) }
+        randomForestClassification = decode(.randomForestClassification) { try $0.validate() }
+        treeNetGraphs = decode(.treeNetGraphs) { graphs in
+            guard (1...TreeNetRegression.maximumGraphs).contains(graphs.count),
+                  graphs.allSatisfy(\.isValid) else { throw WorkbookReading.archiveError }
+        }
+        individualPlotRows = decode(.individualPlotRows) { figures in
+            var remaining = WorkbookReading.maxCells
+            for panels in figures.values {
+                guard (1...32).contains(panels.count) else { throw WorkbookReading.archiveError }
+                for panel in panels {
+                    guard (1...2_048).contains(panel.count) else { throw WorkbookReading.archiveError }
+                    for rows in panel.compactMap({ $0 }) {
+                        guard rows.count <= remaining, rows.allSatisfy({ (1...WorkbookReading.maxCells).contains($0) }) else {
+                            throw WorkbookReading.archiveError
+                        }
+                        remaining -= rows.count
+                    }
+                }
+            }
+        }
         reliability = decode(.reliability) { try $0.validate() }
         damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
+            || extra?.contains(.gageRunChart) == true && gageRunChart == nil
+            || extra?.contains(.trendAnalysis) == true && trendAnalysis == nil
+            || extra?.contains(.seasonalDecomposition) == true && seasonalDecomposition == nil
+            || extra?.contains(.doubleExponential) == true && doubleExponential == nil
+            || extra?.contains(.movingAverage) == true && movingAverage == nil
+            || extra?.contains(.singleExponential) == true && singleExponential == nil
+            || extra?.contains(.holtWinters) == true && holtWinters == nil
+            || extra?.contains(.arima) == true && arima == nil
+            || extra?.contains(.marsRegression) == true && marsRegression == nil
+            || extra?.contains(.automaticRegression) == true && automaticRegression == nil
+            || extra?.contains(.nativeMARSAlternative) == true && nativeMARSAlternative == nil
             || extra?.contains(.stratifiedTimeSeries) == true && stratifiedTimeSeries == nil
             || extra?.contains(.normalCapability) == true && normalCapability == nil
             || extra?.contains(.moodMedian) == true && moodMedian == nil
@@ -1002,6 +1257,12 @@ final class MinitabProjectOutput: Decodable {
             || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
             || extra?.contains(.responseOptimization) == true && responseOptimization == nil
             || extra?.contains(.mixedEffectsModel) == true && mixedEffectsModel == nil
+            || extra?.contains(.cartClassification) == true && cartClassification == nil
+            || extra?.contains(.treeNetRegression) == true && treeNetRegression == nil
+            || extra?.contains(.treeNetClassification) == true && treeNetClassification == nil
+            || extra?.contains(.randomForestRegression) == true && randomForestRegression == nil
+            || extra?.contains(.randomForestClassification) == true && randomForestClassification == nil
+            || extra?.contains(.treeNetGraphs) == true && treeNetGraphs == nil
             || extra?.contains(.reliability) == true && reliability == nil
     }
 
@@ -1009,7 +1270,9 @@ final class MinitabProjectOutput: Decodable {
         Outputs.reduce(into: []) { actions, node in node.collectActions(into: &actions) }
     }
 
-    static func linkedGraph(_ uri: String, in command: String, read: (String) -> Data?) -> MinitabProjectGraph? {
+    static func linkedGraph(_ uri: String, in command: String, source: Worksheet? = nil,
+                            individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows] = [:],
+                            read: (String) -> Data?) -> MinitabProjectGraph? {
         let decoder = JSONDecoder()
         guard let key = try? WorkbookReading.archiveKey(uri + ".json"), key.hasPrefix(command + "/graphs/"),
               key.dropFirst(command.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil,
@@ -1048,14 +1311,16 @@ final class MinitabProjectOutput: Decodable {
                 let path = String(file.dropLast(5))
                 let parent = "/" + path + "/Figure/GraphModels/0"
                 let intervals = graph.Graph.AnnotationSet?.intervals(parent: parent) ?? [:]
-                if let series = category.timeSeries(path: path, command: command, read: read,
+                if let series = category.timeSeries(path: path, command: command, read: read, sourceWorksheet: source,
                                                     subtitle: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle).first,
                                                     footnotes: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote) ?? []) {
                     plot.timeSeries = series
                 } else if let boxplot = category.boxplot(path: path, intervals: intervals) {
                     if plot.boxplots == nil { plot.boxplots = [] }
                     plot.boxplots?.append(boxplot)
-                } else if let individual = category.individualValuePlot(path: path, reference: graph.Graph.AnnotationSet?.horizontalReference(parent: parent)) {
+                } else if let individual = category.individualValuePlot(path: path,
+                    reference: graph.Graph.AnnotationSet?.horizontalReference(parent: parent), source: source,
+                    savedRows: individualPlotRows[file]) {
                     if plot.individualValuePlots == nil { plot.individualValuePlots = [] }
                     plot.individualValuePlots?.append(individual)
                 }

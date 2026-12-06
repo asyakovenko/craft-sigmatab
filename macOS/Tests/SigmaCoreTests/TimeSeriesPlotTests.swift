@@ -2,6 +2,33 @@ import XCTest
 @testable import SigmaCore
 
 final class TimeSeriesPlotTests: XCTestCase {
+    func testBrushedTimeSeriesUsesSheetRowsWhenOtherColumnsAreLonger() throws {
+        let short = Column(id: "C1", name: "Short", kind: .numeric,
+                           values: [.number(10), .missing, .number(30), .number(40)], storedRowCount: 4)
+        let longer = Column(id: "C2", name: "Long", kind: .numeric, values: (1...6).map { .number(Double($0)) })
+        let sheet = Worksheet(id: 0, name: "Brush", rowCount: 6, columns: [short, longer])
+        let book = Workbook(name: "Brush", sheets: [sheet])
+        let brush = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: [2, 4, 6])
+        let command = "TSPLOT C1;\nINCLUDE;\nBRUSHED."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id,
+                                                 brushedSelections: [sheet.id: brush])
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.timeSeriesPlot)
+        XCTAssertEqual(plot.facets.first?.rows, [1, 3])
+        XCTAssertEqual(plot.observedRows(in: plot.facets, series: [0]), [4])
+        let history = try XCTUnwrap(result.history.first?.text)
+        let replay = try SessionCommands.execute(history, workbook: book, sheetID: sheet.id)
+        XCTAssertEqual(replay.reports.first?.timeSeriesPlot, result.reports.first?.timeSeriesPlot)
+
+        let outside = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: [6])
+        let remaining = try SessionCommands.execute("TSPLOT C1;\nEXCLUDE;\nBRUSHED;\nGAPS.", workbook: book,
+                                                    sheetID: sheet.id, brushedSelections: [sheet.id: outside])
+        XCTAssertNil(remaining.issue)
+        let fullPlot = try XCTUnwrap(remaining.reports.first?.timeSeriesPlot)
+        XCTAssertEqual(fullPlot.facets.first?.rows, [0, 1, 2, 3])
+        XCTAssertEqual(fullPlot.observedRows(in: fullPlot.facets, series: [0]), [1, 3, 4])
+    }
+
     func testPublishedStockPriceSeriesPreserveOrderAndMultipleLayout() throws {
         guard let directory = ProcessInfo.processInfo.environment["MINITAB_TSPLOT_SAMPLES"] else {
             throw XCTSkip("MINITAB_TSPLOT_SAMPLES is not set")
@@ -46,6 +73,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         let lines = reopened.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap(\.timeSeries)
         XCTAssertEqual(lines.map(\.valueAxis), graph.series.map(\.name))
         XCTAssertEqual(lines.map(\.values), graph.series.map { $0.values.compactMap(\.number) })
+        XCTAssertEqual(lines.map(\.sourceRows), [Array(1...24), Array(1...24)])
         XCTAssertEqual(lines.first?.stamps, (1...24).map(String.init))
         var options = TimeSeriesPlot.Options()
         let dates = Column(id: "C3", name: "Date", kind: .dateSerial,
