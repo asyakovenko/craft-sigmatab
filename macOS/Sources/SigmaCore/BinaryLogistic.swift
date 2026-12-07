@@ -101,12 +101,85 @@ public enum BinaryLogistic {
             return try predictionEvaluator()(values)
         }
 
+        func predictionEquation(cancellation: () throws -> Void) throws -> MinitabProjectTable {
+            let damaged = SigmaError.invalid("Параметры сохранённой логистической модели повреждены.")
+            let width = estimates.count
+            guard (1...LikelihoodRegression.maxParameters).contains(width), centers.count == width, scales.count == width,
+                  scales.allSatisfy({ $0.isFinite && $0 > 0 }), factorialProjection == nil,
+                  predictors.allSatisfy({ $0.nested == nil }) else { throw damaged }
+            let design = try RegressionDesign(predictors: predictors, terms: terms, limit: width, limitError: damaged,
+                                              explicitTerms: explicitTerms)
+            guard design.names.count == width else { throw damaged }
+            let coefficients = LikelihoodRegression.uncodedEstimates(estimates, centers: centers, scales: scales)
+            guard coefficients.allSatisfy(\.isFinite) else { throw damaged }
+            let heading = "\(link.rawValue)(P(\(event?.text ?? response))) = "
+            func equation(constant: Double, terms: [(String, Double)]) -> Cell {
+                let expression = terms.filter { $0.1 != 0 }.map { name, value in
+                    (value < 0 ? " − " : " + ") + Cell.number(abs(value)).text + " · " + name
+                }.joined()
+                return .text(heading + Cell.number(constant).text + expression)
+            }
+            let factors = predictors.indices.filter { predictors[$0].isCategorical }
+            if factors.isEmpty || factors.count == predictors.count {
+                var names = Array(design.names.dropFirst())
+                if !factors.isEmpty {
+                    for group in design.groups {
+                        for (column, offsets) in zip(group.range, group.offsets) {
+                            let indicators = zip(group.predictors, offsets).map { index, offset in
+                                let predictor = predictors[index]
+                                if predictor.coding == .effects {
+                                    let level = predictor.levels[offset].text
+                                    let reference = predictor.levels[predictor.levels.count - 1].text
+                                    return "(I(\(predictor.name) = \(level)) − I(\(predictor.name) = \(reference)))"
+                                }
+                                return "I(\(predictor.name) = \(predictor.levels[offset + 1].text))"
+                            }
+                            names[column - 1] = indicators.joined(separator: " × ")
+                        }
+                    }
+                }
+                return .init(section: nil, title: "Уравнение регрессии", headers: ["Модель"],
+                             rows: [[equation(constant: coefficients[0], terms: Array(zip(names, coefficients.dropFirst())))]])
+            }
+
+            var levels: [[Cell]] = [[]]
+            for index in factors {
+                try cancellation()
+                let choices = predictors[index].levels
+                guard levels.count <= WorkbookReading.maxCells / width / choices.count else { throw Statistics.rangeError }
+                levels = levels.flatMap { selected in choices.map { selected + [$0] } }
+            }
+            let rows = try levels.map { values -> [Cell] in
+                try cancellation()
+                let codes = try Dictionary(uniqueKeysWithValues: zip(factors, values).map { index, level in
+                    (index, try predictors[index].encode(level))
+                })
+                var terms: [[Int]: Double] = [[]: coefficients[0]]
+                for group in design.groups {
+                    let numeric = group.predictors.filter { codes[$0] == nil }
+                    for (column, offsets) in zip(group.range, group.offsets) {
+                        let factor = zip(group.predictors, offsets).reduce(1.0) { value, item in
+                            value * (codes[item.0]?[item.1] ?? 1)
+                        }
+                        terms[numeric, default: 0] += coefficients[column] * factor
+                    }
+                }
+                let constant = terms.removeValue(forKey: []) ?? 0
+                let named = terms.keys.sorted { $0.lexicographicallyPrecedes($1) }.map { key in
+                    (key.map { predictors[$0].name }.joined(separator: " × "), terms[key, default: 0])
+                }
+                return values + [equation(constant: constant, terms: named)]
+            }
+            return .init(section: nil, title: "Уравнение регрессии",
+                         headers: factors.map { predictors[$0].name } + ["Модель"], rows: rows)
+        }
+
         func predictionEvaluator(confidence level: Double? = nil, interval: PredictionIntervalKind = .twoSided, center: Bool = false) throws
             -> ([Cell]) throws -> Prediction {
             let confidence = level ?? self.confidence
             let damaged = SigmaError.invalid("Параметры сохранённой логистической модели повреждены.")
             let width = estimates.count
-            guard (2...LikelihoodRegression.maxParameters).contains(width), centers.count == width, scales.count == width,
+            guard (1...LikelihoodRegression.maxParameters).contains(width), centers.count == width, scales.count == width,
                   scales.allSatisfy({ $0.isFinite && $0 > 0 }), (0..<1).contains(confidence), confidence > 0,
                   let matrix = MixedMatrix(rows: width, columns: width, packed: covariance) else { throw damaged }
             let limit = factorialProjection?.width ?? width
@@ -137,6 +210,26 @@ public enum BinaryLogistic {
         }
     }
 
+    struct CrossValidation: Codable, Equatable, Sendable {
+        struct Prediction: Codable, Equatable, Sendable {
+            let row: Int
+            let fold: Int
+            let probability: Double
+            let devianceResidual: Double?
+        }
+
+        let folds: Int
+        let predictions: [Prediction]
+        let averageLoss: Double
+        var separationWarnings: [String]? = nil
+    }
+
+    struct TestValidation: Codable, Equatable, Sendable {
+        let observations: [Observation]
+        let averageLoss: Double
+        let devianceRSquared: Double?
+    }
+
     public struct Result: Codable, Equatable, Sendable {
         public let model: Model
         public let coefficients: [Coefficient]
@@ -155,9 +248,11 @@ public enum BinaryLogistic {
         public let bic: Double
         public let line: FittedLine?
         public let factorial: FactorialStatistics?
+        var crossValidation: CrossValidation? = nil
+        var testValidation: TestValidation? = nil
 
         public func report(in sheet: Worksheet, trials: Column? = nil, frequency: Column? = nil,
-                           eventName: String? = nil) -> AnalysisRun {
+                           eventName: String? = nil, selection: RegressionSelection? = nil) -> AnalysisRun {
             let names = Dictionary(model.predictors.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
             let terms = model.explicitTerms ?? (model.predictors.map { RegressionTerm([$0.id]) } + model.terms)
             let labels = terms.map {
@@ -167,9 +262,29 @@ public enum BinaryLogistic {
             if let event = eventName ?? model.event?.text { parameters.append("Событие \(event)") }
             if let trials { parameters.append("Испытания \(trials.name)") }
             if let frequency { parameters.append("Частоты \(frequency.name)") }
-            let metrics = [AnalysisMetric("Использовано строк", Double(observations.count)),
+            if let selection {
+                if let validation = selection.binaryValidation {
+                    parameters.append("\(selection.method.title): \(validation.criterion.title)")
+                } else {
+                    parameters.append("\(selection.method.title): α входа \(Cell.number(selection.entering).text), α удаления \(Cell.number(selection.removal).text)")
+                }
+            }
+            var metrics = [AnalysisMetric("Использовано строк", Double(observations.count)),
                            AnalysisMetric("Исключено строк", Double(missing)),
                            AnalysisMetric("Число событий", events), AnalysisMetric("Число испытаний", self.trials)]
+            if let test = testValidation {
+                parameters.append("Проверка на отдельной выборке")
+                metrics.append(AnalysisMetric("Проверочных строк", Double(test.observations.count)))
+                metrics.append(AnalysisMetric("Проверочное среднее отрицательное логарифмическое правдоподобие", test.averageLoss))
+                if let rSquared = test.devianceRSquared {
+                    metrics.append(AnalysisMetric("Проверочный R² девианса, %", 100 * rSquared))
+                }
+            }
+            if let validation = crossValidation {
+                parameters.append("Кросс-валидация · \(validation.folds) блоков")
+                parameters.append(contentsOf: validation.separationWarnings ?? [])
+                metrics.append(AnalysisMetric("Проверочное среднее отрицательное логарифмическое правдоподобие", validation.averageLoss))
+            }
             return AnalysisRun(title: line == nil ? "Бинарная логистическая регрессия" : BinaryLogistic.fittedLineTitle,
                                worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
                                inputs: ["\(model.response) ~ \(labels.joined(separator: " + "))"], parameters: parameters,
@@ -190,8 +305,23 @@ public enum BinaryLogistic {
                            predictors: [Column], categorical: Set<String> = [], additionalTerms: [RegressionTerm] = [],
                            explicitTerms: [RegressionTerm]? = nil, factorCoding: RegressionFactorCoding = .reference,
                            confidence: Double = 0.95, link: Link = .logit, line: LineOptions? = nil,
-                           factorial: FactorialControls? = nil,
+                           factorial: FactorialControls? = nil, selection: RegressionSelection? = nil,
+                           foldIDs: Column? = nil, testSet: (column: Column, testValue: Cell)? = nil,
                            cancellation: () throws -> Void = {}) throws -> Result {
+        if let selection {
+            let forwardValidation = selection.method == .validation && selection.binaryValidation != nil && testSet != nil
+                && trials == nil && frequency == nil
+            guard (selection.method == .stepwise || forwardValidation), selection.valid, selection.hierarchy != .atEnd,
+                  !selection.categoricalOnly, !selection.addTogether, line == nil, factorial == nil else {
+                throw SigmaError.invalid("Проверьте параметры пошагового отбора двоичной регрессии.")
+            }
+        }
+        if let validationIDs = foldIDs ?? testSet?.column {
+            guard validationIDs.values.count == response.values.count, line == nil, factorial == nil,
+                  foldIDs == nil || testSet == nil else {
+                throw SigmaError.invalid("Укажите один столбец проверки той же длины, что и отклик.")
+            }
+        }
         let inputs = [response] + predictors + [trials, frequency, factorial?.weight].compactMap { $0 }
         let interceptOnly = predictors.isEmpty && explicitTerms == [] && factorial != nil
         guard !predictors.isEmpty || interceptOnly, response.kind != .dateSerial, confidence > 0, confidence < 1,
@@ -234,13 +364,24 @@ public enum BinaryLogistic {
                 data.append(Counts(row: row, positive: positive, negative: weight - positive, frequency: weight))
             }
         }
+        let missing = response.values.count - data.count
+        var testData: [Counts] = []
+        if let (column, testValue) = testSet {
+            let groups = Dictionary(grouping: data, by: { column.values[$0.row] })
+            guard groups.count == 2, !groups.keys.contains(.missing), !groups.keys.contains(.text("")),
+                  groups.keys.allSatisfy({ $0.number?.isFinite ?? true }), let heldOut = groups[testValue] else {
+                throw SigmaError.invalid("Для TEST укажите два значения в столбце разбиения и одно из них для проверки.")
+            }
+            testData = heldOut
+            data.removeAll { column.values[$0.row] == testValue }
+        }
         let positive = data.reduce(0) { $0 + $1.positive }
         let negative = data.reduce(0) { $0 + $1.negative }
         let n = data.count
         guard positive > 0, negative > 0, n > 1 else {
             throw SigmaError.invalid("Среди полных строк нужны и события, и несобытия.")
         }
-        let definitions = try predictors.map { column in
+        var definitions = try predictors.map { column in
             let factor = column.kind != .numeric || categorical.contains(column.id)
             let levels = factor ? Set(data.map { column.values[$0.row] }).sorted(by: Cell.levelPrecedes) : []
             guard !factor || levels.count >= 2 else {
@@ -248,12 +389,6 @@ public enum BinaryLogistic {
             }
             return RegressionPredictor(id: column.id, name: column.name, levels: levels, coding: factor ? factorCoding : nil, nested: nil)
         }
-        let design = try RegressionDesign(predictors: definitions, terms: additionalTerms,
-            limit: min(n, LikelihoodRegression.maxParameters, WorkbookReading.maxCells / n),
-            limitError: .invalid("Слишком мало полных строк или слишком много параметров логистической модели."),
-            explicitTerms: explicitTerms)
-        let matrix = try LikelihoodRegression.designMatrix(design, predictors: predictors, rows: data.map(\.row), cancellation: cancellation)
-        let x = matrix.matrix
         let evaluate: (Int, Double) -> LikelihoodRegression.Row = { index, eta in
             let row = data[index], value = link.evaluate(eta)
             return LikelihoodRegression.Row(loss: weighted(row.positive, value.eventLoss) + weighted(row.negative, value.otherLoss),
@@ -261,8 +396,66 @@ public enum BinaryLogistic {
                 weight: weighted(row.positive, value.eventWeight) + weighted(row.negative, value.otherWeight))
         }
         let initial = link.intercept(events: positive, others: negative)
+        let rows = data.map(\.row)
+        let limit = min(n, LikelihoodRegression.maxParameters, WorkbookReading.maxCells / n)
+        let limitError = SigmaError.invalid("Слишком мало полных строк или слишком много параметров логистической модели.")
+        var modelTerms = explicitTerms
+        var modelColumns = predictors
+        let selectedFit: LikelihoodRegression.Fit?
+        if let selection {
+            let candidates = try RegressionDesign(predictors: definitions, terms: additionalTerms,
+                limit: min(2_000, WorkbookReading.maxCells / n), limitError: limitError, explicitTerms: explicitTerms)
+            let designMatrix = try LikelihoodRegression.designMatrix(candidates, predictors: predictors, rows: rows,
+                allowsConstantColumns: true, cancellation: cancellation)
+            let validationRank: (([RegressionDesign.Group], LikelihoodRegression.Fit, () throws -> Void) throws -> Double?)?
+            if let validation = selection.binaryValidation {
+                let holdout = testData
+                let allDefinitions = definitions
+                validationRank = { groups, fit, check in
+                    let used = Set(groups.flatMap(\.predictors))
+                    let terms = groups.map { group in RegressionTerm(group.predictors.map { allDefinitions[$0].id }) }
+                    let indices = predictors.indices.filter(used.contains)
+                    let design = try RegressionDesign(predictors: indices.map { allDefinitions[$0] }, terms: [],
+                        limit: limit, limitError: limitError, explicitTerms: terms)
+                    let offsets = [0] + groups.flatMap(\.range)
+                    var scores: [(event: Bool, probability: Double)] = []
+                    for counts in holdout {
+                        try check()
+                        let values = indices.map { predictors[$0].values[counts.row] }
+                        guard let encoded = try? design.encode(values) else { return nil }
+                        let raw = design.row(encoded)
+                        let row = zip(raw, offsets).map { value, offset in
+                            (value - designMatrix.centers[offset]) / designMatrix.scales[offset]
+                        }
+                        let eta = LinearRegression.dot(row, fit.estimates)
+                        guard eta.isFinite else { throw Statistics.rangeError }
+                        scores.append((counts.positive > 0, validationPoint(counts, eta: eta, link: link).probability))
+                    }
+                    return validation.measures(scores)?.value(for: validation.criterion).map(validation.criterion.ranked)
+                }
+            } else {
+                validationRank = nil
+            }
+            let selected = try BinaryLogisticSelection.select(selection, design: candidates, matrix: designMatrix.matrix,
+                initial: initial, limit: validationRank == nil ? limit : min(limit, n - 1),
+                cancellation: cancellation, evaluate: evaluate, validationRank: validationRank)
+            modelTerms = selected.groups.map { group in RegressionTerm(group.predictors.map { definitions[$0].id }) }
+            let used = Set(selected.groups.flatMap(\.predictors))
+            modelColumns = predictors.indices.filter(used.contains).map { predictors[$0] }
+            definitions = definitions.indices.filter(used.contains).map { definitions[$0] }
+            selectedFit = selected.fit
+        } else {
+            selectedFit = nil
+        }
+        let interactions = selection == nil ? additionalTerms : []
+        let design = try RegressionDesign(predictors: definitions, terms: interactions,
+            limit: limit, limitError: limitError, explicitTerms: modelTerms)
+        let matrix = try LikelihoodRegression.designMatrix(design, predictors: modelColumns, rows: rows, cancellation: cancellation)
+        let x = matrix.matrix
         let fitted: LikelihoodRegression.Fit
-        if let factorial {
+        if let selectedFit {
+            fitted = selectedFit
+        } else if let factorial {
             var start = [initial] + Array(repeating: 0.0, count: x.columns - 1)
             if let coefficients = factorial.start {
                 guard coefficients.count == x.columns, coefficients.allSatisfy(\.isFinite) else {
@@ -279,15 +472,144 @@ public enum BinaryLogistic {
                                                   cancellation: cancellation, evaluate: evaluate)
         }
         var model = Model(response: response.name, event: event, predictors: definitions, confidence: confidence,
-                          terms: additionalTerms, explicitTerms: explicitTerms, centers: matrix.centers, scales: matrix.scales,
+                          terms: interactions, explicitTerms: modelTerms, centers: matrix.centers, scales: matrix.scales,
                           estimates: fitted.estimates,
                           covariance: fitted.covariance.packed, savedLink: link == .logit ? nil : link, responseColumnID: response.id,
                           savedIntervalKind: factorial?.interval)
         model.hasUnweightedRows = trials == nil && frequency == nil
         let lineInput = line.map { options in (options, data.compactMap { predictors[0].values[$0.row].number }) }
-        return try summarize(model, design: design, x: x, data: data, positives: positive, negatives: negative,
-                             fitted: fitted, missing: response.values.count - n, lineInput: lineInput,
-                             factorial: factorial, evaluate: evaluate, cancellation: cancellation)
+        var result = try summarize(model, design: design, x: x, data: data, positives: positive, negatives: negative,
+                                   fitted: fitted, missing: missing, lineInput: lineInput,
+                                   factorial: factorial, evaluate: evaluate, cancellation: cancellation)
+        if let foldIDs {
+            result.crossValidation = try crossValidate(foldIDs, designMatrix: matrix, data: data, link: link,
+                                                       evaluate: evaluate, cancellation: cancellation)
+        }
+        if testSet != nil {
+            result.testValidation = try validateTestSet(testData, predictors: modelColumns, design: design, model: model,
+                                                        fit: fitted, cancellation: cancellation)
+        }
+        return result
+    }
+
+    private static func validateTestSet(_ data: [Counts], predictors: [Column], design: RegressionDesign,
+                                        model: Model, fit: LikelihoodRegression.Fit,
+                                        cancellation: () throws -> Void) throws -> TestValidation {
+        var loss = 0.0, errorDeviance = 0.0
+        let observations = try data.map { counts -> Observation in
+            try cancellation()
+            let raw = try design.row(design.encode(predictors.map { $0.values[counts.row] }))
+            let row = raw.indices.map { (raw[$0] - model.centers[$0]) / model.scales[$0] }
+            let eta = LinearRegression.dot(row, fit.estimates)
+            guard eta.isFinite else { throw Statistics.rangeError }
+            let point = validationPoint(counts, eta: eta, link: model.link)
+            let p = point.probability
+            let slope = model.link.evaluate(eta).slope
+            let variance = fit.covariance.quadratic(row)
+            let leverage = counts.total * (slope * slope / (p * (1 - p))) * variance
+            guard leverage.isFinite, leverage >= 0, point.residual.isFinite else { throw Statistics.rangeError }
+            loss += point.loss
+            errorDeviance += point.residual * point.residual
+            return Observation(row: counts.row + 1, observed: counts.positive / counts.total, probability: p,
+                               devianceResidual: point.residual, standardizedResidual: point.residual / sqrt(1 + leverage),
+                               leverage: leverage)
+        }
+        let events = data.reduce(0.0) { $0 + $1.positive }
+        let others = data.reduce(0.0) { $0 + $1.negative }
+        let total = events + others
+        let nullLoss = events > 0 && others > 0 ? events * log1p(others / events) + others * log1p(events / others) : 0
+        let totalDeviance = 2 * max(0, nullLoss - data.reduce(0.0) { $0 + $1.saturatedLoss })
+        guard loss.isFinite, errorDeviance.isFinite, totalDeviance.isFinite else { throw Statistics.rangeError }
+        return TestValidation(observations: observations, averageLoss: loss / total,
+                              devianceRSquared: totalDeviance > 0 ? 1 - errorDeviance / totalDeviance : nil)
+    }
+
+    private static func crossValidate(_ labels: Column, designMatrix: LikelihoodRegression.DesignMatrix, data: [Counts], link: Link,
+                                      evaluate: (Int, Double) -> LikelihoodRegression.Row,
+                                      cancellation: () throws -> Void) throws -> CrossValidation {
+        let matrix = designMatrix.matrix
+        let groups = Dictionary(grouping: data.indices, by: { labels.values[data[$0].row] })
+        guard (2...1000).contains(groups.count), !groups.keys.contains(.missing), !groups.keys.contains(.text("")),
+              groups.keys.allSatisfy({ $0.number?.isFinite ?? true }) else {
+            throw SigmaError.invalid("Укажите от 2 до 1000 блоков и назначьте блок каждой полной строке.")
+        }
+        var predictions: [CrossValidation.Prediction] = []
+        var warnings: [String] = []
+        var loss = 0.0
+        let keys = groups.keys.sorted(by: Cell.levelPrecedes)
+        for (fold, label) in keys.enumerated() {
+            try cancellation()
+            let validation = groups[label] ?? []
+            let training = data.indices.filter { labels.values[data[$0].row] != label }
+            let positive = training.reduce(0.0) { $0 + data[$1].positive }
+            let negative = training.reduce(0.0) { $0 + data[$1].negative }
+            let failure = SigmaError.invalid("Блок «\(label.text)»: не удалось оценить модель на остальных строках.")
+            guard training.count >= matrix.columns, positive > 0, negative > 0 else { throw failure }
+            let columns = try (0..<matrix.columns).map { column in
+                try cancellation()
+                return training.map { matrix[$0, column] }
+            }
+            let factor = try LinearRegression.qrFactor(columns, rhs: Array(repeating: 0, count: training.count),
+                                                       cancellation: cancellation)
+            guard factor.rank == matrix.columns else { throw failure }
+            var design = MixedMatrix(rows: training.count, columns: matrix.columns)
+            for column in columns.indices {
+                try cancellation()
+                for (index, value) in columns[column].enumerated() { design[index, column] = value }
+            }
+            let estimate: LikelihoodRegression.Fit
+            var separation: String?
+            let observed = training.map { data[$0].positive / data[$0].total }
+            let binaryRows = observed.allSatisfy { $0 == 0 || $0 == 1 }
+            do {
+                estimate = try LikelihoodRegression.fit(x: design, initial: link.intercept(events: positive, others: negative),
+                    noConvergence: failure, cancellation: cancellation, stopAfterStep: { iteration, eta, covariance in
+                        guard iteration > 8, eta.allSatisfy(\.isFinite) else { return false }
+                        if binaryRows, zip(observed, eta).allSatisfy({ (2 * $0.0 - 1) * $0.1 > 0 }) {
+                            separation = "Полное разделение"
+                            return true
+                        }
+                        let confident = zip(observed, eta).contains { outcome, linear in
+                            let probability = link.evaluate(linear).probability
+                            return outcome * probability + (1 - outcome) * (1 - probability) > 0.95
+                        }
+                        guard confident else { return false }
+                        // Use the working information that produced this step.
+                        let errors = LikelihoodRegression.standardErrors(covariance, centers: designMatrix.centers,
+                                                                         scales: designMatrix.scales)
+                        guard errors.contains(where: { $0.isFinite && $0 >= sqrt(50_000.0) }) else { return false }
+                        separation = "Квазиполное разделение"
+                        return true
+                    }) { index, eta in
+                        evaluate(training[index], eta)
+                    }
+            } catch is SigmaError {
+                throw failure
+            }
+            if let separation { warnings.append("\(separation) в блоке «\(label.text)»") }
+            for row in validation {
+                if row.isMultiple(of: 256) { try cancellation() }
+                let eta = estimate.estimates.indices.reduce(0.0) { $0 + matrix[row, $1] * estimate.estimates[$1] }
+                guard eta.isFinite else { throw failure }
+                let point = validationPoint(data[row], eta: eta, link: link)
+                guard point.residual.isFinite else { throw failure }
+                predictions.append(.init(row: data[row].row + 1, fold: fold + 1,
+                                         probability: point.probability, devianceResidual: point.residual))
+                loss += point.loss
+            }
+        }
+        guard loss.isFinite else { throw Statistics.rangeError }
+        return CrossValidation(folds: keys.count, predictions: predictions, averageLoss: loss / data.reduce(0) { $0 + $1.total },
+                               separationWarnings: warnings.isEmpty ? nil : warnings)
+    }
+
+    private static func validationPoint(_ counts: Counts, eta: Double, link: Link)
+        -> (probability: Double, loss: Double, residual: Double) {
+        // The validation link bounds probabilities before computing the deviance.
+        let probability = min(1 - 1e-12, max(1e-12, link.evaluate(eta).probability))
+        let loss = -counts.positive * log(probability) - counts.negative * log1p(-probability)
+        let delta = counts.positive / counts.total - probability
+        return (probability, loss, devianceResidual(loss: loss, saturatedLoss: counts.saturatedLoss, delta: delta))
     }
 
     struct Counts {
@@ -299,6 +621,14 @@ public enum BinaryLogistic {
         var rawPositive: Double? = nil
         var rawTotal: Double? = nil
         var total: Double { positive + negative }
+        var saturatedLoss: Double {
+            (positive > 0 ? positive * log(total / positive) : 0)
+                + (negative > 0 ? negative * log(total / negative) : 0)
+        }
+    }
+
+    private static func devianceResidual(loss: Double, saturatedLoss: Double, delta: Double) -> Double {
+        (delta < 0 ? -1.0 : 1.0) * sqrt(2 * max(0, loss - saturatedLoss))
     }
 
     static let noConvergence = SigmaError.invalid("Конечные оценки не найдены. Проверьте разделение событий и несобытий предикторами.")
@@ -362,15 +692,14 @@ public enum BinaryLogistic {
             if index.isMultiple(of: 256) { try cancellation() }
             let row = data[index], fitted = probability[index]
             let mean = row.positive / row.total
-            let saturated = (row.positive > 0 ? row.positive * log(row.total / row.positive) : 0)
-                + (row.negative > 0 ? row.negative * log(row.total / row.negative) : 0)
+            let saturated = row.saturatedLoss
             saturatedLoss += saturated
             let delta = row.positive * fitted.complement - row.negative * fitted.probability
             let variance = row.total * fitted.probability * fitted.complement
             if variance > 0 { pearson += delta * delta / variance }
             else if delta != 0 { pearson = .infinity }
             let weight = weighted(row.positive, fitted.eventWeight) + weighted(row.negative, fitted.otherWeight)
-            let residual = (delta < 0 ? -1.0 : 1.0) * sqrt(2 * max(0, loss[index] - saturated))
+            let residual = devianceResidual(loss: loss[index], saturatedLoss: saturated, delta: delta)
             let leverage = min(1, max(0, (0..<p).reduce(0.0) { $0 + x[index, $1] * xCov[index, $1] } * weight))
             observations.append(Observation(row: row.row + 1, observed: mean, probability: fitted.probability,
                                 devianceResidual: residual, standardizedResidual: leverage < 1 ? residual / sqrt(1 - leverage) : nil,

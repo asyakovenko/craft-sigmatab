@@ -234,6 +234,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let columnOrder: [String]
         var createdDate: Double? = nil
         var stockDesign: ImportedFactorialDesign? = nil
+        var taguchiSettings: ImportedTaguchiSettings? = nil
         var constantUUIDs: [Int: String]? = nil
     }
 
@@ -243,6 +244,15 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let rowCount: Int
         let layout: FactorialAnalysis.Layout
         var compatibleRevision: UUID? = nil
+    }
+
+    struct ImportedTaguchiSettings: Codable, Equatable, Sendable {
+        let document: Data
+        let columnNames: [String]
+        let rowCount: Int
+        let layout: TaguchiDesign.Layout
+        let compatibleRevision: UUID?
+        var columnIDs: [String]? = nil
     }
 
     struct StoredConstant: Codable, Equatable, Sendable {
@@ -429,6 +439,8 @@ public struct Workbook: Codable, Equatable, Sendable {
     var nextSheetID: Int?
     var lastMARSModelID: Int?
     var lastAutomaticRegressionModelID: Int?
+    var lastAutomaticClassificationModelID: Int?
+    var lastLogisticClassificationModelID: Int?
     var lastMultipleRegressionModelID: Int?
     var manualFormulaCalculation: Bool?
     public var usesManualFormulas: Bool { manualFormulaCalculation == true }
@@ -526,14 +538,9 @@ public enum WorkbookReading {
 
         func numericBlob(_ link: String, _ count: Int, sheetPath: String) throws -> [Double] {
             let path = try blobPath(link, count: count, sheetPath: sheetPath)
-            let stride = MemoryLayout<UInt64>.stride
-            let bytes = try contents(at: path, expectedSize: count * stride)
-            return bytes.withUnsafeBytes { buffer in
-                (0..<count).map { index in
-                    let bits = buffer.loadUnaligned(fromByteOffset: index * stride, as: UInt64.self)
-                    return Double(bitPattern: UInt64(littleEndian: bits))
-                }
-            }
+            let bytes = try contents(at: path, expectedSize: count * MemoryLayout<UInt64>.stride)
+            guard let values = decodeNumericBlob(bytes, count: count) else { throw archiveError }
+            return values
         }
 
         func textBlob(_ link: String, _ count: Int, sheetPath: String) throws -> [String] {
@@ -676,12 +683,23 @@ public enum WorkbookReading {
             worksheet.responseSurfacePlan = sheet.Data.DOE?.responseSurface(for: columns)
             worksheet.mixturePlan = sheet.Data.DOE?.mixture(for: columns)
             worksheet.taguchiPlan = sheet.Data.DOE?.taguchi?.layout(for: columns)
-            if let layout = worksheet.factorialLayout, sheet.Data.DOE?.hasStockAnalysis == true,
+            let stock = sheet.Data.DOE?.hasStockAnalysis == true ? worksheet.factorialLayout : nil
+            let taguchi = sheet.Data.DOE?.hasTaguchiAnalysis == true ? worksheet.taguchiPlan : nil
+            if stock != nil || taguchi != nil,
                let document = try JSONSerialization.jsonObject(with: sheetData) as? [String: Any],
                let payload = document["Data"] as? [String: Any], let doe = payload["DOE"] as? [String: Any] {
-                worksheet.minitabIdentity?.stockDesign = .init(
-                    document: try JSONSerialization.data(withJSONObject: doe, options: .sortedKeys),
-                    columnNames: columns.map(\.name), rowCount: rowCount, layout: layout)
+                if let stock {
+                    worksheet.minitabIdentity?.stockDesign = .init(
+                        document: try JSONSerialization.data(withJSONObject: doe, options: .sortedKeys),
+                        columnNames: columns.map(\.name), rowCount: rowCount, layout: stock)
+                }
+                if let taguchi, let settings = doe["OAAnalysis"] as? [String: Any],
+                   settings["HasAnalysis"] as? Bool == false, settings["NumberOfAnalysis"] as? Int == 0 {
+                    worksheet.minitabIdentity?.taguchiSettings = .init(
+                        document: try JSONSerialization.data(withJSONObject: settings, options: .sortedKeys),
+                        columnNames: columns.map(\.name), rowCount: rowCount, layout: taguchi,
+                        compatibleRevision: worksheet.dataRevision)
+                }
             }
             let sheetURI = String(path.dropLast(".json".count))
             var references = Dictionary(uniqueKeysWithValues: columns.enumerated().map {
@@ -761,6 +779,7 @@ public enum WorkbookReading {
                 $0.split(separator: "/", maxSplits: 2).prefix(2).joined(separator: "/")
             }
             var tableBudget = maxCells
+            let treeBudget = BoostingTreeArchive.Budget()
             let columnReferences = worksheetList.map { sheet in
                 Dictionary(grouping: sheet.minitabIdentity?.columns ?? [:], by: { $0.value.lowercased() })
             }
@@ -796,12 +815,14 @@ public enum WorkbookReading {
                 var output: [AnalysisRun] = []
                 var checkedLinks = true
                 var recode = false
+                var graphBlobs: [String: Data] = [:]
                 var unpreservedGroups: [String] = []
+                let remainingTreeBytes = treeBudget.remaining
                 for group in groups {
                     guard let uri = group.Uri, let member = try? archiveKey(uri + ".json"), member.hasPrefix(prefix),
                           member.dropFirst(prefix.count).range(of: #"^[0-9]+/group\.json$"#, options: .regularExpression) != nil,
                           !used.contains(member), let bytes = try? contents(at: member),
-                          let content = try? MinitabProjectOutput.decode(bytes) else {
+                          let content = try? MinitabProjectOutput.decode(bytes, treeBudget: treeBudget) else {
                         complete = false
                         checkedLinks = false
                         unpreservedGroups.append(group.Title ?? group.Uri ?? "Результат Minitab")
@@ -810,7 +831,14 @@ public enum WorkbookReading {
                     let hasReports = meta.Reports?.Items.isEmpty == false
                     let selection = content.results(budget: &tableBudget, collectReportObjects: hasReports) { uri in
                         let graph = MinitabProjectOutput.linkedGraph(uri, in: base, source: source,
-                            individualPlotRows: content.individualPlotRows?.result ?? [:]) { try? contents(at: $0) }
+                            individualPlotRows: content.individualPlotRows?.result ?? [:],
+                            readBlob: { link, count in
+                                guard let path = MinitabGraphCommand.blobPath(link, count: count),
+                                      let data = try? contents(at: path, expectedSize: count * MemoryLayout<UInt64>.stride),
+                                      let values = decodeNumericBlob(data, count: count) else { return nil }
+                                graphBlobs[path] = data
+                                return values
+                            }) { try? contents(at: $0) }
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
@@ -845,6 +873,7 @@ public enum WorkbookReading {
                         let mixedModel = content.mixedEffectsModel?.result
                         let reliability = content.reliability?.result
                         let automatic = content.automaticRegression?.result
+                        let classification = content.automaticClassification?.result
                         let linear: LinearRegressionResult?
                         if case .linear(let fit)? = automatic?.payload { linear = fit } else { linear = nil }
                         let plotResult = TTestPlots.restore(tables: selection.tables)
@@ -856,7 +885,7 @@ public enum WorkbookReading {
                             || content.gageLinearity?.historical == true || content.gageRunChart?.historical == true
                             || series?.historical == true
                             || content.marsRegression?.historical == true || content.nativeMARSAlternative?.historical == true
-                            || content.automaticRegression?.historical == true
+                            || content.automaticRegression?.historical == true || content.automaticClassification?.historical == true
                             || ((content.marsRegression != nil || content.nativeMARSAlternative != nil)
                                 && (source == nil || sourceColumns.count != dependencies.count))
                             || (series != nil && seriesSource == nil)
@@ -865,6 +894,7 @@ public enum WorkbookReading {
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
                             || content.binaryDesign?.historical == true
                             || content.responseOptimization?.historical == true || content.mixedEffectsModel?.historical == true
+                            || content.predictiveModelDiagram?.historical == true || content.predictiveOptimization?.historical == true
                             || content.reliability?.historical == true || content.cartClassification?.historical == true
                             || content.treeNetRegression?.historical == true || content.treeNetClassification?.historical == true
                             || content.randomForestRegression?.historical == true
@@ -930,7 +960,7 @@ public enum WorkbookReading {
                                               worksheetRevision: historical ? UUID() : source?.dataRevision,
                                               inputs: inputs,
                                               parameters: content.marsRegression?.result.reportParameters
-                                                ?? content.nativeMARSAlternative?.result.parameters ?? reportParameters,
+                                                ?? content.nativeMARSAlternative?.result.parameters ?? content.predictiveModelDiagram?.result ?? reportParameters,
                                               metrics: content.marsRegression?.result.reportMetrics ?? content.nativeMARSAlternative?.result.metrics
                                                   ?? series?.metrics ?? line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
                                               regression: linear, oneWayANOVA: anova, moodMedian: mood,
@@ -951,6 +981,7 @@ public enum WorkbookReading {
                         run.fittedMARS = content.marsRegression?.result
                         if let alternative = content.nativeMARSAlternative?.result { run.nativeMARS = alternative.model }
                         run.responseOptimization = optimization
+                        run.predictiveOptimization = content.predictiveOptimization?.result
                         run.storedMixedEffectsModel = mixedModel
                         run.cartArchive = content.cartClassification?.result
                         if case .cart(let model)? = automatic?.payload { run.storedCARTRegression = model }
@@ -961,6 +992,13 @@ public enum WorkbookReading {
                         if automatic?.isLinearAlternative == true { run.multipleRegressionObjectID = automatic?.objectID }
                         else { run.automaticRegressionObjectID = automatic?.objectID }
                         run.automaticRegressionTraining = automatic?.training
+                        if let classification {
+                            do { try run.restoreAutomaticClassification(classification) }
+                            catch {
+                                complete = false
+                                unpreservedGroups.append(group.Title ?? uri)
+                            }
+                        }
                         if groups.count == 1, let identifier = command.Id.flatMap(UUID.init(uuidString:)),
                            !runIDs.contains(identifier) { run.id = identifier }
                         runIDs.insert(run.id)
@@ -1032,7 +1070,11 @@ public enum WorkbookReading {
                     run.minitabOutputText = containsText ? output.flatMap { $0.minitabOutputText ?? [] } : nil
                     run.minitabGraphs = containsGraphs ? output.flatMap { $0.minitabGraphs ?? [] } : nil
                     run.minitabGraphCommand = .init(prefix: base, metadata: record, members: members,
-                                                    previewVersion: MinitabGraphCommand.currentPreviewVersion)
+                                                    previewVersion: MinitabGraphCommand.currentPreviewVersion,
+                                                    blobs: graphBlobs.isEmpty ? nil : graphBlobs)
+                    if remainingTreeBytes != treeBudget.remaining {
+                        run.minitabGraphCommand?.packedTreeBytes = remainingTreeBytes - treeBudget.remaining
+                    }
                     if singleTableGroup, !containsText, !containsGraphs, !recode, members.count == 2, sourceColumns.count == dependencies.count,
                        let uri = groups[0].Uri {
                         run.minitabGraphCommand?.tableGroupPath = try archiveKey(uri + ".json")
@@ -1109,6 +1151,8 @@ public enum WorkbookReading {
                 .compactMap { $0 }.max()
             workbook.lastAutomaticRegressionModelID = meta.ExtraInformation?.lastAutomaticRegressionModelID
             workbook.lastMultipleRegressionModelID = meta.ExtraInformation?.lastMultipleRegressionModelID
+            workbook.lastAutomaticClassificationModelID = meta.ExtraInformation?.lastAutomaticClassificationModelID
+            workbook.lastLogisticClassificationModelID = meta.ExtraInformation?.lastLogisticClassificationModelID
             workbook.minitabProjectID = meta.Id.flatMap(UUID.init(uuidString:))
             workbook.minitabDOEModelRegistry = registry
             let description = Worksheet.Description(meta.Creator, meta.Date, meta.Comments)
@@ -1171,6 +1215,17 @@ public enum WorkbookReading {
                 guard checksum == entry.checksum, data.count == limit else { throw malformed }
             } catch { throw malformed }
             return data
+        }
+    }
+
+    static func decodeNumericBlob(_ bytes: Data, count: Int) -> [Double]? {
+        let stride = MemoryLayout<UInt64>.stride
+        guard (0...maxCells).contains(count), bytes.count == count * stride else { return nil }
+        return bytes.withUnsafeBytes { buffer in
+            (0..<count).map { index in
+                let bits = buffer.loadUnaligned(fromByteOffset: index * stride, as: UInt64.self)
+                return Double(bitPattern: UInt64(littleEndian: bits))
+            }
         }
     }
 
@@ -1287,6 +1342,8 @@ private struct Metadata: Decodable {
         let lastMARSModelID: Int?
         let lastAutomaticRegressionModelID: Int?
         let lastMultipleRegressionModelID: Int?
+        let lastAutomaticClassificationModelID: Int?
+        let lastLogisticClassificationModelID: Int?
 
         init(from decoder: any Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
@@ -1297,6 +1354,10 @@ private struct Metadata: Decodable {
             lastAutomaticRegressionModelID = automaticID.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
             let multipleID = try? fields?.decode(Int.self, forKey: .lastMultipleRegressionModelID)
             lastMultipleRegressionModelID = multipleID.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
+            let classificationID = try? fields?.decode(Int.self, forKey: .lastAutomaticClassificationModelID)
+            lastAutomaticClassificationModelID = classificationID.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
+            let logisticID = try? fields?.decode(Int.self, forKey: .lastLogisticClassificationModelID)
+            lastLogisticClassificationModelID = logisticID.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -1304,6 +1365,8 @@ private struct Metadata: Decodable {
             case lastMARSModelID = "CraftSigmaTab.LastMARSModelID"
             case lastAutomaticRegressionModelID = "CraftSigmaTab.LastAutomaticRegressionModelID"
             case lastMultipleRegressionModelID = "CraftSigmaTab.LastMultipleRegressionModelID"
+            case lastAutomaticClassificationModelID = "CraftSigmaTab.LastAutomaticClassificationModelID"
+            case lastLogisticClassificationModelID = "CraftSigmaTab.LastLogisticClassificationModelID"
         }
     }
 
@@ -1455,7 +1518,7 @@ private struct RawFactorialLayout: Decodable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData, HasOADesign, OADesign }
+    private enum CodingKeys: String, CodingKey { case HasDesign, Design, HasCustomDesign, CustomDesign, CDesign, HasAnalysis, Analysis, FFModels, VariabilityData, HasOADesign, OADesign, HasOAAnalysis }
     private struct AnalysisOptions: Decodable { let ModelExists: Bool? }
     private struct FactorialModels: Decodable { let DOEObjects: [IgnoredObject]? }
     let hasStockAnalysis: Bool
@@ -1464,11 +1527,13 @@ private struct RawFactorialLayout: Decodable {
     private let base: Base?
     private let created: Created?
     let taguchi: MinitabTaguchiDesignFormat.RawDesign?
+    let hasTaguchiAnalysis: Bool
 
     init(from decoder: any Decoder) throws {
         let container = try? decoder.container(keyedBy: CodingKeys.self)
         taguchi = (try? container?.decode(Bool.self, forKey: .HasOADesign)) == true
             ? try? container?.decode(MinitabTaguchiDesignFormat.RawDesign.self, forKey: .OADesign) : nil
+        hasTaguchiAnalysis = (try? container?.decode(Bool.self, forKey: .HasOAAnalysis)) == true
         variability = try? container?.decode(VariabilityPreprocessing.Archive.self, forKey: .VariabilityData)
         hasCustomDesign = try? container?.decode(Bool.self, forKey: .HasCustomDesign)
         let analysis = try? container?.decode(AnalysisOptions.self, forKey: .Analysis)

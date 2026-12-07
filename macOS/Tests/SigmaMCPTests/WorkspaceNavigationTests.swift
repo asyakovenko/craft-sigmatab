@@ -76,6 +76,87 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertTrue(pdf.string?.contains("69.8") == true)
     }
 
+    func testSavingOptimizerSettingsCanBeUndoneAndRedone() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let rows = (0..<20).map { "\(10 + 2 * $0),\($0)" }
+        let workbook = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "GOPT")
+        let result = try SessionCommands.execute("""
+            MARS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              NTEST;
+              SMARS.
+            GOPT "mars_regression|1";
+              GOAL 3;
+              MINACCEPT 0;
+              TARGET 100;
+              MAXACCEPT 100;
+              STOPRULE;
+                SEARCHES 0.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(result.issue)
+        workspace.project = .init(workbook: result.workbook, runs: result.reports)
+        let run = try XCTUnwrap(result.reports.last)
+        let values: [Cell] = [.number(3.5)]
+        XCTAssertEqual(try workspace.savePredictiveSettings(values, runID: run.id), 1)
+        let saved = try XCTUnwrap(workspace.project?.runs.last)
+        XCTAssertEqual(saved.predictiveOptimization?.solutions.last, values)
+        XCTAssertEqual(try workspace.savePredictiveSettings(values, runID: run.id), 1)
+        XCTAssertTrue(workspace.dirty)
+        workspace.undo()
+        XCTAssertEqual(workspace.project?.runs.last, run)
+        workspace.redo()
+        XCTAssertEqual(workspace.project?.runs.last, saved)
+    }
+
+    func testAutomaticOptimizerSaveOnlyRecordsAnImprovement() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let rows = (0..<20).map { "\(10 + 2 * $0),\($0)" }
+        let workbook = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "GOPT")
+        let result = try SessionCommands.execute("""
+            MARS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              NTEST;
+              SMARS.
+            GOPT "mars_regression|1";
+              GOAL 2;
+              MINACCEPT 0;
+              TARGET 17;
+              MAXACCEPT 100;
+              STOPRULE;
+                SEARCHES 0.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(result.issue)
+        workspace.project = .init(workbook: result.workbook, runs: result.reports)
+        let run = try XCTUnwrap(result.reports.last)
+        XCTAssertNil(try workspace.savePredictiveSettings([.number(19)], runID: run.id, onlyIfBetter: true))
+        XCTAssertFalse(workspace.dirty)
+        XCTAssertFalse(workspace.canUndo)
+        XCTAssertEqual(try workspace.savePredictiveSettings([.number(3.5)], runID: run.id, onlyIfBetter: true), 1)
+        XCTAssertNil(try workspace.savePredictiveSettings([.number(3.5)], runID: run.id, onlyIfBetter: true))
+        let saved = try XCTUnwrap(workspace.project?.runs.last)
+        XCTAssertEqual(saved.predictiveOptimization?.solutions.last, [.number(3.5)])
+        workspace.undo()
+        XCTAssertEqual(workspace.project?.runs.last, run)
+        workspace.redo()
+        XCTAssertEqual(workspace.project?.runs.last, saved)
+        let sheetBefore = workspace.project?.workbook
+        XCTAssertThrowsError(try workspace.predictOptimizerSettings([.number(999)], runID: run.id))
+        try workspace.predictOptimizerSettings([.number(19)], runID: run.id)
+        let prediction = try XCTUnwrap(workspace.project?.runs.last)
+        XCTAssertEqual(workspace.selection, .result(prediction.id))
+        XCTAssertEqual(workspace.project?.runs.dropLast().last, saved)
+        XCTAssertEqual(workspace.project?.workbook, sheetBefore)
+        XCTAssertEqual(prediction.minitabTables?.first?.rows, [[.text("X"), .number(19)]])
+        workspace.undo()
+        XCTAssertEqual(workspace.project?.runs.last, saved)
+        workspace.redo()
+        XCTAssertEqual(workspace.project?.runs.last, prediction)
+    }
+
     func testSplitMovesActiveOutputAndKeepsItWhenReturningToOnePane() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()

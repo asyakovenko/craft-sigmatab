@@ -237,6 +237,64 @@ final class MinitabStoredModelTests: XCTestCase {
         return try WorkbookReading.openProject(URL(fileURLWithPath: path).appending(path: file))
     }
 
+    func testBinaryLogisticCrossedFactorsRoundTripAndRejectsDamagedGrid() throws {
+        let rates = [[2, 7], [6, 3], [8, 4]]
+        let first = ["Grade A", "Grade B", "Grade C"]
+        let second = ["Shop x", "Shop y"]
+        let rows = first.indices.flatMap { i in
+            second.indices.flatMap { j in
+                (0..<10).map { "\($0 < rates[i][j] ? 1 : 0),\(first[i]),\(second[j])" }
+            }
+        }
+        let book = try DelimitedWorkbook.read(Data((["Response,Grade,Shop"] + rows).joined(separator: "\n").utf8),
+                                              name: "Crossed factors")
+        let run = try SessionCommands.execute("""
+            GZLM;
+              RESPONSE C1;
+              BINOMIAL;
+              CATEGORICAL C2 C3;
+              TERMS C2 C3 C2*C3.
+            """, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(run.issue)
+        let original = try XCTUnwrap(run.reports.first?.binaryLogistic?.model)
+        let project = SigmaProject(workbook: run.workbook, runs: run.reports)
+        let fits = [(try MinitabProjectWriting.encode(project), "mpx"),
+                    (try MinitabWorksheetWriting.encode(run.workbook.sheets[0], runs: run.reports), "mwx")]
+        for (data, format) in fits {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                .appendingPathExtension(format)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try data.write(to: file)
+            let report = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+            let restored = try binary(report)
+            XCTAssertEqual(restored.predictors.map(\.id), ["C2", "C3"])
+            for i in first.indices {
+                for j in second.indices {
+                    let row: [Cell] = [.text(first[i]), .text(second[j])]
+                    let before = try original.predict(row)
+                    let after = try restored.predict(row)
+                    XCTAssertEqual(after.probability, Double(rates[i][j]) / 10, accuracy: 1e-8)
+                    XCTAssertEqual(after.standardError, before.standardError, accuracy: 1e-8)
+                }
+            }
+
+            let bytes = try XCTUnwrap(report.minitabGeneralizedRecord)
+            var record = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            var termList = try XCTUnwrap(record["ModelTermList"] as? [String: Any])
+            var terms = try XCTUnwrap(termList["ModelTerms"] as? [[String: Any]])
+            let crossed = try XCTUnwrap(terms.firstIndex { ($0["PredictorIds"] as? [Int])?.count == 2 })
+            var coefficients = try XCTUnwrap(terms[crossed]["Coefficients"] as? [Double])
+            XCTAssertEqual(coefficients.count, 6)
+            XCTAssertEqual(coefficients.first, 0)
+            coefficients[0] = 1
+            terms[crossed]["Coefficients"] = coefficients
+            termList["ModelTerms"] = terms
+            record["ModelTermList"] = termList
+            let damaged = try JSONSerialization.data(withJSONObject: record)
+            XCTAssertFalse(MinitabStoredModel.canReadRecord(damaged, family: 7, worksheet: run.workbook.sheets[0]))
+        }
+    }
+
     private func binary(_ run: AnalysisRun?) throws -> BinaryLogistic.Model {
         guard case let .binary(model)? = run?.storedGeneralizedModel?.fit else {
             throw SigmaError.invalid("Отсутствует сохранённая логистическая модель.")

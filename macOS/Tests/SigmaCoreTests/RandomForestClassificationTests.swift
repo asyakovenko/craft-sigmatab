@@ -14,6 +14,8 @@ final class RandomForestClassificationTests: XCTestCase {
                        ["Injection Pressure", "Cooling Temperature", "Back Pressure", "Hold Pressure",
                         "Plastic Temperature", "Plastic Flow Rate"])
 
+        XCTAssertEqual(forest.storedRandomForestClassification?.trainingMissing, Array(repeating: false, count: 6))
+
         let command = """
         RCPREDICT 1;
         KPREDICTORS 121.6 40.7931 0.40093 36.7306 383.297 47.1139;
@@ -46,6 +48,46 @@ final class RandomForestClassificationTests: XCTestCase {
         let output = stored.worksheet.columns.suffix(4)
         XCTAssertEqual(output.map(\.id), ["C25", "C26", "C27", "C28"])
         XCTAssertTrue(output.allSatisfy { $0.values.filter { $0 != .missing }.count == 1_408 })
+    }
+
+    func testLargeClassificationForestKeepsWeightedVotesInBothProjectFormats() throws {
+        let levels: [Cell] = [.text("A"), .text("B")]
+        let input = CARTRegression.PredictionInput(name: "X", kind: .text, categorical: true, levels: Set(levels))
+        let tree = try CARTRegression.StoredBoostingTree.fromMinitabForest(
+            .init(tree_index: 1, node_number: 3, predictors: [0, -1, -1], predictor_types: [1, 0, 0],
+                  value_indices: [0, 0, 1], left_children: [1, -1, -1], right_children: [2, -1, -1],
+                  split_values: [], split_levels: [[1, 0, 1]], classification_terminal_node_targets: [1, 2],
+                  classification_terminal_node_weights: [1.25, 3.5], default_direction_is_left: false,
+                  compare_split_values_as_floats: false), levels: [levels], scoringOrder: [0]
+        )
+        let model = RandomForestClassification.Model(objectID: 1, inputs: [input],
+            classes: [.number(0), .number(1)], kind: .numeric, event: 1,
+            trees: Array(repeating: tree, count: 1_600), predictorReplacements: [.text("B")], trainingMissing: [true])
+        let workbook = try DelimitedWorkbook.read(Data("X\nA\nB\n".utf8), name: "Classification forest")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        var report = AnalysisRun(title: RandomForestClassification.title, worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: ["X"], parameters: [], metrics: [])
+        report.storedRandomForestClassification = model
+        let project = SigmaProject(workbook: workbook, runs: [report])
+        let legacy = try JSONEncoder().encode(project)
+        let packed = try project.encode()
+        XCTAssertLessThan(packed.count, legacy.count / 3)
+        XCTAssertEqual(try SigmaProject.decode(legacy), project)
+        XCTAssertEqual(try SigmaProject.decode(packed), project)
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let extracted = try XCTUnwrap(reopened.runs.first { $0.randomForestClassificationObjectID == 1 })
+        XCTAssertGreaterThan(extracted.minitabGraphCommand?.packedTreeBytes ?? 0, 0)
+        XCTAssertEqual(extracted.storedRandomForestClassification, model)
+        let restored = try XCTUnwrap(extracted.storedRandomForestClassification)
+        let scenarios = [levels + [.missing]]
+        let expected = try model.score(scenarios, cancellation: {})
+        let predictions = try restored.score(scenarios, cancellation: {})
+        XCTAssertEqual(predictions.map(\.index), [1, 0, 0])
+        XCTAssertEqual(predictions.map(\.probabilities), expected.map(\.probabilities))
     }
 
     func testImportedForestCategoryTableRoutesMissingAndReturnsLeafWeight() throws {

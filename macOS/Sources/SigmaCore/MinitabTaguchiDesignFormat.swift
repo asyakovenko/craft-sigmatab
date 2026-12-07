@@ -144,6 +144,391 @@ enum MinitabTaguchiDesignFormat {
         var result = MinitabFactorialDesignFormat.envelope()
         result["HasOADesign"] = true
         result["OADesign"] = oa
+        // The native settings refer to the original worksheet's data and column names.
+        if let original = sheet.compatibleTaguchiSettings, layout == original.layout {
+            guard let settings = try JSONSerialization.jsonObject(with: original.document) as? [String: Any] else {
+                throw WorkbookReading.archiveError
+            }
+            result["HasOAAnalysis"] = true
+            result["OAAnalysis"] = settings
+        }
         return result
+    }
+}
+
+extension TaguchiAnalysis {
+    public struct ImportedSettings: Sendable {
+        public struct Residuals: Sendable {
+            public let type: Int?
+            public let fourPack: Bool
+            public let plots: Set<MovingAverage.ResidualPlot>
+            public let variableIDs: [String]
+        }
+
+        public struct PlotLayout: Equatable, Sendable {
+            public let signalScatter: Bool
+            public let separateInteractions: Bool
+            public let rowIDs: [String]
+            public let columnIDs: [String]
+
+            fileprivate var nativeFields: [String: Any] {
+                ["GFitted": signalScatter, "DisplayPlots": separateInteractions ? 1 : 0,
+                 "IntRows": rowIDs.joined(separator: " "), "IntCols": columnIDs.joined(separator: " ")]
+            }
+        }
+
+        public let goal: Goal?
+        public let reference: Reference?
+        public let adjusted: Bool?
+        public let logDeviation: Bool?
+        public let tables: Set<Characteristic>?
+        public let models: Set<Characteristic>?
+        public let graphs: Set<Characteristic>?
+        public let plotLayout: PlotLayout
+        public let residuals: Residuals
+        public let storage: Set<Storage>
+    }
+
+    public struct ImportedInputs: Sendable {
+        public let responseIDs: [String]
+        public let factorIDs: [String]
+        public let interactionTerms: [String]
+        public let signalID: String?
+        public let settings: ImportedSettings
+    }
+
+    public static func importedInputs(in sheet: Worksheet) -> ImportedInputs? {
+        guard let original = sheet.compatibleTaguchiSettings,
+              let settings = try? JSONDecoder().decode(NativeAnalysisInputs.self, from: original.document),
+              let responses = settings.responseColumns(in: sheet) else { return nil }
+
+        let terms = settings.SelectedTerms.filter(\.Selected)
+        let plan = original.layout
+        let mainTerms = terms.filter { $0.FirstFactorIndex == $0.SecondFactorIndex }.map(\.FirstFactorIndex)
+        let factors = Set(mainTerms)
+        guard factors.count == mainTerms.count, factors.count >= 2,
+              factors.allSatisfy(plan.factors.indices.contains) else { return nil }
+        let factorIDs = plan.factors.indices.filter(factors.contains).map { plan.factors[$0] }
+        let interactions = terms.filter { $0.FirstFactorIndex != $0.SecondFactorIndex }
+        guard interactions.allSatisfy({ factors.contains($0.FirstFactorIndex) && factors.contains($0.SecondFactorIndex) }),
+              !settings.UseSignalFactor || plan.signal != nil else { return nil }
+        let pairs = interactions.map { term in
+            let indices = [term.FirstFactorIndex, term.SecondFactorIndex].sorted()
+            return plan.factors[indices[0]] + "*" + plan.factors[indices[1]]
+        }
+        let signal = settings.UseSignalFactor ? plan.signal : nil
+        guard Set(pairs).count == pairs.count, Set(responses).isDisjoint(with: factorIDs),
+              signal.map({ !responses.contains($0) && !factorIDs.contains($0) }) ?? true else { return nil }
+        let interactionFactors = Set(interactions.flatMap { [plan.factors[$0.FirstFactorIndex], plan.factors[$0.SecondFactorIndex]] })
+        return ImportedInputs(responseIDs: responses, factorIDs: factorIDs, interactionTerms: pairs, signalID: signal,
+                              settings: settings.formSettings(dynamic: signal != nil, interactionFactors: interactionFactors, in: sheet))
+    }
+}
+
+extension Worksheet {
+    mutating func rememberTaguchiAnalysis(responses: [String], factors: [String], signal: String?,
+                                          options: TaguchiAnalysis.Options, residuals: TaguchiAnalysis.ImportedSettings.Residuals,
+                                          storage: Set<TaguchiAnalysis.Storage>) {
+        let terms = options.terms ?? factors.map { RegressionTerm([$0]) }
+        let plotLayout = TaguchiAnalysis.ImportedSettings.PlotLayout(signalScatter: options.signalPlots,
+                                                                   separateInteractions: options.interactionPlots && terms.contains { $0.predictorIDs.count > 1 },
+                                                                   rowIDs: options.interactionRows, columnIDs: options.interactionColumns)
+        if let previous = compatibleTaguchiSettings, previous.columnIDs == nil {
+            updateImportedTaguchiOutputs(storage, plots: plotLayout, responses: responses, factors: factors, signal: signal, terms: terms)
+            return
+        }
+        guard let layout = taguchiPlan, signal == nil || signal == layout.signal,
+              Set(layout.factors).count == layout.factors.count else { return }
+        let indices = Dictionary(uniqueKeysWithValues: layout.factors.enumerated().map { ($0.element, $0.offset) })
+        let mainTerms = terms.filter { $0.predictorIDs.count == 1 }.flatMap(\.predictorIDs)
+        guard Set(mainTerms) == Set(factors), Set(mainTerms).count == mainTerms.count else { return }
+        var selectedTerms: [[String: Any]] = []
+        var seenTerms = Set<[Int]>()
+        for term in terms {
+            let positions = term.predictorIDs.compactMap { indices[$0] }.sorted()
+            guard positions.count == term.predictorIDs.count, seenTerms.insert(positions).inserted,
+                  let first = positions.first, let last = positions.last else { return }
+            let firstLabel = TaguchiDesign.factorLabel(first)
+            let name = first == last
+                ? firstLabel + ":" + (columns.first { $0.id == layout.factors[first] }?.name ?? layout.factors[first])
+                : firstLabel + TaguchiDesign.factorLabel(last)
+            selectedTerms.append(["ClassId": 0, "Selected": true, "Name": name,
+                                  "FirstFactorIndex": first, "SecondFactorIndex": last])
+        }
+        let responseText = responses.joined(separator: " ")
+        let goalCodes: [TaguchiAnalysis.Goal: Int] = [.larger: 0, .deviation: 1, .nominal: 2, .smaller: 3]
+        var fields: [String: Any] = [
+            "ClassId": 0, "HasAnalysis": false, "NumberOfAnalysis": 0,
+            "UseSignalFactor": signal != nil, "NumberOfResponses": responses.count,
+            "Responses": responseText, "FilteredResponses": responseText, "TermsValidated": true,
+            "SelectedTerms": selectedTerms, "OptionsSelection": goalCodes[options.goal] ?? 2,
+            "Adjust": options.adjusted, "UseLn": options.logDeviation,
+            "UseRef": false, "UseEachRef": false, "SignalRef": "0", "ResponseRef": "0", "EachSignalRef": "0",
+            "ResidualsType": (residuals.type ?? 1) - 1, "ResFourPack": residuals.fourPack,
+            "ResidualsColumns": residuals.variableIDs.joined(separator: " "),
+            "ResResVsVarPlt": !residuals.variableIDs.isEmpty
+        ]
+        fields.merge(plotLayout.nativeFields, uniquingKeysWith: { _, new in new })
+        switch options.reference {
+        case .fixed(let input, let output):
+            fields["UseRef"] = true
+            fields["SignalRef"] = String(input)
+            fields["ResponseRef"] = String(output)
+        case .average(let input):
+            fields["UseEachRef"] = true
+            fields["EachSignalRef"] = String(input)
+        case .free: break
+        }
+        let outputs: [(Set<TaguchiAnalysis.Characteristic>, [(String, TaguchiAnalysis.Characteristic)])] = [
+            (options.tables ?? [], [("TSN", .sn), ("TMeans", .mean), ("TSlopes", .slope), ("TStdDev", .deviation)]),
+            (options.models, [("ASN", .sn), ("AMeans", .mean), ("ASlopes", .slope), ("AStdDev", .deviation)]),
+            (options.graphs, [("GSN", .sn), ("GMeans", .mean), ("GSlope", .slope), ("GStdDev", .deviation)])
+        ]
+        for (selection, keys) in outputs {
+            for (key, statistic) in keys { fields[key] = selection.contains(statistic) }
+        }
+        let plotKeys: [(String, MovingAverage.ResidualPlot)] = [
+            ("ResHistPlt", .histogram), ("ResNormalPlt", .normal),
+            ("ResResVsFitsPlt", .fits), ("ResResVsOrderPlt", .order)
+        ]
+        for (key, plot) in plotKeys {
+            fields[key] = !residuals.fourPack && residuals.plots.contains(plot)
+        }
+        for (key, _, output) in NativeAnalysisInputs.storageFields(dynamic: signal != nil) {
+            fields[key] = storage.contains(output)
+        }
+        fields[signal == nil ? "SMSE" : "SStdDev"] = false
+        guard let document = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) else { return }
+        let columnIDs = columns.map(\.id)
+        if minitabIdentity == nil {
+            minitabIdentity = .init(uri: nil, id: nil, columns: [:], columnOrder: columnIDs)
+        }
+        minitabIdentity?.taguchiSettings = .init(document: document, columnNames: columns.map(\.name),
+                                                 rowCount: rowCount, layout: layout, compatibleRevision: dataRevision,
+                                                 columnIDs: columnIDs)
+    }
+
+    private mutating func updateImportedTaguchiOutputs(_ selected: Set<TaguchiAnalysis.Storage>,
+                                                       plots: TaguchiAnalysis.ImportedSettings.PlotLayout,
+                                                       responses: [String], factors: [String],
+                                                       signal: String?, terms: [RegressionTerm]) {
+        guard let original = compatibleTaguchiSettings, let inputs = TaguchiAnalysis.importedInputs(in: self),
+              responses == inputs.responseIDs, Set(factors) == Set(inputs.factorIDs), signal == inputs.signalID else { return }
+        let interactions = terms.map(\.predictorIDs).filter { $0.count > 1 }
+            .map { $0.sorted().joined(separator: "*") }
+        let previousInteractions = inputs.interactionTerms.map {
+            $0.split(separator: "*").sorted().joined(separator: "*")
+        }
+        guard Set(interactions) == Set(previousInteractions) else { return }
+        let changed = selected.symmetricDifference(inputs.settings.storage)
+        let plotsChanged = plots != inputs.settings.plotLayout
+        guard !changed.isEmpty || plotsChanged,
+              var settings = (try? JSONSerialization.jsonObject(with: original.document)) as? [String: Any] else { return }
+        if plotsChanged { settings.merge(plots.nativeFields, uniquingKeysWith: { _, new in new }) }
+        for (key, _, output) in NativeAnalysisInputs.storageFields(dynamic: signal != nil) where changed.contains(output) {
+            settings[key] = selected.contains(output)
+        }
+        guard let document = try? JSONSerialization.data(withJSONObject: settings, options: .sortedKeys) else { return }
+        minitabIdentity?.taguchiSettings = .init(document: document, columnNames: original.columnNames, rowCount: original.rowCount,
+                                                 layout: original.layout, compatibleRevision: original.compatibleRevision)
+    }
+}
+
+private struct NativeAnalysisInputs: Decodable {
+    struct Term: Decodable {
+        let Selected: Bool
+        let FirstFactorIndex: Int
+        let SecondFactorIndex: Int
+    }
+
+    let NumberOfResponses: Int
+    let Responses: String
+    let FilteredResponses: String
+    let UseSignalFactor: Bool
+    let SelectedTerms: [Term]
+
+    let OptionsSelection: Int?
+    let UseRef: Bool?
+    let UseEachRef: Bool?
+    let SignalRef: String?
+    let ResponseRef: String?
+    let EachSignalRef: String?
+    let Adjust: Bool?
+    let UseLn: Bool?
+    let TSN: Bool?
+    let TMeans: Bool?
+    let TSlopes: Bool?
+    let TStdDev: Bool?
+    let ASN: Bool?
+    let AMeans: Bool?
+    let ASlopes: Bool?
+    let AStdDev: Bool?
+    let GSN: Bool?
+    let GMeans: Bool?
+    let GSlope: Bool?
+    let GStdDev: Bool?
+    let GFitted: Bool?
+    let DisplayPlots: Int?
+    let IntRows: String?
+    let IntCols: String?
+    let ResidualsType: Int?
+    let ResidualsColumns: String?
+    let ResHistPlt: Bool?
+    let ResNormalPlt: Bool?
+    let ResResVsFitsPlt: Bool?
+    let ResResVsOrderPlt: Bool?
+    let ResResVsVarPlt: Bool?
+    let ResFourPack: Bool?
+    let SSN: Bool?
+    let SMeans: Bool?
+    let SStdDev: Bool?
+    let SLnStdDev: Bool?
+    let SCoeff: Bool?
+    let SSlope: Bool?
+    let SMSE: Bool?
+    let SIntercept: Bool?
+    let Fits: Bool?
+    let Residuals: Bool?
+    let SResiduals: Bool?
+    let TResiduals: Bool?
+    let Coefficients: Bool?
+    let DesignMatrix: Bool?
+    let Hi: Bool?
+    let Cook: Bool?
+    let DFits: Bool?
+
+    func formSettings(dynamic: Bool, interactionFactors: Set<String>, in sheet: Worksheet) -> TaguchiAnalysis.ImportedSettings {
+        let goal: TaguchiAnalysis.Goal?
+        // These are the archive's OptionsSelection values, not the fitted model's S/N enum.
+        switch OptionsSelection {
+        case 0: goal = .larger
+        case 1: goal = .deviation
+        case 2: goal = .nominal
+        case 3: goal = .smaller
+        default: goal = nil
+        }
+        let center: TaguchiAnalysis.Characteristic = dynamic ? .slope : .mean
+        func selection(_ sn: Bool?, _ middle: Bool?, _ deviation: Bool?) -> Set<TaguchiAnalysis.Characteristic>? {
+            guard sn != nil || middle != nil || deviation != nil else { return nil }
+            let flags: [(Bool?, TaguchiAnalysis.Characteristic)] = [(sn, .sn), (middle, center), (deviation, .deviation)]
+            return Set(flags.compactMap { $0.0 == true ? $0.1 : nil })
+        }
+        return .init(goal: dynamic ? nil : goal, reference: dynamic ? reference : nil,
+                     adjusted: Adjust, logDeviation: UseLn,
+                     tables: selection(TSN, dynamic ? TSlopes : TMeans, TStdDev),
+                     models: selection(ASN, dynamic ? ASlopes : AMeans, AStdDev),
+                     graphs: selection(GSN, dynamic ? GSlope : GMeans, GStdDev),
+                     plotLayout: plotLayout(dynamic: dynamic, factors: interactionFactors, in: sheet),
+                     residuals: residualSettings(in: sheet), storage: storageSelection(dynamic: dynamic))
+    }
+
+    private func plotLayout(dynamic: Bool, factors: Set<String>, in sheet: Worksheet) -> TaguchiAnalysis.ImportedSettings.PlotLayout {
+        let separate = !factors.isEmpty && DisplayPlots == 1
+        func axes(_ source: String?) -> [String] {
+            guard !separate, let source,
+                  let columns = referencedColumns(source, in: sheet, limit: factors.count),
+                  columns.allSatisfy({ factors.contains($0.id) }) else { return [] }
+            return columns.map(\.id)
+        }
+        return .init(signalScatter: dynamic && GFitted == true, separateInteractions: separate,
+                     rowIDs: axes(IntRows), columnIDs: axes(IntCols))
+    }
+
+    static func storageFields(dynamic: Bool) -> [(String, KeyPath<Self, Bool?>, TaguchiAnalysis.Storage)] {
+        [
+            ("SSN", \.SSN, .ratio), ("SMeans", \.SMeans, .mean),
+            dynamic ? ("SMSE", \.SMSE, .deviation) : ("SStdDev", \.SStdDev, .deviation),
+            ("SLnStdDev", \.SLnStdDev, .logDeviation), ("SCoeff", \.SCoeff, .variation),
+            ("SSlope", \.SSlope, .slope), ("SIntercept", \.SIntercept, .intercept),
+            ("Fits", \.Fits, .fits), ("Residuals", \.Residuals, .residuals),
+            ("SResiduals", \.SResiduals, .standardizedResiduals), ("TResiduals", \.TResiduals, .deletedResiduals),
+            ("Coefficients", \.Coefficients, .coefficients), ("DesignMatrix", \.DesignMatrix, .matrix),
+            ("Hi", \.Hi, .leverage), ("Cook", \.Cook, .cooksDistance), ("DFits", \.DFits, .dfits)
+        ]
+    }
+
+    private func storageSelection(dynamic: Bool) -> Set<TaguchiAnalysis.Storage> {
+        Set(Self.storageFields(dynamic: dynamic).compactMap { _, flag, output in
+            self[keyPath: flag] == true && output.isAvailable(dynamic: dynamic, model: true) ? output : nil
+        })
+    }
+
+    private func residualSettings(in sheet: Worksheet) -> TaguchiAnalysis.ImportedSettings.Residuals {
+        // Minitab maps stored codes 0–2 and 3–5 to ROBUST's one-based RTYPE.
+        let type = ResidualsType.flatMap { (0...5).contains($0) ? $0 % 3 + 1 : nil }
+        let fourPack = ResFourPack == true
+        let flags: [(Bool?, MovingAverage.ResidualPlot)] = [
+            (ResHistPlt, .histogram), (ResNormalPlt, .normal),
+            (ResResVsFitsPlt, .fits), (ResResVsOrderPlt, .order)
+        ]
+        let plots = fourPack ? [] : Set(flags.compactMap { $0.0 == true ? $0.1 : nil })
+        var variableIDs: [String] = []
+        if ResResVsVarPlt == true, let source = ResidualsColumns,
+           let variables = referencedColumns(source, in: sheet, limit: sheet.columns.count),
+           variables.allSatisfy({ $0.kind != .text }) {
+            variableIDs = variables.map(\.id)
+        }
+        return .init(type: type, fourPack: fourPack, plots: plots, variableIDs: variableIDs)
+    }
+
+    private var reference: TaguchiAnalysis.Reference? {
+        func finite(_ field: String?) -> Double? {
+            field.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                .flatMap { $0.isFinite ? $0 : nil }
+        }
+        if UseEachRef == true { return finite(EachSignalRef).map { .average(signal: $0) } }
+        if UseRef == true, let signal = finite(SignalRef), let response = finite(ResponseRef) {
+            return .fixed(signal: signal, response: response)
+        }
+        return UseRef == false && UseEachRef == false ? .free : nil
+    }
+
+
+    func responseColumns(in sheet: Worksheet) -> [String]? {
+        let source = FilteredResponses.isEmpty ? Responses : FilteredResponses
+        guard NumberOfResponses > 0, NumberOfResponses <= sheet.columns.count,
+              let columns = referencedColumns(source, in: sheet, limit: NumberOfResponses),
+              columns.count == NumberOfResponses, columns.allSatisfy({ $0.kind == .numeric }) else { return nil }
+        return columns.map(\.id)
+    }
+
+    private func referencedColumns(_ source: String, in sheet: Worksheet, limit: Int) -> [Column]? {
+        let command = "ROBUST " + source
+        guard let line = try? SessionSyntax.read(Substring(command), number: 1, modelOperators: "-,"),
+              line.ending == .newline else { return nil }
+        let tokens = Array(line.tokens.dropFirst().filter { $0.quoted || $0.value != "," })
+        var columns: [Column] = []
+        var cursor = 0
+        func position(_ token: SessionSyntax.Token) -> Int? {
+            guard token.quoted || token.value != "-",
+                  let column = try? SessionCommands.column(token, in: sheet) else { return nil }
+            return sheet.columns.firstIndex(where: { $0.id == column.id })
+        }
+        while cursor < tokens.count {
+            guard let first = position(tokens[cursor]) else { return nil }
+            if cursor + 1 < tokens.count, !tokens[cursor + 1].quoted, tokens[cursor + 1].value == "-" {
+                guard cursor + 2 < tokens.count, let last = position(tokens[cursor + 2]) else { return nil }
+                columns.append(contentsOf: stride(from: first, through: last, by: first <= last ? 1 : -1).map { sheet.columns[$0] })
+                cursor += 3
+            } else {
+                columns.append(sheet.columns[first])
+                cursor += 1
+            }
+            guard columns.count <= limit else { return nil }
+        }
+        guard Set(columns.map(\.id)).count == columns.count else { return nil }
+        return columns
+    }
+}
+
+private extension Worksheet {
+    var compatibleTaguchiSettings: ImportedTaguchiSettings? {
+        guard let identity = minitabIdentity, let original = identity.taguchiSettings,
+              dataRevision == original.compatibleRevision, rowCount == original.rowCount,
+              taguchiPlan == original.layout else { return nil }
+        let originalColumns = columns.prefix(original.columnNames.count)
+        guard originalColumns.map(\.id) == (original.columnIDs ?? identity.columnOrder),
+              originalColumns.map(\.name) == original.columnNames else { return nil }
+        return original
     }
 }

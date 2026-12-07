@@ -134,6 +134,38 @@ final class TreeNetClassificationTests: XCTestCase {
             let values = scatter.panels[0].groups.compactMap { $0.values.first }
             XCTAssertEqual(values, [-0.125, 0.125])
         }
+
+        var winner = run
+        winner.automaticClassificationModel = .init(id: 7, classes: [.number(1), .number(0)], kind: .numeric, threshold: 0.5)
+        var alternative = winner
+        alternative.automaticClassificationModel?.logisticAlternative = true
+        alternative.storedTreeNetClassification = nil
+        try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: [winner])).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let savedWinner = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(savedWinner.automaticClassificationModel?.id, 7)
+        let source = try XCTUnwrap(reopened.workbook.sheets.first)
+        let commands = try SessionCommands.execute("ACGOPART 7 C2.\nACGTPART 7 C2 C3.",
+            workbook: reopened.workbook, sheetID: source.id, availableModels: [alternative, savedWinner])
+        XCTAssertNil(commands.issue)
+        XCTAssertEqual(commands.reports.count, 2)
+        let commandLine = try XCTUnwrap(commands.reports.first?.minitabGraphs?.first?.xy)
+        XCTAssertEqual(commandLine.yAxis, line.yAxis)
+        XCTAssertEqual(commandLine.series[0].points, line.series[0].points)
+        let commandPair = try XCTUnwrap(commands.reports.last?.minitabGraphs?.first?.pairedDependence)
+        XCTAssertEqual(commandPair.responseAxis, pair.responseAxis)
+        XCTAssertEqual(commandPair.xAxis, "Intensity")
+        XCTAssertEqual(commandPair.levelAxis, "Type")
+        XCTAssertEqual(commandPair.points.map(\.fit).sorted(), pair.points.map(\.fit).sorted())
+        XCTAssertEqual(commands.workbook, reopened.workbook)
+        var otherWinner = alternative
+        otherWinner.automaticClassificationModel?.logisticAlternative = nil
+        for command in ["ACGOPART 7 C2.", "ACGTPART 7 C2 C3."] {
+            let rejected = try SessionCommands.execute(command, workbook: reopened.workbook, sheetID: source.id,
+                                                       availableModels: [otherWinner])
+            XCTAssertTrue(rejected.issue?.contains("победитель ATCLASS — TreeNet") == true)
+            XCTAssertTrue(rejected.reports.isEmpty)
+        }
     }
 
     @MainActor

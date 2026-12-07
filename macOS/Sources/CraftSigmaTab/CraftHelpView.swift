@@ -9,6 +9,8 @@ struct CraftHelpView: View {
         let minitabMenu: String
         let command: String
         let instructions: String
+        var example: String? = nil
+        var examplePage: URL? = nil
 
         var id: String { command }
         var title: String { "\(craft) (\(minitab))" }
@@ -39,25 +41,499 @@ struct CraftHelpView: View {
                         LabeledContent("Меню Minitab", value: entry.minitabMenu)
                         Text(entry.instructions)
                         Text(entry.command).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+                        if let example = entry.example {
+                            Text(example).font(.system(.callout, design: .monospaced))
+                        }
+                        if let page = entry.examplePage {
+                            Link("Пример и учебные данные Minitab", destination: page)
+                        }
                     }
                     .textSelection(.enabled)
                     .padding(.vertical, 5)
                 }
                 .listStyle(.plain)
             }
+            if let repository = URL(string: "https://gitverse.ru/ayakovenko/craft-sigmatab") {
+                Divider()
+                HStack {
+                    Text("Алексей Яковенко")
+                        .textSelection(.enabled)
+                    Spacer()
+                    Link("Репозиторий", destination: repository)
+                    Link("Issues", destination: repository.appendingPathComponent("issues"))
+                    Text("Почта пока не указана")
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                .padding()
+            }
         }
         .frame(minWidth: 590, idealWidth: 690, minHeight: 390, idealHeight: 540)
+    }
+
+    private static let designMenu = "Анализ → Метод → Планирование экспериментов"
+    private static let minitabFactorialMenu = "Stat → DOE → Factorial"
+    private static let capabilityMenu = "Анализ → Метод → Пригодность процесса"
+    private static let minitabCapabilityMenu = "Stat → Quality Tools → Capability Analysis"
+    private static let minitabSixpackMenu = "Stat → Quality Tools → Capability Sixpack"
+
+    private static func capabilityExample(_ method: String, section: String = "capability-analysis") -> URL? {
+        URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/capability-analysis/how-to/\(section)/\(method)/before-you-start/example/")
     }
 
     private static let entries: [Entry] = [
         .init(craft: StoredStatisticsDialog.displayTitle, minitab: "Display Descriptive Statistics",
               craftMenu: "Статистика → Основные статистики", minitabMenu: "Stat → Basic Statistics", command: "DESCRIBE",
-              instructions: "Выберите числовые столбцы. При необходимости задайте группировку и показатели отчёта."),
+              instructions: """
+              Выберите числовой столбец с наблюдениями. Чтобы сравнить группы, укажите столбец группировки. Например, если C1 содержит время цикла, а C2 — смену, выполните DESCRIBE C1; BY C2.
+
+              Сначала проверьте число наблюдений в каждой группе. Сравните средние или медианы, затем стандартные отклонения. Если нужен вид распределения, добавьте подкоманду GHISTOGRAM.
+              """),
         .init(craft: "Гистограмма", minitab: "Histogram",
               craftMenu: "Графики → Конструктор графиков", minitabMenu: "Graph", command: "HISTOGRAM",
-              instructions: "Добавьте гистограмму и назначьте числовой столбец. При необходимости укажите столбец группировки."),
+              instructions: """
+              Добавьте гистограмму и назначьте числовой столбец. Например, для времени цикла в C1 выполните HISTOGRAM C1. Если нужно сравнить смены, задайте столбец группировки.
+
+              По горизонтали отложены интервалы значений. Частота показывает число наблюдений в интервале. При сравнении групп смотрите на положение пиков, разброс и асимметрию. Сопоставляйте графики с одинаковыми границами интервалов.
+              """),
+        .init(craft: WorkspaceAnalysisMethod.capability.rawValue, minitab: "Normal Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Normal", command: "CAPA",
+              instructions: """
+              Выберите столбец измерений и задайте размер подгруппы или столбец её идентификаторов. Введите нижнюю и верхнюю границы допуска или одну из них. При необходимости задайте целевое значение. Проверьте стабильность процесса и применимость нормального распределения.
+
+              Cpk оценивает пригодность по разбросу внутри подгрупп, Ppk учитывает общий разброс. Откройте PistonRingDiameter.MWX. При подгруппах по пять измерений и допусках 73,95–74,05 мм значения Cpk и Ppk равны примерно 1,619 и 1,596. Команда ниже запишет их в C2 и C3.
+              """,
+              example: """
+              CAPA C1 5;
+                LSPEC 73.95;
+                USPEC 74.05;
+                TARGET 74;
+                CPK C2;
+                PPK C3.
+              """,
+              examplePage: capabilityExample("normal-capability-analysis")),
+        .init(craft: WorkspaceAnalysisMethod.normalSixpack.rawValue, minitab: "Normal Capability Sixpack",
+              craftMenu: capabilityMenu, minitabMenu: minitabSixpackMenu + " → Normal", command: "SIXPACK",
+              instructions: """
+              Выберите измерения, подгруппы и допуски. На контрольных картах проверьте стабильность средних и разброса, а на вероятностном графике — применимость нормального распределения. Затем сопоставьте гистограмму и индексы пригодности с требованиями процесса.
+
+              В PistonRingDiameter.MWX задайте подгруппы по 5 измерений, допуски 73,95–74,05 мм и цель 74 мм. На картах средних и размахов нет сигналов; p-значение проверки нормальности около 0,892, Cpk около 1,619. BREAKOUT 25 показывает все 25 подгрупп на графике последних измерений.
+              """,
+              example: """
+              SIXPACK C1 5;
+                LSPEC 73.95;
+                USPEC 74.05;
+                TARGET 74;
+                BREAKOUT 25.
+              """,
+              examplePage: capabilityExample("normal-capability-sixpack", section: "capability-sixpack")),
+        .init(craft: WorkspaceAnalysisMethod.betweenWithinCapability.rawValue, minitab: "Between/Within Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Between/Within", command: "BWCAPA",
+              instructions: """
+              Используйте этот метод, если источники разброса действуют и внутри подгрупп, и между ними. Задайте столбец измерений, размер подгруппы или столбец идентификаторов, допуски и, при необходимости, целевое значение.
+
+              В FilmThickness.MWX столбец C2 определяет рулоны. При допусках 47–53 мкм Cpk по совместному разбросу между и внутри рулонов составляет около 1,21, а Ppk по общему разбросу — около 1,15. Сопоставьте обе оценки с требованием к процессу.
+              """,
+              example: """
+              BWCAPA C1 C2;
+                LSPEC 47;
+                USPEC 53;
+                TARGET 50;
+                CPK C3;
+                PPK C4.
+              """,
+              examplePage: capabilityExample("between-within-capability-analysis")),
+        .init(craft: WorkspaceAnalysisMethod.betweenWithinSixpack.rawValue, minitab: "Between/Within Capability Sixpack",
+              craftMenu: capabilityMenu, minitabMenu: minitabSixpackMenu + " → Between/Within", command: "BWSIXPAC",
+              instructions: """
+              Задайте измерения, идентификаторы подгрупп или их размер, допуски и при необходимости цель. Карты индивидуальных значений и скользящих размахов показывают изменения средних между подгруппами. Отдельная карта проверяет разброс внутри подгрупп.
+
+              В FilmThickness.MWX C2 содержит номера рулонов. При допусках 47–53 мкм и цели 50 мкм на трёх картах нет сигналов, а вероятностный график даёт p ≈ 0,286. Cpk по разбросу между и внутри рулонов около 1,206, Ppk по общему разбросу около 1,146. Сравните оба индекса с требованием к процессу.
+              """,
+              example: """
+              BWSIXPAC C1 C2;
+                LSPEC 47;
+                USPEC 53;
+                TARGET 50.
+              """,
+              examplePage: capabilityExample("between-within-capability-sixpack", section: "capability-sixpack")),
+        .init(craft: WorkspaceAnalysisMethod.nonnormalCapability.rawValue, minitab: "Nonnormal Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Nonnormal", command: "NNCAPA",
+              instructions: """
+              Выберите столбец измерений, распределение и хотя бы одну границу допуска. Убедитесь, что выбранное распределение описывает данные, особенно вблизи границы. Ppk отражает оценку общей пригодности со стороны худшего допуска.
+
+              В TileWarping.MWX задайте распределение Вейбулла и верхний допуск 6 мм. Ppk составляет около 0,513, а наблюдаемая доля выше допуска — 70 000 на миллион. Сравнивайте наблюдаемую долю с расчётной оценкой по распределению в отдельных строках отчёта.
+              """,
+              example: """
+              NNCAPA C1;
+                WEIBULL;
+                USPEC 6;
+                PPK C2;
+                PPMU C3.
+              """,
+              examplePage: capabilityExample("nonnormal-capability-analysis")),
+        .init(craft: WorkspaceAnalysisMethod.nonnormalSixpack.rawValue, minitab: "Nonnormal Capability Sixpack",
+              craftMenu: capabilityMenu, minitabMenu: minitabSixpackMenu + " → Nonnormal", command: "NNSIXPACK",
+              instructions: """
+              Выберите измерения, подгруппы, распределение и хотя бы один допуск. Сначала проверьте контрольные карты, затем вероятностный график выбранного распределения. Ppk оценивает общую пригодность процесса.
+
+              В TileWarping.MWX задайте подгруппы по 10 плиток, распределение Вейбулла и верхний допуск 8 мм из шагов примера Minitab. На картах средних и стандартных отклонений нет сигналов; Ppk ≈ 0,766. Верхний допуск 6 мм из вводного абзаца того же примера даёт Ppk ≈ 0,513.
+              """,
+              example: """
+              NNSIXPACK C1 10;
+                WEIBULL;
+                USPEC 8.
+              """,
+              examplePage: capabilityExample("nonnormal-capability-sixpack", section: "capability-sixpack")),
+        .init(craft: WorkspaceAnalysisMethod.nonparametricCapability.rawValue, minitab: "Nonparametric Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Nonparametric", command: "NPCAPA",
+              instructions: """
+              Укажите измерения и одну или обе границы допуска. Метод оценивает разброс по выборочным квантилям. При одном допуске Cnp не рассчитывается, а Cnpk соответствует этому допуску.
+
+              На PulpBrightness.MWX при нижнем допуске 72 получите Cnpk около 0,887. Ниже допуска 2 наблюдения из 200, или 10 000 на миллион. Для вывода о пригодности учитывайте размер выборки и требуемый порог.
+              """,
+              example: """
+              NPCAPA C1;
+                LSPEC 72;
+                CNPK C2;
+                PPML C3.
+              """,
+              examplePage: capabilityExample("nonparametric-capability-analysis")),
+        .init(craft: WorkspaceAnalysisMethod.distributionIdentification.rawValue, minitab: "Individual Distribution Identification",
+              craftMenu: capabilityMenu, minitabMenu: "Stat → Quality Tools → Individual Distribution Identification", command: "DCAPA",
+              instructions: """
+              Задайте измерения, подгруппы и кандидатов для сравнения. Смотрите на вероятностные графики и тест Андерсона–Дарлинга. Малое p-значение указывает на несогласие модели с данными. Для распределений с дополнительным параметром результат теста отношения правдоподобий помогает решить, оправдано ли усложнение.
+
+              В CalciumContent.MWX задайте размер подгруппы 1, сравните распределения и преобразования Бокса–Кокса и Джонсона. У нормальной модели AD ≈ 0,754 и p ≈ 0,046. После преобразований p ≈ 0,324 и p ≈ 0,986 соответственно. Для трёхпараметрического Вейбулла в отчёте указано p > 0,500. При выборе учитывайте форму данных и смысл модели для процесса.
+              """,
+              example: """
+              DCAPA C1 1;
+                ALL;
+                BOXCOX;
+                JOHNSON;
+                RFITTESTS;
+                RESTIMATE.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/quality-tools/how-to/individual-distribution-identification/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.automatedCapability.rawValue, minitab: "Automated Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Automated", command: "ATCAPA",
+              instructions: """
+              Задайте столбец измерений, подгруппы и допуски. В режиме автоматического выбора Craft проверяет распределения по порядку и выбирает первое, которое проходит заданный порог. Если подходящего распределения нет, используется непараметрическая оценка. Смотрите таблицу подгонки и проверяйте, подходит ли выбранная модель процессу.
+
+              В TileWarping.MWX при размере подгруппы 10 и верхнем допуске 6 мм выбран Вейбулл, Ppk составляет около 0,513. Команда сохранит название распределения в C2 и индекс в C3.
+              """,
+              example: """
+              ATCAPA C1 10;
+                AUTO;
+                USPEC 6;
+                DISTRIBUTION C2;
+                PPK C3.
+              """,
+              examplePage: capabilityExample("automated-capability-analysis")),
+        .init(craft: WorkspaceAnalysisMethod.multipleNormalCapability.rawValue, minitab: "Normal Capability Analysis for Multiple Variables",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Multiple Variables (Normal)", command: "MCAPA",
+              instructions: """
+              Выберите измерения и укажите размер подгруппы. Если один столбец содержит данные нескольких машин, задайте столбец машин как переменную группирования. Проверьте нормальность и стабильность отдельно для каждой группы.
+
+              В PinLength.MWX сравните длину штифтов по машинам, пользуясь подгруппами по пять штук и допусками 13–25 мм. Ppk первой машины составляет около 0,909, второй — около 0,875. Индексы записываются в C3 по порядку групп в отчёте.
+              """,
+              example: """
+              MCAPA "Length";
+                BY "Machine";
+                SIZE 5;
+                LSPEC 13;
+                USPEC 25;
+                PPK C3.
+              """,
+              examplePage: capabilityExample("normal-capability-analysis-for-multiple-variables")),
+        .init(craft: WorkspaceAnalysisMethod.multipleNonnormalCapability.rawValue, minitab: "Nonnormal Capability Analysis for Multiple Variables",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Multiple Variables (Nonnormal)", command: "MNCAPA",
+              instructions: """
+              Укажите измерения, переменную группирования при необходимости, распределение и допуски. Craft оценивает параметры распределения и Ppk отдельно для каждой группы. Проверяйте подгонку по каждой группе перед сравнением индексов.
+
+              В PelletWeight.MWX укажите Weight, группировку по Machine, распределение Вейбулла и допуски 12–25 г. Ppk первой машины составляет около 0,91, второй — около 0,97. Вывод о соответствии требованиям зависит от допустимой доли выхода за допуски.
+              """,
+              example: """
+              MNCAPA "Weight";
+                BY "Machine";
+                WEIBULL;
+                LSPEC 12;
+                USPEC 25;
+                PPK C3.
+              """,
+              examplePage: capabilityExample("nonnormal-capability-analysis-for-multiple-variables")),
+        .init(craft: WorkspaceAnalysisMethod.binomialCapability.rawValue, minitab: "Binomial Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Binomial", command: "BCAPA",
+              instructions: """
+              Укажите число дефектных единиц и объём каждой проверенной партии. Для одинаковых партий можно задать постоянный объём. На P-карте проверьте стабильность доли дефектных единиц до интерпретации общей оценки.
+
+              В UnansweredCalls.MWX C2 содержит число пропущенных звонков, C1 — число всех звонков. Доля пропущенных составляет около 9,57%, или 95 657 на миллион. Команда запишет оценку на миллион в C3.
+              """,
+              example: """
+              BCAPA C2 C1;
+                PPM C3.
+              """,
+              examplePage: capabilityExample("binomial-capability-analysis")),
+        .init(craft: WorkspaceAnalysisMethod.poissonCapability.rawValue, minitab: "Poisson Capability Analysis",
+              craftMenu: capabilityMenu, minitabMenu: minitabCapabilityMenu + " → Poisson", command: "PCAPA",
+              instructions: """
+              Укажите число дефектов и объём проверки, например длину провода в метрах. В одной единице может быть несколько дефектов. U-карта показывает изменение числа дефектов на единицу с учётом объёма проверки.
+
+              В WireDefects.MWX C1 содержит число слабых мест, C2 — длину. Получите около 0,02652 дефекта на метр, или примерно один дефект на 37,7 м. На U-карте есть точка за контрольным пределом, которую следует исследовать перед выводом о стабильности.
+              """,
+              example: """
+              PCAPA C1 C2;
+                DPU C3.
+              """,
+              examplePage: capabilityExample("poisson-capability-analysis")),
         .init(craft: "Выполнить сценарий Exec", minitab: "Run an Exec", craftMenu: "Файл", minitabMenu: "File", command: "EXECUTE",
               instructions: "Откройте файл .MTB и задайте число повторов. Команды выполняются на активном листе."),
+        .init(craft: WorksheetExternalCommandView.title, minitab: "Execute External Command",
+              craftMenu: "Правка → Связи листа", minitabMenu: "Edit → Worksheet Links", command: "AppleScript",
+              instructions: "Выберите приложение, поддерживающее AppleScript. Введите одну команду из словаря приложения и нажмите «Выполнить». Если macOS запросит доступ к приложению, подтвердите его. Ответ или ошибка появятся в диалоге. Например, выберите Microsoft Excel и запросите его версию.",
+              example: "get version"),
+        .init(craft: WorkspaceAnalysisMethod.twoLevelFactorial.rawValue, minitab: "Create Factorial Design",
+              craftMenu: designMenu, minitabMenu: minitabFactorialMenu, command: "FFDESIGN",
+              instructions: """
+              Задайте число факторов и выберите число опытов полного или дробного плана. Укажите нижний и верхний уровни, повторы, блоки и центральные точки. Включите рандомизацию, если будете выполнять опыты в случайном порядке. StdOrder показывает порядок построения матрицы, RunOrder — порядок выполнения опытов.
+              В примере шесть факторов и 16 опытов вместо 64. План разрешения IV разделяет главные эффекты и парные взаимодействия, но некоторые парные взаимодействия смешаны между собой. Перед опытом проверьте таблицу смешения и добавьте столбец для измеренного отклика.
+              """,
+              example: """
+              FFDESIGN 6 16;
+                DESIGN;
+                BRIEF 3.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/doe/how-to/factorial/create-factorial-design/create-2-level-factorial-default-generators/before-you-start/example-of-a-2-level-fractional-design/")),
+        .init(craft: WorkspaceAnalysisMethod.factorialAnalysis.rawValue, minitab: "Analyze Factorial Design",
+              craftMenu: designMenu, minitabMenu: minitabFactorialMenu, command: "FFACTORIAL",
+              instructions: """
+              Укажите числовой отклик и члены модели. Для распознанного плана Craft подставит факторы и служебные столбцы. При необходимости добавьте ковариаты, блоки и центральные точки. Для двухуровневого плана проверьте эффекты по таблице ANOVA и диаграмме Парето, затем посмотрите остатки.
+              В InsulationProperties.MWX отклик Strength анализируется по четырём факторам, их парным взаимодействиям и ковариате MeasTemp. Пример даёт R² около 98,02%. Для каждого из четырёх главных эффектов p меньше 0,05.
+              """,
+              example: """
+              FFACTORIAL;
+                RESPONSE C12;
+                FACTOR C5-C8;
+                COVARIATES C9;
+                TERMS C9 C5 C6 C7 C8 C5*C6 C5*C7 C5*C8 C6*C7 C6*C8 C7*C8;
+                GPARETO;
+                GFOURPACK C2.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/doe/how-to/factorial/analyze-factorial-design/before-you-start/example/")),
+        .init(craft: "Прогноз по факторному плану", minitab: "Predict (Factorial Design)",
+              craftMenu: "Отчёт факторного плана → Прогноз по сохранённой модели",
+              minitabMenu: minitabFactorialMenu, command: "PREDICT",
+              instructions: """
+              Постройте модель для нужного отклика и откройте прогноз из её отчёта. Введите значения факторов в исходных единицах и выберите нужные уровни текстовых факторов. Команда использует среднее обучающих наблюдений для ковариаты, если KCOVARIATES не задана. Для нескольких наблюдений можно указать столбцы новых значений.
+              После примера анализа InsulationProperties.MWX подставьте материал Formula1, давление 75, температуру впрыска 85 и охлаждения 25. Прогноз Strength ≈ 23,247. При 95% доверительный интервал оценивает средний отклик, а предиктивный — отдельное новое наблюдение.
+              """,
+              example: """
+              PREDICT C12;
+                KPREDICTORS 'Formula1' 75 85 25.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/datasets/doe-data-sets/insulation-properties-data/")),
+        .init(craft: WorkspaceAnalysisMethod.factorialPlots.rawValue, minitab: "Factorial Plots",
+              craftMenu: designMenu, minitabMenu: minitabFactorialMenu, command: "FACPLOT",
+              instructions: """
+              Выберите отклик, переменные и тип графиков. Средние по модели рассчитываются по сохранённой модели. Средние по данным описывают наблюдаемые значения. На графике главного эффекта смотрите, как среднее меняется между уровнями фактора. Непараллельные линии на графике взаимодействия указывают, что эффект зависит от уровня второго фактора. Значимость проверяйте по ANOVA.
+              В InsulationProperties_model.MWX выберите сохранённую модель Insulation и факторы Material, InjTemp и CoolTemp. Сравните линии для Formula1 и Formula2 на графике Material × CoolTemp.
+              """,
+              example: """
+              FACPLOT 'Insulation';
+                FACTORS C5 C7 C8;
+                GMAIN;
+                GINT;
+                LOWER;
+                GMODEL.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/using-fitted-models/how-to/factorial-plots/before-you-start/example-with-a-factorial-design/")),
+        .init(craft: TaguchiDesign.title, minitab: "Create Taguchi Design",
+              craftMenu: "Статистика → Планирование экспериментов → Тагути",
+              minitabMenu: "Stat → DOE → Taguchi", command: "OADESIGN",
+              instructions: """
+              Укажите число управляемых факторов и введите уровни каждого через пробел. В поле «Массив» выберите нужное число опытов. Если хотите сами назначить факторы столбцам массива, укажите номер для каждого фактора. Для расчёта взаимодействий оставьте номера пустыми и введите пары факторов, например A B. В динамическом плане дополнительно задайте числовые уровни сигнального фактора.
+
+              В примере L16 задаются 16 опытов, четыре фактора по четыре уровня и три по два. COLUMNS задаёт номера столбцов массива, а DESIGN сохраняет план на листе. Проверьте назначения в таблице «Распределение факторов». Каждая строка «Матрицы плана» задаёт комбинацию уровней для одного опыта. После проведения опытов внесите измеренный отклик в отдельный столбец листа.
+              """,
+              example: """
+              OADESIGN 16 4 4 2 3;
+                DESIGN;
+                COLUMNS 1 2 3 4 5 6 7.
+              """),
+        .init(craft: TaguchiAnalysis.title, minitab: "Analyze Taguchi Design",
+              craftMenu: "Статистика → Планирование экспериментов → Тагути",
+              minitabMenu: "Stat → DOE → Taguchi", command: "ROBUST",
+              instructions: """
+              Откройте лист с проведённым экспериментом. Если он содержит только данные, отметьте столбцы факторов через «Определить собственный план Тагути». В анализе выберите управляемые факторы и числовые столбцы с измерениями при разных условиях шума. Для статического плана задайте цель отношения сигнал/шум. Для динамического выберите сигнальный фактор и способ задания опорной точки.
+
+              В динамическом плане включите «Отклик от сигнала с линией подгонки» или добавьте GSCATTER к команде с DYNAMIC. Каждая панель показывает все измерения для одной комбинации факторов и её подогнанную линию. Панели с большим отношением сигнал/шум показаны первыми. Сравните разброс точек вокруг линии в первых и последних панелях.
+
+              В разделе «Таблицы откликов» отметьте отношение сигнал/шум, средние или наклоны и стандартные отклонения. Если снять все флажки, анализ по-прежнему рассчитает характеристики опытов и выбранные модели и графики. TSN, TMEANS, TSLOPES и TSTDS выводят соответствующие таблицы.
+
+              На листе GolfBall факторы находятся в C1–C4, расстояния полёта при двух условиях — в C5 и C6. HIGHER задаёт цель «Больше — лучше». В таблице откликов ищите уровни с высоким отношением сигнал/шум. Ранг показывает, у каких факторов разница между уровнями больше. Сравните также средний отклик. DOE сохраняет модели для прогноза из меню. SNRATIO и MEANS записывают рассчитанные характеристики в C10 и C11 для команды OAPREDICT.
+
+              Чтобы сравнить взаимодействия, перечислите нужные пары факторов, например C1*C2, и включите «Графики главных эффектов». В матрице фактор строки задаёт серии, а фактор столбца — горизонтальную ось. Если линии расходятся, эффект одного фактора зависит от уровня другого. В журнале команд INTROWS и INTCOLS задают оси матрицы. INTSEP выводит выбранные пары отдельно.
+
+              Чтобы проверить линейные модели, включите «Линейные модели и ANOVA» и раскройте «Графики остатков». Выберите отдельные графики или включите «Четыре в одном». На графике остатков и расчётных значений ищите систематическую кривизну и изменение разброса. График по порядку помогает увидеть дрейф между опытами. GFOURPACK объединяет четыре диагностических графика в один блок. Укажите столбец после GFOURPACK, чтобы использовать его значения на оси порядка. Графики сравнения с переменными появляются под блоком. RTYPE 1, 2 или 3 выбирает обычные, стандартизованные или удалённые студентизированные остатки.
+
+              Раскройте «Сохранение результатов», чтобы записать выбранные характеристики в новые столбцы. Для расчётных значений, остатков, коэффициентов и других диагностик включите линейные модели. Повторный расчёт добавляет новую группу столбцов с увеличенным номером. Результаты динамического анализа записываются в первую строку каждого опыта, остальные строки группы остаются пустыми.
+              """,
+              example: """
+              ROBUST C5 C6 = C1-C4 C1*C2;
+                HIGHER;
+                TSN;
+                TMEANS;
+                GSN;
+                AMEANS;
+                ASN;
+                DOE;
+                SNRATIO C10;
+                MEANS C11.
+              """),
+        .init(craft: "Прогноз по плану Тагути", minitab: "Predict Taguchi Results",
+              craftMenu: "Статистика → Планирование экспериментов → Тагути",
+              minitabMenu: "Stat → DOE → Taguchi", command: "OAPREDICT",
+              instructions: """
+              Для прогноза из меню сначала выполните анализ с включённым параметром «Линейные модели и ANOVA». На том же листе выберите по одному уровню каждого фактора. Отчёт показывает оценку характеристик отклика при этих настройках.
+
+              Для примера в журнале сначала выполните ROBUST из предыдущей статьи. Перед знаком равенства укажите рассчитанные характеристики C10 и C11, после него повторите факторы и взаимодействие. В LEVELS перечислите значения в порядке C1–C4. PFITS сохраняет прогноз отношения сигнал/шум в C12 и прогноз среднего в C13. Сравните несколько сочетаний и проверьте выбранное в подтверждающем опыте.
+              """,
+              example: """
+              OAPREDICT C10 C11 = C1-C4 C1*C2;
+                LEVELS "Liquid" 118 392 0.06;
+                PFITS C12 C13.
+              """),
+        .init(craft: "Диаграмма прогнозных моделей", minitab: "Model Diagram",
+              craftMenu: "Команды сессии", minitabMenu: "Predictive Analytics Module → Response Optimizer", command: "MDIAGRAM",
+              instructions: """
+              Укажите сохранённые модели разных откликов с одного листа. Каждая ссылка содержит тип модели и её номер в проекте. В примере InjectionProcess номер 1 относится к разным семействам: Random Forests для Fill State, MARS для Extra Weight и TreeNet для Strength.
+
+              В таблице «Модели» проверьте отклики, ссылки и сохранённые оценки качества. R² приведён в процентах, как и доля ошибок классификации. Метод проверки указан рядом с оценкой, если он доступен в модели.
+
+              В «Диапазонах переменных» видны предикторы каждого отклика, их уровни или числовой диапазон и пропуски. «Столбец» показывает адрес на исходном листе. ID показывает порядковый номер предиктора в диаграмме. Этот номер зависит от порядка выбранных моделей. Сортировка строк по важности его сохраняет.
+
+              Средняя важность рассчитана по всем выбранным моделям. Если модель не использует предиктор, его вклад равен нулю. Если модель использует предиктор, но оценка важности недоступна, итоговая ячейка пуста.
+
+              Чтобы вывести выбранные результаты, добавьте TMODEL, TVARIABLE или GIMPORTANCE. Например, GIMPORTANCE 50 выводит диаграмму для верхней половины предикторов с положительной важностью. GIMPORTANCE 0 выводит все предикторы, включая предикторы с нулевой важностью.
+              """,
+              example: """
+              MDIAGRAM "classification_random_forest|1" "mars_regression|1" "regression_treenet|1".
+              """),
+        .init(craft: "Оптимизация прогнозных откликов", minitab: "Response Optimizer",
+              craftMenu: "Прогнозная аналитика → Оптимизация прогнозных откликов", minitabMenu: "Predictive Analytics Module → Response Optimizer", command: "GOPT",
+              instructions: """
+              Для одного отклика откройте отчёт сохранённой прогнозной модели и нажмите «Оптимизировать отклик». Для нескольких выберите отклики и сохранённые модели, затем нажмите «Построить диаграмму». В отчёте диаграммы выберите «Оптимизировать отклики».
+
+              Задайте цели, допустимые границы, веса и важность. Для классификации отметьте целевые классы. Раскройте ограничения, чтобы сузить диапазон предиктора, зафиксировать значение или выбрать допустимые уровни.
+
+              В «Параметрах поиска» выберите динамическую или эвристическую стратегию, если есть предикторы с пропусками в обучении. Укажите, для каких предикторов рассматривать пропуски. Поиск можно ограничить временем или числом итераций. Чтобы завершить его раньше, включите остановку при достижении порога совместной желательности. Для заданного лимита при выключенном пороге поиск продолжается до лимита.
+
+              В командах сессии для нескольких откликов сначала создайте MDIAGRAM. Номер после model_diagram| берите из отчёта диаграммы. Для одного отклика можно указать ссылку на сохранённую модель.
+
+              Запишите цели и границы в порядке моделей диаграммы. В GOAL число 1 означает минимум, 2 — целевое значение, 3 — максимум. OPTCLASS задаёт класс, вероятность которого оптимизируется. IMPORTANCE задаёт относительную важность откликов. В HOLD используйте колонку ID из диаграммы. Одно числовое значение фиксирует предиктор, два задают интервал. Для категориального предиктора перечислите допустимые уровни.
+
+              Если модель поддерживает пропуски и в исходных данных предиктор имел пропуски, запросите прогноз при фиксированном пропуске. Для числового предиктора используйте HOLD 2 *, для категориального — HOLD 1 "". Номер предиктора берите из диаграммы. В таблице ограничений такой параметр отображается как «Пропуск».
+
+              Чтобы поиск сам рассмотрел пропуски, добавьте MISSALLOW 1 для динамического поиска или MISSALLOW 2 для эвристического. В Craft первый режим подбирает сочетания пропусков и заполненных значений, второй проверяет замену одного значения на пропуск или обратно за шаг. После MISSALLOW можно указать ID нужных предикторов в PREDICTORS. В поиск попадают только предикторы с пропусками в обучении и без явного ограничения HOLD.
+
+              В примере с InjectionProcess Machine фиксируется на уровне 4. Границы для остальных предикторов берутся из листа. В таблице решения сравните настройки предикторов, прогнозы откликов и совместную желательность от 0 до 1. Для классификации таблица прогнозов показывает предсказанный моделью класс и сумму вероятностей классов из OPTCLASS. В таблице классов есть вероятность каждого класса и отметка о его включении в цель.
+
+              В профиле прогнозных откликов выберите предиктор, например Mold Temperature, и измените его значение. Для числового предиктора перетащите вертикальный маркер на графике, передвиньте ползунок или введите число. Остальные предикторы сохраняют текущие настройки. Таблица пересчитает прогнозы и желательность, а график покажет изменение выбранного показателя по допустимым значениям предиктора. В «Настройках графика» отдельно включаются уведомление и автосохранение при улучшении лучшей строки таблицы. Даже при выключенном автосохранении текущую комбинацию можно добавить кнопкой «Сохранить настройки». Чтобы снова применить комбинацию, выберите её строку под графиком. Режим «Все кривые» показывает рядом профили предикторов для всех откликов. Тире означает, что предиктор не входит в модель отклика. В настройках графика можно скрыть кривые совокупной желательности, а в режиме «Все кривые» — отдельные отклики и строки индивидуальной желательности. Кнопка «Прогноз» создаёт отдельный отчёт для текущих значений со всеми вероятностями классов и желательностью. Для линейной модели с доступной оценкой погрешности отчёт показывает 95%-е интервалы. TSOLUTION задаёт число строк, IMPSHOW определяет видимые предикторы. При NODEFAULT запросите профиль подкомандой GICECURVE.
+
+              TSOLUTION 3 запрашивает три разных решения в порядке убывания желательности. IMPSHOW 2 оставляет в таблице два наиболее важных предиктора. IMPSHOW -1 выводит все предикторы, а IMPSHOW 0 скрывает предикторы с нулевой важностью. Добавьте SSOL, затем NUMSOL 2 и WORKSHEET "Оптимум", чтобы сохранить первые два решения со всеми предикторами на новом листе. Если все предикторы фиксированы, доступно одно решение.
+
+              Для расчёта по готовым строкам задайте столбцы активного листа в PREDICTORS в порядке ID из диаграммы. В SDATA укажите выходные столбцы. Для нескольких откликов первый столбец хранит совместную желательность. Далее для каждого отклика идут отдельная желательность, прогноз и вероятности классов для классификации. Для одного отклика ряд начинается с индивидуальной желательности. Входные столбцы должны иметь одинаковую длину.
+              """,
+              example: """
+              GOPT "model_diagram|1";
+                GOAL 3 1 3;
+                MINACCEPT 0 0 300;
+                TARGET 1 0 1600;
+                MAXACCEPT 1 2 1600;
+                IMPORTANCE 1 1 3;
+                OPTCLASS "classification_random_forest|1" "Nominal";
+                HOLD 7 4;
+                STOPRULE;
+                  SEARCHES 40.
+              """),
+        .init(craft: PredictiveResponseOptimizer.predictionTitle, minitab: "Multiple Response Prediction",
+              craftMenu: "Команды сессии", minitabMenu: "Session Commands → Model-Based Commands", command: "MMPREDICT",
+              instructions: """
+              Перечислите столбцы откликов с сохранёнными моделями одного семейства на активном листе. Для одной проектной модели можно указать ссылку, например "multiple_regression|1". KPREDICTORS задаёт значения в порядке первого появления предикторов в перечисленных моделях.
+
+              В примере с InsulationProperties_model.MWX отклики Strength, Density и Insulation занимают C12, C11 и C10. Для ковариаты MeasTemp можно указать значение через KCOVARIATES или использовать среднее из сохранённой модели. CONFIDENCE задаёт уровень доверия в процентах. ITYPE 0 строит двусторонний интервал, -1 оставляет нижнюю границу, 1 оставляет верхнюю. TITLE задаёт заголовок таблицы.
+
+              В отчёте сравните прогнозы, стандартные ошибки и доступные границы интервалов. Значения исходного листа сохраняются. Для записи прогноза в столбцы используйте PREDICT по каждой модели.
+              """,
+              example: """
+              MMPREDICT C12 C11 C10;
+                KPREDICTORS "Formula2" 98.4848 100 45;
+                KCOVARIATES 21.4875;
+                CONFIDENCE 95;
+                ITYPE 0.
+              """),
+        .init(craft: AutomaticRegression.title, minitab: "Discover Best Model (Continuous Response)",
+              craftMenu: "Прогнозная аналитика → Автоматическое машинное обучение",
+              minitabMenu: "Predictive Analytics Module → Automated Machine Learning", command: "ATREGRESS",
+              instructions: """
+              Укажите числовой отклик и распределите предикторы по типам. В примере C1 содержит результат измерения, C2 — непрерывный предиктор, C3 — категорию. CVTEST 5 задаёт пять блоков перекрёстной проверки, а SMODEL сохраняет модель для следующих команд.
+
+              В таблице «Выбор модели» сравните показатели на проверочных данных. При выборе по R² лучше большее значение, при выборе по MAD — меньшая средняя абсолютная ошибка. Кнопка «Выбрать альтернативную модель» позволяет открыть отчёт другого кандидата. Для прогноза по сохранённому победителю используйте ARTPREDICT.
+              """,
+              example: """
+              ATREGRESS;
+                RESPONSE C1;
+                CONTINUOUS C2;
+                CATEGORICAL C3;
+                CVTEST 5;
+                SMODEL.
+              """),
+        .init(craft: AutomaticClassification.title, minitab: "Discover Best Model (Binary Response)",
+              craftMenu: "Прогнозная аналитика → Автоматическое машинное обучение",
+              minitabMenu: "Predictive Analytics Module → Automated Machine Learning", command: "ATCLASS",
+              instructions: """
+              Выберите отклик с двумя значениями и укажите, какое из них считается событием. В примере отклик находится в C3, событие обозначено числом 1, C1 — непрерывный предиктор, C2 — категория. ROC задаёт выбор по площади под ROC-кривой.
+
+              Сравните кандидатов в таблице «Сравнение моделей». Для ROC AUC лучше большее значение. Доля ошибок зависит от порога классификации, а Log loss оценивает вероятности. SMODEL сохраняет победителя для прогноза командой ACTPREDICT.
+              """,
+              example: """
+              ATCLASS;
+                RESPONSE C3;
+                EVENT 1;
+                CONTINUOUS C1;
+                CATEGORICAL C2;
+                ROC;
+                SMODEL.
+              """),
+        .init(craft: "Частичная зависимость для непрерывного отклика", minitab: "Partial Dependence Plots (Continuous Response)",
+              craftMenu: "Отчёт TreeNet → Графики одного предиктора или Графики двух предикторов",
+              minitabMenu: "Discover Best Model (Continuous Response) → One-Predictor Plots / Two-Predictor Plots",
+              command: "ARGOPART / ARGTPART",
+              instructions: """
+              Для команд нужна сохранённая модель ATREGRESS, у которой победил TreeNet, и её исходный лист. Первый аргумент — номер модели. ARGOPART строит отдельный график для каждого перечисленного предиктора. ARGTPART принимает пары столбцов в порядке X, Y. Для двух числовых предикторов CONTOUR строит контур, SURFACE — поверхность. Можно указать оба варианта.
+
+              По вертикали показан усреднённый прогноз при заданном значении предиктора. На парном графике смотрите, меняется ли эффект первого предиктора при изменении второго.
+              """,
+              example: """
+              ARGOPART 1 C2 C3.
+              ARGTPART 1 C2 C3;
+                CONTOUR.
+              """),
+        .init(craft: "Частичная зависимость для двоичного отклика", minitab: "Partial Dependence Plots (Binary Response)",
+              craftMenu: "Отчёт TreeNet → Графики одного предиктора или Графики двух предикторов",
+              minitabMenu: "Discover Best Model (Binary Response) → One-Predictor Plots / Two-Predictor Plots",
+              command: "ACGOPART / ACGTPART",
+              instructions: """
+              Используйте сохранённую модель ATCLASS с победителем TreeNet. Сначала укажите её номер, затем столбцы предикторов с исходного листа. Для ACGTPART передавайте столбцы парами X, Y. В примере C1 и C4 — два числовых предиктора модели 1.
+
+              По вертикали отложена половина логарифма шансов события. Положительные значения соответствуют шансам события больше единицы, отрицательные — меньше единицы. Эта ось выражена в логарифмической шкале.
+              """,
+              example: """
+              ACGOPART 1 C1 C4.
+              ACGTPART 1 C1 C4;
+                SURFACE;
+                CONTOUR.
+              """),
         .init(craft: CARTRegression.classificationTitle, minitab: "CART Classification",
               craftMenu: "Прогнозная аналитика", minitabMenu: "Predictive Analytics Module", command: "CTREE",
               instructions: "Выберите категориальный отклик и предикторы. Задайте критерий разбиения и способ проверки."),
@@ -91,6 +567,9 @@ struct CraftHelpView: View {
               instructions: "Выберите числовой отклик, предикторы и параметры выборки и леса."),
         .init(craft: MARSRegression.title, minitab: "MARS Regression",
               craftMenu: "Прогнозная аналитика", minitabMenu: "Predictive Analytics Module", command: "MARS",
-              instructions: "Выберите числовой отклик и предикторы. Задайте число базисных функций, порядок взаимодействий и способ проверки."),
+              instructions: """
+              Выберите числовой отклик и предикторы. Задайте число базисных функций, порядок взаимодействий и способ проверки.
+              В сохранённом отчёте из MPX график выбора модели отмечает выбранное число базисных функций. Диаграмма важности показывает вклад предикторов, а график прогнозов сравнивает расчётные и фактические значения отдельно для обучения и проверки, если она проводилась.
+              """),
     ]
 }

@@ -20,6 +20,10 @@ enum MinitabForestClassification {
     private struct Archive: Decodable {
         struct Content: Decodable {
             struct Metadata: Decodable { let command_id: UUID }
+            struct ModelInformation: Decodable {
+                struct RowIndices: Decodable { let training: [Int]? }
+                let row_indices: RowIndices?
+            }
             struct Variables: Decodable {
                 struct Level: Decodable {
                     let cell: Cell
@@ -61,6 +65,7 @@ enum MinitabForestClassification {
                 let trees_in_model: [Tree]
             }
             let metadata: Metadata
+            let model_information: ModelInformation?
             let variables: Variables
             let trees: Trees
         }
@@ -127,8 +132,18 @@ enum MinitabForestClassification {
                 event = position
             }
         }
+        let trainingMissing: [Bool]?
+        if let rows = document.model_information?.row_indices?.training, !rows.isEmpty,
+           rows.count <= WorkbookReading.maxCells, Set(rows).count == rows.count,
+           rows.allSatisfy((0..<WorkbookReading.maxCells).contains),
+           raw.learn_sample_statistics.allSatisfy({ (0...rows.count).contains($0.sample_nonmissing_count) }) {
+            trainingMissing = predictors.map { raw.learn_sample_statistics[$0.scoring_index].sample_nonmissing_count < rows.count }
+        } else {
+            trainingMissing = nil
+        }
         let forest = RandomForestClassification.Model(objectID: objectID, inputs: inputs, classes: classes, kind: kind,
-                                                      event: event, trees: trees, predictorReplacements: replacements)
+                                                      event: event, trees: trees, predictorReplacements: replacements,
+                                                      trainingMissing: trainingMissing)
         try forest.validate()
         return (document.metadata.command_id, forest)
     }

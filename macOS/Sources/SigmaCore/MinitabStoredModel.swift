@@ -352,10 +352,21 @@ struct MinitabStoredModel: Decodable {
         for term in rawTerms.dropFirst() {
             guard (1...limit).contains(term.PredictorIds.count) else { return nil }
             let members = term.PredictorIds.compactMap { bound[$0] }
+            guard members.count == term.PredictorIds.count else { return nil }
             let factors = members.filter { $0.1.isCategorical }
-            // shortcut: compound categories need evidence for their stored expansion order.
-            guard members.count == term.PredictorIds.count, factors.count <= 1,
-                  let values = term.parameters(factor: factors.first?.0), parameters.count + values.count <= limit else { return nil }
+            let decoded: [(Double, Double)]?
+            switch factors.count {
+            case 0, 1:
+                decoded = term.parameters(factor: factors.first?.0)
+            case 2:
+                guard let first = predictors.firstIndex(where: { $0.id == factors[0].1.id }),
+                      let second = predictors.firstIndex(where: { $0.id == factors[1].1.id }),
+                      first < second else { return nil }
+                decoded = term.interactionParameters(first: factors[0].0, second: factors[1].0, binaryCoding: true)
+            default:
+                return nil
+            }
+            guard let values = decoded, parameters.count + values.count <= limit else { return nil }
             terms.append(RegressionTerm(members.map { $0.1.id }))
             parameters += values
         }

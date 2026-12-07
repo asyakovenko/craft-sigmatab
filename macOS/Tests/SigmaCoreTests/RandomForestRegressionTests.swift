@@ -158,6 +158,61 @@ final class RandomForestRegressionTests: XCTestCase {
         }
     }
 
+    func testProjectPacksLargeForestWithoutChangingTrees() throws {
+        let values: [Cell] = [0, 0, 1, 1].map(Cell.number)
+        let predictor = Column(id: "C1", name: "X", kind: .numeric, values: values)
+        let tree = try CARTRegression.fitForestTree(
+            [0, 0, 5, 5], values: [values], predictors: [.init(column: predictor, categorical: false)],
+            training: [0, 1, 2, 3], categoryLevelCounts: [0],
+            options: .init(minimumParent: 2, minimumLeaf: 1, maximumLeaves: 2, surrogateCount: 0),
+            selectPredictors: nil, cancellation: {}
+        )
+        let count = 1_600
+        let model = TreeNetRegression.StoredModel(objectID: 1, inputs: [.init(name: "X", kind: .numeric, categorical: false, levels: nil)],
+                                                  initial: 0, rate: 1 / Double(count),
+                                                  trees: Array(repeating: tree, count: count))
+        var book = Workbook(name: "Forest archive", sheets: [])
+        _ = try book.addSheet(name: "Data", columns: [predictor])
+        let sheet = book.sheets[0]
+        var run = AnalysisRun(title: "Forest", worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: ["X"], parameters: [], metrics: [])
+        run.storedRandomForestRegression = model
+        let project = SigmaProject(workbook: book, runs: [run])
+        let legacy = try JSONEncoder().encode(project)
+        let packed = try project.encode()
+
+        XCTAssertLessThan(packed.count, legacy.count / 3)
+        XCTAssertEqual(try SigmaProject.decode(legacy), project)
+        XCTAssertEqual(try SigmaProject.decode(packed), project)
+
+        let mpx = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: mpx) }
+        try MinitabProjectWriting.encode(project).write(to: mpx)
+        let restored = try WorkbookReading.openProject(mpx)
+        let restoredRun = try XCTUnwrap(restored.runs.first { $0.storedRandomForestRegression != nil })
+        XCTAssertEqual(restoredRun.storedRandomForestRegression, model)
+        XCTAssertGreaterThan(restoredRun.minitabGraphCommand?.packedTreeBytes ?? 0, 0)
+        try MinitabProjectWriting.encode(restored).write(to: mpx)
+        XCTAssertEqual(try WorkbookReading.openProject(mpx).runs.first?.storedRandomForestRegression, model)
+
+        let usedBudget = BoostingTreeArchive.Budget()
+        XCTAssertTrue(usedBudget.reserve(BoostingTreeArchive.Budget.maximumBytes))
+        let decoder = JSONDecoder()
+        decoder.userInfo[BoostingTreeArchive.budgetKey] = usedBudget
+        XCTAssertThrowsError(try decoder.decode(SigmaProject.self, from: packed))
+
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: packed) as? [String: Any])
+        var runs = try XCTUnwrap(document["runs"] as? [[String: Any]])
+        var forest = try XCTUnwrap(runs[0]["storedRandomForestRegression"] as? [String: Any])
+        var trees = try XCTUnwrap(forest["trees"] as? [String: Any])
+        trees["expandedBytes"] = try XCTUnwrap(trees["expandedBytes"] as? Int) - 1
+        forest["trees"] = trees
+        runs[0]["storedRandomForestRegression"] = forest
+        document["runs"] = runs
+        let malformed = try JSONSerialization.data(withJSONObject: document)
+        XCTAssertThrowsError(try SigmaProject.decode(malformed))
+    }
+
     func testRRFORESTNumericGainUsesNativeRoundingBeforePickingACut() throws {
         let values: [Cell] = [.number(0), .number(1), .number(2)]
         let predictor = Column(id: "C1", name: "X", kind: .numeric, values: values)

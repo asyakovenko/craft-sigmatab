@@ -105,6 +105,22 @@ final class TaguchiDesignTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, book)
     }
 
+    func testMixedL16UsesNativeArrayColumnNumbers() throws {
+        var book = Workbook(name: "DOE", sheets: [])
+        let id = try book.addSheet(name: "Input")
+        let result = try SessionCommands.execute("""
+            OADESIGN 16 4 4 2 3;
+              DESIGN;
+              COLUMNS 1 2 3 4 5 6 7.
+            """, workbook: book, sheetID: id)
+        XCTAssertNil(result.issue)
+        let layout = try XCTUnwrap(result.worksheet.taguchiPlan)
+        XCTAssertEqual(layout.arrayColumns, Array(1...7))
+        XCTAssertEqual(layout.fullLevels, [4, 4, 4, 4, 2, 2, 2])
+        XCTAssertEqual(result.worksheet.columns[3].values.prefix(8).map(\.number), [1, 2, 3, 4, 3, 4, 1, 2])
+        XCTAssertEqual(result.worksheet.columns[4].values.prefix(8).map(\.number), [1, 1, 2, 2, 2, 2, 1, 1])
+    }
+
     func testQuickGolfBallAddsResponseAndPreservesSource() throws {
         var book = Workbook(name: "Golf Ball", sheets: [])
         let id = try book.addSheet(name: "Input", columns: [
@@ -133,6 +149,231 @@ final class TaguchiDesignTests: XCTestCase {
         XCTAssertEqual(reopened.workbook.sheets.last?.taguchiPlan, sheet.taguchiPlan)
         XCTAssertEqual(reopened.workbook.sheets.last?.columns.map(\.values), sheet.columns.map(\.values))
         XCTAssertTrue(reopened.runs.contains { $0.minitabTables?.contains { $0.rows.count == 8 } == true })
+    }
+
+    func testImportedTaguchiAnalysisSettingsSurviveCompatibleExport() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_TAGUCHI_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TAGUCHI_SAMPLES is not set")
+        }
+        let sample = URL(fileURLWithPath: directory).appendingPathComponent("GolfBall.MWX")
+        let original = try WorkbookReading.read(sample)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: original).encode())
+
+        func design(_ sheet: Worksheet) throws -> [String: Any] {
+            let document = try MinitabWorksheetWriting.document(sheet)
+            let data = try XCTUnwrap(document["Data"] as? [String: Any])
+            return try XCTUnwrap(data["DOE"] as? [String: Any])
+        }
+
+        for workbook in [original, saved.workbook,
+                         try WorkbookReading.readMinitab(MinitabProjectWriting.encode(saved), isProject: true)] {
+            let source = try XCTUnwrap(workbook.sheets.first)
+            let exported = try design(source)
+            XCTAssertEqual(exported["HasOAAnalysis"] as? Bool, true)
+            let options = try XCTUnwrap(exported["OAAnalysis"] as? [String: Any])
+            XCTAssertEqual(options["Responses"] as? String, "Driver-Iron")
+            XCTAssertEqual(options["NumberOfAnalysis"] as? Int, 0)
+            let terms = try XCTUnwrap(options["SelectedTerms"] as? [[String: Any]])
+            XCTAssertEqual(terms.compactMap { $0["Name"] as? String },
+                           ["A:Material", "B:Diameter", "C:Dimples", "D:Thickness", "AB"])
+        }
+
+        var changed = try XCTUnwrap(saved.workbook.sheets.first)
+        try changed.editCell(row: 0, columnID: "C5", text: "999")
+        let edited = try design(changed)
+        XCTAssertNotEqual(edited["HasOAAnalysis"] as? Bool, true)
+        XCTAssertNotNil(edited["OADesign"])
+
+        var renamed = try XCTUnwrap(saved.workbook.sheets.first)
+        try renamed.renameColumn(id: "C5", name: "New response")
+        XCTAssertNotEqual(try design(renamed)["HasOAAnalysis"] as? Bool, true)
+    }
+
+    func testImportedTaguchiResidualGraphSettings() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_TAGUCHI_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TAGUCHI_SAMPLES is not set")
+        }
+        let book = try WorkbookReading.read(URL(fileURLWithPath: directory).appendingPathComponent("GolfBall.MWX"))
+        var sheet = try XCTUnwrap(book.sheets.first)
+        let original = try XCTUnwrap(sheet.minitabIdentity?.taguchiSettings)
+        let baseline = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: sheet))
+        XCTAssertTrue(baseline.settings.residuals.plots.isEmpty)
+        XCTAssertFalse(baseline.settings.residuals.fourPack)
+        var options = try XCTUnwrap(JSONSerialization.jsonObject(with: original.document) as? [String: Any])
+        func imported(_ overrides: [String: Any]) throws -> TaguchiAnalysis.ImportedSettings {
+            options.merge(overrides, uniquingKeysWith: { _, latest in latest })
+            sheet.minitabIdentity?.taguchiSettings = .init(
+                document: try JSONSerialization.data(withJSONObject: options), columnNames: original.columnNames,
+                rowCount: original.rowCount, layout: original.layout, compatibleRevision: original.compatibleRevision)
+            return try XCTUnwrap(TaguchiAnalysis.importedInputs(in: sheet)).settings
+        }
+
+        let validAxes = try imported(["DisplayPlots": 0, "IntRows": " C2, C1", "IntCols": "C1 C2"])
+        XCTAssertEqual(validAxes.plotLayout.rowIDs, ["C2", "C1"])
+        XCTAssertEqual(validAxes.plotLayout.columnIDs, ["C1", "C2"])
+        let invalidAxes = try imported(["DisplayPlots": 0, "IntRows": "C5", "IntCols": "C1 C999", "GFitted": true])
+        XCTAssertTrue(invalidAxes.plotLayout.rowIDs.isEmpty)
+        XCTAssertTrue(invalidAxes.plotLayout.columnIDs.isEmpty)
+        XCTAssertFalse(invalidAxes.plotLayout.signalScatter)
+        let separate = try imported(["DisplayPlots": 1, "IntRows": "C2 C1"])
+        XCTAssertTrue(separate.plotLayout.separateInteractions)
+        XCTAssertTrue(separate.plotLayout.rowIDs.isEmpty)
+
+        let individual = try imported(["ASN": true, "ResidualsType": 1, "ResHistPlt": true, "ResResVsOrderPlt": true,
+                                       "ResResVsVarPlt": true, "ResidualsColumns": "'Driver' - 'Iron'"])
+        XCTAssertEqual(individual.residuals.type, 2)
+        XCTAssertEqual(individual.residuals.plots, [.histogram, .order])
+        XCTAssertFalse(individual.residuals.fourPack)
+        XCTAssertEqual(individual.residuals.variableIDs, ["C5", "C6"])
+
+        let combined = try imported(["ResidualsType": 2, "ResFourPack": true, "ResidualsColumns": "C999"])
+        XCTAssertEqual(combined.residuals.type, 3)
+        XCTAssertTrue(combined.residuals.fourPack)
+        XCTAssertTrue(combined.residuals.plots.isEmpty)
+        XCTAssertTrue(combined.residuals.variableIDs.isEmpty)
+
+        let disabled = try imported(["ResidualsType": 99, "ResFourPack": false,
+                                     "ResResVsVarPlt": false, "ResidualsColumns": "C5"])
+        XCTAssertNil(disabled.residuals.type)
+        XCTAssertTrue(disabled.residuals.variableIDs.isEmpty)
+    }
+
+    func testOriginalTaguchiInputsRestoreNamedResponseRangeAndTerms() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_TAGUCHI_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TAGUCHI_SAMPLES is not set")
+        }
+        let folder = URL(fileURLWithPath: directory)
+        let golf = try WorkbookReading.read(folder.appendingPathComponent("GolfBall.MWX"))
+        let project = try SigmaProject.decode(SigmaProject(workbook: golf).encode())
+        let reopened = try WorkbookReading.readMinitab(MinitabProjectWriting.encode(project), isProject: true)
+        let sheet = try XCTUnwrap(reopened.sheets.first)
+        let inputs = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: sheet))
+        XCTAssertEqual(inputs.responseIDs, ["C5", "C6"])
+        XCTAssertEqual(inputs.factorIDs, ["C1", "C2", "C3", "C4"])
+        XCTAssertEqual(inputs.interactionTerms, ["C1*C2"])
+        XCTAssertNil(inputs.signalID)
+        let settings = inputs.settings
+        XCTAssertEqual(settings.goal, .nominal)
+        XCTAssertEqual(settings.tables, [.sn, .mean])
+        XCTAssertEqual(settings.models, [])
+        XCTAssertEqual(settings.graphs, [.sn, .mean])
+        XCTAssertEqual(settings.adjusted, false)
+        XCTAssertEqual(settings.logDeviation, false)
+        let responses = inputs.responseIDs.joined(separator: " ")
+        let terms = (inputs.factorIDs + inputs.interactionTerms).joined(separator: " ")
+        let command = "ROBUST \(responses) = \(terms);\n HIGHER;\n TSN."
+        let result = try SessionCommands.execute(command, workbook: reopened, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertTrue(result.reports.first?.minitabTables?.isEmpty == false)
+
+        let store = try SessionCommands.execute("ROBUST \(responses) = \(terms);\n SNRATIO 'SNRA1'.",
+                                                workbook: reopened, sheetID: sheet.id)
+        XCTAssertNil(store.issue)
+        let withStorage = try XCTUnwrap(store.workbook.sheets.first)
+        XCTAssertEqual(TaguchiAnalysis.importedInputs(in: withStorage)?.settings.storage, [.ratio])
+        let reset = try SessionCommands.execute(command, workbook: store.workbook, sheetID: sheet.id)
+        XCTAssertNil(reset.issue)
+        let updated = try SigmaProject.decode(SigmaProject(workbook: reset.workbook).encode())
+        let reimported = try WorkbookReading.readMinitab(MinitabProjectWriting.encode(updated), isProject: true)
+        for workbook in [updated.workbook, reimported] {
+            let resultSheet = try XCTUnwrap(workbook.sheets.first)
+            let restored = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: resultSheet))
+            XCTAssertTrue(restored.settings.storage.isEmpty)
+            XCTAssertEqual(restored.responseIDs, inputs.responseIDs)
+            XCTAssertEqual(restored.settings.graphs, settings.graphs)
+            XCTAssertEqual(resultSheet.columns, withStorage.columns)
+        }
+
+        var renamed = sheet
+        try renamed.renameColumn(id: "C5", name: "Flight")
+        XCTAssertNil(TaguchiAnalysis.importedInputs(in: renamed))
+        let basil = try XCTUnwrap(WorkbookReading.read(folder.appendingPathComponent("BasilGrowth.MWX")).sheets.first)
+        XCTAssertNil(TaguchiAnalysis.importedInputs(in: basil))
+    }
+
+    func testAuthoredTaguchiAnalysisSettingsRoundTrip() throws {
+        for dynamic in [false, true] {
+            var book = Workbook(name: "DOE", sheets: [])
+            let id = try book.addSheet(name: "Plan")
+            let signal = dynamic ? ";\n SNAME 'Signal';\n SLEVEL 1:3" : ""
+            let plan = try SessionCommands.execute("OADESIGN 8 2 2;\n DESIGN" + signal + ".",
+                                                   workbook: book, sheetID: id)
+            XCTAssertNil(plan.issue)
+            var sheet = plan.worksheet
+            let values = (0..<sheet.rowCount).map { row in
+                Cell.number(dynamic ? Double(row % 3 + 1) * Double(row / 3 + 2) : Double(row + 2))
+            }
+            try sheet.storeNumericColumns([Column(id: "", name: "Measured response", kind: .numeric, values: values)])
+            book = plan.workbook
+            try book.replaceSheet(sheet)
+            let response = try XCTUnwrap(sheet.columns.last?.id)
+            let mode = dynamic ? "DYNAMIC C3;\n EACHREF 2;\n TSLOPES;\n GSLOPES;\n GSCATTER;\n INTROWS C2 C1;\n INTCOLUMNS C1 C2" : "LOWER;\n TMEANS;\n GMEANS;\n DOE;\n ASN;\n RTYPE 2;\n GHISTOGRAM;\n INTSEP"
+            let run = try SessionCommands.execute("ROBUST \(response) = C1 C2 C1 * C2;\n " + mode + ";\n SNRATIO 'SNRA1'.",
+                                                  workbook: book, sheetID: id)
+            XCTAssertNil(run.issue)
+            let document = try MinitabWorksheetWriting.document(run.worksheet)
+            let data = try XCTUnwrap(document["Data"] as? [String: Any])
+            let design = try XCTUnwrap(data["DOE"] as? [String: Any])
+            let settings = try XCTUnwrap(design["OAAnalysis"] as? [String: Any])
+            XCTAssertEqual(settings["GFitted"] as? Bool, dynamic)
+            XCTAssertEqual(settings["DisplayPlots"] as? Int, dynamic ? 0 : 1)
+            XCTAssertEqual(settings["IntRows"] as? String, dynamic ? "C2 C1" : "")
+            XCTAssertEqual(settings["IntCols"] as? String, dynamic ? "C1 C2" : "")
+            let project = SigmaProject(workbook: run.workbook)
+            let nativeSheet = try MinitabWorksheetWriting.encode(run.worksheet)
+            let nativeProject = try MinitabProjectWriting.encode(project)
+            let restored = [run.worksheet,
+                            try XCTUnwrap(SigmaProject.decode(project.encode()).workbook.sheets.first),
+                            try XCTUnwrap(WorkbookReading.readMinitab(nativeSheet, isProject: false).sheets.first),
+                            try XCTUnwrap(WorkbookReading.readMinitab(nativeProject, isProject: true).sheets.first)]
+            for copy in restored {
+                let inputs = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: copy), "Settings unavailable for dynamic=\(dynamic)")
+                let characteristic: TaguchiAnalysis.Characteristic = dynamic ? .slope : .mean
+                XCTAssertEqual(inputs.responseIDs, [response])
+                XCTAssertEqual(inputs.factorIDs, ["C1", "C2"])
+                XCTAssertEqual(inputs.signalID, dynamic ? "C3" : nil)
+                XCTAssertEqual(inputs.settings.tables, [characteristic])
+                XCTAssertEqual(inputs.settings.graphs, [characteristic])
+                XCTAssertEqual(inputs.settings.plotLayout.signalScatter, dynamic)
+                XCTAssertEqual(inputs.settings.plotLayout.separateInteractions, !dynamic)
+                XCTAssertEqual(inputs.settings.plotLayout.rowIDs, dynamic ? ["C2", "C1"] : [])
+                XCTAssertEqual(inputs.settings.plotLayout.columnIDs, dynamic ? ["C1", "C2"] : [])
+                XCTAssertEqual(inputs.settings.storage, [.ratio])
+                XCTAssertEqual(inputs.settings.goal, dynamic ? nil : .smaller)
+                XCTAssertEqual(inputs.settings.reference, dynamic ? .average(signal: 2) : nil)
+                XCTAssertEqual(inputs.settings.models, dynamic ? [] : [.sn])
+                XCTAssertEqual(inputs.settings.residuals.type, dynamic ? 1 : 2)
+                XCTAssertEqual(inputs.settings.residuals.plots, dynamic ? [] : [.histogram])
+                XCTAssertEqual(copy.columns.map(\.id), run.worksheet.columns.map(\.id))
+                XCTAssertEqual(copy.columns.map(\.name), run.worksheet.columns.map(\.name))
+                XCTAssertEqual(copy.columns.map(\.kind), run.worksheet.columns.map(\.kind))
+                XCTAssertEqual(copy.columns.map(\.values), run.worksheet.columns.map(\.values))
+            }
+            let rerunCommand = "ROBUST \(response) = C1 C2;\n " + (dynamic ? "DYNAMIC C3;\n NOREF." : "HIGHER.")
+            let reopenedBook = try SigmaProject.decode(project.encode()).workbook
+            let repeated = try SessionCommands.execute(rerunCommand, workbook: reopenedBook, sheetID: id)
+            XCTAssertNil(repeated.issue)
+            let remembered = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: repeated.worksheet)).settings
+            XCTAssertTrue(remembered.storage.isEmpty)
+            XCTAssertEqual(remembered.goal, dynamic ? nil : .larger)
+            XCTAssertEqual(remembered.reference, dynamic ? .free : nil)
+            XCTAssertEqual(repeated.worksheet.columns, run.worksheet.columns)
+
+            let nativeBook = try WorkbookReading.readMinitab(nativeProject, isProject: true)
+            let switchPlots = dynamic ? "DYNAMIC C3;\n GSLOPES;\n INTSEP." : "GMEANS;\n INTROWS C2 C1;\n INTCOLS C1 C2."
+            let editPlots = try SessionCommands.execute("ROBUST \(response) = C1 C2 C1 * C2;\n " + switchPlots,
+                                                        workbook: nativeBook, sheetID: nativeBook.sheets[0].id)
+            XCTAssertNil(editPlots.issue)
+            let newPlots = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: editPlots.worksheet)).settings.plotLayout
+            XCTAssertFalse(newPlots.signalScatter)
+            XCTAssertEqual(newPlots.separateInteractions, dynamic)
+            XCTAssertEqual(newPlots.rowIDs, dynamic ? [] : ["C2", "C1"])
+            XCTAssertEqual(newPlots.columnIDs, dynamic ? [] : ["C1", "C2"])
+
+            var edited = run.worksheet
+            try edited.editCell(row: 0, columnID: response, text: "99")
+            XCTAssertNil(TaguchiAnalysis.importedInputs(in: edited))
+        }
     }
 
     func testOriginalStaticAndDynamicWorksheets() throws {

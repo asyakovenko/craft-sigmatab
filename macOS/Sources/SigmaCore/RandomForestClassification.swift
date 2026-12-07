@@ -19,8 +19,9 @@ public enum RandomForestClassification {
         let classes: [Cell]
         let kind: Column.Kind
         let event: Int
-        let trees: [CARTRegression.StoredBoostingTree]
+        @BoostingTreeArchive private(set) var trees: [CARTRegression.StoredBoostingTree]
         var predictorReplacements: [Cell]?
+        var trainingMissing: [Bool]? = nil
         var fitCount: Int { 0 }
 
         func validate() throws {
@@ -28,6 +29,7 @@ public enum RandomForestClassification {
                   Set(classes).count == classes.count, classes.allSatisfy({ $0 != .missing && $0.number?.isFinite != false
                       && (($0.number == nil) == (kind == .text)) }), (1...2048).contains(inputs.count),
                   inputs.allSatisfy({ $0.kind == .numeric || ($0.categorical && $0.kind == .text) }),
+                  trainingMissing.map({ $0.count == inputs.count }) != false,
                   predictorReplacements.map({ replacements in
                       replacements.count == inputs.count && zip(replacements, inputs).allSatisfy(Self.accepts)
                   }) != false,
@@ -93,6 +95,13 @@ public enum RandomForestClassification {
         let outside: [Int]
         let random: RandomForestRegression.Randomizer
         let used: Set<Int>
+    }
+
+    static func trainingMissing(_ columns: [[Cell]], rows: [Int], cancellation: () throws -> Void) throws -> [Bool] {
+        try columns.map { column in
+            try cancellation()
+            return rows.contains { column[$0] == .missing }
+        }
     }
 
     static func replacement(in column: [Cell], categorical: Bool, training: [Int]) -> Cell {
@@ -337,7 +346,8 @@ public enum RandomForestClassification {
         }
         if let maximum = importance.max(), maximum > 0 { importance = importance.map { 100 * ($0 / maximum) } }
         let model = Model(objectID: objectID, inputs: inputs, classes: classes, kind: response.kind, event: event, trees: trees,
-                          predictorReplacements: replacements)
+                          predictorReplacements: replacements,
+                          trainingMissing: try trainingMissing(rawValues, rows: training, cancellation: cancellation))
         var fitted = Array<TreeNetClassification.Prediction?>(repeating: nil, count: sheet.rowCount)
         for (index, row) in rows.enumerated() {
             let start = index * width

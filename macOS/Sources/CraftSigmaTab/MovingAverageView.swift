@@ -201,40 +201,74 @@ struct SeriesResidualPlots: View {
     let diagnostics: MovingAverage.Diagnostics
     let fits: [Double?]
     let residuals: [Double?]
+    var fourPack = false
+    var orderAxis: Column? = nil
+
+    @ScaledMetric(relativeTo: .callout) private var groupedTitleHeight = 30.0
+    private let columns = [GridItem(.adaptive(minimum: 245), spacing: 12)]
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 245), spacing: 12)], spacing: 12) {
-            if let histogram = diagnostics.histogram {
-                chartCard(MovingAverage.ResidualPlot.histogram.label) {
-                    Chart(histogram) { bin in
-                        RectangleMark(xStart: .value("Нижняя граница", bin.lower), xEnd: .value("Верхняя граница", bin.upper),
-                                      yStart: .value("Ноль", 0), yEnd: .value("Частота", bin.count)).foregroundStyle(.purple)
-                    }
-                    .chartXAxisLabel("Остаток")
+        if fourPack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Графики остатков · Четыре в одном").font(.headline)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: 2), spacing: 12) {
+                    standardPanels
                 }
             }
-            if let normal = diagnostics.normal {
-                chartCard(MovingAverage.ResidualPlot.normal.label) {
-                    Chart(normal) { point in
-                        PointMark(x: .value("Нормальный квантиль", point.quantile), y: .value("Остаток", point.residual))
-                            .foregroundStyle(.purple).symbolSize(12)
-                    }
-                    .chartXAxisLabel("Нормальный квантиль")
-                }
+            .padding(12)
+            .background(.quaternary.opacity(0.22), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityElement(children: .contain)
+            if !diagnostics.variables.isEmpty {
+                LazyVGrid(columns: columns, spacing: 12) { variablePanels }
             }
-            if diagnostics.showFits {
-                scatter(MovingAverage.ResidualPlot.fits.label, axis: "Расчётное значение") { fits[$0] }
-            }
-            if diagnostics.showOrder {
-                scatter(MovingAverage.ResidualPlot.order.label, axis: "Строка") { Double($0 + 1) }
-            }
-            ForEach(diagnostics.variables) { variable in
-                scatter("Остатки и \(variable.name)", axis: variable.name) { variable.values[$0] }
+        } else {
+            LazyVGrid(columns: columns, spacing: 12) {
+                standardPanels
+                variablePanels
             }
         }
     }
 
-    private func scatter(_ title: String, axis: String, x: @escaping (Int) -> Double?) -> some View {
+    @ViewBuilder private var standardPanels: some View {
+        if let histogram = diagnostics.histogram {
+            chartCard(MovingAverage.ResidualPlot.histogram.label) {
+                Chart(histogram) { bin in
+                    RectangleMark(xStart: .value("Нижняя граница", bin.lower), xEnd: .value("Верхняя граница", bin.upper),
+                                  yStart: .value("Ноль", 0), yEnd: .value("Частота", bin.count)).foregroundStyle(.purple)
+                }
+                .chartXAxisLabel("Остаток")
+            }
+        }
+        if let normal = diagnostics.normal {
+            chartCard(MovingAverage.ResidualPlot.normal.label) {
+                Chart(normal) { point in
+                    PointMark(x: .value("Нормальный квантиль", point.quantile), y: .value("Остаток", point.residual))
+                        .foregroundStyle(.purple).symbolSize(12)
+                }
+                .chartXAxisLabel("Нормальный квантиль")
+            }
+        }
+        if diagnostics.showFits {
+            scatter(MovingAverage.ResidualPlot.fits.label, axis: "Расчётное значение") { fits[$0] }
+        }
+        if diagnostics.showOrder {
+            if let axis = orderAxis {
+                scatter(MovingAverage.ResidualPlot.order.label, axis: axis.name, dateAxis: axis.kind == .dateSerial ? axis : nil) {
+                    axis.values[$0].number
+                }
+            } else {
+                scatter(MovingAverage.ResidualPlot.order.label, axis: "Строка") { Double($0 + 1) }
+            }
+        }
+    }
+
+    private var variablePanels: some View {
+        ForEach(diagnostics.variables) { variable in
+            scatter("Остатки и \(variable.name)", axis: variable.name) { variable.values[$0] }
+        }
+    }
+
+    private func scatter(_ title: String, axis: String, dateAxis: Column? = nil, x: @escaping (Int) -> Double?) -> some View {
         let rows = residuals.indices.filter { residuals[$0] != nil && x($0) != nil }
         let step = max(1, (rows.count + 3_999) / 4_000)
         let displayed = stride(from: 0, to: rows.count, by: step).map { rows[$0] }
@@ -250,12 +284,26 @@ struct SeriesResidualPlots: View {
             }
             .chartXScale(domain: .automatic(includesZero: false))
             .chartXAxisLabel(axis)
+            .chartXAxis {
+                if let dateAxis {
+                    AxisMarks(values: .automatic(desiredCount: 3)) { tick in
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel {
+                            if let serial = tick.as(Double.self) { Text(dateAxis.displayText(for: .number(serial))) }
+                        }
+                    }
+                } else {
+                    AxisMarks()
+                }
+            }
         }
     }
 
     private func chartCard<Plot: View>(_ title: String, @ViewBuilder plot: () -> Plot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.callout.weight(.semibold))
+                .frame(minHeight: fourPack ? groupedTitleHeight : nil, alignment: .topLeading)
             plot().frame(height: 145).accessibilityLabel(title)
         }
         .padding(12)

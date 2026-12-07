@@ -55,14 +55,27 @@ public enum ResponseOptimizer {
 
         public var response: String { model.responseIdentity.name }
 
-        fileprivate var valid: Bool {
+        fileprivate var criterion: Criterion { .init(goal: goal, lower: lower, target: target, upper: upper,
+                                                      weight: weight, importance: importance) }
+        fileprivate var valid: Bool { criterion.valid }
+    }
+
+    struct Criterion: Codable, Equatable, Sendable {
+        let goal: Goal
+        let lower: Double?
+        let target: Double
+        let upper: Double?
+        let weight: Double
+        let importance: Double
+
+        var valid: Bool {
             guard target.isFinite, (0.1...10).contains(weight), (0.1...10).contains(importance) else { return false }
             return (goal == .minimize || lower.map { $0 < target && (target - $0).isFinite } == true)
                 && (goal == .maximize || upper.map { target < $0 && ($0 - target).isFinite } == true)
                 && (lower?.isFinite ?? true) && (upper?.isFinite ?? true)
         }
 
-        fileprivate func satisfaction(_ value: Double) -> Double {
+        func satisfaction(_ value: Double) -> Double {
             if goal != .minimize, value < target, let lower {
                 return (value - lower) / (target - lower)
             }
@@ -70,6 +83,10 @@ public enum ResponseOptimizer {
                 return (upper - value) / (upper - target)
             }
             return 1
+        }
+
+        func logDesirability(_ fraction: Double) -> Double {
+            fraction > 0 ? weight * log(fraction) : -Double.infinity
         }
     }
 
@@ -82,11 +99,18 @@ public enum ResponseOptimizer {
         public let id: String
         public let name: String
         public let domain: Domain
+        private let searchMissing: Bool?
+        public var allowsMissing: Bool { searchMissing == true }
 
         public init(id: String, name: String, domain: Domain) {
+            self.init(id: id, name: name, domain: domain, allowsMissing: false)
+        }
+
+        init(id: String, name: String, domain: Domain, allowsMissing: Bool) {
             self.id = id
             self.name = name
             self.domain = domain
+            searchMissing = allowsMissing ? true : nil
         }
 
         fileprivate func value(at proportion: Double) -> Cell {
@@ -107,6 +131,7 @@ public enum ResponseOptimizer {
         }
 
         func contains(_ value: Cell) -> Bool {
+            if value == .missing && allowsMissing { return true }
             switch domain {
             case .range(let lower, let upper):
                 return value.number.map { $0 >= lower && $0 <= upper } ?? false
@@ -286,7 +311,7 @@ public enum ResponseOptimizer {
         }
     }
 
-    private struct Evaluation {
+    struct Evaluation {
         let settings: [Cell]
         let values: [Double]
         let desirabilities: [Double]
@@ -308,6 +333,7 @@ public enum ResponseOptimizer {
         let centerEvaluators: [([Cell]) throws -> Double]
         let curvature: [Int: [Cell]]
         let weights: [Double]
+        let criteria: [Criterion]
         let mixture: MixtureOptimization?
 
         init(targets: [Target], factors: [Factor], mixture: MixtureOptimization?) throws {
@@ -363,6 +389,7 @@ public enum ResponseOptimizer {
             centerEvaluators = curvature.isEmpty ? [] : try makeEvaluators(center: true)
             let total = targets.reduce(0) { $0 + $1.importance }
             weights = targets.map { $0.importance / total }
+            criteria = targets.map(\.criterion)
             self.targets = targets
             self.factors = factors
         }
@@ -396,22 +423,12 @@ public enum ResponseOptimizer {
             guard center || isCorner(settings) else { return nil }
             let evaluators = center ? centerEvaluators : self.evaluators
             var values: [Double] = []
-            var desirabilities: [Double] = []
-            var logDesirability = 0.0
-            var violation = 0.0
             for index in targets.indices {
                 guard let value = try? evaluators[index](inputs(index, from: settings, worksheetValues: worksheetValues, block: block)),
                       value.isFinite else { return nil }
-                let target = targets[index]
-                let fraction = target.satisfaction(value)
-                let logIndividual = fraction > 0 ? target.weight * log(fraction) : -Double.infinity
                 values.append(value)
-                desirabilities.append(exp(logIndividual))
-                logDesirability += weights[index] * logIndividual
-                violation += weights[index] * min(fraction, 0)
             }
-            return Evaluation(settings: settings, values: values, desirabilities: desirabilities,
-                              logDesirability: logDesirability, violation: violation)
+            return ResponseOptimizer.evaluate(settings, values: values, criteria: criteria, weights: weights)
         }
 
         func solution(_ value: Evaluation, includeIntervals: Bool, confidence: Double?, interval: PredictionIntervalKind?) -> Solution {
@@ -585,21 +602,6 @@ public enum ResponseOptimizer {
             return result(fixed)
         }
 
-        // Differential evolution in normalized coordinates keeps differently scaled factors comparable.
-        var random: UInt64 = 0x69ab_92fe_3731_390f
-        func draw() -> Double {
-            random = random &* 6364136223846793005 &+ 1442695040888963407
-            return Double(random >> 11) / 0x1p53
-        }
-        let size = min(48, max(16, 8 * free.count))
-        let corners = free.count <= 4 ? 1 << free.count : 0
-        var points = (0..<size).map { index in
-            free.indices.map { coordinate in
-                if index == 0 { return 0.5 }
-                if index <= corners { return Double(((index - 1) >> coordinate) & 1) }
-                return draw()
-            }
-        }
         func normalized(_ settings: [Cell]) -> [Double] {
             free.map { index in
                 switch factors[index].domain {
@@ -610,45 +612,12 @@ public enum ResponseOptimizer {
                 }
             }
         }
-        if let start { points[0] = normalized(start) }
-        var scores = points.map(evaluate)
-        func bestIndex() -> Int {
-            scores.indices.reduce(0) { scores[$1]?.beats(scores[$0]) == true ? $1 : $0 }
-        }
-        for generation in 0..<240 {
-            try cancellation()
-            if let best = scores[bestIndex()], best.logDesirability >= -1e-10 { break }
-            if generation > 0, generation.isMultiple(of: 48) {
-                // Keep the best candidates and replenish diversity after a population converges.
-                let weakest = points.indices.sorted { scores[$1]?.beats(scores[$0]) == true }
-                for i in weakest.prefix(size / 3) {
-                    points[i] = free.map { _ in draw() }
-                    scores[i] = evaluate(points[i])
-                }
-            }
-            let previous = points
-            let mutation = 0.55 + 0.45 * draw()
-            for i in points.indices {
-                var donors: [Int] = []
-                while donors.count < 3 {
-                    let candidate = Int(draw() * Double(size))
-                    if candidate != i && !donors.contains(candidate) { donors.append(candidate) }
-                }
-                let replaced = Int(draw() * Double(free.count))
-                let trial = free.indices.map { j in
-                    guard draw() < 0.85 || j == replaced else { return previous[i][j] }
-                    let mutant = previous[donors[0]][j] + mutation * (previous[donors[1]][j] - previous[donors[2]][j])
-                    return (0...1).contains(mutant) ? mutant : draw()
-                }
-                if let value = evaluate(trial), value.beats(scores[i]) {
-                    points[i] = trial
-                    scores[i] = value
-                }
-            }
-        }
-        let index = bestIndex()
-        guard var best = scores[index] else { throw error }
-        var position = points[index]
+        guard let (initialPosition, initialBest) = try population(dimensions: free.count, start: start.map(normalized),
+                                                                 seed: 0x69ab_92fe_3731_390f, generations: 240,
+                                                                 stopScore: -1e-10, evaluate: evaluate,
+                                                                 cancellation: cancellation) else { throw error }
+        var position = initialPosition
+        var best = initialBest
         if let mixture, let blend = mixture.proportions(best.settings) {
             // At a constrained optimum, evaluate nearby exact vertices before refining the process settings.
             let endpoints = Set(mixture.minimumBlends + mixture.maximumBlends).sorted { $0.lexicographicallyPrecedes($1) }
@@ -684,4 +653,146 @@ public enum ResponseOptimizer {
         if factorial, let start, let initial = plan.evaluate(start), initial.beats(best) { best = initial }
         return result(best)
     }
+
+    static func evaluate(_ settings: [Cell], values: [Double], criteria: [Criterion], weights: [Double]) -> Evaluation {
+        var desirabilities: [Double] = []
+        var logDesirability = 0.0
+        var violation = 0.0
+        for index in criteria.indices {
+            let criterion = criteria[index]
+            let fraction = criterion.satisfaction(values[index])
+            let logIndividual = criterion.logDesirability(fraction)
+            desirabilities.append(exp(logIndividual))
+            logDesirability += weights[index] * logIndividual
+            violation += weights[index] * min(fraction, 0)
+        }
+        return Evaluation(settings: settings, values: values, desirabilities: desirabilities,
+                          logDesirability: logDesirability, violation: violation)
+    }
+
+    public enum MissingStrategy: Int, Sendable {
+        case dynamic = 1
+        case heuristic = 2
+    }
+
+    static func optimizePredictive(criteria: [Criterion], factors: [Factor], limit: Int, seed: UInt64, generations: Int,
+                                  seconds: Double?, stopScore: Double, missingStrategy: MissingStrategy?,
+                                  predict: ([Cell]) throws -> [Double],
+                                  cancellation: () throws -> Void) throws -> [Evaluation] {
+        let total = criteria.reduce(0) { $0 + $1.importance }
+        let weights = criteria.map { $0.importance / total }
+        let free = factors.indices.filter { factors[$0].varies }
+        let missing = factors.indices.filter { factors[$0].allowsMissing }
+        let strategy = missing.isEmpty ? nil : missingStrategy
+        let dimensions = free.count + missing.count
+        let initial: [[Double]]
+        if !missing.isEmpty {
+            // Start with the fully observed, fully missing, and individual missing cases.
+            let masks = [0, missing.count + 1] + Array(1...min(missing.count, 6))
+            initial = masks.flatMap { mask in
+                let encoded: [Double] = (1...missing.count).map { mask == missing.count + 1 || $0 == mask ? 1 : 0 }
+                return [0.0, 1.0].map { anchor in Array(repeating: anchor, count: free.count) + encoded }
+            }
+        } else {
+            initial = []
+        }
+        var candidates: [Evaluation] = []
+        var distinct = Set<[Cell]>()
+        func retain(_ candidate: Evaluation) {
+            guard limit > 1, distinct.insert(candidate.settings).inserted else { return }
+            candidates.append(candidate)
+            if candidates.count == 2 * limit {
+                candidates = Array(candidates.sorted { $0.beats($1) }.prefix(limit))
+                distinct = Set(candidates.map(\.settings))
+            }
+        }
+        func evaluate(_ position: [Double]) -> Evaluation? {
+            var settings = factors.map { $0.value(at: 0) }
+            for (coordinate, factor) in free.enumerated() {
+                settings[factor] = factors[factor].value(at: position[coordinate])
+            }
+            for (coordinate, factor) in missing.enumerated() where position[free.count + coordinate] >= 0.5 {
+                settings[factor] = .missing
+            }
+            guard let values = try? predict(settings), values.count == criteria.count, values.allSatisfy(\.isFinite) else { return nil }
+            let candidate = Self.evaluate(settings, values: values, criteria: criteria, weights: weights)
+            retain(candidate)
+            return candidate
+        }
+        try cancellation()
+        let best = dimensions == 0 ? evaluate([]) : try population(dimensions: dimensions, start: nil, seed: seed,
+            generations: generations, stopScore: stopScore, seconds: seconds, initial: initial,
+            fixedMask: strategy == .heuristic ? free.count..<dimensions : nil, evaluate: evaluate, cancellation: cancellation)?.1
+        try cancellation()
+        guard let best else { throw SigmaError.invalid("Не удалось вычислить отклики в заданных диапазонах.") }
+        let alternatives = candidates.sorted { $0.beats($1) }.lazy.filter { $0.settings != best.settings }.prefix(limit - 1)
+        return [best] + alternatives
+    }
+
+    private static func population(dimensions: Int, start: [Double]?, seed: UInt64, generations: Int, stopScore: Double, seconds: Double? = nil,
+                                   initial: [[Double]] = [], fixedMask: Range<Int>? = nil,
+                                   evaluate: ([Double]) -> Evaluation?, cancellation: () throws -> Void) throws -> ([Double], Evaluation)? {
+        // Differential evolution in normalized coordinates keeps differently scaled factors comparable.
+        var random = seed
+        func draw() -> Double {
+            random = random &* 6364136223846793005 &+ 1442695040888963407
+            return Double(random >> 11) / 0x1p53
+        }
+        let size = min(48, max(16, 8 * dimensions))
+        let corners = dimensions <= 4 ? 1 << dimensions : 0
+        var points = (0..<size).map { index in
+            (0..<dimensions).map { coordinate in
+                if index == 0 { return 0.5 }
+                if index <= corners { return Double(((index - 1) >> coordinate) & 1) }
+                return draw()
+            }
+        }
+        for (index, point) in initial.prefix(size).enumerated() { points[index] = point }
+        if let start { points[0] = start }
+        let started = ProcessInfo.processInfo.systemUptime
+        var scores = points.map(evaluate)
+        func bestIndex() -> Int {
+            scores.indices.reduce(0) { scores[$1]?.beats(scores[$0]) == true ? $1 : $0 }
+        }
+        for generation in 0..<generations {
+            try cancellation()
+            if let seconds, ProcessInfo.processInfo.systemUptime - started >= seconds { break }
+            if let best = scores[bestIndex()], best.logDesirability >= stopScore { break }
+            if generation > 0, generation.isMultiple(of: 48) {
+                // Keep the best candidates and replenish diversity after a population converges.
+                let weakest = points.indices.sorted { scores[$1]?.beats(scores[$0]) == true }
+                for i in weakest.prefix(size / 3) {
+                    points[i] = (0..<dimensions).map { _ in draw() }
+                    scores[i] = evaluate(points[i])
+                }
+            }
+            let previous = points
+            let mutation = 0.55 + 0.45 * draw()
+            for i in points.indices {
+                var donors: [Int] = []
+                while donors.count < 3 {
+                    let candidate = Int(draw() * Double(size))
+                    if candidate != i && !donors.contains(candidate) { donors.append(candidate) }
+                }
+                let replaced = Int(draw() * Double(fixedMask?.lowerBound ?? dimensions))
+                let flipped = fixedMask.map { $0.lowerBound + Int(draw() * Double($0.count)) }
+                let trial = (0..<dimensions).map { j in
+                    if fixedMask?.contains(j) == true {
+                        // The heuristic proposes one mask change at a time.
+                        return j == flipped ? 1 - previous[i][j] : previous[i][j]
+                    }
+                    guard draw() < 0.85 || j == replaced else { return previous[i][j] }
+                    let mutant = previous[donors[0]][j] + mutation * (previous[donors[1]][j] - previous[donors[2]][j])
+                    return (0...1).contains(mutant) ? mutant : draw()
+                }
+                if let value = evaluate(trial), value.beats(scores[i]) {
+                    points[i] = trial
+                    scores[i] = value
+                }
+            }
+        }
+        let index = bestIndex()
+        return scores[index].map { (points[index], $0) }
+    }
+
 }

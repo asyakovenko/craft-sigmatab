@@ -125,24 +125,24 @@ extension TaguchiDesign {
             432122111
             441121222
             """),
-        // Corrected 4 published cells using the exact balance conditions.
+        // Mixed L16 uses the column order validated by OADESIGN COLUMNS.
         Profile(rows: """
             1111111
-            1221222
-            1332312
-            1442421
-            2122321
-            2212412
+            1222122
+            1333212
+            1444221
+            2123221
+            2214212
             2341122
-            2431211
-            3131422
-            3241311
+            2432111
+            3134122
+            3243111
             3312221
-            3422112
+            3421212
             4142212
-            4232121
-            4321411
-            4411322
+            4231221
+            4324111
+            4413122
             """),
         Profile(rows: """
             11111

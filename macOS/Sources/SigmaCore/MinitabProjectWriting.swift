@@ -37,7 +37,7 @@ public enum MinitabProjectWriting {
                 || run.normalCapability != nil || run.moodMedian != nil
                 || run.factorialAnalysis != nil || run.binaryFactorialAnalysis?.responseSurface == true
                 || run.binaryFactorialAnalysis?.isDefinitiveScreening == true
-                || run.oneWayANOVA != nil || run.responseOptimization != nil
+                || run.oneWayANOVA != nil || run.responseOptimization != nil || run.predictiveOptimization != nil
                 || run.mixedPredictionModel != nil { continue }
             guard dependencies.filter({ !$0.isEmpty }).allSatisfy({ originalIDs.contains($0) }) else {
                 throw SigmaError.invalid("Восстановите исходные листы сохранённых результатов Minitab перед экспортом MPX.")
@@ -71,11 +71,13 @@ public enum MinitabProjectWriting {
         try Workbook.checkDimensions(sheets)
 
         var documents: [(String, [String: Any])] = []
+        let treeBudget = BoostingTreeArchive.Budget()
         var modelMembers = project.workbook.minitabDOEModelRegistry?.members ?? [:]
         var listing = savedMetadata.registry?.listing ?? ["Items": modelPlaceholders]
         var importedWorksheetModels = Set<UUID>()
         var variability: [UUID: [String: Any]] = [:]
         var members: [(String, Data)] = []
+        var graphBlobs: [String: Data] = [:]
         var links: [[String: Any]] = []
         var identifiers: [Int: String] = [:]
         var worksheetPaths: [Int: String] = [:]
@@ -135,8 +137,15 @@ public enum MinitabProjectWriting {
             // Registered models reappear as results when their worksheet models are read.
             if savedMetadata.registry?.nativeRuns.contains(run.id) == true || importedWorksheetModels.contains(run.id) { continue }
             if let saved = run.minitabGraphCommand, let info = metadata[saved.prefix] {
+                guard treeBudget.reserve(saved.packedTreeBytes ?? 0) else {
+                    throw SigmaError.invalid("Экспорт превышает общий предел сохранённых деревьев.")
+                }
                 commands.append(info)
                 members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
+                for (path, bytes) in saved.blobs ?? [:] {
+                    guard graphBlobs[path].map({ $0 == bytes }) != false else { throw WorkbookReading.archiveError }
+                    graphBlobs[path] = bytes
+                }
                 continue
             }
             try run.normalCapability?.validate()
@@ -144,6 +153,7 @@ public enum MinitabProjectWriting {
             try run.factorialAnalysis?.validate()
             try run.oneWayANOVA?.validate()
             try run.responseOptimization?.validate()
+            try run.predictiveOptimization?.validate()
             try run.mixedPredictionModel?.validateStored()
             let analysisTables = run.minitabTables ?? run.attributeAgreement?.exportTables ?? run.gageLinearity?.exportTables
                 ?? run.normalCapability?.exportTables ?? run.moodMedian?.exportTables ?? run.factorialAnalysis?.exportTables
@@ -230,8 +240,8 @@ public enum MinitabProjectWriting {
                     || run.doubleExponential != nil || run.movingAverage != nil || run.singleExponential != nil || run.holtWinters != nil
                     || run.attributeAgreement != nil || run.mixedPredictionModel != nil || arima != nil || run.fittedMARS != nil
                     || run.nativeMARS?.alternativeIndex != nil || run.automaticRegressionObjectID != nil
-                    || run.multipleRegressionObjectID != nil
-                    || binarySnapshotKey != nil || run.isCARTClassification
+                    || run.multipleRegressionObjectID != nil || run.automaticClassificationModel != nil
+                    || binarySnapshotKey != nil || run.isCARTClassification || run.predictiveOptimization != nil
                     || run.storedTreeNetRegression != nil || run.storedTreeNetClassification != nil
                     || run.storedRandomForestRegression != nil || run.storedRandomForestClassification != nil else { continue }
             for table in tables {
@@ -377,158 +387,12 @@ public enum MinitabProjectWriting {
             }
             documents.append((command + ".json", ["Cmnds": graphDocuments.flatMap(\.commandLinks)]))
             var output = try outputGroup(tables, graphNodes: graphNodes)
-            // Keep the statistical snapshots alongside the standard Minitab output.
-            var snapshots: [String: String] = [:]
-            if !individualPlotRows.isEmpty {
-                snapshots[MinitabProjectOutput.ExtraKey.individualPlotRows.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: individualPlotRows, historical: false).encodedText()
-            }
-            if let line = run.fittedLine {
-                try line.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.fittedLine.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: line, historical: outdated).encodedText()
-            }
-            if let agreement = run.attributeAgreement {
-                try agreement.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.attributeAgreement.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: agreement, historical: outdated).encodedText()
-            }
-            if let study = run.gageLinearity {
-                try study.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.gageLinearity.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: study, historical: outdated).encodedText()
-            }
-            if let chart = run.gageRunChart {
-                try chart.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.gageRunChart.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: chart, historical: outdated).encodedText()
-            }
-            if let trend = run.trendAnalysis {
-                try trend.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.trendAnalysis.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: trend, historical: outdated).encodedText()
-            }
-            if let decomposition = run.decomposition {
-                try decomposition.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.seasonalDecomposition.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: decomposition, historical: outdated).encodedText()
-            }
-            if let doubleExponential = run.doubleExponential {
-                try doubleExponential.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.doubleExponential.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: doubleExponential, historical: outdated).encodedText()
-            }
-            if let movingAverage = run.movingAverage {
-                try movingAverage.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.movingAverage.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: movingAverage, historical: outdated).encodedText()
-            }
-            if let singleExponential = run.singleExponential {
-                try singleExponential.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.singleExponential.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: singleExponential, historical: outdated).encodedText()
-            }
-            if let holtWinters = run.holtWinters {
-                try holtWinters.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.holtWinters.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: holtWinters, historical: outdated).encodedText()
-            }
-            if let arima {
-                snapshots[MinitabProjectOutput.ExtraKey.arima.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: arima, historical: outdated).encodedText()
-            }
-            if let mars = run.fittedMARS {
-                try mars.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.marsRegression.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: mars, historical: outdated).encodedText()
-            }
-            if let objectID = run.automaticRegressionObjectID ?? run.multipleRegressionObjectID {
-                let payload: AutomaticRegression.Archive.Payload? = run.regression.map { .linear($0) }
-                    ?? run.storedCARTRegression.map { .cart($0) }
-                let archive = AutomaticRegression.Archive(objectID: objectID, payload: payload,
-                                                          training: run.automaticRegressionTraining,
-                                                          isLinearAlternative: run.multipleRegressionObjectID == nil ? nil : true)
-                try archive.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.automaticRegression.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: archive, historical: outdated).encodedText()
-            }
-            if let model = run.nativeMARS, model.alternativeIndex != nil {
-                let snapshot = MinitabProjectOutput.NativeMARSAlternative(model: model, graphs: run.minitabGraphs,
-                                                                         parameters: run.parameters, metrics: run.metrics)
-                try snapshot.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.nativeMARSAlternative.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: snapshot, historical: outdated).encodedText()
-            }
-            if let stratifiedSeries {
-                snapshots[MinitabProjectOutput.ExtraKey.stratifiedTimeSeries.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: stratifiedSeries, historical: outdated).encodedText()
-            }
-            if let capability = run.normalCapability {
-                snapshots[MinitabProjectOutput.ExtraKey.normalCapability.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: capability, historical: outdated).encodedText()
-            }
-            if let mood = run.moodMedian {
-                snapshots[MinitabProjectOutput.ExtraKey.moodMedian.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: mood, historical: outdated).encodedText()
-            }
-            if let factorial = run.factorialAnalysis {
-                snapshots[MinitabProjectOutput.ExtraKey.factorialAnalysis.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: factorial, historical: outdated).encodedText()
-            }
-            if let binary, let binarySnapshotKey {
-                try binary.validate()
-                snapshots[binarySnapshotKey.rawValue] = try MinitabProjectOutput.Snapshot(result: binary, historical: outdated).encodedText()
-            }
-            if let anova = run.oneWayANOVA {
-                snapshots[MinitabProjectOutput.ExtraKey.oneWayANOVA.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: anova, historical: outdated).encodedText()
-            }
-            if let optimization = run.responseOptimization {
-                snapshots[MinitabProjectOutput.ExtraKey.responseOptimization.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: optimization, historical: outdated).encodedText()
-            }
-            if let mixed = run.mixedPredictionModel {
-                snapshots[MinitabProjectOutput.ExtraKey.mixedEffectsModel.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: mixed, historical: outdated).encodedText()
-            }
             let diagnosticSnapshots = treeNetGraphs ?? (graphs.contains { $0.title == CARTRegression.fitsPlotTitle && $0.xy != nil }
                 ? graphs : nil)
-            if let diagnosticSnapshots, !diagnosticSnapshots.isEmpty {
-                guard diagnosticSnapshots.allSatisfy(\.isValid),
-                      diagnosticSnapshots.count <= TreeNetRegression.maximumGraphs else { throw WorkbookReading.archiveError }
-                snapshots[MinitabProjectOutput.ExtraKey.treeNetGraphs.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: diagnosticSnapshots, historical: outdated).encodedText()
-            }
-            if let treeNet = run.storedTreeNetRegression {
-                try treeNet.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.treeNetRegression.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: treeNet, historical: outdated).encodedText()
-            }
-            if let forest = run.storedRandomForestRegression {
-                try RandomForestRegression.validate(forest)
-                snapshots[MinitabProjectOutput.ExtraKey.randomForestRegression.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: forest, historical: outdated).encodedText()
-            }
-            if let forest = run.storedRandomForestClassification {
-                try forest.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.randomForestClassification.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: forest, historical: outdated).encodedText()
-            }
-            if let treeNet = run.storedTreeNetClassification {
-                try treeNet.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.treeNetClassification.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: treeNet, historical: outdated).encodedText()
-            }
-            if run.isCARTClassification, let cart = run.cartArchive {
-                try cart.validateClassification()
-                snapshots[MinitabProjectOutput.ExtraKey.cartClassification.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: cart, historical: outdated).encodedText()
-            }
-            if let reliability {
-                try reliability.validate()
-                snapshots[MinitabProjectOutput.ExtraKey.reliability.rawValue] =
-                    try MinitabProjectOutput.Snapshot(result: reliability, historical: outdated).encodedText()
-            }
+            let snapshots = try reportSnapshots(run, outdated: outdated, individualPlotRows: individualPlotRows,
+                                                arima: arima, stratifiedSeries: stratifiedSeries,
+                                                binarySnapshotKey: binarySnapshotKey, diagnosticSnapshots: diagnosticSnapshots,
+                                                reliability: reliability, treeBudget: treeBudget)
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,
                let path = saved.tableGroupPath, let bytes = saved.members[path] {
@@ -561,6 +425,12 @@ public enum MinitabProjectWriting {
         if let lastModel = project.workbook.lastMultipleRegressionModelID {
             extraInformation["CraftSigmaTab.LastMultipleRegressionModelID"] = lastModel
         }
+        if let lastModel = project.workbook.lastAutomaticClassificationModelID {
+            extraInformation["CraftSigmaTab.LastAutomaticClassificationModelID"] = lastModel
+        }
+        if let lastModel = project.workbook.lastLogisticClassificationModelID {
+            extraInformation["CraftSigmaTab.LastLogisticClassificationModelID"] = lastModel
+        }
         if let links = project.workbook.relatedDocuments, !links.isEmpty {
             extraInformation["related_documents"] = links.map {
                 ["document_type": $0.kind.rawValue, "path": $0.path, "description": $0.description]
@@ -590,6 +460,10 @@ public enum MinitabProjectWriting {
             "ExtraInformation": extraInformation, "Models": listing,
             "Reports": ["Items": reportLinks], "Class_Version": [3]
         ]
+        for (path, bytes) in graphBlobs {
+            guard modelMembers[path].map({ $0 == bytes }) != false else { throw WorkbookReading.archiveError }
+            modelMembers[path] = bytes
+        }
         members += modelMembers.keys.sorted().compactMap { path in modelMembers[path].map { ("/" + path, $0) } }
         return try MinitabWorksheetWriting.archive([("/project_metadata_20.json", root)] + documents, preserving: members)
     }
@@ -715,6 +589,182 @@ public enum MinitabProjectWriting {
         ]
     }
 
+    private static func reportSnapshots(
+        _ run: AnalysisRun, outdated: Bool,
+        individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows],
+        arima: MinitabProjectOutput.ARIMASnapshot?, stratifiedSeries: TimeSeriesPlot.Result?,
+        binarySnapshotKey: MinitabProjectOutput.ExtraKey?, diagnosticSnapshots: [MinitabProjectGraph]?,
+        reliability: MinitabProjectOutput.ReliabilitySnapshot?, treeBudget: BoostingTreeArchive.Budget
+    ) throws -> [String: String] {
+        // Keep the statistical snapshots alongside the standard Minitab output.
+        var snapshots: [String: String] = [:]
+        if !individualPlotRows.isEmpty {
+            snapshots[MinitabProjectOutput.ExtraKey.individualPlotRows.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: individualPlotRows, historical: false).encodedText()
+        }
+        if let line = run.fittedLine {
+            try line.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.fittedLine.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: line, historical: outdated).encodedText()
+        }
+        if let agreement = run.attributeAgreement {
+            try agreement.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.attributeAgreement.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: agreement, historical: outdated).encodedText()
+        }
+        if let study = run.gageLinearity {
+            try study.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.gageLinearity.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: study, historical: outdated).encodedText()
+        }
+        if let chart = run.gageRunChart {
+            try chart.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.gageRunChart.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: chart, historical: outdated).encodedText()
+        }
+        if let trend = run.trendAnalysis {
+            try trend.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.trendAnalysis.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: trend, historical: outdated).encodedText()
+        }
+        if let decomposition = run.decomposition {
+            try decomposition.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.seasonalDecomposition.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: decomposition, historical: outdated).encodedText()
+        }
+        if let doubleExponential = run.doubleExponential {
+            try doubleExponential.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.doubleExponential.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: doubleExponential, historical: outdated).encodedText()
+        }
+        if let movingAverage = run.movingAverage {
+            try movingAverage.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.movingAverage.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: movingAverage, historical: outdated).encodedText()
+        }
+        if let singleExponential = run.singleExponential {
+            try singleExponential.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.singleExponential.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: singleExponential, historical: outdated).encodedText()
+        }
+        if let holtWinters = run.holtWinters {
+            try holtWinters.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.holtWinters.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: holtWinters, historical: outdated).encodedText()
+        }
+        if let arima {
+            snapshots[MinitabProjectOutput.ExtraKey.arima.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: arima, historical: outdated).encodedText()
+        }
+        if let mars = run.fittedMARS {
+            try mars.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.marsRegression.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: mars, historical: outdated).encodedText()
+        }
+        if let objectID = run.automaticRegressionObjectID ?? run.multipleRegressionObjectID {
+            let payload: AutomaticRegression.Archive.Payload? = run.regression.map { .linear($0) }
+                ?? run.storedCARTRegression.map { .cart($0) }
+            let archive = AutomaticRegression.Archive(objectID: objectID, payload: payload,
+                                                      training: run.automaticRegressionTraining,
+                                                      isLinearAlternative: run.multipleRegressionObjectID == nil ? nil : true)
+            try archive.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.automaticRegression.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: archive, historical: outdated).encodedText()
+        }
+        if let model = run.automaticClassificationModel {
+            let archive = AutomaticClassification.Archive(model: model, logistic: run.binaryLogistic)
+            try archive.validate()
+            _ = try AutomaticClassification.Forecast(run)
+            snapshots[MinitabProjectOutput.ExtraKey.automaticClassification.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: archive, historical: outdated).encodedText()
+        }
+        if let model = run.nativeMARS, model.alternativeIndex != nil {
+            let snapshot = MinitabProjectOutput.NativeMARSAlternative(model: model, graphs: run.minitabGraphs,
+                                                                     parameters: run.parameters, metrics: run.metrics)
+            try snapshot.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.nativeMARSAlternative.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: snapshot, historical: outdated).encodedText()
+        }
+        if let stratifiedSeries {
+            snapshots[MinitabProjectOutput.ExtraKey.stratifiedTimeSeries.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: stratifiedSeries, historical: outdated).encodedText()
+        }
+        if let capability = run.normalCapability {
+            snapshots[MinitabProjectOutput.ExtraKey.normalCapability.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: capability, historical: outdated).encodedText()
+        }
+        if let mood = run.moodMedian {
+            snapshots[MinitabProjectOutput.ExtraKey.moodMedian.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: mood, historical: outdated).encodedText()
+        }
+        if let factorial = run.factorialAnalysis {
+            snapshots[MinitabProjectOutput.ExtraKey.factorialAnalysis.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: factorial, historical: outdated).encodedText()
+        }
+        if let binary = run.binaryFactorialAnalysis, let binarySnapshotKey {
+            try binary.validate()
+            snapshots[binarySnapshotKey.rawValue] = try MinitabProjectOutput.Snapshot(result: binary, historical: outdated).encodedText()
+        }
+        if let anova = run.oneWayANOVA {
+            snapshots[MinitabProjectOutput.ExtraKey.oneWayANOVA.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: anova, historical: outdated).encodedText()
+        }
+        if run.title == PredictiveModelDiagram.title {
+            try PredictiveModelDiagram.validate(run.parameters)
+            snapshots[MinitabProjectOutput.ExtraKey.predictiveModelDiagram.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: run.parameters, historical: outdated).encodedText()
+        }
+        if let profile = run.predictiveOptimization {
+            snapshots[MinitabProjectOutput.ExtraKey.predictiveOptimization.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: profile, historical: outdated).encodedText()
+        }
+        if let optimization = run.responseOptimization {
+            snapshots[MinitabProjectOutput.ExtraKey.responseOptimization.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: optimization, historical: outdated).encodedText()
+        }
+        if let mixed = run.mixedPredictionModel {
+            snapshots[MinitabProjectOutput.ExtraKey.mixedEffectsModel.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: mixed, historical: outdated).encodedText()
+        }
+        if let diagnosticSnapshots, !diagnosticSnapshots.isEmpty {
+            guard diagnosticSnapshots.allSatisfy(\.isValid),
+                  diagnosticSnapshots.count <= TreeNetRegression.maximumGraphs else { throw WorkbookReading.archiveError }
+            snapshots[MinitabProjectOutput.ExtraKey.treeNetGraphs.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: diagnosticSnapshots, historical: outdated).encodedText()
+        }
+        if let treeNet = run.storedTreeNetRegression {
+            try treeNet.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.treeNetRegression.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: treeNet, historical: outdated).encodedText(treeBudget: treeBudget)
+        }
+        if let forest = run.storedRandomForestRegression {
+            try RandomForestRegression.validate(forest)
+            snapshots[MinitabProjectOutput.ExtraKey.randomForestRegression.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: forest, historical: outdated).encodedText(treeBudget: treeBudget)
+        }
+        if let forest = run.storedRandomForestClassification {
+            try forest.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.randomForestClassification.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: forest, historical: outdated).encodedText(treeBudget: treeBudget)
+        }
+        if let treeNet = run.storedTreeNetClassification {
+            try treeNet.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.treeNetClassification.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: treeNet, historical: outdated).encodedText()
+        }
+        if run.isCARTClassification, let cart = run.cartArchive {
+            try cart.validateClassification()
+            snapshots[MinitabProjectOutput.ExtraKey.cartClassification.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: cart, historical: outdated).encodedText()
+        }
+        if let reliability {
+            try reliability.validate()
+            snapshots[MinitabProjectOutput.ExtraKey.reliability.rawValue] =
+                try MinitabProjectOutput.Snapshot(result: reliability, historical: outdated).encodedText()
+        }
+        return snapshots
+    }
+
     private static func outputGroup(_ tables: [MinitabProjectTable], graphNodes: [[String: Any]]) throws -> [String: Any] {
         let outputs = try tables.map { table -> [String: Any] in
             var payload = commonOutput(classID: 406, version: [1, 5, 1, 3])
@@ -773,6 +823,7 @@ public enum MinitabProjectWriting {
         var extra: [String: Any] = ["stack": bars.stacked, "tickPlacement": "on",
             "categoricalVariables": ["xAxis": [["label": bars.categoryAxis, "levels": bars.categories] as [String: Any]]]]
         extra["overlayColumnLabel"] = bars.seriesAxis
+        extra["inverted"] = bars.horizontal
         let formatting: [String: Any] = ["Type": 1, "DecimalPlace": 3, "ThousandsSep": true,
             "CurrencySymbol": "", "UseParenthesesForNegCurrency": false, "CurrencySymbolAtEnd": false,
             "ExtraSpaceWithCurrency": false]
@@ -833,21 +884,46 @@ public enum MinitabProjectWriting {
 
     private static func tableColumn(_ header: String, cells: [Cell]) throws -> [String: Any] {
         let text = cells.contains { if case .text = $0 { return true }; return false }
+        let mixed = text && cells.contains { $0.number != nil }
         let missing = WorkbookReading.minitabMissingNumber
-        var payload = commonOutput(classID: text ? 410 : 412, version: [1, 7, 3])
+        var payload = commonOutput(classID: mixed ? 411 : text ? 410 : 412, version: [1, 7, 3])
         let label: [String: Any] = ["ClassId": 396, "Umbrella": false, "ConvertedToString": false, "MaxWidth": 0,
                                     "SpanColumnCt": 0, "Label": header, "String": ["Key": 0],
                                     "SpanLabelAlignment": 2, "Class_Version": [2]]
-        let marker = text ? "" : "*"
-        var format: [String: Any] = ["AutoFormat": true, "MissingValueLabel": marker, "PrevMissingValueLabel": marker,
-                                     "StrToStr": [], "DataToStr": []]
-        if text {
+        func formatBase(_ marker: String) -> [String: Any] {
+            ["AutoFormat": true, "MissingValueLabel": marker, "PrevMissingValueLabel": marker, "StrToStr": [], "DataToStr": []]
+        }
+        func numericFormat(_ values: [Double]) -> [String: Any] {
+            let numbers = values.lazy.filter { $0 != missing }
+            return formatBase("*").merging([
+                "ClassId": 17, "Numeric": 0, "NumDecPlaces": 0, "PlacesToLeft": 0,
+                "MinValue": numbers.min() ?? 0, "MaxValue": numbers.max() ?? 0, "Subtype": 0,
+                "ShowFullPrecision": false, "Class_Version": [3, 1]
+            ]) { _, new in new }
+        }
+        func textFormat(_ width: Int) -> [String: Any] {
+            formatBase("").merging(["ClassId": 18, "CharCt": width, "Class_Version": [1, 1]]) { _, new in new }
+        }
+        let format: [String: Any]
+        if mixed {
+            format = numericFormat(cells.compactMap(\.number))
+            payload["Cells"] = try cells.map { cell -> [String: Any] in
+                if case .text(let value) = cell {
+                    return ["Key": 2, "Value": ["ClassId": 408, "Missing": "", "String": textOutput(value),
+                        "Format": ["Key": 3, "Value": textFormat(value.utf16.count)]] as [String: Any]]
+                }
+                let value = cell.number ?? missing
+                guard value.isFinite, cell == .missing || abs(value) != missing else { throw invalidTable }
+                return ["Key": 1, "Value": ["ClassId": 407, "Value": value, "MissingNumeric": missing, "Missing": "*",
+                    "Format": ["Key": 1, "Value": numericFormat([value])]] as [String: Any]]
+            }
+        } else if text {
             let values = try cells.prefix((cells.lastIndex { $0 != .missing } ?? -1) + 1).map { cell -> String in
                 if cell == .missing { return "" }
                 guard case .text(let value) = cell else { throw invalidTable }
                 return value
             }
-            format.merge(["ClassId": 18, "CharCt": values.map { $0.utf16.count }.max() ?? 0, "Class_Version": [1, 1]]) { _, new in new }
+            format = textFormat(values.map { $0.utf16.count }.max() ?? 0)
             payload["StringValues"] = values.map(textOutput)
         } else {
             let values = try cells.map { cell -> Double in
@@ -855,23 +931,20 @@ public enum MinitabProjectWriting {
                 guard let value = cell.number, value.isFinite, value != missing else { throw invalidTable }
                 return value
             }
-            let numbers = values.lazy.filter { $0 != missing }
-            format.merge(["ClassId": 17, "Numeric": 0, "NumDecPlaces": 0, "PlacesToLeft": 0,
-                          "MinValue": numbers.min() ?? 0, "MaxValue": numbers.max() ?? 0, "Subtype": 0,
-                          "ShowFullPrecision": false, "Class_Version": [3, 1]]) { _, new in new }
+            format = numericFormat(values)
             payload.merge(["SeparateAutoFormat": false, "SpecialText": [], "Values": values,
                            "SpecialValueStrings": [], "SeparateAutoFormat_DEP": false]) { _, new in new }
         }
         payload.merge([
             "Align": text ? 1 : 3, "Style": 0, "Truncate": false, "Blocking": false, "CanBreak": true,
-            "Changed": false, "IsRowLabels": text, "LabelChanged": true, "Umbrella": false, "LabelRowCount": 0,
+            "Changed": false, "IsRowLabels": text && !mixed, "LabelChanged": true, "Umbrella": false, "LabelRowCount": 0,
             "LeftMargin": 0, "RightMargin": 2, "MaxColWidth": 24, "LeftDecoration": "", "RightDecoration": "",
-            "FootnoteMarkers": [], "Format": ["Key": text ? 3 : 1, "Value": format], "SpanningLabelExists": false,
+            "FootnoteMarkers": [], "Format": ["Key": text && !mixed ? 3 : 1, "Value": format], "SpanningLabelExists": false,
             "Labels": [], "UnformattedLabels": [label], "LabelLevels": [], "WidthPercentage": 1,
             "UserEnteredDecimalPlaces": -1, "ValueTags": [], "WrapThreshold": Int32.max, "ClassInfoValues": [],
             "ClassInfoFormattedValues": [], "ClassInfoSources": [], "CellFormats": []
         ]) { _, new in new }
-        return ["Key": text ? 27 : 32, "Value": payload]
+        return ["Key": mixed ? 31 : text ? 27 : 32, "Value": payload]
     }
 
     private static var invalidTable: SigmaError { .invalid("Таблица содержит значения, несовместимые с форматом MPX.") }

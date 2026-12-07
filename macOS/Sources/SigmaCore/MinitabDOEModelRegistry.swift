@@ -109,6 +109,59 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
         let Model: Content
     }
 
+    struct DiagramDetails {
+        let validation: String?
+        let metric: AnalysisMetric?
+        let importance: [String: Double]
+    }
+
+    private struct DiagramDocument: Decodable {
+        struct Content: Decodable {
+            struct Variables: Decodable {
+                struct Predictor: Decodable {
+                    let name: String
+                    let scoring_index: Int?
+                    let variable_importance: Double?
+                }
+                let predictors: [Predictor]
+            }
+
+            struct Information: Decodable {
+                struct Method: Decodable {
+                    struct Validation: Decodable {
+                        let type: String
+                        let k_fold_value: Int?
+                    }
+                    let model_validation: Validation?
+                }
+                let method: Method?
+            }
+
+            struct PostAnalysis: Decodable {
+                struct Performance: Decodable {
+                    let r_sq: Double?
+                    let misclassification_rate: Double?
+                    let area_under_roc: Double?
+                }
+                struct MARS: Decodable {
+                    struct Submodel: Decodable { let variable_importance: [Double]? }
+                    let optimal_model_index: Int
+                    let sub_models: [Submodel]
+                    let test_method: String?
+                    let number_of_folds: Int?
+                }
+                let performance_metrics: Performance?
+                let mars_model: MARS?
+            }
+
+            let metadata: Document.Content.Metadata
+            let variables: Variables
+            let model_information: Information?
+            let post_analysis_data: PostAnalysis
+        }
+        let Model: Content
+    }
+
     private struct ClassificationTreeDocument: Decodable {
         struct Content: Decodable {
             struct Tree: Decodable {
@@ -141,6 +194,58 @@ struct MinitabDOEModelRegistry: Codable, Equatable, Sendable {
 
     func nativeClassificationTreeData(_ objectID: Int) -> Data? {
         scoringMember(.classificationTree, objectID: objectID)
+    }
+
+    func diagramDetails(family: Substring, objectID: Int, report: AnalysisRun) -> DiagramDetails? {
+        let kind: FamilyKind
+        switch family {
+        case "mars_regression":
+            guard report.nativeMARS?.alternativeIndex == nil else { return nil }
+            kind = .mars
+        case "regression_treenet": kind = .regressionTreeNet
+        case "classification_random_forest": kind = .classificationRandomForest
+        default: return nil
+        }
+        guard let data = scoringMember(kind, objectID: objectID),
+              let model = (try? JSONDecoder().decode(DiagramDocument.self, from: data))?.Model,
+              model.metadata.command_id == report.id else { return nil }
+
+        let metrics = model.post_analysis_data.performance_metrics
+        let statistic: (name: String, value: Double?)
+        if kind == .classificationRandomForest {
+            statistic = report.storedRandomForestClassification?.classes.count == 2
+                ? ("Площадь под ROC-кривой", metrics?.area_under_roc)
+                : ("Доля ошибок классификации", metrics?.misclassification_rate)
+        } else {
+            statistic = ("R²", metrics?.r_sq)
+        }
+        let metric = statistic.value.flatMap { value -> AnalysisMetric? in
+            guard value.isFinite, (value * 100).isFinite else { return nil }
+            return .init(statistic.name, value * 100)
+        }
+
+        let mars = model.post_analysis_data.mars_model
+        let method = model.model_information?.method?.model_validation
+        let folds = (method?.type == "cross_validation_k_fold" ? method?.k_fold_value : nil)
+            ?? (mars?.test_method == "cross_validation" ? mars?.number_of_folds : nil)
+        let validation: String?
+        if let folds, folds > 1 {
+            validation = "Перекрёстная проверка, \(folds) блоков"
+        } else {
+            validation = kind == .classificationRandomForest ? "Вневыборочная оценка (OOB)" : nil
+        }
+
+        let scores = mars.flatMap { $0.sub_models.indices.contains($0.optimal_model_index)
+            ? $0.sub_models[$0.optimal_model_index].variable_importance : nil }
+        var importance: [String: Double] = [:]
+        for predictor in model.variables.predictors {
+            var score = predictor.variable_importance
+            if let scores, let index = predictor.scoring_index, scores.indices.contains(index) {
+                score = scores[index]
+            }
+            if let score, (0...100).contains(score) { importance[predictor.name] = score }
+        }
+        return .init(validation: validation, metric: metric, importance: importance)
     }
 
     private func scoringMember(_ kind: FamilyKind, objectID: Int) -> Data? {

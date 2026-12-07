@@ -20,7 +20,7 @@ public enum TreeNetClassification {
     public static let title = "TreeNet Classification"
     public static let discoveryTitle = "Отбор предикторов TreeNet Classification"
 
-    enum Criterion {
+    enum Criterion: Codable, Sendable {
         case roc, likelihood, misclassification
 
         var title: String {

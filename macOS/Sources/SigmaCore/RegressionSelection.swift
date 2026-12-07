@@ -24,6 +24,23 @@ public struct RegressionSelection: Codable, Equatable, Sendable {
         case leastSquares, leastAbsolute
     }
 
+    struct BinaryValidation: Codable, Equatable, Sendable {
+        let criterion: TreeNetClassification.Criterion
+        let threshold: Double
+
+        func measures(_ scores: [(event: Bool, probability: Double)]) -> TreeNetClassification.Measures? {
+            let assessments = scores.map {
+                CARTClassificationDiagnostics.Assessment(prediction: $0.probability > threshold ? 1 : 0,
+                    leaf: 0, actual: $0.event ? 1 : 0, weight: 1, probabilityLoss: 0,
+                    probabilities: [1 - $0.probability, $0.probability])
+            }
+            guard let loss = CARTClassificationDiagnostics.averageNegativeLogLikelihood(assessments, event: 1) else { return nil }
+            return .init(loss: loss,
+                         error: Double(assessments.count { $0.prediction != $0.actual }) / Double(scores.count),
+                         area: CARTClassificationDiagnostics.auc(CARTClassificationDiagnostics.buckets(assessments, event: 1)))
+        }
+    }
+
     public var method: Method
     public var alphaEnter: Double?
     public var alphaRemove: Double?
@@ -37,6 +54,7 @@ public struct RegressionSelection: Codable, Equatable, Sendable {
     public var showValidationPlot: Bool?
     public var validationCriterion: ValidationCriterion?
     var scoreFinalModelInFolds: Bool?
+    var binaryValidation: BinaryValidation?
 
     public init(method: Method) { self.method = method }
 

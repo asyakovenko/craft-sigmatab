@@ -285,27 +285,68 @@ extension BalancedANOVA {
     }
 
     public static let residualSection = "ANOVA · Графики остатков"
+    private static let orderAxisPrefix = "ORDERAXIS="
 
-    static func addResiduals(fits: [Double?], residuals: [Double?], response: String? = nil, to run: inout AnalysisRun, plots: Set<MovingAverage.ResidualPlot>, variables: [Column]) throws {
+    static func addResiduals(fits: [Double?], residuals: [Double?], response: String? = nil, to run: inout AnalysisRun,
+                             plots: Set<MovingAverage.ResidualPlot>, variables: [Column], fourPack: Bool = false,
+                             orderAxis: Column? = nil) throws {
         let count = fits.count
-        guard count > 0, count == residuals.count, variables.count + 2 <= 2048, count <= WorkbookReading.maxCells / (variables.count + 2) else { throw Statistics.rangeError }
+        let columns = variables + [orderAxis].compactMap { $0 }
+        let width = columns.count + 2
+        guard count > 0, count == residuals.count, width <= 2048, count <= WorkbookReading.maxCells / width else {
+            throw Statistics.rangeError
+        }
         let rows: [[Cell]] = (0..<count).map { i in
             [fits[i].map(Cell.number) ?? .missing, residuals[i].map(Cell.number) ?? .missing]
-                + variables.map { i < $0.values.count ? $0.values[i] : .missing }
+                + columns.map { i < $0.values.count ? $0.values[i] : .missing }
         }
-        run.minitabTables?.append(.init(section: residualSection, title: plots.map(\.rawValue).sorted().joined(separator: " "),
-                                        headers: [response ?? "Подогнанные значения", "Остатки"] + variables.map(\.name), rows: rows))
+        var options = plots.map(\.rawValue).sorted()
+        if fourPack { options.append("GFOURPACK") }
+        if let orderAxis {
+            let format = orderAxis.kind == .dateSerial ? (orderAxis.dateDisplay ?? .dateTime).rawValue : "numeric"
+            options.append(orderAxisPrefix + format)
+        }
+        run.minitabTables?.append(.init(section: residualSection, title: options.joined(separator: " "),
+                                        headers: [response ?? "Подогнанные значения", "Остатки"] + columns.map(\.name), rows: rows))
+    }
+
+    public struct ResidualReport: Sendable {
+        public let diagnostics: MovingAverage.Diagnostics
+        public let fits: [Double?]
+        public let residuals: [Double?]
+        public let fourPack: Bool
+        public let orderAxis: Column?
     }
 
     public static func residualPlots(_ table: MinitabProjectTable) -> (MovingAverage.Diagnostics, [Double?], [Double?])? {
+        residualReport(table).map { ($0.diagnostics, $0.fits, $0.residuals) }
+    }
+
+    public static func residualReport(_ table: MinitabProjectTable) -> ResidualReport? {
         guard table.section == residualSection, table.headers.count >= 2, !table.rows.isEmpty,
               table.rows.allSatisfy({ $0.count == table.headers.count }) else { return nil }
         let fits = table.rows.map { $0[0].number }, residuals = table.rows.map { $0[1].number }
-        let variables = table.headers.indices.dropFirst(2).map { j in
+        let options = (table.title ?? "").split(separator: " ")
+        let plots = Set(options.compactMap { MovingAverage.ResidualPlot(rawValue: String($0)) })
+        let fourPack = options.contains("GFOURPACK") && plots.count == MovingAverage.ResidualPlot.allCases.count
+        var orderAxis: Column?
+        var dataColumns = table.headers.indices.dropFirst(2)
+        if fourPack, let marker = options.first(where: { $0.hasPrefix(orderAxisPrefix) }),
+           let last = dataColumns.last {
+            let format = Column.DateDisplay(rawValue: String(marker.dropFirst(orderAxisPrefix.count)))
+            if format != nil || marker == orderAxisPrefix + "numeric" {
+                let kind: Column.Kind = format == nil ? .numeric : .dateSerial
+                let values = table.rows.map { $0[last] }
+                guard values.allSatisfy({ $0 == .missing || $0.number?.isFinite == true }) else { return nil }
+                orderAxis = Column(id: "C\(last + 1)", name: table.headers[last], kind: kind,
+                                   values: values, dateDisplay: format)
+                dataColumns = dataColumns.dropLast()
+            }
+        }
+        let variables = dataColumns.map { j in
             Column(id: "C\(j + 1)", name: table.headers[j], kind: .numeric, values: table.rows.map { $0[j] })
         }
-        let plots = Set((table.title ?? "").split(separator: " ").compactMap { MovingAverage.ResidualPlot(rawValue: String($0)) })
         guard let diagnostics = try? MovingAverage.diagnostics(residuals, plots: plots, variables: variables, cancellation: {}) else { return nil }
-        return (diagnostics, fits, residuals)
+        return .init(diagnostics: diagnostics, fits: fits, residuals: residuals, fourPack: fourPack, orderAxis: orderAxis)
     }
 }

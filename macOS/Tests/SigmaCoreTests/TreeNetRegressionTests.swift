@@ -2,6 +2,87 @@ import XCTest
 @testable import SigmaCore
 
 final class TreeNetRegressionTests: XCTestCase {
+    func testAutomaticRegressionDependenceUsesStoredWinnerAndInheritsWorksheet() throws {
+        let rows = (0..<24).map { index in
+            let a = index % 2
+            let b = index / 2 % 2
+            return "\(4 * a + 8 * b),\(a),\(b)"
+        }
+        var workbook = try DelimitedWorkbook.read(
+            Data((["Response,A,B"] + rows).joined(separator: "\n").utf8), name: "Training")
+        let sheet = workbook.sheets[0]
+        let fit = try SessionCommands.execute("""
+            BRTREE;
+              RESPONSE C1;
+              CONTINUOUS C2 C3;
+              NTEST;
+              NTREE 1;
+              SUBSAMPLE 1;
+              SBRTREE.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(fit.issue)
+        var winner = try XCTUnwrap(fit.reports.first)
+        winner.automaticRegressionObjectID = 1
+        var other = AnalysisRun(title: "Random Forests Regression", worksheet: sheet.name, worksheetID: sheet.id,
+                                worksheetRevision: sheet.dataRevision, inputs: [], metrics: [])
+        other.automaticRegressionObjectID = 2
+        let active = try workbook.addSheet(name: "Other sheet")
+        let single = try SessionCommands.execute("ARGOPART 1 C2-C3.", workbook: workbook, sheetID: active,
+                                                availableModels: [winner, other])
+        XCTAssertNil(single.issue)
+        XCTAssertEqual(single.reports.map(\.inputs), [["A"], ["B"]])
+        XCTAssertEqual(single.reports.map(\.worksheetID), [sheet.id, sheet.id])
+        XCTAssertEqual(single.history.map(\.worksheet), [sheet.name])
+        XCTAssertEqual(single.workbook, workbook)
+
+        let paired = try SessionCommands.execute("""
+            ARGTPART 1 C2 C3;
+              SURFACE;
+              CONTOUR.
+            """, workbook: workbook, sheetID: active, availableModels: [winner, other])
+        XCTAssertNil(paired.issue)
+        let tables = try XCTUnwrap(paired.reports.first?.minitabTables)
+        XCTAssertEqual(ContourPlot.plots(in: tables).count, 1)
+        XCTAssertEqual(ScatterPlot3D.plots(in: tables).count, 1)
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let project = SigmaProject(workbook: workbook, runs: [winner] + single.reports + paired.reports)
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let repeated = try SessionCommands.execute("ARGTPART 1 C2 C3;\nSURFACE;\nCONTOUR.",
+                                                  workbook: reopened.workbook, sheetID: try XCTUnwrap(reopened.workbook.sheets.last?.id),
+                                                  availableModels: reopened.runs)
+        XCTAssertNil(repeated.issue)
+        let rebuiltTables = try XCTUnwrap(repeated.reports.first?.minitabTables)
+        XCTAssertEqual(rebuiltTables.filter { $0.headers != ["Параметры"] }, tables.filter { $0.headers != ["Параметры"] })
+        let originalSettings = tables.filter { $0.headers == ["Параметры"] }
+        let rebuiltSettings = rebuiltTables.filter { $0.headers == ["Параметры"] }
+        XCTAssertEqual(rebuiltSettings.map(\.section), originalSettings.map(\.section))
+        for (original, rebuilt) in zip(originalSettings, rebuiltSettings) {
+            let before = try JSONSerialization.jsonObject(with: Data(original.rows[0][0].text.utf8))
+            let after = try JSONSerialization.jsonObject(with: Data(rebuilt.rows[0][0].text.utf8))
+            XCTAssertEqual(try XCTUnwrap(before as? NSDictionary), try XCTUnwrap(after as? NSDictionary))
+        }
+
+        for command in ["ARGOPART 2 C2.", "ARGOPART 1 C2 C2.", "ARGOPART 1 C1.",
+                        "ARGTPART 1 C2 C3 C2.", "ARGTPART 1 C2 C2.", "ARGTPART 1 C2 C3;\n  OTHER."] {
+            let rejected = try SessionCommands.execute(command, workbook: workbook, sheetID: active,
+                                                       availableModels: [winner, other])
+            XCTAssertNotNil(rejected.issue, command)
+            XCTAssertTrue(rejected.reports.isEmpty, command)
+            XCTAssertEqual(rejected.workbook, workbook, command)
+        }
+
+        var edited = workbook
+        edited.sheets[0].columns[1].values[0] = .number(3)
+        edited.sheets[0].dataRevision = UUID()
+        let stale = try SessionCommands.execute("ARGOPART 1 C2.", workbook: edited, sheetID: active,
+                                               availableModels: [winner])
+        XCTAssertNotNil(stale.issue)
+        XCTAssertTrue(stale.reports.isEmpty)
+    }
+
     func testPredictsWithOfficialInjectionProcessTreeNetModels() throws {
         guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
             throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")

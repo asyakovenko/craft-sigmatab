@@ -85,15 +85,22 @@ struct SeriesResidualFields: View {
     let sheet: Worksheet
     @Binding var plots: Set<MovingAverage.ResidualPlot>
     @Binding var columns: Set<String>
+    var fourPack: Binding<Bool>? = nil
 
     var body: some View {
         DisclosureGroup("Графики остатков") {
-            Toggle("Все четыре графика", isOn: Binding(
-                get: { plots.count == MovingAverage.ResidualPlot.allCases.count },
-                set: { enabled in plots = enabled ? Set(MovingAverage.ResidualPlot.allCases) : [] }
-            ))
-            ForEach(MovingAverage.ResidualPlot.allCases, id: \.self) { plot in
-                Toggle(plot.label, isOn: inclusion(of: plot, in: $plots))
+            if let fourPack {
+                Toggle("Четыре в одном", isOn: fourPack)
+            } else {
+                Toggle("Все четыре графика", isOn: Binding(
+                    get: { plots.count == MovingAverage.ResidualPlot.allCases.count },
+                    set: { enabled in plots = enabled ? Set(MovingAverage.ResidualPlot.allCases) : [] }
+                ))
+            }
+            if fourPack?.wrappedValue != true {
+                ForEach(MovingAverage.ResidualPlot.allCases, id: \.self) { plot in
+                    Toggle(plot.label, isOn: inclusion(of: plot, in: $plots))
+                }
             }
             Menu("Переменные для сравнения") {
                 ForEach(sheet.columns.filter { $0.kind != .text }) { column in

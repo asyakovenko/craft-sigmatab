@@ -265,9 +265,10 @@ public enum RandomForestRegression {
                                  inputs: [response.name] + inputs.map(\.name), parameters: ["Out-of-bag"], metrics: [])
         report.minitabSourceColumns = [response.id] + predictors.map(\.column.id)
         if !trees.isEmpty {
+            let missing = try RandomForestClassification.trainingMissing(rawValues, rows: training, cancellation: cancellation)
             report.storedRandomForestRegression = .init(objectID: objectID, inputs: inputs, initial: 0,
                                                         rate: 1 / Double(trees.count), trees: trees,
-                                                        predictorReplacements: replacements)
+                                                        predictorReplacements: replacements, trainingMissing: missing)
         }
         var tables: [MinitabProjectTable] = []
         if options.method {

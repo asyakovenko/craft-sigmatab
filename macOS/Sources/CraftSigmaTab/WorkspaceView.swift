@@ -90,8 +90,10 @@ struct WorkspaceView: View {
         }
         .sheet(item: $automaticAlternative) { request in
             if let run = workspace.project?.runs.first(where: { $0.id == request.id }),
-               let objectID = run.automaticRegressionObjectID {
-                AutomaticRegressionAlternativeDialog(tables: run.automaticRegressionAlternativeTables, workspace: workspace) { clauses in
+               let objectID = run.automaticClassificationAlternativeObjectID ?? run.automaticRegressionObjectID {
+                let classification = run.automaticClassificationAlternativeObjectID != nil
+                let tables = classification ? run.automaticClassificationAlternativeTables : run.automaticRegressionAlternativeTables
+                AutomaticRegressionAlternativeDialog(tables: tables, workspace: workspace, classification: classification) { clauses in
                     guard workspace.projectID == request.projectID, workspace.sessionTask == nil, !workspace.loading,
                           workspace.project?.runs.contains(where: { $0.id == request.id }) == true,
                           workspace.commitEditing() else { return false }
@@ -101,7 +103,8 @@ struct WorkspaceView: View {
                     }
                     guard workspace.activeSheet != nil else { return false }
                     workspace.paneMode = .dataAndOutput
-                    workspace.runSession((["ARTMODEL \(objectID)"] + clauses).joined(separator: ";\n  ") + ".",
+                    let command = classification ? "ACTMODEL" : "ARTMODEL"
+                    workspace.runSession((["\(command) \(objectID)"] + clauses).joined(separator: ";\n  ") + ".",
                                          action: "Выбрать альтернативную модель")
                     return workspace.sessionTask != nil
                 }
@@ -519,8 +522,41 @@ struct WorkspaceView: View {
             $0.worksheetID == run.worksheetID && !project.isOutdated($0)
         }.compactMap(optimizationModel)
         let projectID = workspace.projectID
+        let savedOptimizerModel = isPrinting ? nil : PredictiveResponseOptimizer.savedModelReference(for: run, in: project)
+        let diagramOptimizer = !isPrinting && run.title == PredictiveModelDiagram.title && !project.isOutdated(run)
         return ResultView(run: run, source: source, outdated: project.isOutdated(run), sheets: project.workbook.sheets,
-                   optimizerModels: optimizerModels, addResult: workspace.addResult,
+                   optimizerModels: optimizerModels,
+                   predictiveProfile: project.isOutdated(run) ? nil : run.predictiveOptimization.flatMap { try? $0.presentation(in: project) },
+                   savePredictiveSettings: !isPrinting && run.predictiveOptimization != nil ? { settings, onlyIfBetter in
+                       guard workspace.projectID == projectID else { throw SigmaError.invalid("Проект профиля изменился.") }
+                       if onlyIfBetter, workspace.project?.runs.first(where: { $0.id == run.id }) != run { return nil }
+                       return try workspace.savePredictiveSettings(settings, runID: run.id, onlyIfBetter: onlyIfBetter)
+                   } : nil,
+                   predictFromProfile: !isPrinting && run.predictiveOptimization != nil ? { settings in
+                       guard workspace.projectID == projectID else { throw SigmaError.invalid("Проект профиля изменился.") }
+                       try workspace.predictOptimizerSettings(settings, runID: run.id)
+                   } : nil,
+                   predictiveOptimizerAction: diagramOptimizer || savedOptimizerModel != nil ?
+                       PredictiveOptimizerAction(title: diagramOptimizer ? "Оптимизировать отклики…" : "Оптимизировать отклик…", prepare: {
+                           guard workspace.projectID == projectID, let current = workspace.project else {
+                               throw SigmaError.invalid("Проект отчёта изменился.")
+                           }
+                           return try PredictiveResponseOptimizer.form(for: run, in: current)
+                       }, run: { command in
+                           guard workspace.commitEditing(), workspace.projectID == projectID, let current = workspace.project,
+                                 current.runs.contains(run), !current.isOutdated(run), let sheetID = run.worksheetID,
+                                 !workspace.loading, workspace.sessionTask == nil else {
+                               throw SigmaError.invalid("Исходный лист или отчёт изменились. Откройте параметры заново.")
+                           }
+                           if let savedOptimizerModel,
+                              PredictiveResponseOptimizer.savedModelReference(for: run, in: current) != savedOptimizerModel {
+                               throw SigmaError.invalid("Сохранённая модель изменилась. Откройте параметры заново.")
+                           }
+                           workspace.activeSheetID = sheetID
+                           workspace.runSession(command, action: PredictiveResponseOptimizer.title,
+                                                modelIDs: savedOptimizerModel == nil ? nil : [run.id])
+                       }) : nil,
+                   addResult: workspace.addResult,
                    addSheet: workspace.saveResultSheet, storePrediction: workspace.storePrediction,
                    storeAnalysisColumns: { columns in storeAnalysisColumns(columns, run: run) },
                    storeAnalysisMatrix: { columns, id in storeAnalysisColumns(columns, run: run, matrixID: id) },
@@ -540,7 +576,7 @@ struct WorkspaceView: View {
                                                 action: "Выбрать модель TreeNet")
                        }
                    },
-                   chooseAutomaticAlternative: run.hasAutomaticRegressionAlternatives ? {
+                   chooseAutomaticAlternative: run.hasAutomaticRegressionAlternatives || run.automaticClassificationAlternativeObjectID != nil ? {
                        guard workspace.projectID == projectID, workspace.sessionTask == nil else { return }
                        automaticAlternative = .init(id: run.id, projectID: projectID)
                    } : nil,
@@ -628,6 +664,12 @@ struct WorkspaceView: View {
 
     private func treePredictionAction(_ run: AnalysisRun, project: SigmaProject) -> (() -> Void)? {
         guard let sheetID = workspace.activeSheetID ?? project.workbook.sheets.first?.id else { return nil }
+        if let prediction = run.automaticClassificationPrediction {
+            let request = CARTPredictionRequest(id: run.id, projectID: workspace.projectID,
+                                                command: prediction.command, title: "Прогноз двоичного отклика",
+                                                inputs: prediction.inputs, activeSheetID: sheetID, modelIDs: [run.id])
+            return { cartPrediction = request }
+        }
         if let objectID = run.automaticRegressionObjectID ?? run.multipleRegressionObjectID,
            let inputs = run.automaticRegressionPredictionInputs {
             let command = run.multipleRegressionObjectID == nil ? "ARTPREDICT" : "MRPREDICT"
@@ -805,6 +847,10 @@ private struct ResultView: View {
     let outdated: Bool
     let sheets: [Worksheet]
     let optimizerModels: [LinearRegressionModel]
+    var predictiveProfile: PredictiveResponseOptimizer.Profile.Presentation? = nil
+    var savePredictiveSettings: (([Cell], Bool) throws -> Int?)? = nil
+    var predictFromProfile: (([Cell]) throws -> Void)? = nil
+    var predictiveOptimizerAction: PredictiveOptimizerAction? = nil
     let addResult: (AnalysisRun) -> Void
     let addSheet: (String, [Column]) -> Void
     let storePrediction: (GeneralizedPredictionBatch, Set<GeneralizedPredictionBatch.Statistic>) -> Void
@@ -853,6 +899,7 @@ private struct ResultView: View {
         let isGraphicalSummary = run.minitabTables?.contains { $0.section == GraphicalSummary.boxTitle } == true
         return VStack(alignment: .leading, spacing: 20) {
             if !isGraphPreview { Section { header } }
+            if !isGraphPreview, let predictiveOptimizerAction { Section { predictiveOptimizerAction } }
             Section { capabilityAndGageResults }
             Section { reliabilityAndExperimentResults }
             Section { distributionAndComparisonResults }
@@ -1230,6 +1277,21 @@ private struct ResultView: View {
         if let comparisons = run.mixedComparisons, comparisons.showIntervals {
             MixedComparisonIntervals(result: comparisons).id(run.id)
         }
+        if let profile = run.predictiveOptimization {
+            Section {
+                Group {
+                    if let predictiveProfile {
+                        PredictiveOptimizationProfileView(profile: profile, score: predictiveProfile.score,
+                                                          saveSettings: savePredictiveSettings,
+                                                          presentation: predictiveProfile,
+                                                          predictSettings: predictFromProfile).id(run.id)
+                    } else {
+                        Text("Для пересчёта профиля нужны исходные модели и данные.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
         if let optimized = run.responseOptimization, optimized.showsPlot {
             ResponseOptimizerResultView(result: optimized).id(run.id)
         }
@@ -1462,19 +1524,25 @@ private struct ResultView: View {
             if let orthogonal = tables.first(where: { $0.section == OrthogonalRegression.plotSection }) {
                 OrthogonalRegressionPlot(table: orthogonal)
             }
+            let signalPlots = tables.filter { $0.section == TaguchiAnalysis.signalPlotSection }
+            if !signalPlots.isEmpty { TaguchiSignalPlots(tables: signalPlots) }
             let residualTables = tables.filter { $0.section == BalancedANOVA.residualSection }
             ForEach(residualTables.indices, id: \.self) { i in
-                if let (diagnostics, fits, residuals) = BalancedANOVA.residualPlots(residualTables[i]) {
+                if let report = BalancedANOVA.residualReport(residualTables[i]) {
                     if residualTables.count > 1 { Text(residualTables[i].headers[0]).font(.headline) }
-                    SeriesResidualPlots(diagnostics: diagnostics, fits: fits, residuals: residuals)
+                    SeriesResidualPlots(diagnostics: report.diagnostics, fits: report.fits, residuals: report.residuals,
+                                        fourPack: report.fourPack, orderAxis: report.orderAxis)
                 }
             }
             let anom = tables.filter(AnalysisOfMeans.isPlotTable)
             if !anom.isEmpty { AnalysisOfMeansReportView(tables: anom, title: run.title) }
-            let rawOptions = tables.indices.filter { tables[$0].section == RawEffectsPlot.optionsSection }
+            let rawOptions = tables.indices.filter {
+                tables[$0].section == RawEffectsPlot.optionsSection || tables[$0].section == TaguchiAnalysis.interactionMatrixSection
+            }
             let rawGroups = rawOptions.compactMap { index -> [Int]? in
                 let option = tables[index]
-                guard !option.rows.isEmpty, option.rows.allSatisfy({ $0.count == 6 }) else { return nil }
+                let width = option.section == TaguchiAnalysis.interactionMatrixSection ? 2 : 6
+                guard !option.rows.isEmpty, option.rows.allSatisfy({ $0.count == width }) else { return nil }
                 let panels = tables.indices.dropFirst(index + 1).prefix { tables[$0].section == RawEffectsPlot.panelSection }
                 guard !panels.isEmpty, panels.allSatisfy({ tables[$0].headers.count == 3 && tables[$0].rows.allSatisfy { $0.count == 3 } }) else { return nil }
                 return [index] + panels
@@ -1630,7 +1698,9 @@ private struct ResultView: View {
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
             if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, assistantScatters.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
                parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, verb != "TOST", run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
-                Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
+                if run.title != PredictiveResponseOptimizer.predictionTitle {
+                    Text("Сохранённые результаты Minitab").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if !isPrinting, ["RTREE", "IERTREE", "CTREE", "IECTREE"].contains(verb ?? ""),
                let table = tables.first(where: { $0.title == "Узлы дерева" }),
@@ -1649,6 +1719,7 @@ private struct ResultView: View {
                 if tables[index].section == NonlinearRegression.curveSection || tables[index].section == PartialLeastSquares.selectionPlot || tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
                 if run.generalizedPrediction != nil && tables[index].title?.hasPrefix("Прогноз · ") == true { return false }
                 if AnalysisOfMeans.isPlotTable(tables[index]) { return false }
+                if tables[index].section == TaguchiAnalysis.signalPlotSection { return false }
                 if mixtureTrace != nil,
                    [MixtureTrace.curveSection, MixtureTrace.graphSection].contains(tables[index].section ?? "") { return false }
                 if mixtureGridIndices.contains(index) || rawIndices.contains(index) || cubeIndices.contains(index) { return false }
@@ -1751,6 +1822,7 @@ private func optimizationModel(_ run: AnalysisRun) -> LinearRegressionModel? {
 
 struct DisplayedDataTable: View {
     let table: MinitabProjectTable
+    var selection: Binding<Int>? = nil
     @State private var page = 0
 
     var body: some View {
@@ -1763,6 +1835,6 @@ struct DisplayedDataTable: View {
         }
         AnalysisResultsTable(header: table.headers, rows: table.rows[start..<end].map { row in
             row.map { $0 == .missing ? "*" : $0.text }
-        })
+        }, selection: selection, rowOffset: start)
     }
 }

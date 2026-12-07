@@ -79,9 +79,34 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public var tTestPlots: TTestPlots? = nil
     public var minitabTables: [MinitabProjectTable]? = nil
     public internal(set) var automaticRegressionObjectID: Int? = nil
+    var automaticClassificationModel: AutomaticClassification.SavedModel? = nil
     var automaticRegressionTraining: AutomaticRegression.Training? = nil
     public var hasAutomaticRegressionAlternatives: Bool { automaticRegressionTraining != nil }
     public var automaticRegressionAlternativeTables: [MinitabProjectTable] { automaticRegressionTraining?.alternativeTables ?? [] }
+    mutating func restoreAutomaticClassification(_ archive: AutomaticClassification.Archive) throws {
+        binaryLogistic = archive.logistic
+        automaticClassificationModel = archive.model
+        do {
+            _ = try AutomaticClassification.Forecast(self)
+        } catch {
+            automaticClassificationModel = nil
+            binaryLogistic = nil
+            throw error
+        }
+    }
+
+    public var automaticClassificationAlternativeObjectID: Int? {
+        guard let saved = automaticClassificationModel, saved.training != nil else { return nil }
+        return saved.id
+    }
+    public var automaticClassificationAlternativeTables: [MinitabProjectTable] {
+        minitabTables?.filter { $0.title == "Оптимизация гиперпараметров" } ?? []
+    }
+    public var automaticClassificationPrediction: (command: String, inputs: [CARTRegression.PredictionInput])? {
+        guard let saved = automaticClassificationModel, let forecast = try? AutomaticClassification.Forecast(self) else { return nil }
+        let verb = saved.logisticAlternative == true ? "LRPREDICT" : "ACTPREDICT"
+        return ("\(verb) \(saved.id)", forecast.inputs)
+    }
     public internal(set) var multipleRegressionObjectID: Int? = nil
     public var automaticRegressionPredictionInputs: [CARTRegression.PredictionInput]? {
         guard automaticRegressionObjectID != nil || multipleRegressionObjectID != nil else { return nil }
@@ -298,10 +323,11 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var storedFactorialRegression: LinearRegressionModel? = nil
     public internal(set) var surfacePlot: ResponseSurfaceGrid? = nil
     public internal(set) var responseOptimization: ResponseOptimizer.Result? = nil
+    public internal(set) var predictiveOptimization: PredictiveResponseOptimizer.Profile? = nil
     var minitabResponseSurfaceRecord: Data? = nil
     var minitabLinearRegressionRecord: Data? = nil
     var minitabGeneralizedRecord: Data? = nil
-    public let binaryLogistic: BinaryLogistic.Result?
+    public private(set) var binaryLogistic: BinaryLogistic.Result?
     public let poissonRegression: PoissonRegression.Result?
     public let storedGeneralizedModel: StoredGeneralizedModel?
     public let generalizedPrediction: GeneralizedPredictionBatch?
@@ -644,7 +670,9 @@ public struct SigmaProject: Codable, Equatable, Sendable {
     }
 
     public func encode() throws -> Data {
-        let data = try JSONEncoder().encode(self)
+        let encoder = JSONEncoder()
+        encoder.userInfo[BoostingTreeArchive.budgetKey] = BoostingTreeArchive.Budget()
+        let data = try encoder.encode(self)
         guard data.count <= WorkbookReading.maxFile else {
             throw SigmaError.invalid("Проект превышает 32 МиБ и не может быть сохранён в этой версии.")
         }
@@ -659,7 +687,10 @@ public struct SigmaProject: Codable, Equatable, Sendable {
 
     public static func decode(_ data: Data) throws -> Self {
         guard data.count <= WorkbookReading.maxFile else { throw SigmaError.invalid("Проект превышает 32 МиБ.") }
-        var project = try JSONDecoder().decode(Self.self, from: data)
+        let treeBudget = BoostingTreeArchive.Budget()
+        let decoder = JSONDecoder()
+        decoder.userInfo[BoostingTreeArchive.budgetKey] = treeBudget
+        var project = try decoder.decode(Self.self, from: data)
         guard project.version == 1 else { throw SigmaError.invalid("Эта версия проекта пока не поддерживается.") }
         try Workbook.checkDimensions(project.workbook.sheets)
         // Older duplicates inherited their source matrix UUID. Imported worksheets own their original IDs.
@@ -719,7 +750,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try command.validate()
             let run = project.runs[index]
             let source = project.isOutdated(run) ? nil : project.workbook.sheets.first { $0.id == run.worksheetID }
-            let preview = command.rebuildPreview(source: source)
+            let preview = command.rebuildPreview(source: source, treeBudget: treeBudget)
             if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
             if preview.actions.contains(.printForm) { project.runs[index].offersCollectionForm = true }
             if preview.actions.contains(.checklist) { project.runs[index].offersExperimentChecklist = true }
@@ -752,10 +783,15 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try run.storedTreeNetRegression?.validate()
             try run.storedTreeNetClassification?.validate()
             try run.storedRandomForestClassification?.validate()
+            if run.automaticClassificationModel != nil {
+                _ = try AutomaticClassification.Forecast(run)
+                try run.automaticClassificationModel?.training?.validate()
+            }
             if let forest = run.storedRandomForestRegression { try RandomForestRegression.validate(forest) }
             try run.surfacePlot?.validate()
             try run.fittedLine?.validate()
             try run.responseOptimization?.validate()
+            try run.predictiveOptimization?.validate()
             try run.storedMixedEffectsModel?.validateStored()
             try run.minitabTables?.forEach { try $0.validate() }
             try run.fittedMARS?.validate()

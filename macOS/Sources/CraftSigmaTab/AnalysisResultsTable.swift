@@ -6,6 +6,8 @@ struct AnalysisResultsTable: View {
     let header: [String]
     let rows: [[String]]
     var scrolls = true
+    var selection: Binding<Int>? = nil
+    var rowOffset = 0
 
     var body: some View {
         Group {
@@ -19,6 +21,9 @@ struct AnalysisResultsTable: View {
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
             if header.contains(where: { !$0.isEmpty }) {
                 GridRow {
+                    if selection != nil {
+                        Text("Решение").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
                     ForEach(header.indices, id: \.self) { i in
                         Text(header[i]).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
@@ -27,8 +32,27 @@ struct AnalysisResultsTable: View {
             }
             ForEach(rows.indices, id: \.self) { i in
                 GridRow {
+                    if let selection {
+                        let index = rowOffset + i
+                        Button(String(index + 1)) { selection.wrappedValue = index }
+                            .buttonStyle(.bordered)
+                            .overlay {
+                                if selection.wrappedValue == index {
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .accessibilityLabel("Решение \(index + 1)")
+                            .accessibilityAddTraits(selection.wrappedValue == index ? .isSelected : [])
+                    }
                     ForEach(rows[i].indices, id: \.self) { j in
-                        Text(rows[i][j]).font(.callout).monospacedDigit().textSelection(.enabled)
+                        if let selection {
+                            Text(rows[i][j]).font(.callout).monospacedDigit()
+                                .onTapGesture { selection.wrappedValue = rowOffset + i }
+                        } else {
+                            Text(rows[i][j]).font(.callout).monospacedDigit().textSelection(.enabled)
+                        }
                     }
                 }
             }

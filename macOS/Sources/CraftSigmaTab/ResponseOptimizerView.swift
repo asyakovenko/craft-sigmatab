@@ -477,46 +477,6 @@ struct ResponseOptimizerResultView: View {
     private var profile: some View {
         let factor = result.factors[factorIndex]
         let points = result.profile(for: factorIndex, at: current, measure: measure)
-        let label: String
-        let domain: ClosedRange<Double>
-        if case .fitted = measure {
-            label = "Прогноз"
-            let values = points.compactMap(\.1)
-            let low = values.min() ?? 0, high = values.max() ?? 1
-            let padding = low == high ? max(1, abs(low) * 0.05) : 0
-            domain = (low - padding)...(high + padding)
-        } else {
-            label = "Желательность"
-            domain = 0...1
-        }
-        let chart = Chart {
-            switch factor.domain {
-            case .range:
-                ForEach(points.indices, id: \.self) { index in
-                    if let number = points[index].0.number, let value = points[index].1 {
-                        LineMark(x: .value(factor.name, number), y: .value(label, value))
-                    }
-                }
-                if let number = current[factorIndex].number {
-                    RuleMark(x: .value(factor.name, number)).foregroundStyle(.secondary)
-                }
-            case .levels:
-                ForEach(points.indices, id: \.self) { index in
-                    if let value = points[index].1 {
-                        if case .fitted = measure {
-                            PointMark(x: .value(factor.name, points[index].0.text), y: .value(label, value))
-                                .opacity(points[index].0 == current[factorIndex] ? 1 : 0.55)
-                        } else {
-                            BarMark(x: .value(factor.name, points[index].0.text), y: .value(label, value))
-                                .opacity(points[index].0 == current[factorIndex] ? 1 : 0.55)
-                        }
-                    }
-                }
-            }
-        }
-        .chartYScale(domain: domain)
-        .chartYAxisLabel(label)
-        .frame(height: 180)
         return VStack(alignment: .leading) {
             Picker("Фактор в профиле", selection: $factorIndex) {
                 ForEach(result.factors.indices, id: \.self) { Text(result.factors[$0].name).tag($0) }
@@ -529,11 +489,7 @@ struct ResponseOptimizerResultView: View {
                     Text("Желательность · " + name).tag(ResponseOptimizer.ProfileMeasure.individual(index))
                 }
             }
-            if case .range(let low, let high) = factor.domain, low < high {
-                chart.chartXScale(domain: low...high)
-            } else {
-                chart
-            }
+            OptimizerProfileChart(factor: factor, setting: current[factorIndex], points: points, measure: measure)
         }
     }
 
@@ -546,5 +502,633 @@ struct ResponseOptimizerResultView: View {
         if let low { return "≥ " + format(low) }
         if let high { return "≤ " + format(high) }
         return "—"
+    }
+}
+
+private struct OptimizerProfileChart: View {
+    let factor: ResponseOptimizer.Factor
+    let setting: Cell
+    let points: [(Cell, Double?)]
+    let measure: ResponseOptimizer.ProfileMeasure
+    var moveSetting: ((Double) -> Void)? = nil
+    var onEditingChanged: ((Bool) -> Void)? = nil
+    var compact = false
+    var reference: Double? = nil
+    var sharedDomain: ClosedRange<Double>? = nil
+
+    var body: some View {
+        let fitted = if case .fitted = measure { true } else { false }
+        let label = fitted ? "Прогноз" : "Желательность"
+        let values = points.compactMap(\.1)
+        let low = values.min() ?? 0
+        let high = values.max() ?? 1
+        let padding = low == high ? max(1, abs(low) * 0.05) : 0
+        let domain = fitted ? (low - padding)...(high + padding) : 0...1
+        let chart = Chart {
+            if let reference {
+                RuleMark(y: .value(label, reference)).foregroundStyle(.secondary)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+            switch factor.domain {
+            case .range:
+                ForEach(points.indices, id: \.self) { index in
+                    if let number = points[index].0.number, let value = points[index].1 {
+                        if points.count == 1 {
+                            PointMark(x: .value(factor.name, number), y: .value(label, value))
+                        } else {
+                            LineMark(x: .value(factor.name, number), y: .value(label, value))
+                        }
+                    }
+                }
+                if let number = setting.number {
+                    RuleMark(x: .value(factor.name, number)).foregroundStyle(.secondary)
+                }
+            case .levels:
+                ForEach(points.indices, id: \.self) { index in
+                    if let value = points[index].1 {
+                        if fitted {
+                            PointMark(x: .value(factor.name, points[index].0.text), y: .value(label, value))
+                                .opacity(points[index].0 == setting ? 1 : 0.55)
+                        } else {
+                            BarMark(x: .value(factor.name, points[index].0.text), y: .value(label, value))
+                                .opacity(points[index].0 == setting ? 1 : 0.55)
+                        }
+                    }
+                }
+            }
+        }
+        .chartYScale(domain: sharedDomain ?? domain)
+        .chartXAxis(compact ? .hidden : .automatic)
+        .chartYAxis(compact ? .hidden : .automatic)
+        .chartYAxisLabel(compact ? "" : label)
+        .frame(height: compact ? 76 : 180)
+        if case .range(let low, let high) = factor.domain, low < high {
+            chart.chartXScale(domain: low...high)
+                .chartOverlay { proxy in
+                    if setting.number != nil, let moveSetting {
+                        GeometryReader { geometry in
+                            if let anchor = proxy.plotFrame {
+                                let plot = geometry[anchor]
+                                OptimizerPlotDrag(onEditingChanged: onEditingChanged) { x in
+                                    guard let number = proxy.value(atX: x, as: Double.self) else { return }
+                                    moveSetting(min(max(number, low), high))
+                                }
+                                    .frame(width: plot.width, height: plot.height)
+                                    .position(x: plot.midX, y: plot.midY)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
+        } else {
+            chart
+        }
+    }
+}
+
+private struct OptimizerPlotDrag: NSViewRepresentable {
+    let onEditingChanged: ((Bool) -> Void)?
+    let move: (Double) -> Void
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+
+    func updateNSView(_ view: DragView, context: Context) {
+        view.onEditingChanged = onEditingChanged
+        view.move = move
+    }
+
+    final class DragView: NSView {
+        var onEditingChanged: ((Bool) -> Void)?
+        var move: ((Double) -> Void)?
+        private var startX: CGFloat?
+        private var dragging = false
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            startX = convert(event.locationInWindow, from: nil).x
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let startX else { return }
+            let x = convert(event.locationInWindow, from: nil).x
+            if !dragging {
+                guard abs(x - startX) >= 3 else { return }
+                dragging = true
+                onEditingChanged?(true)
+            }
+            move?(min(max(x, bounds.minX), bounds.maxX))
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            if dragging {
+                mouseDragged(with: event)
+                onEditingChanged?(false)
+            }
+            dragging = false
+            startX = nil
+        }
+    }
+}
+
+struct PredictiveOptimizationProfileView: View {
+    struct GraphOptions {
+        var showComposite = true
+        var showIndividual = true
+        var hiddenResponses: Set<Int> = []
+        var notifyOfImprovement = true
+        var saveImprovements = true
+    }
+
+    private struct Query: Equatable {
+        let index: Int
+        let fixedSettings: [Cell]
+    }
+
+    let profile: PredictiveResponseOptimizer.Profile
+    let score: ([Cell]) throws -> ResponseOptimizer.Solution
+    let saveSettings: (([Cell], Bool) throws -> Int?)?
+    let presentation: PredictiveResponseOptimizer.Profile.Presentation?
+    let predictSettings: (([Cell]) throws -> Void)?
+
+    @State private var showOverview = false
+    @State private var options: GraphOptions
+    @State private var solutionIndex = 0
+    @State private var saveIssue: String?
+    @State private var improvementMessage: String?
+    @State private var sliding = false
+    @State private var pendingEdit = false
+    @State private var pendingSave: Task<Void, Never>?
+    @FocusState private var numericFocus: Bool
+    @State private var settings: [Cell]
+    @State private var factorIndex: Int
+    @State private var measure: ResponseOptimizer.ProfileMeasure = .composite
+    @State private var curve: (query: Query, values: [(Cell, ResponseOptimizer.Solution?)])?
+
+    init(profile: PredictiveResponseOptimizer.Profile, score: @escaping ([Cell]) throws -> ResponseOptimizer.Solution,
+         saveSettings: (([Cell], Bool) throws -> Int?)? = nil,
+         presentation: PredictiveResponseOptimizer.Profile.Presentation? = nil,
+         predictSettings: (([Cell]) throws -> Void)? = nil,
+         initialGraphOptions: GraphOptions = .init()) {
+        self.profile = profile
+        self.score = score
+        self.saveSettings = saveSettings
+        self.presentation = presentation
+        self.predictSettings = predictSettings
+        _options = State(initialValue: initialGraphOptions)
+        _measure = State(initialValue: initialGraphOptions.showComposite ? .composite : .fitted(0))
+        _settings = State(initialValue: profile.solutions[0])
+        _factorIndex = State(initialValue: profile.factors.firstIndex(where: \.allowsMissing) ?? profile.factors.firstIndex {
+            switch $0.domain {
+            case .range(let low, let high): low < high
+            case .levels(let values): values.count > 1
+            }
+        } ?? 0)
+    }
+
+    private var activeSolution: Int { min(solutionIndex, profile.solutions.count - 1) }
+
+    var body: some View {
+        let factor = profile.factors[factorIndex]
+        let setting = Binding(get: { settings[factorIndex] }, set: { editSetting($0, at: factorIndex) })
+        let query = Query(index: factorIndex, fixedSettings: settings.enumerated().map { $0.offset == factorIndex ? .missing : $0.element })
+        let current = try? score(settings)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Профиль прогнозных откликов").font(.headline)
+            if profile.solutionTable == nil, profile.solutions.count > 1 {
+                Picker("Найденное решение", selection: Binding(get: { activeSolution }, set: { selectSolution($0) })) {
+                    ForEach(profile.solutions.indices, id: \.self) { Text("Решение \($0 + 1)").tag($0) }
+                }
+            }
+            Picker("Предиктор в профиле", selection: $factorIndex) {
+                ForEach(profile.factors.indices, id: \.self) { Text(profile.factors[$0].name).tag($0) }
+            }
+            if factor.allowsMissing, case .range(let low, _) = factor.domain {
+                Toggle("Пропуск", isOn: Binding(get: { setting.wrappedValue == .missing }, set: {
+                    setting.wrappedValue = $0 ? .missing : .number(low)
+                }))
+            }
+            switch factor.domain {
+            case .range(let low, let high) where low < high && setting.wrappedValue != .missing:
+                HStack {
+                    Slider(value: Binding(get: { setting.wrappedValue.number ?? low }, set: { setting.wrappedValue = .number($0) }),
+                           in: low...high, onEditingChanged: setSliding) { Text(factor.name) }
+                    TextField(factor.name, value: Binding(get: { setting.wrappedValue.number ?? low }, set: {
+                        if $0.isFinite { setting.wrappedValue = .number(min(high, max(low, $0))) }
+                    }), format: .number.grouping(.never).precision(.significantDigits(1...8)))
+                    .labelsHidden()
+                    .focused($numericFocus)
+                    .onSubmit { numericFocus = false }
+                    .accessibilityLabel("Значение " + factor.name)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 100)
+                }
+            case .levels(let levels) where levels.count > 1 || factor.allowsMissing:
+                Picker(factor.name, selection: setting) {
+                    ForEach(factor.allowsMissing ? levels + [.missing] : levels, id: \.self) {
+                        Text($0 == .missing ? "Пропуск" : $0.text).tag($0)
+                    }
+                }
+            default:
+                LabeledContent(factor.name, value: setting.wrappedValue == .missing ? "Пропуск" : setting.wrappedValue.text)
+            }
+            if settings != profile.solutions[activeSolution] {
+                Button("Вернуть настройки решения") { selectSolution(activeSolution) }
+            }
+            if let current {
+                LabeledContent("Совокупная желательность", value: format(current.desirability))
+                    .font(.headline).monospacedDigit()
+                AnalysisResultsTable(header: ["Отклик", "Прогноз / вероятность цели", "Желательность"],
+                                     rows: current.responses.map { [$0.name, format($0.value), format($0.desirability)] })
+            } else {
+                Text("Для этих настроек невозможно вычислить все отклики.").foregroundStyle(.secondary)
+            }
+            DisclosureGroup("Текущие значения предикторов") {
+                ForEach(profile.factors.indices, id: \.self) { index in
+                    LabeledContent(profile.factors[index].name, value: settings[index].text)
+                }
+            }
+            if presentation != nil {
+                Picker("Вид профиля", selection: $showOverview) {
+                    Text("Один график").tag(false)
+                    Text("Все кривые").tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+            graphOptions
+            if showOverview, let presentation {
+                PredictiveProfileOverview(profile: profile, presentation: presentation, settings: settings,
+                                          current: current, sliding: sliding, showComposite: options.showComposite,
+                                          showIndividual: options.showIndividual, hiddenResponses: options.hiddenResponses,
+                                          chooseFactor: { factorIndex = $0 }, editSetting: editSetting, setSliding: setSliding)
+            } else {
+                Picker("Показатель профиля", selection: $measure) {
+                    if options.showComposite { Text("Совокупная желательность").tag(ResponseOptimizer.ProfileMeasure.composite) }
+                    ForEach(profile.responses.indices, id: \.self) { index in
+                        Text("Прогноз · " + profile.responses[index]).tag(ResponseOptimizer.ProfileMeasure.fitted(index))
+                        Text("Желательность · " + profile.responses[index]).tag(ResponseOptimizer.ProfileMeasure.individual(index))
+                    }
+                }
+                if let curve, curve.query == query {
+                    OptimizerProfileChart(factor: factor, setting: setting.wrappedValue, points: curve.values.map { ($0.0, $0.1?.profileValue(for: measure)) },
+                                          measure: measure, moveSetting: { setting.wrappedValue = .number($0) },
+                                          onEditingChanged: setSliding)
+                    if factor.allowsMissing, case .range = factor.domain,
+                       let point = curve.values.first(where: { $0.0 == .missing }), let prediction = point.1?.profileValue(for: measure) {
+                        LabeledContent("Показатель при пропуске", value: format(prediction))
+                            .monospacedDigit()
+                    }
+                } else {
+                    ProgressView("Расчёт профиля").frame(height: 180)
+                }
+            }
+            if profile.solutionTable != nil || saveSettings != nil {
+                HStack {
+                    Text("Решения профиля").font(.headline)
+                    Spacer()
+                    if let predictSettings {
+                        Button("Прогноз") {
+                            numericFocus = false
+                            Task { @MainActor in
+                                await Task.yield()
+                                do { try predictSettings(settings) }
+                                catch { saveIssue = error.localizedDescription }
+                            }
+                        }
+                        .disabled(current == nil)
+                    }
+                    if saveSettings != nil {
+                        Button("Сохранить настройки", systemImage: "plus") {
+                            cancelPendingSave()
+                            saveCurrentSettings(onlyIfBetter: false)
+                        }
+                        .disabled(profile.solutions.contains(settings))
+                    }
+                }
+            }
+            if let saveIssue {
+                Text(saveIssue).foregroundStyle(.red)
+            } else if let improvementMessage {
+                Text(improvementMessage).font(.caption).foregroundStyle(.secondary)
+            }
+            if let table = profile.solutionTable {
+                DisplayedDataTable(table: table, selection: Binding(get: { activeSolution }, set: { selectSolution($0) }))
+            }
+        }
+        .onChange(of: numericFocus) { _, focused in
+            if !focused { scheduleImprovementSave() }
+        }
+        .onChange(of: profile.solutions) { _, solutions in
+            cancelPendingSave()
+            if !solutions.contains(settings) { improvementMessage = nil }
+        }
+        .onChange(of: options.notifyOfImprovement) { _, enabled in
+            if !enabled { improvementMessage = nil }
+        }
+        .onChange(of: options.showComposite) { _, enabled in
+            if !enabled && measure == .composite { measure = .fitted(0) }
+        }
+        .onChange(of: showOverview) { _, _ in setSliding(false) }
+        .onDisappear { cancelPendingSave() }
+        .task(id: showOverview ? nil : query) {
+            guard !showOverview, curve?.query != query else { return }
+            var values: [(Cell, ResponseOptimizer.Solution?)] = []
+            for sample in factor.profileSamples {
+                guard !Task.isCancelled else { return }
+                var candidate = query.fixedSettings
+                candidate[query.index] = sample
+                values.append((sample, try? score(candidate)))
+                await Task.yield()
+            }
+            guard !Task.isCancelled else { return }
+            curve = (query, values)
+        }
+    }
+
+    private func setSliding(_ editing: Bool) {
+        guard editing != sliding else { return }
+        sliding = editing
+        if editing { pendingSave?.cancel() }
+        else { scheduleImprovementSave() }
+    }
+
+    private func editSetting(_ value: Cell, at index: Int) {
+        guard settings[index] != value else { return }
+        pendingSave?.cancel()
+        settings[index] = value
+        pendingEdit = true
+        improvementMessage = nil
+        saveIssue = nil
+        scheduleImprovementSave()
+    }
+
+    private func scheduleImprovementSave() {
+        guard pendingEdit, !sliding, !numericFocus, options.saveImprovements || options.notifyOfImprovement else { return }
+        pendingEdit = false
+        pendingSave?.cancel()
+        let candidate = settings
+        pendingSave = Task { @MainActor in
+            // Coalesce a keyboard or slider gesture into one saved solution and one undo action.
+            do { try await Task.sleep(for: .milliseconds(200)) }
+            catch { return }
+            guard !Task.isCancelled, settings == candidate else { return }
+            guard !sliding, !numericFocus else {
+                pendingEdit = true
+                return
+            }
+            if options.saveImprovements, saveSettings != nil {
+                saveCurrentSettings(onlyIfBetter: true)
+            } else if options.notifyOfImprovement, let result = try? score(candidate),
+                      (try? profile.isImprovement(result, score: score)) == true {
+                improvementMessage = "Найдено новое лучшее решение"
+            }
+        }
+    }
+
+    private func cancelPendingSave() {
+        pendingSave?.cancel()
+        pendingSave = nil
+        pendingEdit = false
+    }
+
+    private func saveCurrentSettings(onlyIfBetter: Bool) {
+        saveIssue = nil
+        do {
+            if let index = try saveSettings?(settings, onlyIfBetter) {
+                solutionIndex = index
+                improvementMessage = onlyIfBetter && options.notifyOfImprovement ? "Улучшенное решение сохранено" : nil
+            }
+        } catch {
+            saveIssue = error.localizedDescription
+        }
+    }
+
+    private func selectSolution(_ index: Int) {
+        cancelPendingSave()
+        improvementMessage = nil
+        solutionIndex = index
+        settings = profile.solutions[index]
+        saveIssue = nil
+    }
+
+    private func format(_ value: Double) -> String {
+        value.formatted(.number.precision(.significantDigits(1...8)))
+    }
+
+    private var graphOptions: some View {
+        Menu("Настройки графика", systemImage: "slider.horizontal.3") {
+            Toggle("Графики совокупной желательности", isOn: $options.showComposite)
+            Toggle("Уведомлять о новом лучшем решении", isOn: $options.notifyOfImprovement)
+            if saveSettings != nil {
+                Toggle("Сохранять новые лучшие решения автоматически", isOn: $options.saveImprovements)
+            }
+            if showOverview {
+                Divider()
+                Toggle("Индивидуальная желательность", isOn: $options.showIndividual)
+                ForEach(profile.responses.indices, id: \.self) { index in
+                    Toggle(profile.responses[index], isOn: Binding(get: { !options.hiddenResponses.contains(index) }, set: { visible in
+                        if visible { options.hiddenResponses.remove(index) }
+                        else { options.hiddenResponses.insert(index) }
+                    }))
+                }
+            }
+        }
+        .fixedSize()
+    }
+}
+
+private extension ResponseOptimizer.Solution {
+    func profileValue(for measure: ResponseOptimizer.ProfileMeasure) -> Double {
+        switch measure {
+        case .composite: desirability
+        case .fitted(let index): responses[index].value
+        case .individual(let index): responses[index].desirability
+        }
+    }
+}
+
+private extension ResponseOptimizer.Factor {
+    var profileSamples: [Cell] {
+        let samples: [Cell]
+        switch domain {
+        case .range(let low, let high):
+            samples = low == high ? [.number(low)] : (0...24).map { index in
+                .number(index == 24 ? high : low + (high - low) * (Double(index) / 24))
+            }
+        case .levels(let levels): samples = levels
+        }
+        return allowsMissing ? samples + [.missing] : samples
+    }
+}
+
+private struct PredictiveProfileOverview: View {
+    private typealias Measure = ResponseOptimizer.ProfileMeasure
+
+    private struct Curve {
+        let fixedSettings: [Cell]
+        let points: [(setting: Cell, composite: Double?, responses: [ResponseOptimizer.Response])]
+
+        func values(for measure: Measure) -> [(Cell, Double?)] {
+            points.map { point in
+                let value: Double?
+                switch measure {
+                case .composite: value = point.composite
+                case .fitted(let index): value = point.responses.indices.contains(index) ? point.responses[index].value : nil
+                case .individual(let index): value = point.responses.indices.contains(index) ? point.responses[index].desirability : nil
+                }
+                return (point.setting, value)
+            }
+        }
+    }
+
+    let profile: PredictiveResponseOptimizer.Profile
+    let presentation: PredictiveResponseOptimizer.Profile.Presentation
+    let settings: [Cell]
+    let current: ResponseOptimizer.Solution?
+    let sliding: Bool
+    let showComposite: Bool
+    let showIndividual: Bool
+    let hiddenResponses: Set<Int>
+    let chooseFactor: (Int) -> Void
+    let editSetting: (Cell, Int) -> Void
+    let setSliding: (Bool) -> Void
+
+    @State private var curves: [Int: Curve] = [:]
+    private var measures: [Measure] {
+        (showComposite ? [.composite] : []) + profile.responses.indices.filter { !hiddenResponses.contains($0) }.flatMap { index in
+            showIndividual ? [.individual(index), .fitted(index)] : [.fitted(index)]
+        }
+    }
+
+    var body: some View {
+        let rows = measures
+        let domains = Dictionary(uniqueKeysWithValues: rows.compactMap { measure in
+            predictionDomain(for: measure).map { (measure, $0) }
+        })
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Показатель").font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    ForEach(rows, id: \.self) { measure in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title(for: measure)).font(.caption.weight(.semibold)).lineLimit(3)
+                            if let value = current?.profileValue(for: measure) {
+                                Text(value.formatted(.number.precision(.significantDigits(1...8))))
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 76, maxHeight: 76, alignment: .leading)
+                    }
+                }
+                .frame(width: 156)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 6) {
+                        ForEach(presentation.factorOrder, id: \.self) { index in
+                            VStack(spacing: 6) {
+                                factorHeader(index)
+                                ForEach(rows, id: \.self) { measure in
+                                    cell(index, measure: measure, domain: domains[measure])
+                                }
+                            }
+                            .frame(width: 158)
+                        }
+                    }
+                }
+                .defaultScrollAnchor(.leading)
+            }
+        }
+        .task(id: sliding ? nil : settings) {
+            guard !sliding else { return }
+            await refreshCurves()
+        }
+    }
+
+    private func factorHeader(_ index: Int) -> some View {
+        let factor = profile.factors[index]
+        return Button { chooseFactor(index) } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(factor.name).font(.caption.weight(.semibold)).lineLimit(1)
+                Text(settings[index] == .missing ? "Пропуск" : settings[index].text)
+                    .font(.caption).monospacedDigit().lineLimit(1)
+                if case .range(let low, let high) = factor.domain, low < high {
+                    Text("\(low.formatted(.number.precision(.significantDigits(1...5)))) … \(high.formatted(.number.precision(.significantDigits(1...5))))")
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Выбрать предиктор «\(factor.name)» для редактирования")
+    }
+
+    @ViewBuilder
+    private func cell(_ index: Int, measure: Measure, domain: ClosedRange<Double>?) -> some View {
+        if !usesFactor(index, in: measure) {
+            Text("—").foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, minHeight: 76, maxHeight: 76)
+                .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel("\(title(for: measure)). \(profile.factors[index].name) не входит в модель")
+                .help("Предиктор не входит в модель этого отклика")
+        } else if let curve = curves[index] {
+            OptimizerProfileChart(factor: profile.factors[index], setting: settings[index], points: curve.values(for: measure),
+                                  measure: measure, moveSetting: { editSetting(.number($0), index) },
+                                  onEditingChanged: setSliding, compact: true, reference: current?.profileValue(for: measure),
+                                  sharedDomain: domain)
+                .padding(.horizontal, 4)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel("\(title(for: measure)) · \(profile.factors[index].name)")
+        } else {
+            ProgressView().controlSize(.small)
+                .frame(maxWidth: .infinity, minHeight: 76, maxHeight: 76)
+        }
+    }
+
+    private func title(for measure: Measure) -> String {
+        switch measure {
+        case .composite: "Совокупная желательность"
+        case .individual(let index): profile.responses[index] + " · желательность"
+        case .fitted(let index): profile.responses[index] + " · прогноз"
+        }
+    }
+
+    private func usesFactor(_ index: Int, in measure: Measure) -> Bool {
+        switch measure {
+        case .composite: true
+        case .individual(let response), .fitted(let response): presentation.responseFactors[response].contains(index)
+        }
+    }
+
+    private func predictionDomain(for measure: Measure) -> ClosedRange<Double>? {
+        guard case .fitted = measure else { return nil }
+        var values = profile.factors.indices.filter { usesFactor($0, in: measure) }
+            .flatMap { curves[$0]?.values(for: measure).compactMap(\.1) ?? [] }
+        if let value = current?.profileValue(for: measure) { values.append(value) }
+        guard let low = values.min(), let high = values.max() else { return nil }
+        let padding = low == high ? max(1, abs(low) * 0.05) : 0
+        return (low - padding)...(high + padding)
+    }
+
+    private func refreshCurves() async {
+        for index in presentation.factorOrder {
+            var fixed = settings
+            fixed[index] = .missing
+            guard curves[index]?.fixedSettings != fixed else { continue }
+            var points: [(Cell, Double?, [ResponseOptimizer.Response])] = []
+            for sample in profile.factors[index].profileSamples {
+                guard !Task.isCancelled else { return }
+                var candidate = fixed
+                candidate[index] = sample
+                let result = try? presentation.score(candidate)
+                points.append((sample, result?.desirability, result?.responses ?? []))
+                await Task.yield()
+            }
+            guard !Task.isCancelled else { return }
+            curves[index] = Curve(fixedSettings: fixed, points: points)
+        }
     }
 }

@@ -409,12 +409,20 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 24
+    static let currentPreviewVersion = 25
     let prefix: String
     let metadata: Data
     let members: [String: Data]
     var previewVersion: Int? = nil
     var tableGroupPath: String? = nil
+    var blobs: [String: Data]? = nil
+    var packedTreeBytes: Int? = nil
+
+    static func blobPath(_ link: String, count: Int) -> String? {
+        guard let match = link.wholeMatch(of: #/\/?(blobs\/blob[0-9]+)\?size=([0-9]+)/#),
+              Int(match.2) == count else { return nil }
+        return String(match.1)
+    }
 
     func validate() throws {
         if let path = tableGroupPath {
@@ -422,14 +430,21 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
                   members[path] != nil else { throw WorkbookReading.archiveError }
         }
         guard prefix.wholeMatch(of: #/commands\/[0-9]+/#) != nil,
-              members.count <= WorkbookReading.maxArchiveEntries,
+              members.count + (blobs?.count ?? 0) <= WorkbookReading.maxArchiveEntries,
+              packedTreeBytes.map({ (0...BoostingTreeArchive.Budget.maximumBytes).contains($0) }) != false,
+              blobs?.allSatisfy({ path, bytes in
+                  path.wholeMatch(of: #/blobs\/blob[0-9]+/#) != nil
+                      && bytes.count.isMultiple(of: MemoryLayout<UInt64>.stride)
+                      && bytes.count <= WorkbookReading.maxCells * MemoryLayout<UInt64>.stride
+              }) != false,
               members[prefix + "/command.json"] != nil,
               members.keys.allSatisfy({ key in
                   key.hasPrefix(prefix + "/") && (try? WorkbookReading.archiveKey(key)) == key
               }) else { throw WorkbookReading.archiveError }
     }
 
-    func rebuildPreview(source: Worksheet? = nil) -> (graphs: [MinitabProjectGraph], text: [String], actions: Set<MinitabProjectOutput.AssistantAction>) {
+    func rebuildPreview(source: Worksheet? = nil, treeBudget: BoostingTreeArchive.Budget)
+        -> (graphs: [MinitabProjectGraph], text: [String], actions: Set<MinitabProjectOutput.AssistantAction>) {
         let command = try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata)
         var budget = 0
         var graphs: [MinitabProjectGraph] = []
@@ -438,9 +453,12 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
         for group in command?.OutputGroups ?? [] {
             guard let uri = group.Uri, let key = try? WorkbookReading.archiveKey(uri + ".json"),
                   key.hasPrefix(prefix + "/groups/"), let bytes = members[key],
-                  let output = try? MinitabProjectOutput.decode(bytes) else { continue }
+                  let output = try? MinitabProjectOutput.decode(bytes, treeBudget: treeBudget) else { continue }
             let preview = output.results(budget: &budget) { uri in
-                MinitabProjectOutput.linkedGraph(uri, in: prefix, source: source) { members[$0] }
+                MinitabProjectOutput.linkedGraph(uri, in: prefix, source: source, readBlob: { link, count in
+                    guard let path = Self.blobPath(link, count: count), let data = blobs?[path] else { return nil }
+                    return WorkbookReading.decodeNumericBlob(data, count: count)
+                }) { members[$0] }
             }
             actions.formUnion(output.assistantActions)
             graphs += preview.graphs
@@ -466,6 +484,7 @@ final class MinitabProjectOutput: Decodable {
         case arima = "CraftSigmaTab.ARIMA.v1"
         case marsRegression = "CraftSigmaTab.MARSRegression.v1"
         case automaticRegression = "CraftSigmaTab.AutomaticRegression.v1"
+        case automaticClassification = "CraftSigmaTab.AutomaticClassification.v1"
         case nativeMARSAlternative = "CraftSigmaTab.NativeMARSAlternative.v1"
         case stratifiedTimeSeries = "CraftSigmaTab.StratifiedTimeSeries.v1"
         case normalCapability = "CraftSigmaTab.NormalCapability.v1"
@@ -475,6 +494,8 @@ final class MinitabProjectOutput: Decodable {
         case binaryDefinitiveScreening = "CraftSigmaTab.BinaryDefinitiveScreening.v1"
         case oneWayANOVA = "CraftSigmaTab.OneWayANOVA.v1"
         case responseOptimization = "CraftSigmaTab.ResponseOptimization.v1"
+        case predictiveOptimization = "CraftSigmaTab.PredictiveOptimization.v1"
+        case predictiveModelDiagram = "CraftSigmaTab.PredictiveModelDiagram.v1"
         case mixedEffectsModel = "CraftSigmaTab.MixedEffectsModel.v1"
         case cartClassification = "CraftSigmaTab.CARTClassification.v1"
         case treeNetRegression = "CraftSigmaTab.TreeNetRegression.v1"
@@ -490,8 +511,10 @@ final class MinitabProjectOutput: Decodable {
         let result: Value
         let historical: Bool
 
-        func encodedText() throws -> String {
-            let data = try JSONEncoder().encode(self)
+        func encodedText(treeBudget: BoostingTreeArchive.Budget? = nil) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.userInfo[BoostingTreeArchive.budgetKey] = treeBudget
+            let data = try encoder.encode(self)
             guard data.count <= WorkbookReading.maxFile else { throw Statistics.rangeError }
             return String(decoding: data, as: UTF8.self)
         }
@@ -635,6 +658,11 @@ final class MinitabProjectOutput: Decodable {
                 var effectPareto: MinitabProjectGraph.EffectPareto? {
                     guard embedded?.count == 1 else { return nil }
                     return embedded?.first?.effectPareto
+                }
+
+                var predictiveScatter: MinitabResidualPlotDocument.Scatter? {
+                    guard embedded?.count == 1 else { return nil }
+                    return embedded?.first?.scatter
                 }
 
                 func residualGrid(graphPath: String) -> (histogram: MinitabProjectGraph.Histogram, scatter: [MinitabProjectGraph.ResidualScatter])? {
@@ -887,6 +915,7 @@ final class MinitabProjectOutput: Decodable {
             }
             let categoricalVariables: Variables
             let stack: Bool?
+            let inverted: Bool?
             let tooltipLabel: String?
             let overlayColumnLabel: String?
         }
@@ -931,10 +960,12 @@ final class MinitabProjectOutput: Decodable {
         var bars: MinitabProjectGraph.Bars? {
             guard type == "barchart", let Series,
                   let categories = ExtraInfo?.categoricalVariables.xAxis.first?.levels else { return nil }
-            let result = MinitabProjectGraph.Bars(categories: categories, labels: Series.Labels, values: Series.data,
+            let labels = Series.Labels.isEmpty && Series.data.count == 1
+                ? [YAxis?.Title ?? "Значение"] : Series.Labels
+            let result = MinitabProjectGraph.Bars(categories: categories, labels: labels, values: Series.data,
                                                   categoryAxis: XAxis?.Title ?? "", valueAxis: YAxis?.Title ?? "",
                                                   stacked: ExtraInfo?.stack == true,
-                                                  seriesAxis: ExtraInfo?.overlayColumnLabel)
+                                                  seriesAxis: ExtraInfo?.overlayColumnLabel, horizontal: ExtraInfo?.inverted)
             return result.isValid ? result : nil
         }
 
@@ -1065,17 +1096,17 @@ final class MinitabProjectOutput: Decodable {
         }
         return Outputs.flatMap(eligible)
     }
-    let fittedLine: Snapshot<FittedLine.Result>?
-    let attributeAgreement: Snapshot<AttributeAgreement.Result>?
-    let gageLinearity: Snapshot<GageLinearity.Result>?
-    let gageRunChart: Snapshot<GageRunChart.Result>?
-    let trendAnalysis: Snapshot<TrendAnalysis.Result>?
-    let seasonalDecomposition: Snapshot<SeasonalDecomposition.Result>?
-    let doubleExponential: Snapshot<DoubleExponential.Result>?
-    let movingAverage: Snapshot<MovingAverage.Result>?
-    let singleExponential: Snapshot<SingleExponential.Result>?
-    let holtWinters: Snapshot<HoltWinters.Result>?
-    let arima: Snapshot<ARIMASnapshot>?
+    private(set) var fittedLine: Snapshot<FittedLine.Result>?
+    private(set) var attributeAgreement: Snapshot<AttributeAgreement.Result>?
+    private(set) var gageLinearity: Snapshot<GageLinearity.Result>?
+    private(set) var gageRunChart: Snapshot<GageRunChart.Result>?
+    private(set) var trendAnalysis: Snapshot<TrendAnalysis.Result>?
+    private(set) var seasonalDecomposition: Snapshot<SeasonalDecomposition.Result>?
+    private(set) var doubleExponential: Snapshot<DoubleExponential.Result>?
+    private(set) var movingAverage: Snapshot<MovingAverage.Result>?
+    private(set) var singleExponential: Snapshot<SingleExponential.Result>?
+    private(set) var holtWinters: Snapshot<HoltWinters.Result>?
+    private(set) var arima: Snapshot<ARIMASnapshot>?
     struct NativeMARSAlternative: Codable {
         let model: MinitabMARSScoring
         let graphs: [MinitabProjectGraph]?
@@ -1089,25 +1120,28 @@ final class MinitabProjectOutput: Decodable {
         }
     }
 
-    let marsRegression: Snapshot<MARSRegression.Result>?
-    let automaticRegression: Snapshot<AutomaticRegression.Archive>?
-    let nativeMARSAlternative: Snapshot<NativeMARSAlternative>?
-    let stratifiedTimeSeries: Snapshot<TimeSeriesPlot.Result>?
-    let normalCapability: Snapshot<NormalCapability.Result>?
-    let moodMedian: Snapshot<MoodMedianTest.Result>?
-    let factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
-    let binaryDesign: Snapshot<BinaryFactorialAnalysis.Result>?
-    let oneWayANOVA: Snapshot<OneWayANOVA.Result>?
-    let responseOptimization: Snapshot<ResponseOptimizer.Result>?
-    let mixedEffectsModel: Snapshot<MixedEffectsModel.PredictionModel>?
-    let cartClassification: Snapshot<AnalysisRun.CARTArchive>?
-    let treeNetRegression: Snapshot<TreeNetRegression.StoredModel>?
-    let treeNetClassification: Snapshot<TreeNetClassification.Model>?
-    let randomForestRegression: Snapshot<TreeNetRegression.StoredModel>?
-    let randomForestClassification: Snapshot<RandomForestClassification.Model>?
-    let treeNetGraphs: Snapshot<[MinitabProjectGraph]>?
-    let individualPlotRows: Snapshot<[String: MinitabProjectGraph.IndividualValuePlot.SourceRows]>?
-    let reliability: Snapshot<ReliabilitySnapshot>?
+    private(set) var marsRegression: Snapshot<MARSRegression.Result>?
+    private(set) var automaticRegression: Snapshot<AutomaticRegression.Archive>?
+    private(set) var automaticClassification: Snapshot<AutomaticClassification.Archive>?
+    private(set) var nativeMARSAlternative: Snapshot<NativeMARSAlternative>?
+    private(set) var stratifiedTimeSeries: Snapshot<TimeSeriesPlot.Result>?
+    private(set) var normalCapability: Snapshot<NormalCapability.Result>?
+    private(set) var moodMedian: Snapshot<MoodMedianTest.Result>?
+    private(set) var factorialAnalysis: Snapshot<FactorialAnalysis.Result>?
+    private(set) var binaryDesign: Snapshot<BinaryFactorialAnalysis.Result>?
+    private(set) var oneWayANOVA: Snapshot<OneWayANOVA.Result>?
+    private(set) var responseOptimization: Snapshot<ResponseOptimizer.Result>?
+    private(set) var predictiveOptimization: Snapshot<PredictiveResponseOptimizer.Profile>?
+    private(set) var predictiveModelDiagram: Snapshot<[String]>?
+    private(set) var mixedEffectsModel: Snapshot<MixedEffectsModel.PredictionModel>?
+    private(set) var cartClassification: Snapshot<AnalysisRun.CARTArchive>?
+    private(set) var treeNetRegression: Snapshot<TreeNetRegression.StoredModel>?
+    private(set) var treeNetClassification: Snapshot<TreeNetClassification.Model>?
+    private(set) var randomForestRegression: Snapshot<TreeNetRegression.StoredModel>?
+    private(set) var randomForestClassification: Snapshot<RandomForestClassification.Model>?
+    private(set) var treeNetGraphs: Snapshot<[MinitabProjectGraph]>?
+    private(set) var individualPlotRows: Snapshot<[String: MinitabProjectGraph.IndividualValuePlot.SourceRows]>?
+    private(set) var reliability: Snapshot<ReliabilitySnapshot>?
     var timeSeriesMetadata: (title: String, variable: String, actual: [Double?], parameters: [String],
                              metrics: [AnalysisMetric], historical: Bool)? {
         if let trendAnalysis {
@@ -1157,13 +1191,14 @@ final class MinitabProjectOutput: Decodable {
         fittedLine != nil || attributeAgreement != nil || gageLinearity != nil || gageRunChart != nil
             || trendAnalysis != nil || seasonalDecomposition != nil || doubleExponential != nil || stratifiedTimeSeries != nil
             || movingAverage != nil || singleExponential != nil || holtWinters != nil || arima != nil || marsRegression != nil
-            || nativeMARSAlternative != nil || automaticRegression != nil
+            || nativeMARSAlternative != nil || automaticRegression != nil || automaticClassification != nil
             || normalCapability != nil || moodMedian != nil || factorialAnalysis != nil || oneWayANOVA != nil
-            || responseOptimization != nil || mixedEffectsModel != nil || binaryDesign != nil || reliability != nil
+            || responseOptimization != nil || predictiveOptimization != nil || predictiveModelDiagram != nil || mixedEffectsModel != nil || binaryDesign != nil || reliability != nil
             || cartClassification != nil || treeNetRegression != nil || treeNetClassification != nil || treeNetGraphs != nil
             || randomForestRegression != nil || randomForestClassification != nil
     }
-    private let damagedSnapshot: Bool
+    private var damagedSnapshot = false
+    private let treeBudget: BoostingTreeArchive.Budget
     private let listSeparator: String
 
     private enum CodingKeys: CodingKey { case Outputs, ExtraInformation, ListSeparator }
@@ -1174,52 +1209,71 @@ final class MinitabProjectOutput: Decodable {
         let separator = (try? fields.decode(String.self, forKey: .ListSeparator)) ?? ","
         listSeparator = separator.unicodeScalars.count == 1 ? separator : ","
         let extra = try? fields.nestedContainer(keyedBy: ExtraKey.self, forKey: .ExtraInformation)
-        func decode<Value: Codable>(_ key: ExtraKey, validate: (Value) throws -> Void) -> Snapshot<Value>? {
-            guard let text = try? extra?.decode(String.self, forKey: key),
-                  text.utf8.count <= WorkbookReading.maxFile,
-                  let snapshot = try? JSONDecoder().decode(Snapshot<Value>.self, from: Data(text.utf8)),
-                  (try? validate(snapshot.result)) != nil else { return nil }
-            return snapshot
-        }
-        fittedLine = decode(.fittedLine) { try $0.validate() }
-        attributeAgreement = decode(.attributeAgreement) { try $0.validate() }
-        gageLinearity = decode(.gageLinearity) { try $0.validate() }
-        gageRunChart = decode(.gageRunChart) { try $0.validate() }
-        trendAnalysis = decode(.trendAnalysis) { try $0.validate() }
-        seasonalDecomposition = decode(.seasonalDecomposition) { try $0.validate() }
-        doubleExponential = decode(.doubleExponential) { try $0.validate() }
-        movingAverage = decode(.movingAverage) { try $0.validate() }
-        singleExponential = decode(.singleExponential) { try $0.validate() }
-        holtWinters = decode(.holtWinters) { try $0.validate() }
-        arima = decode(.arima) { try $0.validate() }
-        marsRegression = decode(.marsRegression) { try $0.validate() }
-        automaticRegression = decode(.automaticRegression) { try $0.validate() }
-        nativeMARSAlternative = decode(.nativeMARSAlternative) { try $0.validate() }
-        stratifiedTimeSeries = decode(.stratifiedTimeSeries) { try $0.validate() }
-        normalCapability = decode(.normalCapability) { try $0.validate() }
-        moodMedian = decode(.moodMedian) { try $0.validate() }
-        factorialAnalysis = decode(.factorialAnalysis) { try $0.validate() }
+        treeBudget = decoder.userInfo[BoostingTreeArchive.budgetKey] as? BoostingTreeArchive.Budget ?? .init()
+        decodeReportSnapshots(extra)
+        decodeModelSnapshots(extra)
+        damagedSnapshot = hasDamagedSnapshot(extra)
+    }
+
+    private typealias SnapshotFields = KeyedDecodingContainer<ExtraKey>
+
+    private func decodeSnapshot<Value: Codable>(_ key: ExtraKey, in extra: SnapshotFields?,
+                                                validate: (Value) throws -> Void) -> Snapshot<Value>? {
+        guard let text = try? extra?.decode(String.self, forKey: key),
+              text.utf8.count <= WorkbookReading.maxFile else { return nil }
+        let decoder = JSONDecoder()
+        decoder.userInfo[BoostingTreeArchive.budgetKey] = treeBudget
+        guard let snapshot = try? decoder.decode(Snapshot<Value>.self, from: Data(text.utf8)),
+              (try? validate(snapshot.result)) != nil else { return nil }
+        return snapshot
+    }
+
+    private func decodeReportSnapshots(_ extra: SnapshotFields?) {
+        fittedLine = decodeSnapshot(.fittedLine, in: extra) { try $0.validate() }
+        attributeAgreement = decodeSnapshot(.attributeAgreement, in: extra) { try $0.validate() }
+        gageLinearity = decodeSnapshot(.gageLinearity, in: extra) { try $0.validate() }
+        gageRunChart = decodeSnapshot(.gageRunChart, in: extra) { try $0.validate() }
+        trendAnalysis = decodeSnapshot(.trendAnalysis, in: extra) { try $0.validate() }
+        seasonalDecomposition = decodeSnapshot(.seasonalDecomposition, in: extra) { try $0.validate() }
+        doubleExponential = decodeSnapshot(.doubleExponential, in: extra) { try $0.validate() }
+        movingAverage = decodeSnapshot(.movingAverage, in: extra) { try $0.validate() }
+        singleExponential = decodeSnapshot(.singleExponential, in: extra) { try $0.validate() }
+        holtWinters = decodeSnapshot(.holtWinters, in: extra) { try $0.validate() }
+        arima = decodeSnapshot(.arima, in: extra) { try $0.validate() }
+        marsRegression = decodeSnapshot(.marsRegression, in: extra) { try $0.validate() }
+        automaticRegression = decodeSnapshot(.automaticRegression, in: extra) { try $0.validate() }
+        automaticClassification = decodeSnapshot(.automaticClassification, in: extra) { try $0.validate() }
+        nativeMARSAlternative = decodeSnapshot(.nativeMARSAlternative, in: extra) { try $0.validate() }
+        stratifiedTimeSeries = decodeSnapshot(.stratifiedTimeSeries, in: extra) { try $0.validate() }
+        normalCapability = decodeSnapshot(.normalCapability, in: extra) { try $0.validate() }
+        moodMedian = decodeSnapshot(.moodMedian, in: extra) { try $0.validate() }
+        factorialAnalysis = decodeSnapshot(.factorialAnalysis, in: extra) { try $0.validate() }
         let hasBinarySurface = extra?.contains(.binaryResponseSurface) == true
         let hasBinaryScreening = extra?.contains(.binaryDefinitiveScreening) == true
         let binaryKey: ExtraKey = hasBinaryScreening ? .binaryDefinitiveScreening : .binaryResponseSurface
-        binaryDesign = hasBinarySurface && hasBinaryScreening ? nil : decode(binaryKey) { result in
+        binaryDesign = hasBinarySurface && hasBinaryScreening ? nil : decodeSnapshot(binaryKey, in: extra) { result in
             try result.validate()
             guard hasBinaryScreening ? result.isDefinitiveScreening : result.responseSurface == true
             else { throw WorkbookReading.archiveError }
         }
-        oneWayANOVA = decode(.oneWayANOVA) { try $0.validate() }
-        responseOptimization = decode(.responseOptimization) { try $0.validate() }
-        mixedEffectsModel = decode(.mixedEffectsModel) { try $0.validateStored() }
-        cartClassification = decode(.cartClassification) { try $0.validateClassification() }
-        treeNetRegression = decode(.treeNetRegression) { try $0.validate() }
-        treeNetClassification = decode(.treeNetClassification) { try $0.validate() }
-        randomForestRegression = decode(.randomForestRegression) { try RandomForestRegression.validate($0) }
-        randomForestClassification = decode(.randomForestClassification) { try $0.validate() }
-        treeNetGraphs = decode(.treeNetGraphs) { graphs in
+        oneWayANOVA = decodeSnapshot(.oneWayANOVA, in: extra) { try $0.validate() }
+        responseOptimization = decodeSnapshot(.responseOptimization, in: extra) { try $0.validate() }
+        predictiveOptimization = decodeSnapshot(.predictiveOptimization, in: extra) { try $0.validate() }
+        predictiveModelDiagram = decodeSnapshot(.predictiveModelDiagram, in: extra) { try PredictiveModelDiagram.validate($0) }
+    }
+
+    private func decodeModelSnapshots(_ extra: SnapshotFields?) {
+        mixedEffectsModel = decodeSnapshot(.mixedEffectsModel, in: extra) { try $0.validateStored() }
+        cartClassification = decodeSnapshot(.cartClassification, in: extra) { try $0.validateClassification() }
+        treeNetRegression = decodeSnapshot(.treeNetRegression, in: extra) { try $0.validate() }
+        treeNetClassification = decodeSnapshot(.treeNetClassification, in: extra) { try $0.validate() }
+        randomForestRegression = decodeSnapshot(.randomForestRegression, in: extra) { try RandomForestRegression.validate($0) }
+        randomForestClassification = decodeSnapshot(.randomForestClassification, in: extra) { try $0.validate() }
+        treeNetGraphs = decodeSnapshot(.treeNetGraphs, in: extra) { graphs in
             guard (1...TreeNetRegression.maximumGraphs).contains(graphs.count),
                   graphs.allSatisfy(\.isValid) else { throw WorkbookReading.archiveError }
         }
-        individualPlotRows = decode(.individualPlotRows) { figures in
+        individualPlotRows = decodeSnapshot(.individualPlotRows, in: extra) { figures in
             var remaining = WorkbookReading.maxCells
             for panels in figures.values {
                 guard (1...32).contains(panels.count) else { throw WorkbookReading.archiveError }
@@ -1234,8 +1288,13 @@ final class MinitabProjectOutput: Decodable {
                 }
             }
         }
-        reliability = decode(.reliability) { try $0.validate() }
-        damagedSnapshot = extra?.contains(.fittedLine) == true && fittedLine == nil
+        reliability = decodeSnapshot(.reliability, in: extra) { try $0.validate() }
+    }
+
+    private func hasDamagedSnapshot(_ extra: SnapshotFields?) -> Bool {
+        let hasBinarySurface = extra?.contains(.binaryResponseSurface) == true
+        let hasBinaryScreening = extra?.contains(.binaryDefinitiveScreening) == true
+        return extra?.contains(.fittedLine) == true && fittedLine == nil
             || extra?.contains(.attributeAgreement) == true && attributeAgreement == nil
             || extra?.contains(.gageLinearity) == true && gageLinearity == nil
             || extra?.contains(.gageRunChart) == true && gageRunChart == nil
@@ -1248,6 +1307,7 @@ final class MinitabProjectOutput: Decodable {
             || extra?.contains(.arima) == true && arima == nil
             || extra?.contains(.marsRegression) == true && marsRegression == nil
             || extra?.contains(.automaticRegression) == true && automaticRegression == nil
+            || extra?.contains(.automaticClassification) == true && automaticClassification == nil
             || extra?.contains(.nativeMARSAlternative) == true && nativeMARSAlternative == nil
             || extra?.contains(.stratifiedTimeSeries) == true && stratifiedTimeSeries == nil
             || extra?.contains(.normalCapability) == true && normalCapability == nil
@@ -1256,6 +1316,8 @@ final class MinitabProjectOutput: Decodable {
             || (hasBinarySurface || hasBinaryScreening) && binaryDesign == nil
             || extra?.contains(.oneWayANOVA) == true && oneWayANOVA == nil
             || extra?.contains(.responseOptimization) == true && responseOptimization == nil
+            || extra?.contains(.predictiveOptimization) == true && predictiveOptimization == nil
+            || extra?.contains(.predictiveModelDiagram) == true && predictiveModelDiagram == nil
             || extra?.contains(.mixedEffectsModel) == true && mixedEffectsModel == nil
             || extra?.contains(.cartClassification) == true && cartClassification == nil
             || extra?.contains(.treeNetRegression) == true && treeNetRegression == nil
@@ -1272,12 +1334,16 @@ final class MinitabProjectOutput: Decodable {
 
     static func linkedGraph(_ uri: String, in command: String, source: Worksheet? = nil,
                             individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows] = [:],
+                            readBlob: (String, Int) -> [Double]? = { _, _ in nil },
                             read: (String) -> Data?) -> MinitabProjectGraph? {
         let decoder = JSONDecoder()
         guard let key = try? WorkbookReading.archiveKey(uri + ".json"), key.hasPrefix(command + "/graphs/"),
               key.dropFirst(command.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil,
               let bytes = read(key), let graph = try? decoder.decode(GraphDocument.self, from: bytes) else { return nil }
         var plot = MinitabProjectGraph(title: graph.Graph.Title ?? "")
+        if let groups = graph.Graph.FigureList, groups.count == 1 {
+            plot.xy = groups.first?.predictiveScatter?.predictiveXY(source: source, readBlob: readBlob)
+        }
         plot.reportCard = graph.Graph.FigureList?.compactMap(\.reportCard).first
         plot.detectionScale = graph.Graph.FigureList?.compactMap(\.detectionScale).first
         let embeddedProbabilityPlots = graph.Graph.FigureList?.flatMap(\.probabilityPlots).prefix(16) ?? []
@@ -1329,8 +1395,9 @@ final class MinitabProjectOutput: Decodable {
         return plot
     }
 
-    static func decode(_ data: Data) throws -> Self {
+    static func decode(_ data: Data, treeBudget: BoostingTreeArchive.Budget = .init()) throws -> Self {
         let decoder = JSONDecoder()
+        decoder.userInfo[BoostingTreeArchive.budgetKey] = treeBudget
         if let result = try? decoder.decode(Self.self, from: data) { return result }
         guard let source = String(data: data, encoding: .utf8) else { throw WorkbookReading.archiveError }
         // Some Minitab chart settings emit non-JSON numbers. The original bytes are kept for export.

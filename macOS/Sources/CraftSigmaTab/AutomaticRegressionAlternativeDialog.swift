@@ -24,6 +24,7 @@ struct AutomaticRegressionAlternativeDialog: View {
 
     let tables: [MinitabProjectTable]
     let workspace: Workspace
+    var classification = false
     let submit: ([String]) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var family = Family.linear
@@ -54,7 +55,10 @@ struct AutomaticRegressionAlternativeDialog: View {
             Text("Выбрать альтернативную модель").font(.headline)
             Form {
                 Picker("Семейство модели", selection: $family) {
-                    ForEach(Family.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(Family.allCases.filter { !classification || $0 != .mars }, id: \.self) { family in
+                        Text(classification && family == .linear ? "Бинарная логистическая регрессия" : family.rawValue)
+                            .tag(family)
+                    }
                 }
                 if family.hasVariants {
                     Picker("Вариант", selection: $tune) {
@@ -84,7 +88,7 @@ struct AutomaticRegressionAlternativeDialog: View {
             }
         }
         .padding(20)
-        .frame(width: 540)
+        .frame(width: classification ? 620 : 540)
         .onChange(of: family) { number = models.first ?? 1 }
         .onChange(of: depth) { size = depth ? "3" : "6" }
         .onChange(of: workspace.sessionTask == nil) { _, finished in

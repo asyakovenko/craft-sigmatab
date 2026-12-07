@@ -80,12 +80,13 @@ public enum TreeNetRegression {
         let inputs: [CARTRegression.PredictionInput]
         let initial: Double
         let rate: Double
-        let trees: [CARTRegression.StoredBoostingTree]
+        @BoostingTreeArchive private(set) var trees: [CARTRegression.StoredBoostingTree]
         var partialDependenceTraining: PartialDependenceTraining? = nil
         var elimination: StoredElimination? = nil
         var tuning: StoredTuning? = nil
         var nativePredictionOrder: [Int]? = nil
         var predictorReplacements: [Cell]? = nil
+        var trainingMissing: [Bool]? = nil
 
         var predictionOrder: [Int] {
             nativePredictionOrder ?? (inputs.indices.filter { !inputs[$0].categorical } + inputs.indices.filter { inputs[$0].categorical })
@@ -95,6 +96,7 @@ public enum TreeNetRegression {
             guard objectID > 0, initial.isFinite, (0.0001...1).contains(rate), (1...5000).contains(trees.count),
                   (1...2048).contains(inputs.count),
                   inputs.allSatisfy({ $0.kind == .numeric || ($0.kind == .text && $0.categorical) }),
+                  trainingMissing.map({ $0.count == inputs.count }) != false,
                   nativePredictionOrder.map({ $0.count == inputs.count && Set($0) == Set(inputs.indices) }) != false,
                   predictorReplacements.map({ replacements in
                       replacements.count == inputs.count && zip(replacements, inputs).allSatisfy { replacement, input in

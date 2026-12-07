@@ -1,7 +1,7 @@
 import Foundation
 
 enum SessionSyntax {
-    struct Token: Equatable {
+    struct Token: Codable, Equatable, Sendable {
         var value: String
         var quoted = false
         var quotedTextValue = false

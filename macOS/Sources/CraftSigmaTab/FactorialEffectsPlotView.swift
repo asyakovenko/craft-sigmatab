@@ -27,7 +27,10 @@ struct FactorialEffectsPlotView: View {
                     Text("Средние по данным").font(.caption)
                 }.frame(maxWidth: .infinity)
             }
-            if raw, let factors = settings?.rows.map({ $0[0].text }), factors.count > 2, !main {
+            if let settings, settings.section == TaguchiAnalysis.interactionMatrixSection {
+                if let title = settings.title { Text(title).font(.headline) }
+                taguchiMatrix(settings, domain: domain)
+            } else if raw, let factors = settings?.rows.map({ $0[0].text }), factors.count > 2, !main {
                 horizontalPanels {
                     Grid {
                         ForEach(factors.indices, id: \.self) { i in
@@ -69,6 +72,32 @@ struct FactorialEffectsPlotView: View {
                 }
             } else {
                 ForEach(tables.indices, id: \.self) { index in panel(tables[index], domain: domain) }
+            }
+        }
+    }
+
+    private func taguchiMatrix(_ settings: MinitabProjectTable, domain: ClosedRange<Double>) -> some View {
+        let axes = settings.rows.filter { $0.count == 2 }
+        let rows = axes.compactMap { $0[0] == .missing ? nil : $0[0].text }
+        let columns = axes.compactMap { $0[1] == .missing ? nil : $0[1].text }
+        return horizontalPanels {
+            Grid(alignment: .topLeading) {
+                GridRow {
+                    Color.clear.frame(width: 1, height: 1)
+                    ForEach(columns, id: \.self) { Text($0).font(.subheadline) }
+                }
+                ForEach(rows, id: \.self) { row in
+                    GridRow {
+                        Text(row).font(.subheadline)
+                        ForEach(columns, id: \.self) { column in
+                            if let table = tables.first(where: { $0.headers.prefix(2).elementsEqual([column, row]) }) {
+                                panel(table, domain: domain).frame(width: 240)
+                            } else {
+                                Color.clear.frame(width: 240, height: 1)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

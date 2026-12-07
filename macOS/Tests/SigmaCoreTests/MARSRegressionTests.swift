@@ -753,6 +753,50 @@ final class MARSRegressionTests: XCTestCase {
         XCTAssertThrowsError(try MinitabProjectWriting.encode(changed))
     }
 
+    func testImportsOriginalMARSReportChartsFromInjectionProcess() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")
+        }
+        let imported = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let run = try XCTUnwrap(imported.runs.first { $0.marsObjectID == 1 })
+        let graphs = try XCTUnwrap(run.minitabGraphs)
+        XCTAssertEqual(graphs.map(\.title), ["R-squared vs Number of Basis Functions Plot",
+                                              "Relative Variable Importance", "Scatterplot of Response Fits vs Actual Values"])
+
+        let selection = try XCTUnwrap(graphs[0].xy)
+        XCTAssertTrue(selection.connected)
+        XCTAssertEqual(selection.referenceX, 8)
+        XCTAssertEqual(selection.series.map(\.label), ["Training", "Cross-validation"])
+        XCTAssertEqual(selection.series.map { $0.points.count }, [20, 20])
+        XCTAssertEqual(selection.series[0].points[1], .init(x: 1, y: 75.79472562661019))
+        XCTAssertEqual(selection.series[1].points[1], .init(x: 1, y: 72.20709006344596))
+
+        let importance = try XCTUnwrap(graphs[1].bars)
+        XCTAssertEqual(importance.horizontal, true)
+        XCTAssertEqual(importance.categories, ["Mold Temperature", "Injection Pressure", "Cooling Temperature", "Injection Temperature"])
+        XCTAssertEqual(importance.values, [[100, 38.71852096573332, 4.021837821766652, 2.9216785897271054]])
+
+        let fits = try XCTUnwrap(graphs[2].xy)
+        XCTAssertEqual(fits.equalityLine, true)
+        XCTAssertEqual(fits.separatePanels, true)
+        XCTAssertEqual(fits.series.map(\.label), ["Training", "Cross-validation"])
+        XCTAssertEqual(fits.series.map { $0.points.count }, [1_408, 1_408])
+        XCTAssertEqual(fits.series[0].points.first, .init(x: 0.54983, y: 0.561586232589993))
+        XCTAssertEqual(fits.series[1].points.first?.y, 0.5559688763902803)
+
+        let saved = try SigmaProject.decode(imported.encode())
+        XCTAssertEqual(saved.runs.first { $0.marsObjectID == 1 }?.minitabGraphs, graphs)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(saved).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let importedBlobs = try XCTUnwrap(run.minitabGraphCommand?.blobs)
+        XCTAssertEqual(Set(importedBlobs.keys), ["blobs/blob51", "blobs/blob52"])
+        let restored = try XCTUnwrap(reopened.runs.first { $0.marsObjectID == 1 })
+        XCTAssertEqual(restored.minitabGraphs, graphs)
+        XCTAssertEqual(restored.minitabGraphCommand?.blobs, importedBlobs)
+    }
+
     func testSelectsAlternateMARSFromOfficialInjectionProcessProject() throws {
         guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
             throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")

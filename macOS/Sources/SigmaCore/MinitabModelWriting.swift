@@ -454,11 +454,19 @@ enum MinitabModelWriting {
         var records = [intercept]
         let labels = design.groups.map { $0.predictors.map { fields[$0].name }.joined(separator: "*") }
         for (group, label) in zip(design.groups, labels) {
-            let factors = group.predictors.filter { fields[$0].isCategorical }
-            guard factors.count <= 1 else { return nil }
-            records.append(term(ids: group.predictors, label: label, estimates: group.range.map { natural[$0] },
-                                errors: group.range.map { sqrt(covariance[$0, $0]) },
-                                factor: factors.first.map { fields[$0] }))
+            let factors = group.predictors.filter { fields[$0].isCategorical }.map { fields[$0] }
+            let estimates = group.range.map { natural[$0] }
+            let errors = group.range.map { sqrt(covariance[$0, $0]) }
+            switch factors.count {
+            case 0, 1:
+                records.append(term(ids: group.predictors, label: label, estimates: estimates,
+                                    errors: errors, factor: factors.first))
+            case 2:
+                records.append(referenceInteraction(ids: group.predictors, label: label, first: factors[0],
+                                                    second: factors[1], estimates: estimates, errors: errors))
+            default:
+                return nil
+            }
         }
         let responseValues = rows.compactMap { response.values[$0].number }
         let numeric = responseValues.count == rows.count
@@ -524,6 +532,32 @@ enum MinitabModelWriting {
                     "RandomTermMatrices", "REMLLambda", "REMLR", "Leverage", "ResidStandardized"] { record[key] = [Double]() }
     }
 
+    private static func referenceInteraction(ids: [Int], label: String, first: RegressionPredictor,
+                                             second: RegressionPredictor, estimates: [Double], errors: [Double]) -> [String: Any] {
+        var coefficients: [Double] = [], standardErrors: [Double] = [], expanded: [Bool] = [], labels: [String] = []
+        var index = 0
+        for (i, left) in first.levels.enumerated() {
+            for (j, right) in second.levels.enumerated() {
+                let constrained = i == 0 || j == 0
+                labels.append(levelLabel(left) + " " + levelLabel(right))
+                expanded.append(constrained)
+                coefficients.append(constrained ? 0 : estimates[index])
+                standardErrors.append(constrained ? 0 : errors[index])
+                if !constrained { index += 1 }
+            }
+        }
+        var record = term(ids: ids, label: label, estimates: coefficients, errors: standardErrors, factor: nil)
+        record["Expanded"] = expanded
+        record["TermLevelLabels"] = labels
+        return record
+    }
+
+    private static func levelLabel(_ level: Cell) -> String {
+        guard let number = level.number else { return level.text }
+        let label = String(number)
+        return label.hasSuffix(".0") ? String(label.dropLast(2)) : label
+    }
+
     private static func term(ids: [Int], label: String, estimates: [Double], errors: [Double],
                              factor: RegressionPredictor?, constrainedError: Double? = nil,
                              uncoded: [Double] = [], uncodedErrors: [Double] = []) -> [String: Any] {
@@ -531,11 +565,7 @@ enum MinitabModelWriting {
         var expanded = Array(repeating: false, count: estimates.count)
         let levels: [String]
         if let factor {
-            levels = factor.levels.map { level in
-                guard let number = level.number else { return level.text }
-                let label = String(number)
-                return label.hasSuffix(".0") ? String(label.dropLast(2)) : label
-            }
+            levels = factor.levels.map(levelLabel)
             if let constrainedError {
                 estimates.append(-estimates.reduce(0, +))
                 errors.append(constrainedError)

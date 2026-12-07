@@ -3,6 +3,8 @@ import Foundation
 public enum TaguchiAnalysis {
     public static let title = "Анализ плана Тагути"
     public static let customTitle = "Определить собственный план Тагути"
+    public static let signalPlotSection = "Тагути · Отклик от сигнала"
+    public static let interactionMatrixSection = "Тагути · Матрица взаимодействий"
 
     public enum Characteristic: String, CaseIterable, Codable, Sendable {
         case sn, mean, slope, deviation
@@ -16,7 +18,7 @@ public enum TaguchiAnalysis {
             }
         }
 
-        var tableOption: String {
+        public var tableOption: String {
             switch self {
             case .sn: "TSN"
             case .mean: "TMEANS"
@@ -55,6 +57,9 @@ public enum TaguchiAnalysis {
         public var models: Set<Characteristic> = []
         public var graphs: Set<Characteristic> = []
         public var interactionPlots = false
+        var interactionRows: [String] = []
+        var interactionColumns: [String] = []
+        var signalPlots = false
 
         public init() {}
     }
@@ -65,6 +70,7 @@ public enum TaguchiAnalysis {
         let metrics: [Characteristic: Double]
         let intercept: Double?
         let coefficientOfVariation: Double?
+        let reference: (signal: Double, response: Double)?
     }
 
     struct Measurement {
@@ -181,6 +187,7 @@ public enum TaguchiAnalysis {
               Set(responseIDs).count == responses.count, Set(responseIDs).isDisjoint(with: factorIDs),
               responses.allSatisfy({ $0.kind == .numeric && $0.values.count == sheet.rowCount && $0.id != signalID }),
               requested.union(options.models).union(options.graphs).isSubset(of: supported),
+              !options.signalPlots || dynamic,
               !terms.isEmpty,
               terms.allSatisfy({ (1...2).contains($0.predictorIDs.count)
                   && Set($0.predictorIDs).count == $0.predictorIDs.count
@@ -209,6 +216,14 @@ public enum TaguchiAnalysis {
             var column = Column(id: factor.id, name: factor.name, kind: factor.kind, values: observations.map { $0.setting[index] })
             column.levelOrder = orderedLevels(factor)
             return column
+        }
+
+        let interactions = terms.filter { $0.predictorIDs.count == 2 }
+        let pairs = Set(interactions.map { Set($0.predictorIDs) })
+        let participating = Set(pairs.flatMap { $0 })
+        let chosenAxes = options.interactionRows + options.interactionColumns
+        guard chosenAxes.allSatisfy(participating.contains), chosenAxes.isEmpty || !options.graphs.isEmpty else {
+            throw SigmaError.invalid("Для матрицы выберите график и факторы, участвующие во взаимодействиях модели.")
         }
 
         var tables = [MinitabProjectTable(section: nil, title: "Характеристики опытов",
@@ -241,12 +256,38 @@ public enum TaguchiAnalysis {
                 tables += try RawEffectsPlot.tables(response: response, factors: compactFactors, interaction: false, full: false,
                                                     title: nil, lower: nil, upper: nil, cancellation: cancellation)
                 if options.interactionPlots {
-                    for term in terms where term.predictorIDs.count == 2 {
+                    for term in interactions {
                         let pair = compactFactors.filter { term.predictorIDs.contains($0.id) }
                         tables += try RawEffectsPlot.tables(response: response, factors: pair, interaction: true, full: false,
                                                             title: nil, lower: nil, upper: nil, cancellation: cancellation)
                     }
+                } else if !interactions.isEmpty {
+                    tables += try interactionMatrix(response: response, factors: compactFactors, pairs: pairs,
+                                                    options: options, cancellation: cancellation)
                 }
+            }
+        }
+        if options.signalPlots, let signal {
+            let totalRows = groups.values.reduce(groups.count) { $0 + $1.data.count }
+            guard totalRows <= WorkbookReading.maxCells / 3 else { throw Statistics.rangeError }
+            let ranked = observations.sorted { left, right in
+                let lhs = left.metrics[.sn] ?? -.infinity, rhs = right.metrics[.sn] ?? -.infinity
+                return lhs == rhs ? left.sourceRow < right.sourceRow : lhs > rhs
+            }
+            for observation in ranked {
+                try cancellation()
+                let slope = observation.metrics[.slope]
+                var rows = [[cell(observation.metrics[.sn]), cell(slope), cell(observation.metrics[.deviation])]]
+                for (index, measured) in (groups[observation.setting]?.data ?? []).enumerated() {
+                    if index.isMultiple(of: 256) { try cancellation() }
+                    let fitted: Double?
+                    if let reference = observation.reference, let slope {
+                        fitted = reference.response.addingProduct(slope, measured.signal - reference.signal)
+                    } else { fitted = nil }
+                    rows.append([.number(measured.signal), .number(measured.response), cell(fitted)])
+                }
+                tables.append(.init(section: signalPlotSection, title: "Строка \(observation.sourceRow + 1)",
+                                    headers: [signal.name, "Отклик", "Подгонка"], rows: rows))
             }
         }
         return Result(responses: responses.map(\.name), factors: factors.map(\.name),
@@ -255,6 +296,48 @@ public enum TaguchiAnalysis {
 
     private static func cell(_ value: Double?) -> Cell {
         value.flatMap { $0.isFinite ? .number($0) : nil } ?? .missing
+    }
+
+    private static func interactionMatrix(response: Column, factors: [Column], pairs: Set<Set<String>>,
+                                          options: Options, cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+        let ids = factors.map(\.id)
+        let names = Dictionary(grouping: factors, by: \.name)
+        let byID = Dictionary(uniqueKeysWithValues: factors.map { factor in
+            var labelled = factor
+            if (names[factor.name]?.count ?? 0) > 1 { labelled.name += " (\(factor.id))" }
+            return (factor.id, labelled)
+        })
+        let rowIDs = options.interactionRows.isEmpty ? ids : options.interactionRows
+        let columnIDs = options.interactionColumns.isEmpty ? ids : options.interactionColumns
+        let standard = options.interactionRows.isEmpty && options.interactionColumns.isEmpty
+        var panels: [MinitabProjectTable] = [], usedRows = Set<String>(), usedColumns = Set<String>()
+        var remaining = WorkbookReading.maxCells / 3
+        for (index, rowID) in rowIDs.enumerated() {
+            guard let row = byID[rowID] else { continue }
+            for (position, columnID) in columnIDs.enumerated()
+                where (!standard || index < position) && pairs.contains(Set([rowID, columnID])) {
+                guard let column = byID[columnID] else { continue }
+                let plot = try RawEffectsPlot.tables(response: response, factors: [row, column], interaction: true, full: false,
+                                                     title: nil, lower: nil, upper: nil, cancellation: cancellation)
+                panels += plot.dropFirst()
+                remaining -= plot.dropFirst().reduce(0) { $0 + $1.rows.count }
+                guard remaining >= 0 else { throw Statistics.rangeError }
+                usedRows.insert(rowID)
+                usedColumns.insert(columnID)
+            }
+        }
+        guard !panels.isEmpty else {
+            throw SigmaError.invalid("У выбранных строк и столбцов нет общих взаимодействий модели.")
+        }
+        let rowNames = rowIDs.filter(usedRows.contains).compactMap { byID[$0]?.name }
+        let columnNames = columnIDs.filter(usedColumns.contains).compactMap { byID[$0]?.name }
+        let axes = (0..<max(rowNames.count, columnNames.count)).map { i in
+            [rowNames.indices.contains(i) ? Cell.text(rowNames[i]) : .missing,
+             columnNames.indices.contains(i) ? Cell.text(columnNames[i]) : .missing]
+        }
+        let settings = MinitabProjectTable(section: interactionMatrixSection, title: "Матрица взаимодействий · " + response.name,
+                                           headers: ["Строки", "Столбцы"], rows: axes)
+        return [settings] + panels
     }
 
     private static func responseTable(_ metric: Characteristic, values: [Cell], factors: [Column]) -> MinitabProjectTable {
@@ -295,6 +378,7 @@ public enum TaguchiAnalysis {
         guard let mu = average(y) else { throw Statistics.rangeError }
         var metrics: [Characteristic: Double] = [:]
         var intercept: Double?, cv: Double?
+        var reference: (signal: Double, response: Double)?
         if dynamic {
             let x0: Double, y0: Double, fittedParameters: Int
             switch options.reference {
@@ -322,6 +406,7 @@ public enum TaguchiAnalysis {
                 if slope.isFinite {
                     metrics[.slope] = slope
                     intercept = y0 - x0 * slope
+                    reference = (x0, y0)
                 }
                 if data.count > fittedParameters {
                     let sse = data.reduce(0.0) { $0 + pow($1.response - y0 - slope * ($1.signal - x0), 2) }
@@ -351,6 +436,6 @@ public enum TaguchiAnalysis {
         }
         if options.logDeviation, let value = metrics[.deviation] { metrics[.deviation] = log(value) }
         return Observation(sourceRow: row, setting: setting, metrics: metrics.filter { $0.value.isFinite },
-                           intercept: intercept, coefficientOfVariation: cv)
+                           intercept: intercept, coefficientOfVariation: cv, reference: reference)
     }
 }

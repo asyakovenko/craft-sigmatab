@@ -14,8 +14,47 @@ struct CraftSigmaTabApp: App {
     @State private var externalDataImport: WorksheetDestination?
     @State private var worksheetLinks: WorksheetDestination?
     @State private var preferencesDialog: PreferencesDialog?
+    @State private var checkingForUpdates = false
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
     private var toolbarLayout: WorkspaceToolbarLayout { .load(toolbarData) }
+
+    private func checkForUpdates() async {
+        guard !checkingForUpdates else { return }
+        checkingForUpdates = true
+        defer { checkingForUpdates = false }
+        let info = Bundle.main.infoDictionary
+        let installed = info?["CraftSigmaTabReleaseVersion"] as? String
+            ?? info?["CFBundleShortVersionString"] as? String ?? ""
+        let alert = NSAlert()
+        do {
+            let update = try await ReleaseUpdate.check(installed: installed)
+            alert.informativeText = "Установлена версия " + installed + "."
+            if let update {
+                alert.messageText = "Доступна версия " + update.version
+                alert.addButton(withTitle: "Открыть страницу выпуска")
+                alert.addButton(withTitle: "Закрыть")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    NSWorkspace.shared.open(update.page)
+                }
+            } else {
+                alert.messageText = "Обновлений нет"
+                alert.runModal()
+            }
+        } catch {
+            alert.messageText = "Не удалось проверить обновления"
+            alert.informativeText = "Проверьте подключение к интернету и повторите попытку."
+            alert.runModal()
+        }
+    }
+
+    private func showAboutPanel() {
+        let release = Bundle.main.object(forInfoDictionaryKey: "CraftSigmaTabReleaseVersion") as? String
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
+        if let release, !release.isEmpty {
+            options[.applicationVersion] = release
+        }
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
 
     private func saveToolbarLayout(_ layout: WorkspaceToolbarLayout) {
         do { toolbarData = try JSONEncoder().encode(layout) }
@@ -47,7 +86,7 @@ struct CraftSigmaTabApp: App {
                 }
                 .sheet(item: $workspace.excelImport) { workbook in
                     ExcelImportDialog(workbook: workbook, hasHeaders: workspace.preferences.textImport.hasHeaders) {
-                        workspace.finishExcelImport($0)
+                        workspace.finishExcelImport($0, importID: workbook.id)
                     }
                 }
                 .sheet(item: $workspace.lockedProject) { lockedProject in
@@ -217,6 +256,9 @@ struct CraftSigmaTabApp: App {
                         if let sheet = workspace.activeSheet, workspace.commitEditing() {
                             externalDataImport = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
                         }
+                    }
+                    Button(WorksheetExternalCommandView.title + "…") {
+                        if workspace.commitEditing() { presentWindow(id: "worksheet-external-command") }
                     }
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Очистить ячейки") {
@@ -757,13 +799,33 @@ struct CraftSigmaTabApp: App {
             }
         }
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("О приложении «Craft SigmaTab»", action: showAboutPanel)
+            }
             WorkspaceToolbarCommands(workspace: workspace, openWindow: presentWindow)
             CommandGroup(replacing: .help) {
                 Button("Справка Craft SigmaTab") { presentWindow(id: "craft-help") }
+                Button("Сообщить о проблеме") {
+                    guard let page = URL(string: "https://gitverse.ru/ayakovenko/craft-sigmatab/issues") else { return }
+                    if !NSWorkspace.shared.open(page) {
+                        let alert = NSAlert()
+                        alert.messageText = "Не удалось открыть страницу проекта"
+                        alert.informativeText = page.absoluteString
+                        alert.runModal()
+                    }
+                }
+                Button("Проверить обновления…") {
+                    Task { await checkForUpdates() }
+                }
+                .disabled(checkingForUpdates)
+                Button("О приложении «Craft SigmaTab»", action: showAboutPanel)
             }
             CommandMenu("Прогнозная аналитика") {
+                Button(PredictiveResponseOptimizer.title + "…") { presentWindow(id: "GOPT") }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Автоматическое машинное обучение") {
                     Button(AutomaticRegression.title + "…") { presentWindow(id: "ATREGRESS") }
+                    Button(AutomaticClassification.title + "…") { presentWindow(id: "ATCLASS") }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button(CARTRegression.classificationTitle + "…") { presentWindow(id: "CTREE") }
@@ -813,8 +875,23 @@ struct CraftSigmaTabApp: App {
             CraftHelpView()
         }
         .defaultPosition(.center)
+        Window(WorksheetExternalCommandView.title, id: "worksheet-external-command") {
+            WorksheetExternalCommandView()
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(PredictiveResponseOptimizer.title, id: "GOPT") {
+            PredictiveOptimizerWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
         Window(AutomaticRegression.title, id: "ATREGRESS") {
             AutomaticRegressionWindow(workspace: workspace)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        Window(AutomaticClassification.title, id: "ATCLASS") {
+            AutomaticRegressionWindow(workspace: workspace, classification: true)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
@@ -1606,7 +1683,7 @@ final class Workspace {
     private(set) var sessionIssue: String?
     var loading = false
     var excelImport: ExcelWorkbook?
-    private var excelImportSource: (url: URL, fromRepository: Bool)?
+    private var excelImportSource: (url: URL, fromRepository: Bool, destinationID: UUID)?
     var showsFileSecurity = false
     var lockedProject: LockedProject?
     private(set) var fileProtection: ProjectFileProtection?
@@ -1755,6 +1832,7 @@ final class Workspace {
 
     func chooseRepositoryFile(_ kind: RepositoryFile) {
         guard !loading, sessionTask == nil, excelImport == nil, lockedProject == nil, !showsFileSecurity else { return }
+        let destination = projectID
         let panel = NSOpenPanel()
         panel.title = kind.title
         panel.message = "Выберите файл в подключённом хранилище на боковой панели."
@@ -1764,7 +1842,12 @@ final class Workspace {
         panel.allowedContentTypes = kind.extensions.compactMap { UTType(filenameExtension: $0) }
         let cloudStorage = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/CloudStorage", isDirectory: true)
         if FileManager.default.fileExists(atPath: cloudStorage.path) { panel.directoryURL = cloudStorage }
-        if panel.runModal() == .OK, let url = panel.url { open(url, from: kind) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard kind != .worksheet || projectID == destination else {
+            error = "Проект назначения изменился. Выберите лист заново."
+            return
+        }
+        open(url, from: kind)
     }
 
     func chooseExec() {
@@ -1821,6 +1904,7 @@ final class Workspace {
         loading = true
         let textImport = preferences.textImport
         let name = url.deletingPathExtension().lastPathComponent
+        let destination = projectID
         excelImportSource = nil
         Task {
             defer { loading = false }
@@ -1848,7 +1932,7 @@ final class Workspace {
                     lockedProject = LockedProject(url: url, data: data, saveToSource: repository == nil)
                 case .excel(let workbook):
                     excelImport = workbook
-                    excelImportSource = (url, repository != nil)
+                    excelImportSource = (url, repository != nil, destination)
                 case .opened(let opened):
                     if repository == .worksheet {
                         try insertRepositoryWorksheets(opened)
@@ -1921,17 +2005,21 @@ final class Workspace {
         dirty = true
     }
 
-    func finishExcelImport(_ workbook: Workbook) {
+    func finishExcelImport(_ workbook: Workbook, importID: UUID) {
+        guard excelImport?.id == importID, let source = excelImportSource else { return }
         excelImport = nil
-        let source = excelImportSource
         excelImportSource = nil
+        guard projectID == source.destinationID, !loading, sessionTask == nil else {
+            error = "Проект назначения изменился или занят расчётом. Откройте файл Excel заново."
+            return
+        }
         let opened = SigmaProject(workbook: workbook)
         do {
-            if source?.fromRepository == true {
+            if source.fromRepository {
                 try insertRepositoryWorksheets(opened)
             } else {
                 load(opened, url: nil)
-                if let source { rememberRecentFile(source.url) }
+                rememberRecentFile(source.url)
             }
         } catch { self.error = error.localizedDescription }
     }
@@ -2173,23 +2261,47 @@ final class Workspace {
             throw SigmaError.invalid("Лист или отчёт изменился. Откройте параметры графика ещё раз.")
         }
         let amended = try Fishbone.edit(run, commands: commands, in: source)
-        replaceFishbone(amended, replacing: run)
+        replaceAnalysisRun(amended, replacing: run, action: "Изменить диаграмму Исикавы")
     }
 
     func annotateFishbone(_ run: AnalysisRun, ellipses: [Fishbone.Ellipse]) throws {
         guard !loading, project?.runs.first(where: { $0.id == run.id }) == run else {
             throw SigmaError.invalid("Отчёт диаграммы изменился.")
         }
-        replaceFishbone(try Fishbone.annotate(run, with: ellipses), replacing: run)
+        replaceAnalysisRun(try Fishbone.annotate(run, with: ellipses), replacing: run, action: "Изменить диаграмму Исикавы")
     }
 
-    private func replaceFishbone(_ amended: AnalysisRun, replacing previous: AnalysisRun) {
+    func predictOptimizerSettings(_ settings: [Cell], runID: UUID) throws {
+        guard !loading, sessionTask == nil, commitEditing(), let project,
+              let run = project.runs.first(where: { $0.id == runID }) else {
+            throw SigmaError.invalid("Отчёт оптимизации недоступен.")
+        }
+        let prediction = try PredictiveResponseOptimizer.prediction(settings, from: run, in: project)
+        applyWorkbook(project.workbook, focus: prediction.worksheetID, action: prediction.title, addedRuns: [prediction])
+        selection = .result(prediction.id)
+    }
+
+    func savePredictiveSettings(_ settings: [Cell], runID: UUID, onlyIfBetter: Bool = false) throws -> Int? {
+        guard !loading, sessionTask == nil, commitEditing(), let project,
+              let run = project.runs.first(where: { $0.id == runID }) else {
+            throw SigmaError.invalid("Отчёт оптимизации недоступен.")
+        }
+        let amended = try PredictiveResponseOptimizer.appendingSettings(settings, to: run, in: project, onlyIfBetter: onlyIfBetter)
+        if onlyIfBetter, amended == run { return nil }
+        guard let index = amended.predictiveOptimization?.solutions.firstIndex(of: settings) else {
+            throw SigmaError.invalid("Не удалось сохранить настройки профиля.")
+        }
+        replaceAnalysisRun(amended, replacing: run, action: "Сохранить настройки профиля")
+        return index
+    }
+
+    private func replaceAnalysisRun(_ amended: AnalysisRun, replacing previous: AnalysisRun, action: String) {
         guard amended != previous, let index = project?.runs.firstIndex(where: { $0.id == previous.id }),
               project?.runs[index] == previous else { return }
         workbookUndo.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.replaceFishbone(previous, replacing: amended) }
+            MainActor.assumeIsolated { target.replaceAnalysisRun(previous, replacing: amended, action: action) }
         }
-        workbookUndo.setActionName("Изменить диаграмму Исикавы")
+        workbookUndo.setActionName(action)
         project?.runs[index] = amended
         dirty = true
     }
