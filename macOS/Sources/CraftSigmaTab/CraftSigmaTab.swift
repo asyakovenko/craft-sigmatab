@@ -2306,6 +2306,29 @@ final class Workspace {
         dirty = true
     }
 
+    func storeRareEventResult(_ run: AnalysisRun, columns: [Column]) throws {
+        guard !loading, commitEditing(), var workbook = project?.workbook,
+              let id = run.worksheetID, var sheet = workbook.sheets.first(where: { $0.id == id }),
+              sheet.dataRevision == run.worksheetRevision else {
+            throw SigmaError.invalid("Данные исходного листа изменились. Запустите расчёт ещё раз.")
+        }
+        var names = Set(sheet.columns.map { $0.name.uppercased() })
+        let outputs = columns.map { column in
+            var output = column
+            var suffix = 1
+            while !names.insert(output.name.uppercased()).inserted {
+                output.name = "\(column.name)_\(suffix)"
+                suffix += 1
+            }
+            return output
+        }
+        try sheet.storeAnalysisColumns(outputs)
+        try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true)
+        applyWorkbook(workbook, focus: id, action: "Записать результаты карты", addedRuns: [run])
+        if let last = sheet.columns.last?.id { columnToReveal = (id, last) }
+        selection = .result(run.id)
+    }
+
     func addBoxCoxTimeSeries(_ run: AnalysisRun, storage: TimeSeriesBoxCoxFields.Storage) {
         guard storage != .none, let result = run.boxCoxTimeSeries, let output = result.transformed else { addResult(run); return }
         guard !loading, var workbook = project?.workbook else { return }

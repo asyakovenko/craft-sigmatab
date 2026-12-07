@@ -215,6 +215,9 @@ struct WorkspaceView: View {
                 } onRunBoxCox: { report, storage in
                     guard workspace.projectID == projectID else { return }
                     workspace.addBoxCoxTimeSeries(report, storage: storage)
+                } onStoreRareEvent: { report, columns in
+                    guard workspace.projectID == projectID else { return }
+                    try workspace.storeRareEventResult(report, columns: columns)
                 } onCreateGageWorksheet: { study, form in
                     guard workspace.projectID == projectID, workspace.commitEditing(), let source = workspace.activeSheet else { return }
                     do {

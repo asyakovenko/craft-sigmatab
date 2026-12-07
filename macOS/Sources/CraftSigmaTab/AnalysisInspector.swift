@@ -533,6 +533,7 @@ struct AnalysisInspector: View {
     let onWorksheetCommand: (String, String) -> Void
     let onStorePairs: (String, [Column], PairwiseDestination, [String]) -> Void
     let onRunBoxCox: (AnalysisRun, TimeSeriesBoxCoxFields.Storage) -> Void
+    let onStoreRareEvent: (AnalysisRun, [Column]) throws -> Void
     let onCreateGageWorksheet: (GageWorksheet.Study, GageWorksheetFields.Form) -> Void
     let onCreateFactorial: (TwoLevelFactorialFields.Form) -> Void
     let onCreateGeneralFactorial: (GeneralFactorialDesignFields.Form) -> Void
@@ -909,6 +910,9 @@ struct AnalysisInspector: View {
     @State private var timeDistribution: ControlCharts.EventTimeDistribution = .weibull
     @State private var geometricTests: Set<Int> = [1, 2]
     @State private var timeTests: Set<Int> = [1, 2]
+    @State private var eventStageID: String?
+    @State private var eventStageValues = ""
+    @State private var eventStorage: Set<RareEventStorage> = []
     @State private var eventWidth = "3"
     @State private var eventProbability = ""
     @State private var timeShape = ""
@@ -3022,6 +3026,12 @@ struct AnalysisInspector: View {
                     .labelsHidden()
                 }
             }
+            columnPicker("Стадии по столбцу", selection: $eventStageID, columns: sheet.columns, emptyLabel: "Одна стадия")
+                .onChange(of: eventStageID) { _, _ in eventStageValues = "" }
+            if eventStageID != nil {
+                field("Начало стадии", text: $eventStageValues, hint: "При каждой смене значения")
+                    .help("Укажите значения начала стадий через пробел или ссылку на столбец. Для текста и дат используйте кавычки.")
+            }
             DisclosureGroup("Границы и сигналы") {
                 VStack(alignment: .leading, spacing: 9) {
                     field("Ширина границ, σ", text: $eventWidth, hint: "3")
@@ -3039,6 +3049,42 @@ struct AnalysisInspector: View {
                 }
                 .padding(.top, 8)
             }
+            DisclosureGroup("Запись на лист") {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(RareEventStorage.options(geometric: method == .g), id: \.self) { kind in
+                        Toggle(rareEventStorageLabel(kind), isOn: Binding(
+                            get: { eventStorage.contains(kind) && availableRareEventStorage.contains(kind) },
+                            set: { if $0 { eventStorage.insert(kind) } else { eventStorage.remove(kind) } }
+                        ))
+                        .disabled(!availableRareEventStorage.contains(kind))
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
+    private var availableRareEventStorage: [RareEventStorage] {
+        let geometric = method == .g
+        return RareEventStorage.options(geometric: geometric).filter { kind in
+            switch kind {
+            case .stages: eventStageID != nil
+            case .tests: geometric ? benneyan || !geometricTests.isEmpty : !timeTests.isEmpty
+            default: true
+            }
+        }
+    }
+
+    private func rareEventStorageLabel(_ kind: RareEventStorage) -> String {
+        switch kind {
+        case .probability: "Вероятность события"
+        case .shape: "Параметр формы"
+        case .scale: "Параметр масштаба"
+        case .points: "Значения точек"
+        case .center: "Центральная линия"
+        case .limits: "Контрольные границы"
+        case .stages: "Метки стадий"
+        case .tests: "Результаты тестов"
         }
     }
 
@@ -5338,6 +5384,7 @@ struct AnalysisInspector: View {
         if method.isOneSampleNonparametric { runOneSampleNonparametric(); return }
         if method == .friedman || method == .moodMedian { runBlockOrMedianTest(); return }
         if method.isRankTest { runRankTest(); return }
+        if method.isRareEventChart { runRareEvent(); return }
         do {
             onRun(try makeResult())
             error = nil
@@ -7008,6 +7055,71 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func runRareEvent() {
+        do {
+            guard let source = inputColumns.first(where: { $0.id == firstID }) else {
+                throw SigmaError.invalid("Выберите входной столбец.")
+            }
+            let selection = try rareEventStages()
+            let geometric = method == .g
+            let rules = (geometric ? geometricTests : timeTests).sorted()
+            let options = try ControlChartOptions(tests: Set(rules), limitWidth: number(eventWidth, name: "Ширина границ"))
+            let dateInput = geometric ? geometricInput == .dates : timeInput == .dates
+            var parameters: [String]
+            let fit: RareEventStageFit
+            if geometric {
+                let probability = try optionalNumber(eventProbability, name: "Историческая вероятность")
+                fit = try ControlCharts.fitRareEventStages(source.numbers, stage: selection.column, starts: selection.starts,
+                                                           chronological: dateInput) { values, _ in
+                    try ControlCharts.geometric(values, input: geometricInput, probability: probability, benneyan: benneyan,
+                                                options: options).stageStatistics
+                }
+                let input: String = switch geometricInput {
+                case .dates: "Даты событий"
+                case .between: "Возможности между событиями"
+                case .until: "Возможности до события включительно"
+                }
+                parameters = [input] + chartParameters(options)
+                if benneyan { parameters.append("Тест Benneyan") }
+                if let probability { parameters.append("Историческая вероятность \(probability.formatted())") }
+            } else {
+                let shape = try timeDistribution == .weibull ? optionalNumber(timeShape, name: "Историческая форма") : nil
+                let scale = try optionalNumber(timeScale, name: "Исторический масштаб")
+                fit = try ControlCharts.fitRareEventStages(source.numbers, stage: selection.column, starts: selection.starts,
+                                                           chronological: dateInput) { values, _ in
+                    try ControlCharts.eventTime(values, input: timeInput, distribution: timeDistribution, shape: shape,
+                                                 scale: scale, options: options).stageStatistics
+                }
+                let input: String = switch timeInput {
+                case .dates: "Дата и время событий"
+                case .elapsedTime: "Продолжительность"
+                case .days: "Интервалы в днях"
+                case .hours: "Интервалы в часах"
+                }
+                parameters = [input, timeDistribution == .weibull ? "Вейбулла" : "Экспоненциальное"] + chartParameters(options)
+                if let shape { parameters.append("Историческая форма \(shape.formatted())") }
+                if let scale { parameters.append("Исторический масштаб \(scale.formatted())") }
+            }
+            let ids = [source.id, selection.column?.id, selection.valuesSource].compactMap { $0 }
+            let report = fit.report(in: sheet, source: source, title: method.rawValue, parameters: parameters,
+                                    stage: selection.column, sourceIDs: ids)
+            let outputs = fit.columns(for: availableRareEventStorage.filter(eventStorage.contains), rules: rules, benneyan: benneyan)
+            if outputs.isEmpty { onRun(report) }
+            else { try onStoreRareEvent(report, outputs) }
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func rareEventStages() throws -> (column: Column?, starts: Set<Cell>?, valuesSource: String?) {
+        guard let id = eventStageID else { return (nil, nil, nil) }
+        guard let column = sheet.columns.first(where: { $0.id == id }) else {
+            throw SigmaError.invalid("Выберите существующий столбец стадий.")
+        }
+        guard !eventStageValues.trimmingCharacters(in: .whitespaces).isEmpty else { return (column, nil, nil) }
+        let selection = try SessionCommands.stageStartValues(eventStageValues, stage: column, in: sheet)
+        return (column, selection.values, selection.source)
+    }
+
     private func makeResult() throws -> AnalysisRun {
         guard let first = inputColumns.first(where: { $0.id == firstID }) else {
             throw SigmaError.invalid("Выберите входной столбец.")
@@ -7033,43 +7145,8 @@ struct AnalysisInspector: View {
             throw SigmaError.invalid("Выберите данные нормальной пригодности.")
         case .individuals, .individualsOnly, .movingRangeOnly, .range, .deviation, .xbarOnly, .rangeOnly, .deviationOnly, .p, .np, .c, .u, .laneyP, .laneyU:
             throw SigmaError.invalid("Запустите расчёт из формы контрольной карты.")
-        case .g:
-            let options = try ControlChartOptions(tests: geometricTests, limitWidth: number(eventWidth, name: "Ширина границ"))
-            let historical = try optionalNumber(eventProbability, name: "Историческая вероятность")
-            let result = try ControlCharts.geometric(first.numbers, input: geometricInput, probability: historical,
-                                                     benneyan: benneyan, options: options)
-            let input: String = switch geometricInput {
-            case .dates: "Даты событий"
-            case .between: "Возможности между событиями"
-            case .until: "Возможности до события включительно"
-            }
-            parameters = [input] + chartParameters(options)
-            if benneyan { parameters.append("Тест Benneyan") }
-            if let historical { parameters.append("Историческая вероятность \(historical.formatted())") }
-            controlCharts = [result.series]
-            metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
-                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
-                       AnalysisMetric("Вероятность события", result.probability)]
-            if let length = result.benneyanLength { metrics.append(AnalysisMetric("Длина серии нулей для Benneyan", length)) }
-        case .t:
-            let options = try ControlChartOptions(tests: timeTests, limitWidth: number(eventWidth, name: "Ширина границ"))
-            let shape = try timeDistribution == .weibull ? optionalNumber(timeShape, name: "Историческая форма") : nil
-            let scale = try optionalNumber(timeScale, name: "Исторический масштаб")
-            let result = try ControlCharts.eventTime(first.numbers, input: timeInput, distribution: timeDistribution,
-                                                     shape: shape, scale: scale, options: options)
-            let input: String = switch timeInput {
-            case .dates: "Дата и время событий"
-            case .elapsedTime: "Продолжительность"
-            case .days: "Интервалы в днях"
-            case .hours: "Интервалы в часах"
-            }
-            parameters = [input, timeDistribution == .weibull ? "Вейбулл" : "Экспоненциальное"] + chartParameters(options)
-            if let shape { parameters.append("Историческая форма \(shape.formatted())") }
-            if let scale { parameters.append("Исторический масштаб \(scale.formatted())") }
-            controlCharts = [result.series]
-            metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
-                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
-                       AnalysisMetric("Форма", result.shape), AnalysisMetric("Масштаб", result.scale)]
+        case .g, .t:
+            throw SigmaError.invalid("Запустите расчёт из формы карты редких событий.")
         case .pDiagnostic, .uDiagnostic:
             let data = first.numbers
             let sizes = try attributeSizes(count: data.count)

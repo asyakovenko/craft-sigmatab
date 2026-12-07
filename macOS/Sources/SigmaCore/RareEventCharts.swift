@@ -6,6 +6,17 @@ public struct GeometricChartResult: Sendable {
     public let missing: Int
     public let probability: Double
     public let benneyanLength: Double?
+
+    public var stageStatistics: RareEventStageStatistics {
+        .init(chart: series, metrics: metrics, estimates: [.probability: probability])
+    }
+
+    public var metrics: [AnalysisMetric] {
+        var values = [AnalysisMetric("Интервалы", Double(intervals)), AnalysisMetric("Пропущено интервалов", Double(missing)),
+                      AnalysisMetric("Вероятность события", probability)]
+        if let benneyanLength { values.append(.init("Длина серии нулей для Benneyan", benneyanLength)) }
+        return values
+    }
 }
 
 public struct EventTimeChartResult: Sendable {
@@ -14,9 +25,138 @@ public struct EventTimeChartResult: Sendable {
     public let missing: Int
     public let shape: Double
     public let scale: Double
+
+    public var stageStatistics: RareEventStageStatistics {
+        .init(chart: series, metrics: metrics, estimates: [.shape: shape, .scale: scale])
+    }
+
+    public var metrics: [AnalysisMetric] {
+        [.init("Интервалы", Double(intervals)), .init("Пропущено интервалов", Double(missing)),
+         .init("Форма", shape), .init("Масштаб", scale)]
+    }
+}
+
+public enum RareEventStorage: String, CaseIterable, Sendable {
+    case probability = "LOCATION"
+    case shape = "SSHAPE"
+    case scale = "SSCALE"
+    case points = "PPOINTS"
+    case center = "CENLINE"
+    case limits = "CONLIMITS"
+    case stages = "STAGES"
+    case tests = "TRESULTS"
+
+    public static func options(geometric: Bool) -> [Self] {
+        (geometric ? [.probability] : [.shape, .scale]) + [.points, .center, .limits, .stages, .tests]
+    }
+
+    private var columnName: String {
+        switch self {
+        case .probability: "PROP"
+        case .shape, .scale: rawValue
+        case .points: "PPOI"
+        case .center: "CENL"
+        case .limits: "CONL"
+        case .stages: "STAG"
+        case .tests: "TRES"
+        }
+    }
+
+    func output(_ values: [Cell], kind: Column.Kind = .numeric, rowCount: Int? = nil) -> Column {
+        .init(id: "", name: columnName, kind: kind, values: values, storedRowCount: rowCount)
+    }
+}
+
+public struct RareEventStageStatistics: Sendable {
+    let chart: ControlChartSeries
+    let metrics: [AnalysisMetric]
+    let estimates: [RareEventStorage: Double]
+}
+
+public struct RareEventStageFit: Sendable {
+    public let charts: [ControlChartSeries]
+    public let metrics: [AnalysisMetric]
+    public let stageTable: MinitabProjectTable?
+
+    let estimates: [RareEventStorage: [Double]]
+
+    public func columns(for storage: [RareEventStorage], rules: [Int], benneyan: Bool) -> [Column] {
+        guard let chart = charts.first else { return [] }
+
+        return storage.flatMap { kind -> [Column] in
+            func numbers(_ value: (ControlChartPoint) -> Double?) -> Column {
+                kind.output(chart.points.map { value($0).map(Cell.number) ?? .missing })
+            }
+            switch kind {
+            case .probability, .shape, .scale:
+                guard let values = estimates[kind] else { return [] }
+                let padding = Array(repeating: Cell.missing, count: chart.points.count - values.count)
+                return [kind.output(values.map(Cell.number) + padding, rowCount: values.count)]
+            case .points:
+                return [numbers { $0.value }]
+            case .center:
+                return [numbers { $0.limits?.center }]
+            case .limits:
+                return [numbers { $0.value == nil ? nil : $0.limits?.lower },
+                        numbers { $0.value == nil ? nil : $0.limits?.upper }]
+            case .stages:
+                guard stageTable != nil else { return [] }
+                return [kind.output(chart.points.map { $0.stage.map(Cell.text) ?? .missing }, kind: .text)]
+            case .tests:
+                var columns = rules.map { rule in
+                    numbers { $0.value == nil ? nil : ($0.tests.contains(rule) ? 1 : 0) }
+                }
+                if benneyan, chart.kind == .g {
+                    columns.append(numbers { $0.value == nil ? nil : ($0.benneyan == true ? 1 : 0) })
+                }
+                return columns
+            }
+        }
+    }
+
+    public func report(in sheet: Worksheet, source: Column, title: String, parameters: [String] = [],
+                       stage: Column?, sourceIDs: [String]) -> AnalysisRun {
+        let stageDescription = stage.map { ["Стадии по \($0.name)"] } ?? []
+        var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+                              inputs: [source.name], parameters: parameters + stageDescription, metrics: metrics, controlCharts: charts)
+        run.minitabTables = stageTable.map { [$0] }
+        var seen = Set<String>()
+        run.minitabSourceColumns = sourceIDs.filter { seen.insert($0).inserted }
+        return run
+    }
 }
 
 extension ControlCharts {
+    public static func fitRareEventStages(_ data: [Double?], stage: Column?, starts: Set<Cell>? = nil,
+                                          chronological: Bool, cancellation: () throws -> Void = {},
+                                          validateCount: (Int) throws -> Void = { _ in },
+                                          calculate: ([Double?], Int) throws -> RareEventStageStatistics) throws -> RareEventStageFit {
+        if stage != nil, chronological { try validateEventDates(data) }
+        let ranges = try stageRanges(data, column: stage, starts: starts, cancellation: cancellation)
+        try validateCount(ranges.count)
+        var fits: [(label: String?, statistics: RareEventStageStatistics)] = []
+        var estimates: [RareEventStorage: [Double]] = [:]
+        for (index, stage) in ranges.enumerated() {
+            try cancellation()
+            do {
+                let statistics = try calculate(Array(data[stage.range]), index)
+                fits.append((stage.label, statistics))
+                for (kind, value) in statistics.estimates { estimates[kind, default: []].append(value) }
+            } catch {
+                guard let label = stage.label else { throw error }
+                throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")
+            }
+        }
+        guard stage != nil, let first = fits.first else {
+            return .init(charts: fits.map { $0.statistics.chart }, metrics: fits.flatMap { $0.statistics.metrics }, stageTable: nil, estimates: estimates)
+        }
+        let charts = joinStages(fits.compactMap { fit in fit.label.map { ($0, [fit.statistics.chart]) } })
+        let table = MinitabProjectTable(section: nil, title: "Стадии процесса",
+            headers: ["Стадия"] + first.statistics.metrics.map(\.name),
+            rows: fits.map { fit in [.text(fit.label ?? "")] + fit.statistics.metrics.map { .number($0.value) } })
+        return .init(charts: charts, metrics: [], stageTable: table, estimates: estimates)
+    }
+
     public enum GeometricInput: Sendable {
         case dates, between, until
     }
@@ -119,15 +259,20 @@ extension ControlCharts {
         return tail
     }
 
-    private static func dateIntervals(_ data: [Double?], wholeDays: Bool) throws -> [Double?] {
+    private static func validateEventDates(_ data: [Double?]) throws {
         let valid = try Statistics.observations(data)
         guard zip(valid, valid.dropFirst()).allSatisfy({ $0 <= $1 }) else {
             throw SigmaError.invalid("Даты и время событий должны идти в хронологическом порядке.")
         }
+    }
+
+    private static func dateIntervals(_ data: [Double?], wholeDays: Bool) throws -> [Double?] {
+        try validateEventDates(data)
         guard !data.isEmpty else { return [] }
         return [nil] + zip(data, data.dropFirst()).map { earlier, later in
             guard let earlier, let later else { return nil }
-            return wholeDays ? floor(later) - floor(earlier) : later - earlier
+            let elapsed = later - earlier
+            return wholeDays ? elapsed.rounded(.towardZero) : elapsed
         }
     }
 

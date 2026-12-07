@@ -20082,7 +20082,8 @@ public enum SessionCommands {
     private static func storeChartOutputs(_ outputs: [Column], at destinations: [Token], in sheet: inout Worksheet,
                                           reports: inout [AnalysisRun]) throws -> String? {
         guard !destinations.isEmpty else { return nil }
-        let ids = try store(outputs, in: &sheet, at: destinations[...])
+        let ids = try destinations.map { try destination($0, in: &sheet) }
+        try sheet.storeAnalysisColumns(outputs, replacing: ids)
         let written = Set(ids)
         for i in reports.indices {
             if let inputs = reports[i].minitabSourceColumns, written.isDisjoint(with: inputs) {
@@ -20895,11 +20896,11 @@ public enum SessionCommands {
         let arguments = try expandColumns(Array(command.main.tokens.dropFirst()))
         guard !arguments.isEmpty else { throw SigmaError.invalid("Укажите один или несколько столбцов событий.") }
         let sources = try arguments.map { try column($0, in: sheet) }
-        let storageKeys = geometric ? ["LOCATION"] : ["SSHAPE", "SSCALE", "PPOINTS", "CENLINE", "TRESULTS"]
+        let storageKeys = RareEventStorage.options(geometric: geometric).map(\.rawValue)
         let keys = (geometric ? ["P", "BENNEYAN", "TEST", "TITLE"] : ["UNITS", "WSHAPE", "WSCALE", "TEST", "TITLE"])
             + ["HPROCESS", "VALUES"] + storageKeys
         var seen = Set<String>()
-        var storage: [(key: String, targets: [Token], error: AtLine)] = []
+        var storage: [(kind: RareEventStorage, targets: [Token], error: AtLine)] = []
         var rules = [1, 2]
         var testColumn: String?
         var stageColumn: Column?
@@ -20918,10 +20919,17 @@ public enum SessionCommands {
                   let key = keys.first(where: { $0 == line.verb || $0.count > 4 && $0.prefix(4) == line.verb }),
                   seen.insert(key).inserted else { throw invalid }
             switch key {
-            case _ where storageKeys.contains(key):
+            case let key where RareEventStorage(rawValue: key) != nil:
+                guard let kind = RareEventStorage(rawValue: key) else { throw invalid }
                 let targets = try expandColumns(args)
-                guard sources.count == 1, !targets.isEmpty, key == "TRESULTS" || targets.count == 1 else { throw invalid }
-                storage.append((key, targets, invalid))
+                let count = switch kind {
+                case .limits: 2 * sources.count
+                case .points, .center: sources.count
+                case .tests: targets.count
+                default: sources.count == 1 ? 1 : 0
+                }
+                guard count > 0, targets.count == count, kind != .tests || sources.count == 1 else { throw invalid }
+                storage.append((kind, targets, invalid))
             case "TEST":
                 (rules, testColumn) = try chartTests(args, maximum: geometric ? 4 : 8, sheet: sheet, invalid: invalid)
             case "HPROCESS":
@@ -20958,8 +20966,7 @@ public enum SessionCommands {
         }
 
         let options = ControlChartOptions(orderedTests: rules, limitWidth: 3, historicalMean: nil, historicalSigma: nil)
-        var estimates: [String: [Double]] = [:]
-        var reports = try sources.map { source in
+        let results = try sources.map { source -> (fit: RareEventStageFit, report: AnalysisRun) in
             try cancellation()
             guard source.kind == .numeric || source.kind == .dateSerial else {
                 throw SigmaError.invalid("Укажите числовой столбец или столбец дат событий.")
@@ -20968,97 +20975,55 @@ public enum SessionCommands {
             if geometric, elapsed || source.dateDisplay == .time {
                 throw SigmaError.invalid("Для GCHART укажите даты или число возможностей.")
             }
-            let data = source.numbers
-            if stageColumn != nil, source.kind == .dateSerial, !elapsed {
-                let dates = data.compactMap { $0 }
-                guard zip(dates, dates.dropFirst()).allSatisfy({ $0 <= $1 }) else {
-                    throw SigmaError.invalid("Даты и время событий должны идти в хронологическом порядке.")
-                }
-            }
-            let stages = try ControlCharts.stageRanges(data, column: stageColumn, starts: stageStarts, cancellation: cancellation)
-            for key in ["P", "WSHAPE", "WSCALE"] {
-                if let parameter = historical[key], parameter.values.count != 1, parameter.values.count != stages.count {
-                    throw AtLine(number: parameter.line,
-                                 detail: "Для \(key) задайте одно значение или по одному на каждую стадию (\(stages.count)).")
-                }
-            }
             func historicalValue(_ key: String, at index: Int) -> Double? {
                 guard let values = historical[key]?.values else { return nil }
                 return values[values.count == 1 ? 0 : index]
             }
-            var fits: [(label: String?, chart: ControlChartSeries, metrics: [AnalysisMetric])] = []
-            estimates = [:]
-            for (index, stage) in stages.enumerated() {
-                try cancellation()
-                let observations = Array(data[stage.range])
-                do {
-                    if geometric {
-                        let result = try ControlCharts.geometric(observations, input: source.kind == .dateSerial ? .dates : .between,
-                            probability: historicalValue("P", at: index), benneyan: benneyan, options: options)
-                        estimates["LOCATION", default: []].append(result.probability)
-                        var metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
-                                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
-                                       AnalysisMetric("Вероятность события", result.probability)]
-                        if let length = result.benneyanLength { metrics.append(.init("Длина серии нулей для Benneyan", length)) }
-                        fits.append((stage.label, result.series, metrics))
-                    } else {
-                        let input: ControlCharts.EventTimeInput = elapsed ? .elapsedTime : source.kind == .dateSerial ? .dates : units
-                        let shape = historicalValue("WSHAPE", at: index)
-                        let result = try ControlCharts.eventTime(observations, input: input, distribution: shape == 1 ? .exponential : .weibull,
-                            shape: shape, scale: historicalValue("WSCALE", at: index), options: options)
-                        estimates["SSHAPE", default: []].append(result.shape)
-                        estimates["SSCALE", default: []].append(result.scale)
-                        let metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
-                                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
-                                       AnalysisMetric("Форма", result.shape), AnalysisMetric("Масштаб", result.scale)]
-                        fits.append((stage.label, result.series, metrics))
+            let fit = try ControlCharts.fitRareEventStages(source.numbers, stage: stageColumn, starts: stageStarts,
+                                                          chronological: source.kind == .dateSerial && !elapsed,
+                                                          cancellation: cancellation, validateCount: { count in
+                for key in ["P", "WSHAPE", "WSCALE"] {
+                    if let parameter = historical[key], parameter.values.count != 1, parameter.values.count != count {
+                        throw AtLine(number: parameter.line,
+                                     detail: "Для \(key) задайте одно значение или по одному на каждую стадию (\(count)).")
                     }
-                } catch {
-                    guard let label = stage.label else { throw error }
-                    throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")
                 }
+            }) { observations, index in
+                if geometric {
+                    let result = try ControlCharts.geometric(observations, input: source.kind == .dateSerial ? .dates : .between,
+                        probability: historicalValue("P", at: index), benneyan: benneyan, options: options)
+                    return result.stageStatistics
+                }
+                let input: ControlCharts.EventTimeInput = elapsed ? .elapsedTime : source.kind == .dateSerial ? .dates : units
+                let shape = historicalValue("WSHAPE", at: index)
+                let result = try ControlCharts.eventTime(observations, input: input, distribution: shape == 1 ? .exponential : .weibull,
+                    shape: shape, scale: historicalValue("WSCALE", at: index), options: options)
+                return result.stageStatistics
             }
-            let staged = stageColumn != nil
-            let charts = staged ? ControlCharts.joinStages(fits.compactMap { fit in fit.label.map { ($0, [fit.chart]) } })
-                : fits.map(\.chart)
-            var report = AnalysisRun(title: title ?? (geometric ? "Контрольная карта G" : "Контрольная карта T"),
-                                     worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
-                                     inputs: [source.name], parameters: stageColumn.map { ["Стадии по \($0.name)"] } ?? [],
-                                     metrics: staged ? [] : fits.flatMap(\.metrics), controlCharts: charts)
+            let dependencies = [source.id, testColumn, stageColumn?.id, stageValuesColumn].compactMap { $0 } + historicalSources
+            var report = fit.report(in: sheet, source: source, title: title ?? (geometric ? "Контрольная карта G" : "Контрольная карта T"),
+                                    stage: stageColumn, sourceIDs: dependencies)
             report.minitabCommandLines = [command.text]
-            var seenSources = Set<String>()
-            let dependencies = [source.id, testColumn, stageColumn?.id, stageValuesColumn].compactMap { $0 }
-            report.minitabSourceColumns = (dependencies + historicalSources).filter { seenSources.insert($0).inserted }
-            if staged, let first = fits.first {
-                report.minitabTables = [.init(section: nil, title: "Стадии процесса",
-                    headers: ["Стадия"] + first.metrics.map(\.name),
-                    rows: fits.map { fit in [.text(fit.label ?? "")] + fit.metrics.map { .number($0.value) } })]
-            }
-            return report
+            return (fit, report)
         }
-        guard !storage.isEmpty, let chart = reports.first?.controlCharts?.first else { return (reports, nil) }
+        var reports = results.map(\.report)
+        guard !storage.isEmpty else { return (reports, nil) }
         let destinations = storage.flatMap(\.targets)
-        guard chart.points.count <= WorkbookReading.maxCells / destinations.count else { throw Statistics.rangeError }
+        let rowCount = results.compactMap { $0.fit.charts.first?.points.count }.max() ?? 0
+        guard rowCount <= WorkbookReading.maxCells / destinations.count else { throw Statistics.rangeError }
         var outputs: [Column] = []
-        for (key, targets, invalid) in storage {
+        for (kind, targets, invalid) in storage {
             try cancellation()
-            if let estimates = estimates[key] {
-                let values = estimates.map(Cell.number) + Array(repeating: .missing, count: chart.points.count - estimates.count)
-                outputs.append(.init(id: "", name: key, kind: .numeric, values: values, storedRowCount: estimates.count))
-            } else if key == "TRESULTS" {
-                guard targets.count == rules.count else { throw invalid }
-                for rule in rules {
-                    let values = chart.points.map { point -> Cell in
-                        guard point.value != nil else { return .missing }
-                        return .number(point.tests.contains(rule) ? 1 : 0)
-                    }
-                    outputs.append(.init(id: "", name: key, kind: .numeric, values: values))
-                }
-            } else {
-                let values = chart.points.map { point in
-                    (key == "PPOINTS" ? point.value : point.limits?.center).map(Cell.number) ?? .missing
-                }
-                outputs.append(.init(id: "", name: key, kind: .numeric, values: values))
+            if kind == .stages, stageColumn == nil {
+                throw AtLine(number: invalid.number, detail: "Для STAGES задайте столбец стадий через HPROCESS.")
+            }
+            let columns = results.flatMap { $0.fit.columns(for: [kind], rules: rules, benneyan: benneyan) }
+            guard columns.count == targets.count else { throw invalid }
+            outputs += columns.map { column in
+                var padded = column
+                padded.storedRowCount = column.dataRowCount
+                padded.values += Array(repeating: .missing, count: rowCount - column.values.count)
+                return padded
             }
         }
         let saved = try storeChartOutputs(outputs, at: destinations, in: &sheet, reports: &reports)
@@ -21254,6 +21219,14 @@ public enum SessionCommands {
             run.minitabTables?.append(ControlChartTables.laneySigmaTable(sigmaZ))
         }
         return run
+    }
+
+    public static func stageStartValues(_ values: String, stage: Column, in sheet: Worksheet)
+        throws -> (values: Set<Cell>, source: String?) {
+        let input = "VALUES " + values
+        let line = try SessionSyntax.read(input[...], number: 1)
+        return try chartStageStartValues(Array(line.tokens.dropFirst()), stage: stage, sheet: sheet,
+                                         invalid: AtLine(number: 1, detail: "Проверьте значения начала стадий."))
     }
 
     private static func chartStageStartValues(_ tokens: [Token], stage: Column, sheet: Worksheet, invalid: AtLine)

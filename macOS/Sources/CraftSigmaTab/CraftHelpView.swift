@@ -15,6 +15,10 @@ struct CraftHelpView: View {
         var id: String { command }
         var title: String { "\(craft) (\(minitab))" }
 
+        func matchesExactly(_ query: String) -> Bool {
+            [craft, minitab, command].contains { $0.localizedStandardCompare(query) == .orderedSame }
+        }
+
         func matches(_ query: String) -> Bool {
             let searchableText = [title, craftMenu, minitabMenu, command].joined(separator: " ")
             return query.split(whereSeparator: \.isWhitespace).allSatisfy {
@@ -26,7 +30,9 @@ struct CraftHelpView: View {
     @State private var search = ""
 
     var body: some View {
-        let entries = Self.entries.filter { $0.matches(search) }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exact = Self.entries.filter { $0.matchesExactly(query) }
+        let entries = exact.isEmpty ? Self.entries.filter { $0.matches(query) } : exact
         VStack(alignment: .leading, spacing: 0) {
             TextField("Название функции, меню или команда", text: $search)
                 .textFieldStyle(.roundedBorder)
@@ -191,6 +197,32 @@ struct CraftHelpView: View {
                 ALTERNATIVE 0.
               """,
               examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-variances/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.g.rawValue, minitab: "G Chart",
+              craftMenu: "Анализ → Метод → Карты редких событий", minitabMenu: "Stat → Control Charts → Rare Event Charts", command: "GCHART",
+              instructions: """
+              Выберите даты событий или число возможностей. Если счётчик включает событие, выберите «Возможности до события включительно». Для дат проверьте, что число возможностей в день примерно постоянно. Историческую вероятность можно ввести в разделе «Границы и сигналы» или оценить по наблюдениям.
+
+              В PostSurgicalInfections.MWX укажите «Даты событий» и столбец Date of infection. Вероятность составляет около 0,099 за день. Benneyan отмечает точки 30 и 31 в серии нулевых интервалов, когда несколько событий приходятся на один день.
+
+              Выберите «Стадии по столбцу». Для отдельных переходов перечислите значения в поле «Начало стадии», текст и даты возьмите в кавычки. В разделе «Запись на лист» отметьте нужные результаты.
+
+              В сессии HPROCESS задаёт столбец стадий, P — вероятность, LOCATION — выходной столбец оценки. STAGES сохраняет текстовые метки стадий, включая строки без точки. PPOINTS сохраняет точки, CENLINE — центр, TRESULTS — результаты тестов. Для CONLIMITS укажите по паре выходных столбцов на карту, сначала для нижней границы, затем для верхней.
+              """,
+              example: "GCHART 'Date of infection'.",
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/control-charts/how-to/rare-event-charts/g-chart/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.t.rawValue, minitab: "T Chart",
+              craftMenu: "Анализ → Метод → Карты редких событий", minitabMenu: "Stat → Control Charts → Rare Event Charts", command: "TCHART",
+              instructions: """
+              Выберите дату и время события, продолжительность или числовые интервалы. Для числовых интервалов укажите дни или часы. Выберите распределение Вейбулла или экспоненциальное. Пустые поля исторической формы и масштаба оставляют оценивание по данным.
+
+              В NeedleSticks.MWX укажите «Дата и время событий» и столбец Date and time of needlestick. При настройках по умолчанию тест 2 отмечает точку 39. На этом участке последовательность интервалов выше центра соответствует меньшей частоте событий.
+
+              Выберите «Стадии по столбцу». Для отдельных переходов перечислите значения в поле «Начало стадии», текст и даты возьмите в кавычки. В разделе «Запись на лист» отметьте нужные результаты.
+
+              В сессии для часов укажите UNITS "Hours". WSHAPE 1 задаёт экспоненциальное распределение. HPROCESS задаёт стадии. PPOINTS сохраняет значения точек, TRESULTS — срабатывания выбранных тестов. Для CONLIMITS укажите по паре выходных столбцов на карту, сначала для нижней границы, затем для верхней.
+              """,
+              example: "TCHART 'Date and time of needlestick'.",
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/quality-and-process-improvement/control-charts/how-to/rare-event-charts/t-chart/before-you-start/example/")),
         .init(craft: "Гистограмма", minitab: "Histogram",
               craftMenu: "Графики → Конструктор графиков", minitabMenu: "Graph", command: "HISTOGRAM",
               instructions: """
