@@ -951,7 +951,7 @@ public enum WorkbookReading {
                         if let mixedInputs { inputs = mixedInputs }
                         if let reliability { inputs = reliability.inputs }
                         if inputs.isEmpty, let charts = controlCharts, !charts.isEmpty,
-                           charts.allSatisfy({ $0.kind == .individuals || $0.kind == .movingRange }),
+                           charts.allSatisfy({ [.individuals, .movingRange, .g, .t].contains($0.kind) }),
                            sourceColumns.count == dependencies.count, let response = sourceColumns.first,
                            let column = source?.columns.first(where: { $0.id == response }) {
                             inputs = [column.name]

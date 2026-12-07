@@ -14,6 +14,10 @@ public enum ControlChartTables {
             let rules: Cell = point.tests.isEmpty ? .missing : .text(point.tests.map(String.init).joined(separator: " "))
             let stageFields = [point.stage.map(Cell.text) ?? .missing,
                                point.startsStage.map { .number($0 ? 1 : 0) } ?? .missing]
+            if rareEventKinds.contains(chart.kind) {
+                return row + [rules, point.benneyan.map { .number($0 ? 1 : 0) } ?? .missing,
+                              chart.unit.map { .text($0.rawValue) } ?? .missing] + (staged ? stageFields : [])
+            }
             if individualKinds.contains(chart.kind) { return row + stageFields + [rules] }
             if subgroupKinds.contains(chart.kind) || chart.kind.attributeCommand != nil {
                 var fields = [rules, chart.axisLabel.map(Cell.text) ?? .missing]
@@ -28,6 +32,7 @@ public enum ControlChartTables {
 
     private static let individualKinds: Set<ControlChartKind> = [.individuals, .movingRange]
     private static let subgroupKinds: Set<ControlChartKind> = [.mean, .range, .standardDeviation]
+    private static let rareEventKinds: [ControlChartKind] = [.g, .t]
     private static let headers = ["Индекс", "Метка", "Размер", "Значение", "НКГ", "Центр", "ВКГ", "Сигнал"]
     static let laneySigmaTitle = "Поправка Лейни (σZ)"
 
@@ -44,6 +49,9 @@ public enum ControlChartTables {
 
     private static func pointHeaders(_ kind: ControlChartKind, staged: Bool = false) -> [String] {
         if kind == .zone { return headers + ["Накопленный балл"] }
+        if rareEventKinds.contains(kind) {
+            return headers + ["Правила", "Benneyan", "Единица"] + (staged ? ["Стадия", "Начало стадии"] : [])
+        }
         if individualKinds.contains(kind) { return headers + ["Стадия", "Начало стадии", "Правила"] }
         if subgroupKinds.contains(kind) || kind.attributeCommand != nil {
             var fields = ["Правила", "Подписи оси"]
@@ -66,6 +74,8 @@ public enum ControlChartTables {
         case .range: "R · точки карты"
         case .standardDeviation: "S · точки карты"
         case .c, .p, .np, .u, .laneyP, .laneyU: "\(kind.attributeSymbol ?? kind.rawValue.uppercased()) · точки карты"
+        case .g: "G · точки карты"
+        case .t: "T · точки карты"
         case .cusumUpper: "CUSUM · верхняя сумма"
         case .cusumLower: "CUSUM · нижняя сумма"
         case .vMask: "CUSUM с V-маской · точки карты"
@@ -79,12 +89,16 @@ public enum ControlChartTables {
     }
 
     public static func isMeasurementPointTable(_ table: MinitabProjectTable) -> Bool {
-        laneySigma(in: table) != nil || individualKinds.union(subgroupKinds).union(ControlChartKind.attributeKinds)
+        laneySigma(in: table) != nil || isRareEventPointTable(table) || individualKinds.union(subgroupKinds).union(ControlChartKind.attributeKinds)
             .contains { matches(table, kind: $0) }
     }
 
+    static func isRareEventPointTable(_ table: MinitabProjectTable) -> Bool {
+        rareEventKinds.contains { matches(table, kind: $0) }
+    }
+
     static func restore(tables: [MinitabProjectTable], lines: [String]) -> [ControlChartSeries]? {
-        guard let verb = lines.first?.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let verb = lines.first?.split(whereSeparator: \.isWhitespace).first ?? ""
         let command = verb.uppercased().trimmingCharacters(in: CharacterSet(charactersIn: ";."))
         let measurement = ControlCharts.MeasurementMethod.allCases.first {
             command == $0.rawValue || command.count >= 4 && $0.rawValue.hasPrefix(command)
@@ -111,18 +125,21 @@ public enum ControlChartTables {
             guard spreads.count == 1 else { return nil }
             kinds = [.individuals, .movingRange] + spreads
         }
-        guard let kinds else { return nil }
+        let availableKinds = kinds ?? rareEventKinds.filter { kind in tables.contains { matches($0, kind: kind) } }
+        guard !availableKinds.isEmpty else { return nil }
         var charts: [ControlChartSeries] = []
-        for kind in kinds {
+        for kind in availableKinds {
             let individual = individualKinds.contains(kind)
             let subgroup = subgroupKinds.contains(kind)
             let attribute = kind.attributeCommand != nil
-            let hasMissingObservations = individual || subgroup || attribute || kind == .generalizedVariance || kind == .hotelling || kind == .mewma
+            let rare = rareEventKinds.contains(kind)
+            let hasMissingObservations = individual || subgroup || attribute || rare || kind == .generalizedVariance || kind == .hotelling || kind == .mewma
             guard let table = tables.first(where: { matches($0, kind: kind) }),
                   !table.rows.isEmpty, table.rows.count <= WorkbookReading.maxCells / table.headers.count else { return nil }
-            let staged = (attribute || subgroup) && table.headers == pointHeaders(kind, staged: true)
+            let staged = (attribute || subgroup || rare) && table.headers == pointHeaders(kind, staged: true)
             var points: [ControlChartPoint] = []
             var axisLabel: String?
+            var unit: RareEventUnit?
             for (offset, row) in table.rows.enumerated() {
                 guard row.count == table.headers.count, row[0].number == Double(offset + 1),
                       let rawSize = row[2].number, let size = Int(exactly: rawSize),
@@ -145,9 +162,23 @@ public enum ControlChartTables {
                 guard kind != .zone || score.map({ $0.isFinite && $0 >= 0 }) == true else { return nil }
                 var stage: String?
                 var startsStage: Bool?
+                var benneyan: Bool?
                 var rules = signal == 1 ? [1] : []
+                if rare {
+                    guard let rowUnit = RareEventUnit(rawValue: row[10].text),
+                          rowUnit == .days || (kind == .g ? rowUnit == .opportunities : rowUnit == .hours),
+                          unit == nil || unit == rowUnit,
+                          size == (value == nil ? 0 : 1),
+                          value.map({ $0 >= 0 }) ?? true else { return nil }
+                    unit = rowUnit
+                    if row[9] != .missing {
+                        guard kind == .g, let flag = row[9].number, flag == 0 || flag == 1,
+                              flag == 0 || value == 0 else { return nil }
+                        benneyan = flag == 1
+                    }
+                }
                 if individual || staged {
-                    let labelIndex = individual ? 8 : attribute ? 11 : 10
+                    let labelIndex = individual ? 8 : attribute || rare ? 11 : 10
                     let stageField = row[labelIndex], boundaryField = row[labelIndex + 1]
                     if case .text(let label) = stageField, !label.isEmpty,
                        let boundary = boundaryField.number, boundary == 0 || boundary == 1 {
@@ -162,14 +193,14 @@ public enum ControlChartTables {
                     if offset == 0, case .text(let name) = row[9], !name.isEmpty { axisLabel = name }
                     guard row[9] == (axisLabel.map(Cell.text) ?? .missing) else { return nil }
                 }
-                if individual || subgroup || attribute {
+                if individual || subgroup || attribute || rare {
                     let field = row[individual ? 10 : 8]
                     let tokens = field == .missing ? [] : field.text.split(separator: " ")
                     rules = tokens.compactMap { Int($0) }
-                    let maximum = kind == .individuals || kind == .mean ? 8 : 4
+                    let maximum = kind == .individuals || kind == .mean || kind == .t ? 8 : 4
                     guard rules.count == tokens.count, Set(rules).count == rules.count,
                           rules.allSatisfy({ (1...maximum).contains($0) }),
-                          rules.isEmpty == (signal == 0) else { return nil }
+                          (rules.isEmpty && benneyan != true) == (signal == 0) else { return nil }
                 }
                 let exposure = attribute ? row[10].number : nil
                 if attribute {
@@ -182,10 +213,10 @@ public enum ControlChartTables {
                     }
                 }
                 points.append(.init(index: offset + 1, label: row[1] == .missing ? nil : row[1].text, size: size,
-                                    exposure: exposure, value: value, limits: limits, tests: rules, benneyan: nil,
+                                    exposure: exposure, value: value, limits: limits, tests: rules, benneyan: benneyan,
                                     zoneScore: score, stage: stage, startsStage: startsStage))
             }
-            charts.append(.init(kind: kind, points: points, unit: nil, axisLabel: axisLabel))
+            charts.append(.init(kind: kind, points: points, unit: unit, axisLabel: axisLabel))
         }
         return charts
     }

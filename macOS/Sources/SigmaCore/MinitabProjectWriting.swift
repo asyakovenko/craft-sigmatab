@@ -177,6 +177,11 @@ public enum MinitabProjectWriting {
                 tables.append(.init(section: nil, title: nil, headers: metricHeaders,
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] }))
             }
+            let rareEventCharts = run.controlCharts?.filter { $0.kind == .g || $0.kind == .t } ?? []
+            if !rareEventCharts.isEmpty {
+                tables.removeAll(where: ControlChartTables.isRareEventPointTable)
+                tables += rareEventCharts.map(ControlChartTables.table)
+            }
             if let settings = TwoProportions.exportSettings(run) { tables.append(settings) }
             if let tSettings { tables.append(tSettings) }
             let stratifiedSeries = run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
@@ -256,6 +261,11 @@ public enum MinitabProjectWriting {
             let outdated = project.isOutdated(run)
             let title = outdated ? run.title + " · прежняя версия листа" : run.title
             var record = run
+            if !rareEventCharts.isEmpty, record.minitabSourceColumns == nil, !outdated,
+               let sheetID, let input = run.inputs.first,
+               let columnID = columnNames[sheetID]?[input.uppercased()] {
+                record.minitabSourceColumns = [columnID]
+            }
             var graphDocuments: [MinitabGraphWriting.Documents] = []
             var individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows] = [:]
             if let plot = run.timeSeriesPlot, stratifiedSeries == nil {

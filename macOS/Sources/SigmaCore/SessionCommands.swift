@@ -221,6 +221,7 @@ public enum SessionCommands {
         case xbarChart = "XBARCHART", rangeChart = "RCHART", deviationChart = "SCHART"
         case cChart = "CCHART", pChart = "PCHART", npChart = "NPCHART", uChart = "UCHART"
         case pPrimeChart = "PPRIMECHART", uPrimeChart = "UPRIMECHART"
+        case geometricChart = "GCHART", eventTimeChart = "TCHART"
         case cusum = "CUSUM"
         case vMask = "VMASK"
         case ewma = "EWMACHART"
@@ -2975,6 +2976,9 @@ public enum SessionCommands {
         if let kind = ControlChartKind.attributeKind(command: verb.rawValue) {
             return ([try attributeControlChart(command, kind: kind, in: sheet, cancellation: cancellation)], nil)
         }
+        if verb == .geometricChart || verb == .eventTimeChart {
+            return try rareEventCharts(command, geometric: verb == .geometricChart, in: &sheet, cancellation: cancellation)
+        }
         if verb == .oneZ {
             return try oneSampleZ(command, arguments: arguments, sheet: &sheet, cancellation: cancellation)
         }
@@ -3416,7 +3420,8 @@ public enum SessionCommands {
                         metrics: [], rankTest: ranks, friedman: friedman, moodMedian: mood, oneSampleNonparametric: median)
         }
         switch verb {
-        case .automaticClassification, .predictAutomaticClassification, .alternativeAutomaticClassification, .predictLogisticAlternative,
+        case .geometricChart, .eventTimeChart,
+             .automaticClassification, .predictAutomaticClassification, .alternativeAutomaticClassification, .predictLogisticAlternative,
              .automaticClassificationSingleDependence, .automaticClassificationPairedDependence,
              .automaticRegression, .predictiveModelDiagram, .predictiveResponseOptimization, .multipleModelPrediction,
              .automaticRegressionSingleDependence, .automaticRegressionPairedDependence,
@@ -20883,6 +20888,181 @@ public enum SessionCommands {
         }
         guard !rules.contains(0) || rules == [0] else { throw invalid }
         return (rules == [0] ? [] : rules, columnID)
+    }
+
+    private static func rareEventCharts(_ command: Command, geometric: Bool, in sheet: inout Worksheet,
+                                        cancellation: () throws -> Void) throws -> (reports: [AnalysisRun], column: String?) {
+        let arguments = try expandColumns(Array(command.main.tokens.dropFirst()))
+        guard !arguments.isEmpty else { throw SigmaError.invalid("Укажите один или несколько столбцов событий.") }
+        let sources = try arguments.map { try column($0, in: sheet) }
+        let storageKeys = geometric ? ["LOCATION"] : ["SSHAPE", "SSCALE", "PPOINTS", "CENLINE", "TRESULTS"]
+        let keys = (geometric ? ["P", "BENNEYAN", "TEST", "TITLE"] : ["UNITS", "WSHAPE", "WSCALE", "TEST", "TITLE"])
+            + ["HPROCESS", "VALUES"] + storageKeys
+        var seen = Set<String>()
+        var storage: [(key: String, targets: [Token], error: AtLine)] = []
+        var rules = [1, 2]
+        var testColumn: String?
+        var stageColumn: Column?
+        var stageStarts: Set<Cell>?
+        var stageValuesColumn: String?
+        var historical: [String: (values: [Double?], line: Int)] = [:]
+        var historicalSources: [String] = []
+        var benneyan = true
+        var units: ControlCharts.EventTimeInput = .days
+        var title: String?
+        for line in command.subcommands where !line.tokens.isEmpty {
+            let args = Array(line.tokens.dropFirst())
+            let invalid = AtLine(number: line.number,
+                                 detail: "Проверьте подкоманду \(line.verb) карты \(command.main.verb).")
+            guard !line.tokens[0].quoted,
+                  let key = keys.first(where: { $0 == line.verb || $0.count > 4 && $0.prefix(4) == line.verb }),
+                  seen.insert(key).inserted else { throw invalid }
+            switch key {
+            case _ where storageKeys.contains(key):
+                let targets = try expandColumns(args)
+                guard sources.count == 1, !targets.isEmpty, key == "TRESULTS" || targets.count == 1 else { throw invalid }
+                storage.append((key, targets, invalid))
+            case "TEST":
+                (rules, testColumn) = try chartTests(args, maximum: geometric ? 4 : 8, sheet: sheet, invalid: invalid)
+            case "HPROCESS":
+                guard args.count == 1 else { throw invalid }
+                stageColumn = try column(args[0], in: sheet)
+            case "VALUES":
+                guard let stageColumn else { throw invalid }
+                let selection = try chartStageStartValues(args, stage: stageColumn, sheet: sheet, invalid: invalid)
+                stageStarts = selection.values
+                stageValuesColumn = selection.source
+            case "TITLE":
+                guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
+                title = args[0].value
+            case "UNITS":
+                guard args.count == 1, args[0].quoted, sources.allSatisfy({ $0.kind == .numeric }) else { throw invalid }
+                switch args[0].value.uppercased() {
+                case "DAYS": units = .days
+                case "HOURS": units = .hours
+                default: throw invalid
+                }
+            case "P", "WSHAPE", "WSCALE":
+                let parameter = try chartHistoricalValues(args, sheet: sheet, invalid: invalid)
+                guard parameter.values.compactMap({ $0 }).allSatisfy({ $0 > 0 && (key != "P" || $0 < 1) }) else {
+                    throw invalid
+                }
+                historical[key] = (parameter.values, line.number)
+                if let source = parameter.source { historicalSources.append(source) }
+            case "BENNEYAN":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      value == 0 || value == 1 else { throw invalid }
+                benneyan = value == 1
+            default: throw invalid
+            }
+        }
+
+        let options = ControlChartOptions(orderedTests: rules, limitWidth: 3, historicalMean: nil, historicalSigma: nil)
+        var estimates: [String: [Double]] = [:]
+        var reports = try sources.map { source in
+            try cancellation()
+            guard source.kind == .numeric || source.kind == .dateSerial else {
+                throw SigmaError.invalid("Укажите числовой столбец или столбец дат событий.")
+            }
+            let elapsed = source.dateDisplay == .elapsedHours || source.dateDisplay == .elapsedMinutes
+            if geometric, elapsed || source.dateDisplay == .time {
+                throw SigmaError.invalid("Для GCHART укажите даты или число возможностей.")
+            }
+            let data = source.numbers
+            if stageColumn != nil, source.kind == .dateSerial, !elapsed {
+                let dates = data.compactMap { $0 }
+                guard zip(dates, dates.dropFirst()).allSatisfy({ $0 <= $1 }) else {
+                    throw SigmaError.invalid("Даты и время событий должны идти в хронологическом порядке.")
+                }
+            }
+            let stages = try ControlCharts.stageRanges(data, column: stageColumn, starts: stageStarts, cancellation: cancellation)
+            for key in ["P", "WSHAPE", "WSCALE"] {
+                if let parameter = historical[key], parameter.values.count != 1, parameter.values.count != stages.count {
+                    throw AtLine(number: parameter.line,
+                                 detail: "Для \(key) задайте одно значение или по одному на каждую стадию (\(stages.count)).")
+                }
+            }
+            func historicalValue(_ key: String, at index: Int) -> Double? {
+                guard let values = historical[key]?.values else { return nil }
+                return values[values.count == 1 ? 0 : index]
+            }
+            var fits: [(label: String?, chart: ControlChartSeries, metrics: [AnalysisMetric])] = []
+            estimates = [:]
+            for (index, stage) in stages.enumerated() {
+                try cancellation()
+                let observations = Array(data[stage.range])
+                do {
+                    if geometric {
+                        let result = try ControlCharts.geometric(observations, input: source.kind == .dateSerial ? .dates : .between,
+                            probability: historicalValue("P", at: index), benneyan: benneyan, options: options)
+                        estimates["LOCATION", default: []].append(result.probability)
+                        var metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
+                                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
+                                       AnalysisMetric("Вероятность события", result.probability)]
+                        if let length = result.benneyanLength { metrics.append(.init("Длина серии нулей для Benneyan", length)) }
+                        fits.append((stage.label, result.series, metrics))
+                    } else {
+                        let input: ControlCharts.EventTimeInput = elapsed ? .elapsedTime : source.kind == .dateSerial ? .dates : units
+                        let shape = historicalValue("WSHAPE", at: index)
+                        let result = try ControlCharts.eventTime(observations, input: input, distribution: shape == 1 ? .exponential : .weibull,
+                            shape: shape, scale: historicalValue("WSCALE", at: index), options: options)
+                        estimates["SSHAPE", default: []].append(result.shape)
+                        estimates["SSCALE", default: []].append(result.scale)
+                        let metrics = [AnalysisMetric("Интервалы", Double(result.intervals)),
+                                       AnalysisMetric("Пропущено интервалов", Double(result.missing)),
+                                       AnalysisMetric("Форма", result.shape), AnalysisMetric("Масштаб", result.scale)]
+                        fits.append((stage.label, result.series, metrics))
+                    }
+                } catch {
+                    guard let label = stage.label else { throw error }
+                    throw SigmaError.invalid("Стадия «\(label)», строка \(stage.range.lowerBound + 1). \(error.localizedDescription)")
+                }
+            }
+            let staged = stageColumn != nil
+            let charts = staged ? ControlCharts.joinStages(fits.compactMap { fit in fit.label.map { ($0, [fit.chart]) } })
+                : fits.map(\.chart)
+            var report = AnalysisRun(title: title ?? (geometric ? "Контрольная карта G" : "Контрольная карта T"),
+                                     worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+                                     inputs: [source.name], parameters: stageColumn.map { ["Стадии по \($0.name)"] } ?? [],
+                                     metrics: staged ? [] : fits.flatMap(\.metrics), controlCharts: charts)
+            report.minitabCommandLines = [command.text]
+            var seenSources = Set<String>()
+            let dependencies = [source.id, testColumn, stageColumn?.id, stageValuesColumn].compactMap { $0 }
+            report.minitabSourceColumns = (dependencies + historicalSources).filter { seenSources.insert($0).inserted }
+            if staged, let first = fits.first {
+                report.minitabTables = [.init(section: nil, title: "Стадии процесса",
+                    headers: ["Стадия"] + first.metrics.map(\.name),
+                    rows: fits.map { fit in [.text(fit.label ?? "")] + fit.metrics.map { .number($0.value) } })]
+            }
+            return report
+        }
+        guard !storage.isEmpty, let chart = reports.first?.controlCharts?.first else { return (reports, nil) }
+        let destinations = storage.flatMap(\.targets)
+        guard chart.points.count <= WorkbookReading.maxCells / destinations.count else { throw Statistics.rangeError }
+        var outputs: [Column] = []
+        for (key, targets, invalid) in storage {
+            try cancellation()
+            if let estimates = estimates[key] {
+                let values = estimates.map(Cell.number) + Array(repeating: .missing, count: chart.points.count - estimates.count)
+                outputs.append(.init(id: "", name: key, kind: .numeric, values: values, storedRowCount: estimates.count))
+            } else if key == "TRESULTS" {
+                guard targets.count == rules.count else { throw invalid }
+                for rule in rules {
+                    let values = chart.points.map { point -> Cell in
+                        guard point.value != nil else { return .missing }
+                        return .number(point.tests.contains(rule) ? 1 : 0)
+                    }
+                    outputs.append(.init(id: "", name: key, kind: .numeric, values: values))
+                }
+            } else {
+                let values = chart.points.map { point in
+                    (key == "PPOINTS" ? point.value : point.limits?.center).map(Cell.number) ?? .missing
+                }
+                outputs.append(.init(id: "", name: key, kind: .numeric, values: values))
+            }
+        }
+        let saved = try storeChartOutputs(outputs, at: destinations, in: &sheet, reports: &reports)
+        return (reports, saved)
     }
 
     private static func attributeControlChart(_ command: Command, kind: ControlChartKind,

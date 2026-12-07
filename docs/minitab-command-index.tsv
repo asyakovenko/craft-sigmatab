@@ -180,7 +180,7 @@ GAPS	subcommand	1100	16	unverified
 GAPWIDTH	subcommand	1101	13	unverified
 GAPWIDTH	subcommand	1101	16	unverified
 GAWORKSHEET	command	728	16	session_command_subset
-GCHART	command	622	16	ui_subset_no_session_command
+GCHART	command	622	16	session_command_subset
 GCORRELATION	command	1024	16	session_command_subset
 GENVAR	command	612	16	session_command_subset
 GFACTORIAL	command	306	16	session_command_subset
@@ -517,7 +517,7 @@ TABLE	subcommand	1158	21	unverified
 TABLE	subcommand	1158	25	unverified
 TALLY	command	973	25	session_command_subset
 TBOXCOX	command	961	25	session_command_subset
-TCHART	command	627	25	ui_subset_no_session_command
+TCHART	command	627	25	session_command_subset
 TCHISQUARE	command	974	25	unverified
 TEXT	command	125	26	session_command_subset
 TEXT	subcommand	1161	26	unverified

@@ -2,6 +2,264 @@ import XCTest
 @testable import SigmaCore
 
 final class RareEventChartTests: XCTestCase {
+    func testRareEventHistoricalParametersByStage() throws {
+        let base = stagedEvents([1, 2, 3, 10, 20, 30, 2, 4, 6])
+        let shapes = Column(id: "C3", name: "Shape", kind: .numeric,
+                            values: [.number(1), .number(1), .number(2)] + Array(repeating: .missing, count: base.rowCount - 3),
+                            storedRowCount: 3)
+        let sheet = Worksheet(id: base.id, name: base.name, rowCount: base.rowCount, columns: base.columns + [shapes])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            TCHART C1;
+              HPROCESS C2;
+              WSHAPE C3;
+              WSCALE 3 * 8;
+              SSHAPE C4;
+              SSCALE C5.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        let chart = try XCTUnwrap(report.controlCharts?.first)
+        let centers = chart.points.filter { $0.startsStage == true }.compactMap { $0.limits?.center }
+        XCTAssertEqual(centers.count, 3)
+        for (actual, expected) in zip(centers, [3 * log(2), 20 * log(2), 8 * sqrt(log(2))]) {
+            XCTAssertEqual(actual, expected, accuracy: 1e-10)
+        }
+        let columns = result.worksheet.columns
+        guard columns.count == 5 else { return XCTFail("Expected two output columns") }
+        XCTAssertEqual(columns[3].sampleNumbers, [1, 1, 2])
+        XCTAssertEqual(columns[4].sampleNumbers, [3, 20, 8])
+        XCTAssertEqual(report.minitabSourceColumns, ["C1", "C2", "C3"])
+        let restored = try roundTripMPX(SigmaProject(workbook: result.workbook, runs: result.reports))
+        XCTAssertEqual(restored.runs.first?.controlCharts, [chart])
+        XCTAssertEqual(restored.runs.first?.minitabSourceColumns, report.minitabSourceColumns)
+
+        for clause in ["WSCALE 3 8", "WSHAPE 1 -2 2"] {
+            let rejected = try SessionCommands.execute("TCHART C1;\nHPROCESS C2;\n" + clause + ";\nSSCALE C4.",
+                                                       workbook: book, sheetID: sheet.id)
+            XCTAssertTrue(rejected.issue?.contains("Строка 3") == true)
+            XCTAssertEqual(rejected.worksheet.columns, sheet.columns)
+            XCTAssertTrue(rejected.reports.isEmpty)
+        }
+    }
+
+    func testHistoricalGProbabilityMixesSuppliedAndEstimatedStages() throws {
+        let sheet = stagedEvents([0, 1, 2, 5, 6, 7, 1, 2, 3])
+        let result = try SessionCommands.execute("""
+            GCHART C1;
+              HPROCESS C2;
+              P 0.1 * 0.3;
+              LOCATION C3.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let rates = try XCTUnwrap(result.worksheet.columns.last).sampleNumbers.compactMap { $0 }
+        XCTAssertEqual(rates.count, 3)
+        for (actual, expected) in zip(rates, [0.1, 2.0 / 21, 0.3]) {
+            XCTAssertEqual(actual, expected, accuracy: 1e-12)
+        }
+    }
+
+    func testSessionFitsRepeatedRareEventStagesAndRestoresMPX() throws {
+        let sheet = stagedEvents([1, 2, 3, 10, 20, 30, 2, 4, 6])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            TCHART C1;
+              HPROCESS C2;
+              WSHAPE 1;
+              SSCALE C3.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        let chart = try XCTUnwrap(report.controlCharts?.first)
+        XCTAssertEqual(chart.points.filter { $0.startsStage == true }.map(\.index), [1, 4, 7])
+        XCTAssertEqual(chart.points.filter { $0.startsStage == true }.compactMap(\.stage), ["Before", "After", "Before"])
+        let centers = chart.points.filter { $0.startsStage == true }.compactMap { $0.limits?.center }
+        XCTAssertEqual(centers.count, 3)
+        for (actual, scale) in zip(centers, [2.0, 20, 4]) { XCTAssertEqual(actual, scale * log(2), accuracy: 1e-10) }
+        let scales = try XCTUnwrap(result.worksheet.columns.last)
+        XCTAssertEqual(scales.dataRowCount, 3)
+        for (actual, expected) in zip(scales.sampleNumbers, [2.0, 20, 4]) {
+            XCTAssertEqual(try XCTUnwrap(actual), expected, accuracy: 1e-10)
+        }
+        let reopened = try roundTripMPX(SigmaProject(workbook: result.workbook, runs: result.reports))
+        XCTAssertEqual(reopened.runs.first?.controlCharts, [chart])
+        XCTAssertEqual(reopened.runs.first?.minitabSourceColumns, ["C1", "C2"])
+    }
+
+    func testRareEventSelectedStageStartAndProbabilityStorage() throws {
+        let sheet = stagedEvents([0, 1, 2, 5, 6, 7, 1, 2, 3])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            GCHART C1;
+              HPROCESS C2;
+                VALUES "After";
+              LOCATION C3.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let chart = try XCTUnwrap(result.reports.first?.controlCharts?.first)
+        XCTAssertEqual(chart.points.filter { $0.startsStage == true }.map(\.index), [1, 4])
+        let rates = try XCTUnwrap(result.worksheet.columns.last).sampleNumbers.compactMap { $0 }
+        XCTAssertEqual(rates.count, 2)
+        for (actual, expected) in zip(rates, [1.0 / 3, 1.0 / 6]) {
+            XCTAssertEqual(actual, expected, accuracy: 1e-12)
+        }
+    }
+
+    private func stagedEvents(_ values: [Double]) -> Worksheet {
+        Worksheet(id: 1, name: "Events", rowCount: values.count, columns: [
+            Column(id: "C1", name: "Intervals", kind: .numeric, values: values.map(Cell.number)),
+            Column(id: "C2", name: "Stage", kind: .text,
+                   values: ["Before", "After", "Before"].flatMap { Array(repeating: .text($0), count: 3) })
+        ])
+    }
+
+    func testSessionStoresRareEventStatisticsAndPreservesWorksheet() throws {
+        let source = try column("NeedleSticks")
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: source.values.count, columns: [source])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let script = """
+            TCHART \(source.id);
+              TEST 2 1;
+              SSHAPE C2;
+              SSCALE C3;
+              PPOINTS C4;
+              CENLINE C5;
+              TRESULTS C6-C7.
+            """
+        let outcome = try SessionCommands.execute(script, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outcome.issue)
+        let report = try XCTUnwrap(outcome.reports.first)
+        let chart = try XCTUnwrap(report.controlCharts?.first)
+        let written = outcome.worksheet.columns
+        guard written.count == 7 else { return XCTFail("Expected six output columns") }
+        XCTAssertEqual(written[0], source)
+        XCTAssertEqual(written[1].dataRowCount, 1)
+        XCTAssertEqual(written[2].dataRowCount, 1)
+        XCTAssertEqual(try XCTUnwrap(written[1].values.first?.number), 1.149459246432642, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(written[2].values.first?.number), 4.641352117450831, accuracy: 1e-10)
+        XCTAssertEqual(written[3].numbers, chart.points.map(\.value))
+        XCTAssertEqual(written[4].numbers, chart.points.map { $0.limits?.center })
+        XCTAssertEqual(written[5].values.first, .missing)
+        XCTAssertEqual(written[5].values.indices.filter { written[5].values[$0] == .number(1) }, [38])
+        XCTAssertFalse(written[6].values.contains(.number(1)))
+        XCTAssertEqual(report.worksheetRevision, outcome.worksheet.dataRevision)
+
+        let restored = try roundTripMPX(SigmaProject(workbook: outcome.workbook, runs: outcome.reports))
+        XCTAssertEqual(restored.workbook.sheets.first?.columns.map(\.values), written.map(\.values))
+        XCTAssertEqual(restored.runs.first?.controlCharts, [chart])
+    }
+
+    func testRareEventStorageRejectsConflictsAndStoresGProbability() throws {
+        let source = try column("PostSurgicalInfections")
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: source.values.count, columns: [source])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let stored = try SessionCommands.execute("GCHART \(source.id);\nLOCATION C2.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(stored.issue)
+        let probability = try XCTUnwrap(stored.worksheet.columns.last)
+        XCTAssertEqual(probability.id, "C2")
+        XCTAssertEqual(probability.dataRowCount, 1)
+        XCTAssertEqual(try XCTUnwrap(probability.values.first?.number), 0.09943181818181818, accuracy: 1e-12)
+        for storage in ["SSHAPE C2;\nSSCALE C2.", "TEST 0;\nTRESULTS C2.", "SSHAPE C2-C3."] {
+            let invalid = try SessionCommands.execute("TCHART \(source.id);\n" + storage, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNotNil(invalid.issue)
+            XCTAssertEqual(invalid.worksheet.columns, sheet.columns)
+            XCTAssertTrue(invalid.reports.isEmpty)
+        }
+    }
+
+    func testSessionCommandsReproducePublishedCalendarCharts() throws {
+        for (name, command, center, upper, signals) in [
+            ("PostSurgicalInfections", "GCHART", 5.63, 62.10, [30, 31]),
+            ("NeedleSticks", "TCHART", 3.37, 23.99, [39])
+        ] {
+            let source = try column(name)
+            let sheet = Worksheet(id: 1, name: name, rowCount: source.values.count, columns: [source])
+            let script = "\(command) \(source.id)."
+            let result = try SessionCommands.execute(script, workbook: Workbook(name: name, sheets: [sheet]), sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let report = try XCTUnwrap(result.reports.first)
+            let chart = try XCTUnwrap(report.controlCharts?.first)
+            let limits = try XCTUnwrap(chart.points.dropFirst().first?.limits)
+            XCTAssertNil(chart.points.first?.value)
+            XCTAssertEqual(limits.center, center, accuracy: 0.005)
+            XCTAssertEqual(limits.upper, upper, accuracy: 0.005)
+            XCTAssertEqual(chart.signals.map(\.index), signals)
+            XCTAssertEqual(report.minitabSourceColumns, [source.id])
+            XCTAssertEqual(result.history.map(\.text), [script])
+            var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            project.sessionHistory = result.history
+            XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts, [chart])
+            let restored = try roundTripMPX(project)
+            XCTAssertEqual(restored.runs.first?.controlCharts, [chart])
+            XCTAssertEqual(restored.runs.first?.minitabSourceColumns, [source.id])
+            XCTAssertEqual(restored.runs.first?.inputs, [source.name])
+            XCTAssertEqual(restored.workbook.minitabHistory, [script])
+            XCTAssertEqual(try roundTripMPX(restored).runs.first?.controlCharts, [chart])
+        }
+    }
+
+    func testSessionRareEventParametersAndMultipleNumericColumns() throws {
+        let values: [Cell] = [.number(1), .number(2), .number(3), .number(6)]
+        let sheet = Worksheet(id: 1, name: "Intervals", rowCount: values.count, columns: [
+            Column(id: "C1", name: "Before", kind: .numeric, values: values),
+            Column(id: "C2", name: "After", kind: .numeric, values: values)
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let time = try SessionCommands.execute("""
+            TCHART C1-C2;
+              UNITS "Hours";
+              WSHAPE 1;
+              WSCALE 3;
+              TEST 0.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(time.issue)
+        XCTAssertEqual(time.reports.map(\.inputs), [["Before"], ["After"]])
+        for report in time.reports {
+            let chart = try XCTUnwrap(report.controlCharts?.first)
+            XCTAssertEqual(chart.unit, .hours)
+            XCTAssertEqual(chart.points.map(\.value), [1, 2, 3, 6])
+            XCTAssertEqual(try XCTUnwrap(chart.points.first?.limits?.center), 3 * log(2), accuracy: 1e-12)
+            XCTAssertTrue(chart.signals.isEmpty)
+        }
+        let timeProject = SigmaProject(workbook: time.workbook, runs: time.reports)
+        XCTAssertEqual(try roundTripMPX(timeProject).runs.map(\.controlCharts), time.reports.map(\.controlCharts))
+        let geometric = try SessionCommands.execute("GCHART C1;\nP 0.1;\nBENNEYAN 0;\nTEST 0.",
+                                                    workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(geometric.issue)
+        XCTAssertEqual(geometric.reports.first?.controlCharts?.first?.points.map(\.value), [1, 2, 3, 6])
+        XCTAssertEqual(geometric.reports.first?.controlCharts?.first?.unit, .opportunities)
+        let bad = try SessionCommands.execute("TCHART C1;\nUNITS \"Minutes\".", workbook: workbook, sheetID: sheet.id)
+        XCTAssertTrue(bad.issue?.contains("Строка 2") == true)
+        XCTAssertTrue(bad.reports.isEmpty)
+    }
+
+    func testMPXRestoresRareEventFormReportWithoutCommandHistory() throws {
+        let values: [Double?] = [1, 1, 1, 4, nil, 12]
+        let input = Column(id: "C1", name: "Opportunities", kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing })
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: values.count, columns: [input])
+        let chart = try ControlCharts.geometric(values, input: .until, probability: 0.1).series
+        let run = AnalysisRun(title: "G", worksheet: sheet.name, worksheetID: sheet.id, inputs: [input.name],
+                              metrics: [.init("Вероятность события", 0.1)], controlCharts: [chart])
+        let restored = try roundTripMPX(SigmaProject(workbook: Workbook(name: "Events", sheets: [sheet]), runs: [run]))
+        XCTAssertEqual(restored.runs.first?.controlCharts, [chart])
+        XCTAssertEqual(restored.runs.first?.inputs, [input.name])
+        XCTAssertEqual(restored.runs.first?.minitabSourceColumns, [input.id])
+
+        let table = try XCTUnwrap(restored.runs.first?.minitabTables?.first(where: ControlChartTables.isRareEventPointTable))
+        var badRows = table.rows
+        let unitColumn = try XCTUnwrap(table.headers.firstIndex(of: "Единица"))
+        badRows[0][unitColumn] = .text("hours")
+        let invalid = MinitabProjectTable(section: table.section, title: table.title, headers: table.headers, rows: badRows)
+        XCTAssertNil(ControlChartTables.restore(tables: [invalid], lines: []))
+    }
+
+    private func roundTripMPX(_ project: SigmaProject) throws -> SigmaProject {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        return try WorkbookReading.openProject(file)
+    }
+
     func testGChartPublishedDateExample() throws {
         let column = try column("PostSurgicalInfections")
         XCTAssertEqual(column.kind, .dateSerial)

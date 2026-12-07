@@ -89,6 +89,108 @@ struct CraftHelpView: View {
 
               Сначала проверьте число наблюдений в каждой группе. Сравните средние или медианы, затем стандартные отклонения. Если нужен вид распределения, добавьте подкоманду GHISTOGRAM.
               """),
+        .init(craft: WorkspaceAnalysisMethod.one.rawValue, minitab: "1-Sample t",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "ONET",
+              instructions: """
+              Сравните среднее одной выборки с заданным значением. Выберите числовой столбец или введите объём, среднее и стандартное отклонение в режиме «Сводные данные». Для получения только оценки и интервала снимите флажок «Проверять гипотезу». Для проверки укажите среднее при H₀, альтернативу и уровень доверия.
+
+              В FamilyEnergyCost.MWX выберите Energy Cost (C2). Для двусторонней проверки против 200 на 25 наблюдениях среднее равно 330,56, а 95%-й доверительный интервал составляет от 266,92 до 394,20. При уровне значимости 0,05 значение p ≈ 0,000291 даёт основание отклонить H₀.
+              """,
+              example: """
+              ONET C2;
+                TEST 200;
+                CONFIDENCE 95;
+                ALTERNATIVE 0.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-sample-t/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.independent.rawValue, minitab: "2-Sample t",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "TWOT",
+              instructions: """
+              Сравните средние двух независимых выборок. Укажите два числовых столбца или один столбец значений и столбец групп. Для сводных данных введите объём, среднее и стандартное отклонение отдельно для каждой группы. Оставьте «Равные дисперсии» выключенным для метода Уэлча. Выберите разность при H₀, альтернативу и уровень доверия.
+
+              В HospitalComparison.MWX выберите Rating (C1) и Hospital (C2), затем группы A и B в этом порядке. В каждой группе по 20 наблюдений. Среднее A выше среднего B на 21 балл. 95%-й интервал разности составляет от 14,23 до 27,77, значение p ≈ 0,000000395. Перестановка групп меняет знак разности.
+              """,
+              example: """
+              TWOT C1 C2;
+                TEST 0;
+                CONFIDENCE 95;
+                ALTERNATIVE 0.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-sample-t/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.paired.rawValue, minitab: "Paired t",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "PAIR",
+              instructions: """
+              Используйте парный тест, когда оба измерения в строке относятся к одному объекту. Craft вычитает второй столбец из первого и исключает строки, где отсутствует одно из измерений. Для сводных данных вводите число полных пар, среднее и стандартное отклонение разностей. Задайте разность при H₀, альтернативу и уровень доверия.
+
+              В RestingHeartRate.MWX выберите Before (C1) и After (C2). На 20 полных парах средняя разность равна 2,20 уд/мин. 95%-й интервал составляет от 0,677 до 3,723 уд/мин, p ≈ 0,006989. Положительная разность означает, что исходная частота в среднем выше повторной.
+              """,
+              example: """
+              PAIR C1 C2;
+                TEST 0;
+                CONFIDENCE 95;
+                ALTERNATIVE 0.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/paired-t/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.oneProportion.rawValue, minitab: "1 Proportion",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "PONE",
+              instructions: """
+              Оцените долю выбранного события. Для исходных данных выберите столбец с двумя исходами и укажите, какой исход считать событием. Для сводных данных выберите «Число событий и испытаний». Доля при H₀ вводится от 0 до 1. Оставьте это поле пустым, чтобы получить только оценку и интервал.
+
+              В примере Minitab введите 87 событий из 1000 испытаний и долю при H₀ 0,065. Выберите двустороннюю альтернативу, доверие 95% и скорректированный метод Блейкера. Оценка составляет 8,7%, доверительный интервал от 7,0617% до 10,6130%, p около 0,007. Интервал лежит выше 6,5%, а тест отклоняет H₀ при уровне значимости 0,05.
+              """,
+              example: """
+              PONE 1000 87;
+                TEST 0.065;
+                CONFIDENCE 95;
+                ALTERNATIVE 0;
+                ABLAKER.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-proportion/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.twoProportions.rawValue, minitab: "2 Proportions",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "PTWO",
+              instructions: """
+              Сравните доли одного события в двух независимых выборках. Выберите два столбца, один столбец с группами или «Число событий и испытаний». Разность считается как доля первой выборки минус доля второй. Для раздельных оценок в Z-тесте оставьте «Общая оценка доли для Z» выключенной. При нулевой разности в H₀ Craft также показывает точный критерий Фишера.
+
+              В примере Minitab введите 725 событий из 802 испытаний для первой выборки и 573 из 712 для второй. Проверка двусторонняя, разность при H₀ равна нулю, доверие 95%. Первая доля выше второй на 9,92 процентного пункта. Интервал от 6,37 до 13,48 процентного пункта целиком выше нуля. Перестановка выборок меняет знак разности.
+              """,
+              example: """
+              PTWO 802 725 712 573;
+                TEST 0;
+                CONFIDENCE 95;
+                ALTERNATIVE 0.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-proportions/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.oneVariance.rawValue, minitab: "1 Variance",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "ONEV",
+              instructions: """
+              Оцените разброс одной выборки. Выберите числовые столбцы для отдельной оценки по каждому или укажите объём и выборочную оценку разброса. Сначала выберите показатель. Для стандартного отклонения задайте значение при H₀ в единицах измерения, для дисперсии — в квадрате этих единиц. Пустое поле H₀ оставляет только оценку и интервал.
+
+              Откройте BeamLength.MWX из примера Minitab. Для столбца Length выберите стандартное отклонение, H₀ = 1, двустороннюю альтернативу и доверие 95%. Для 50 наблюдений оценка равна 0,871, интервал Бонетта от 0,704 до 1,121, p = 0,275. При уровне значимости 0,05 оснований отклонить H₀ нет. Критерий χ² предполагает нормальное распределение. Метод Бонетта оценивает разброс по исходным наблюдениям.
+              """,
+              example: """
+              ONEV 'Length';
+                STDEV;
+                STEST 1;
+                CONFIDENCE 95;
+                ALTERNATIVE 0.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/1-variance/before-you-start/example/")),
+        .init(craft: WorkspaceAnalysisMethod.twoVariances.rawValue, minitab: "2 Variances",
+              craftMenu: "Анализ → Метод → Статистика", minitabMenu: "Stat → Basic Statistics", command: "TWOVARIANCES",
+              instructions: """
+              Сравните разброс двух независимых выборок. Укажите два числовых столбца, значения со столбцом групп или сводные данные по обеим выборкам. Выберите стандартное отклонение или дисперсию. Отчёт делит показатель первой группы на показатель второй. Значение 1 при H₀ соответствует равному разбросу. Для исходных данных доступны методы Бонетта и Левена. F-тест предполагает нормальность обеих выборок и используется для сводных данных.
+
+              Откройте HospitalComparison.MWX из примера Minitab. Укажите Rating как значения, Hospital как группы. Выберите стандартное отклонение, отношение при H₀ = 1, двустороннюю альтернативу и доверие 95%. Для A относительно B отношение равно 0,658241. Интервалы Бонетта и Левена включают 1. Значения p равны 0,148 и 0,214, поэтому при уровне значимости 0,05 оснований отклонить H₀ нет.
+              """,
+              example: """
+              TWOVARIANCES 'Rating' 'Hospital';
+                STACKED;
+                STDEV;
+                STEST 1;
+                CONFIDENCE 95;
+                ALTERNATIVE 0.
+              """,
+              examplePage: URL(string: "https://support.minitab.com/en-us/minitab/help-and-how-to/statistics/basic-statistics/how-to/2-variances/before-you-start/example/")),
         .init(craft: "Гистограмма", minitab: "Histogram",
               craftMenu: "Графики → Конструктор графиков", minitabMenu: "Graph", command: "HISTOGRAM",
               instructions: """
